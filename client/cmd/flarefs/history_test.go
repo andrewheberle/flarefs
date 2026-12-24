@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"maps"
 	"slices"
 	"strings"
@@ -28,6 +30,11 @@ type historyServer struct {
 	replaceOnRestore bool
 	// names maps each name in folder 3 to the file there.
 	names map[string]uint64
+	// file is what Lookup finds, or nil for "Docs/report.docx".
+	file *flarefsv1.Entry
+	// generations is what ListGenerations lists, or nil for the two that
+	// "Docs/report.docx" has.
+	generations []*flarefsv1.HistoricGeneration
 	// deleted is what ListDeleted lists, newest first, two to a page.
 	deleted []*flarefsv1.DeletedFile
 	// refuseCreate refuses an Open that creates a file with this code,
@@ -39,10 +46,16 @@ func (s *historyServer) Call(_ context.Context, msg *flarefsv1.ClientMessage) (*
 	s.calls = append(s.calls, msg)
 	switch c := msg.GetCall().(type) {
 	case *flarefsv1.ClientMessage_Lookup:
+		if s.file != nil {
+			return &flarefsv1.Reply{Result: &flarefsv1.Reply_Lookup{Lookup: &flarefsv1.LookupResult{Entry: s.file}}}, nil
+		}
 		return &flarefsv1.Reply{Result: &flarefsv1.Reply_Lookup{Lookup: &flarefsv1.LookupResult{Entry: &flarefsv1.Entry{
 			Id: 12, Parent: 3, Name: "report.docx", Kind: flarefsv1.Kind_KIND_FILE, Size: 300, Generation: 5,
 		}}}}, nil
 	case *flarefsv1.ClientMessage_ListGenerations:
+		if s.generations != nil {
+			return &flarefsv1.Reply{Result: &flarefsv1.Reply_ListGenerations{ListGenerations: &flarefsv1.ListGenerationsResult{Generations: s.generations}}}, nil
+		}
 		machine := "desk-1"
 		return &flarefsv1.Reply{Result: &flarefsv1.Reply_ListGenerations{ListGenerations: &flarefsv1.ListGenerationsResult{
 			Generations: []*flarefsv1.HistoricGeneration{
@@ -308,6 +321,7 @@ func TestNewHistoryConfig(t *testing.T) {
 		{name: "a path with either separator", args: valid, want: historyConfig{volume: "home", path: []string{"Docs", "report.docx"}}},
 		{name: "a restore", args: valid, flags: historyFlags{restore: "9:2", beside: true}, want: historyConfig{volume: "home", path: []string{"Docs", "report.docx"}, restore: &generationRef{9, 2}, beside: true}},
 		{name: "a restore by Generation alone", args: valid, flags: historyFlags{restore: "4"}, want: historyConfig{volume: "home", path: []string{"Docs", "report.docx"}, restore: &generationRef{0, 4}}},
+		{name: "JSON", args: valid, flags: historyFlags{json: true}, want: historyConfig{volume: "home", path: []string{"Docs", "report.docx"}, json: true}},
 		{name: "no path", args: []string{"https://flarefs.example.com", "home", "/"}, wantErr: "names no file"},
 		{name: "a bad volume ID", args: []string{"https://flarefs.example.com", "Home", "a"}, wantErr: "volume ID"},
 		{name: "a bad Generation", args: valid, flags: historyFlags{restore: "9:x"}, wantErr: "--restore"},
@@ -328,7 +342,7 @@ func TestNewHistoryConfig(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got.volume != tt.want.volume || !slices.Equal(got.path, tt.want.path) || got.beside != tt.want.beside || got.creds.signIn == nil {
+			if got.volume != tt.want.volume || !slices.Equal(got.path, tt.want.path) || got.beside != tt.want.beside || got.json != tt.want.json || got.creds.signIn == nil {
 				t.Errorf("got %+v, want %+v", got, tt.want)
 			}
 			if (got.restore == nil) != (tt.want.restore == nil) || (got.restore != nil && *got.restore != *tt.want.restore) {
@@ -489,12 +503,14 @@ func TestNewHistoryConfigDeleted(t *testing.T) {
 		flags   historyFlags
 		want    deletedConfig
 		beside  bool
+		json    bool
 		wantErr string
 	}{
 		{name: "the whole Volume", args: valid, flags: historyFlags{deleted: "/", deletedSet: true}, want: deletedConfig{prefix: nil}},
 		{name: "the whole Volume, given empty", args: valid, flags: historyFlags{deletedSet: true}, want: deletedConfig{prefix: nil}},
 		{name: "a folder with either separator", args: valid, flags: historyFlags{deleted: "Docs\\Old/", deletedSet: true}, want: deletedConfig{prefix: []string{"Docs", "Old"}}},
 		{name: "a restore beside", args: valid, flags: historyFlags{deleted: "Docs", deletedSet: true, restore: "12", beside: true}, want: deletedConfig{prefix: []string{"Docs"}, restore: 12}, beside: true},
+		{name: "JSON", args: valid, flags: historyFlags{deleted: "/", deletedSet: true, json: true}, json: true},
 		{name: "a path as well", args: append(slices.Clone(valid), "a"), flags: historyFlags{deleted: "/", deletedSet: true}, wantErr: "with --deleted"},
 		{name: "a Generation to restore", args: valid, flags: historyFlags{deleted: "/", deletedSet: true, restore: "9:2"}, wantErr: "--restore"},
 		{name: "an ID 0", args: valid, flags: historyFlags{deleted: "/", deletedSet: true, restore: "0"}, wantErr: "--restore"},
@@ -513,8 +529,230 @@ func TestNewHistoryConfigDeleted(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got.deleted == nil || !slices.Equal(got.deleted.prefix, tt.want.prefix) || got.deleted.restore != tt.want.restore || got.beside != tt.beside || got.creds.signIn == nil {
+			if got.deleted == nil || !slices.Equal(got.deleted.prefix, tt.want.prefix) || got.deleted.restore != tt.want.restore || got.beside != tt.beside || got.json != tt.json || got.creds.signIn == nil {
 				t.Errorf("got %+v with %+v, want %+v", got, got.deleted, tt.want)
+			}
+		})
+	}
+}
+
+// jsonLines returns the lines of out, having checked that each is a JSON
+// object that parses on its own.
+func jsonLines(t *testing.T, out string) []string {
+	t.Helper()
+	if out == "" {
+		return nil
+	}
+	body, ended := strings.CutSuffix(out, "\n")
+	if !ended {
+		t.Errorf("printed %q, want the last line ended", out)
+	}
+	lines := strings.Split(body, "\n")
+	for _, line := range lines {
+		var object map[string]any
+		if err := json.Unmarshal([]byte(line), &object); err != nil {
+			t.Errorf("line %q doesn't parse on its own: %v", line, err)
+		}
+	}
+	return lines
+}
+
+func TestHistoryListsAsJSON(t *testing.T) {
+	machine := `front "desk" 1`
+	s := &historyServer{
+		file: &flarefsv1.Entry{
+			Id: 12, Parent: 3, Name: `Q1 "final" <draft> & 予算.docx`, Kind: flarefsv1.Kind_KIND_FILE, Size: 300, Generation: 5,
+			CreatedNs: 1_700_000_000e9, WrittenNs: 1_800_000_200e9 + 123_456_789,
+		},
+		generations: []*flarefsv1.HistoricGeneration{
+			{Id: 12, Generation: 4, Size: 200, CreatedNs: 1_700_000_000e9, WrittenNs: 1_800_000_000e9, SupersededNs: 1_800_000_100e9 + 5e8, Machine: &machine, Name: "Отчёт за май.docx"},
+			// An empty file written in 1970, on a machine and at a name that aren't known.
+			{Id: 9, Generation: 0, SupersededNs: 1_799_000_100e9},
+		},
+	}
+	var out bytes.Buffer
+	if err := runHistory(context.Background(), s, historyConfig{path: []string{"Docs", "report.docx"}, json: true}, &out); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		`{"generation":"12:5","current":true,"size":300,"created":"2023-11-14T22:13:20.000000000Z","written":"2027-01-15T08:03:20.123456789Z","name":"Q1 \"final\" <draft> & 予算.docx"}`,
+		`{"generation":"12:4","current":false,"size":200,"created":"2023-11-14T22:13:20.000000000Z","written":"2027-01-15T08:00:00.000000000Z","superseded":"2027-01-15T08:01:40.500000000Z","machine":"front \"desk\" 1","name":"Отчёт за май.docx"}`,
+		`{"generation":"9:0","current":false,"size":0,"created":"1970-01-01T00:00:00.000000000Z","written":"1970-01-01T00:00:00.000000000Z","superseded":"2027-01-03T18:15:00.000000000Z"}`,
+	}
+	if got := jsonLines(t, out.String()); !slices.Equal(got, want) {
+		t.Errorf("printed\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// pagedWriter is standard output that notes how many calls the server had
+// answered as each line was written, and fails once it has taken limit lines,
+// unless limit is 0.
+type pagedWriter struct {
+	bytes.Buffer
+	server *historyServer
+	calls  []int
+	limit  int
+}
+
+func (w *pagedWriter) Write(p []byte) (int, error) {
+	if w.limit > 0 && len(w.calls) == w.limit {
+		return 0, io.ErrClosedPipe
+	}
+	w.calls = append(w.calls, len(w.server.calls))
+	return w.Buffer.Write(p)
+}
+
+func TestHistoryListsDeletedAsJSON(t *testing.T) {
+	machine := "desk-1"
+	files := deletedFiles()
+	files[0].Path = []string{"Docs", `a "quoted" name.txt`}
+	files[0].Newest.CreatedNs = 1_700_000_000e9
+	files[0].Newest.Machine = &machine
+	files[1].Path = []string{"Docs", "見積 & <old>", "b.txt"}
+	// A deleted empty file.
+	files[2].Newest = &flarefsv1.HistoricGeneration{Id: 12, WrittenNs: 1_800_000_000e9}
+	lines := []string{
+		`{"id":30,"path":"Docs/a \"quoted\" name.txt","deleted":"2027-01-15T08:05:00.000000000Z","generation":"30:1","size":10,"created":"2023-11-14T22:13:20.000000000Z","written":"2027-01-15T08:00:00.000000000Z","machine":"desk-1"}`,
+		`{"id":21,"path":"Docs/見積 & <old>/b.txt","deleted":"2027-01-15T08:03:20.000000000Z","generation":"21:2","size":20,"created":"1970-01-01T00:00:00.000000000Z","written":"2027-01-15T08:00:00.000000000Z"}`,
+		`{"id":12,"path":"Docs/Old/report.docx","deleted":"2027-01-15T08:01:40.000000000Z","generation":"12:0","size":0,"created":"1970-01-01T00:00:00.000000000Z","written":"2027-01-15T08:00:00.000000000Z"}`,
+	}
+	tests := []struct {
+		name    string
+		deleted []*flarefsv1.DeletedFile
+		limit   int
+		want    []string
+		// wantCalls is how many calls had been made as each line was printed.
+		wantCalls []int
+		wantErr   error
+	}{
+		{name: "each page as it arrives", deleted: files, want: lines, wantCalls: []int{1, 1, 2}},
+		{name: "nothing, if nothing is deleted"},
+		{name: "no more pages once the output is closed", deleted: files, limit: 1, want: lines[:1], wantCalls: []int{1}, wantErr: io.ErrClosedPipe},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := &historyServer{deleted: tt.deleted}
+			out := &pagedWriter{server: s, limit: tt.limit}
+			err := runHistory(context.Background(), s, historyConfig{deleted: &deletedConfig{}, json: true}, out)
+			if !errors.Is(err, tt.wantErr) {
+				t.Errorf("err = %v, want %v", err, tt.wantErr)
+			}
+			if got := jsonLines(t, out.String()); !slices.Equal(got, tt.want) {
+				t.Errorf("printed\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
+			}
+			if !slices.Equal(out.calls, tt.wantCalls) {
+				t.Errorf("calls made as each line was printed %v, want %v", out.calls, tt.wantCalls)
+			}
+			if tt.wantErr != nil && len(s.calls) != 1 {
+				t.Errorf("made %d calls, want it to stop at the first page", len(s.calls))
+			}
+		})
+	}
+}
+
+func TestHistoryRestoresAsJSON(t *testing.T) {
+	const name = `Q1 "final" 予算.docx`
+	deleted := []*flarefsv1.DeletedFile{
+		{Id: 12, Path: []string{"Docs & more", name}, Newest: &flarefsv1.HistoricGeneration{Id: 9, Generation: 3}},
+	}
+	tests := []struct {
+		name string
+		cfg  historyConfig
+		want string
+	}{
+		{
+			name: "in place",
+			cfg:  historyConfig{path: []string{"Docs & more", name}, restore: &generationRef{id: 9, generation: 2}},
+			want: `{"generation":"9:2","path":"Docs & more/Q1 \"final\" 予算.docx"}`,
+		},
+		{
+			name: "in place, by its Generation alone",
+			cfg:  historyConfig{path: []string{"Docs & more", name}, restore: &generationRef{generation: 4}},
+			want: `{"generation":"12:4","path":"Docs & more/Q1 \"final\" 予算.docx"}`,
+		},
+		{
+			name: "beside the file",
+			cfg:  historyConfig{path: []string{"Docs & more", name}, restore: &generationRef{id: 9, generation: 2}, beside: true},
+			want: `{"generation":"9:2","path":"Docs & more/Q1 \"final\" 予算 (restored 9-2).docx"}`,
+		},
+		{
+			name: "a deleted file",
+			cfg:  historyConfig{deleted: &deletedConfig{restore: 12}},
+			want: `{"id":12,"generation":"9:3","path":"Docs & more/Q1 \"final\" 予算.docx"}`,
+		},
+		{
+			name: "a deleted file, beside its path",
+			cfg:  historyConfig{deleted: &deletedConfig{restore: 12}, beside: true},
+			want: `{"id":12,"generation":"9:3","path":"Docs & more/Q1 \"final\" 予算 (restored 9-3).docx"}`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.cfg.json = true
+			for _, refuse := range []bool{false, true} {
+				s := &historyServer{
+					file:    &flarefsv1.Entry{Id: 12, Parent: 3, Name: name, Kind: flarefsv1.Kind_KIND_FILE, Generation: 5},
+					deleted: deleted,
+				}
+				want := []string{tt.want}
+				if refuse {
+					s.refuseRestore, want = flarefsv1.Code_CODE_NOT_FOUND, nil
+				}
+				var out bytes.Buffer
+				if err := runHistory(context.Background(), s, tt.cfg, &out); (err != nil) != refuse {
+					t.Errorf("refused %v: err = %v", refuse, err)
+				}
+				if got := jsonLines(t, out.String()); !slices.Equal(got, want) {
+					t.Errorf("refused %v: printed %q, want %q", refuse, got, want)
+				}
+			}
+		})
+	}
+}
+
+// TestHistoryTablesStayAsTheyAre checks what's printed without --json.
+func TestHistoryTablesStayAsTheyAre(t *testing.T) {
+	at := func(seconds int64) string { return time.Unix(seconds, 0).Local().Format("2006-01-02 15:04:05") }
+	tests := []struct {
+		name string
+		cfg  historyConfig
+		want string
+	}{
+		{
+			name: "a file's Generations",
+			cfg:  historyConfig{path: []string{"Docs", "report.docx"}},
+			want: "GENERATION      SIZE  WRITTEN              SUPERSEDED           MACHINE  NAME\n" +
+				"12:5 (current)  300                                                      report.docx\n" +
+				"12:4            200   " + at(1_800_000_000) + "  " + at(1_800_000_100) + "  desk-1   report.docx\n" +
+				"9:2             100   " + at(1_799_000_000) + "  " + at(1_799_000_100) + "           report.docx\n",
+		},
+		{
+			name: "deleted files",
+			cfg:  historyConfig{deleted: &deletedConfig{}},
+			want: "ID  DELETED              SIZE  WRITTEN              PATH\n" +
+				"30  " + at(1_800_000_300) + "  10    " + at(1_800_000_000) + "  Docs/a.txt\n" +
+				"21  " + at(1_800_000_200) + "  20    " + at(1_800_000_000) + "  Docs/b.txt\n" +
+				"12  " + at(1_800_000_100) + "  300   " + at(1_800_000_000) + "  Docs/Old/report.docx\n",
+		},
+		{
+			name: "a restore",
+			cfg:  historyConfig{path: []string{"Docs", "report.docx"}, restore: &generationRef{9, 2}},
+			want: "Restored 9:2 to Docs/report.docx\n",
+		},
+		{
+			name: "a restore of a deleted file",
+			cfg:  historyConfig{deleted: &deletedConfig{restore: 12}},
+			want: "Restored deleted file 12, as 9:3, to Docs/Old/report.docx\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var out bytes.Buffer
+			if err := runHistory(context.Background(), &historyServer{deleted: deletedFiles()}, tt.cfg, &out); err != nil {
+				t.Fatal(err)
+			}
+			if out.String() != tt.want {
+				t.Errorf("printed\n%s\nwant\n%s", out.String(), tt.want)
 			}
 		})
 	}
