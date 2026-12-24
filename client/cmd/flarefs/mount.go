@@ -521,7 +521,7 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 	if err := fsys.Recover(ctx); err != nil {
 		logger.Error("can't look for changes a crash left", logattr.Local("err", err))
 	}
-	if err := c.env.serve(ctx, cfg, fsys, logger, m); err != nil {
+	if err := c.env.serve(ctx, cfg, fsys, logger, warnLocalDiskFull(m, cfg.cacheDir, logger)); err != nil {
 		return err
 	}
 	unmounted = true

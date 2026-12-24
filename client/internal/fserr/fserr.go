@@ -10,6 +10,7 @@ import (
 	"syscall"
 
 	"github.com/andrewheberle/flarefs/client/internal/data"
+	"github.com/andrewheberle/flarefs/client/internal/diskfull"
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/session"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
@@ -92,7 +93,8 @@ var codes = map[flarefsv1.Code]Status{
 // a file another machine changed while it was open for writing, a lost or
 // ended connection, or a chunk transfer that kept failing, EIO and
 // STATUS_UNEXPECTED_NETWORK_ERROR; a file from before the Volume was rolled
-// back, ESTALE and STATUS_FILE_INVALID; and anything else EIO.
+// back, ESTALE and STATUS_FILE_INVALID; this machine's own disk being full,
+// ENOSPC, or EDQUOT for a quota, and STATUS_DISK_FULL; and anything else EIO.
 func Of(err error) Status {
 	if err == nil {
 		return Status{0, StatusSuccess}
@@ -122,6 +124,13 @@ func Of(err error) Status {
 		return codes[flarefsv1.Code_CODE_DELETE_PENDING]
 	case errors.Is(err, vfs.ErrNoSpace):
 		return codes[flarefsv1.Code_CODE_NO_SPACE]
+	case diskfull.Is(err):
+		// This machine's disk, not the Volume. Windows reports a user's
+		// quota on a disk as a full one, and Linux as itself.
+		if errors.Is(err, syscall.EDQUOT) {
+			return Status{syscall.EDQUOT, StatusDiskFull}
+		}
+		return Status{syscall.ENOSPC, StatusDiskFull}
 	case errors.Is(err, vfs.ErrNameTooLong):
 		// What Linux and NTFS return for a name that's too long (#404).
 		return Status{syscall.ENAMETOOLONG, StatusObjectNameInvalid}
