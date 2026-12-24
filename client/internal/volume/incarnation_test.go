@@ -817,8 +817,11 @@ func TestVolumeWorksAfterARollback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if e, _, err := h.Rename(ctx, []string{"Docs", "renamed.txt"}, false); err != nil || e.Parent != a.Parent {
-		t.Errorf("renaming through an open = %+v, %v", e, err)
+	if e, replaced, err := h.Rename(ctx, []string{"Docs", "renamed.txt"}, false); err != nil || e.Parent != a.Parent || replaced != 0 {
+		t.Errorf("renaming through an open = %+v, replacing %x, %v", e, replaced, err)
+	}
+	if e, replaced, err := h.Rename(ctx, []string{"Docs", "a.txt"}, true); err != nil || e.Parent != a.Parent || replaced != a.ID {
+		t.Errorf("renaming through an open over a file = %+v, replacing %x, %v; want %x replaced", e, replaced, err, a.ID)
 	}
 	if e, err := h.SetDelete(ctx, true); err != nil || e.Parent != a.Parent && e.Parent != 0 {
 		t.Errorf("SetDelete = %+v, %v", e, err)
