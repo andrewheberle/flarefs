@@ -208,6 +208,7 @@ func (f *FS) checkVacant(ctx context.Context, path []string) error {
 // with it held, but lets go of it to wait.
 func (f *FS) awaitDetachedLocked(ctx context.Context, path []string, key string, id uint64, h vfs.Handle) error {
 	var timeout <-chan time.Time
+	waited := false // for as long as it may
 	for {
 		fcs := f.attachedLocked(key, id)
 		refusals, detail := &f.replacedRefusals, "this machine still has the file that was here before open or mapped (#580)"
@@ -223,7 +224,7 @@ func (f *FS) awaitDetachedLocked(ctx context.Context, path []string, key string,
 			cleaned = cleaned && f.files[fc].cleaned
 		}
 		gone := f.files[fcs[0]].gone
-		if cleaned {
+		if cleaned && !waited {
 			if timeout == nil {
 				timeout = time.After(closeWait)
 			}
@@ -236,18 +237,17 @@ func (f *FS) awaitDetachedLocked(ctx context.Context, path []string, key string,
 			select {
 			case <-gone:
 			case <-timeout:
-				cleaned = false
+				waited = true
 			case <-ctx.Done():
-				cleaned = false
+				waited = true
 			}
 			f.mu.Lock()
+			continue // the Close may have come by now, even so
 		}
-		if !cleaned {
-			refusals.Add(1)
-			return fmt.Errorf("opening %s: %w", tracing.Quote(strings.Join(path, `\`)), &session.RefusalError{
-				Code:   flarefsv1.Code_CODE_SHARING_VIOLATION,
-				Detail: detail,
-			})
-		}
+		refusals.Add(1)
+		return fmt.Errorf("opening %s: %w", tracing.Quote(strings.Join(path, `\`)), &session.RefusalError{
+			Code:   flarefsv1.Code_CODE_SHARING_VIOLATION,
+			Detail: detail,
+		})
 	}
 }

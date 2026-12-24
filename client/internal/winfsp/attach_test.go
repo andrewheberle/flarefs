@@ -1,6 +1,7 @@
 package winfsp
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -283,6 +284,50 @@ func TestOpenWaitsForAClose(t *testing.T) {
 				}
 				f.Close(fc)
 			})
+		})
+	}
+}
+
+// TestCloseAsTheWaitEnds has the old open's Close come after an open has
+// stopped waiting for it, but before the open is refused. Nothing is in its
+// way any more, so it goes ahead. The wait is ended by its context here, as a
+// test can't stop between its timer and what follows.
+func TestCloseAsTheWaitEnds(t *testing.T) {
+	const path = `\Docs\a.txt`
+	for _, tt := range []struct {
+		name   string
+		change func(*fakeFS)
+	}{
+		{"replaced", (*fakeFS).replaceA},
+		{"saved elsewhere", func(fake *fakeFS) { fake.savedElsewhere("newer") }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			// Which of the two the wait sees first is random.
+			for range 20 {
+				synctest.Test(t, func(t *testing.T) {
+					ctx, cancel := context.WithCancel(t.Context())
+					defer cancel()
+					fake := newFakeFS()
+					f := NewFS(ctx, fake, nil, nil)
+					fake.savedElsewhere("older")
+					old := openToRead(t, f, path)
+					f.Cleanup(old, path, 0)
+					tt.change(fake)
+					status := make(chan uint32, 1)
+					go func() { status <- openStatus(f, path, fileOpen) }()
+					synctest.Wait()
+					f.mu.Lock()
+					cancel()
+					detachLocked(f.files[old])
+					f.mu.Unlock()
+					if got := <-status; got != fserr.StatusSuccess {
+						t.Errorf("status %#x, want it opened", got)
+					}
+					if got := f.Stats(); got != (Stats{}) {
+						t.Errorf("counted %+v, want no refusals", got)
+					}
+				})
+			}
 		})
 	}
 }
