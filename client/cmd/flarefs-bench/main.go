@@ -83,7 +83,8 @@ func parseFlags(args []string, stderr io.Writer) (*config, error) {
 Runs the scenario suite against running mounts of a Volume, in a new folder
 in the root of each mount, and removes the folder at the end. Cold-cache
 scenarios run only with -restart, and two-Session scenarios only with -b.
-Differences from the committed budgets are reported, but don't fail the run.
+Differences from the committed budgets, and operations that didn't overlap
+their action's background, are reported, but don't fail the run.
 
 `)
 		fs.PrintDefaults()
@@ -228,15 +229,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			continue
 		}
 		results.Scenarios = append(results.Scenarios, r)
-		if err := scenario.Report(stdout, r); err != nil {
+		if err := writeReport(stdout, r); err != nil {
 			return err
-		}
-		budget, err := scenario.LoadBudget(sc.Name)
-		if err != nil {
-			return err
-		}
-		for _, m := range budget.Check(runtime.GOOS, r) {
-			_, _ = fmt.Fprintf(stdout, "  differs from the budget: %s\n", m)
 		}
 	}
 	if cfg.results != "" {
@@ -246,6 +240,26 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	if len(failed) > 0 {
 		return fmt.Errorf("%d of %d scenarios failed: %s", len(failed), len(todo), strings.Join(failed, ", "))
+	}
+	return nil
+}
+
+// writeReport writes r, then the operations that didn't overlap their action's
+// background and the differences from the budget, neither of which is an
+// error.
+func writeReport(w io.Writer, r *scenario.Result) error {
+	if err := scenario.Report(w, r); err != nil {
+		return err
+	}
+	for _, n := range r.NotOverlapped {
+		_, _ = fmt.Fprintf(w, "  didn't overlap: %s\n", n)
+	}
+	budget, err := scenario.LoadBudget(r.Scenario)
+	if err != nil {
+		return err
+	}
+	for _, m := range budget.Check(runtime.GOOS, r) {
+		_, _ = fmt.Fprintf(w, "  differs from the budget: %s\n", m)
 	}
 	return nil
 }

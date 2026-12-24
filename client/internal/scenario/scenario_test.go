@@ -72,6 +72,37 @@ open h2 x open wd - deleteonclose sharing
 	}
 }
 
+func TestParseBackground(t *testing.T) {
+	sc, err := Parse(strings.NewReader(`sessions 2
+action first
+open h x openif rw - ok
+& @b stat x notfound
+& wait 5 ok
+wait 100 ok
+stat x ok
+action second
+& write h 0 4 ok
+stat x ok
+`), "f")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := sc.Actions[0].Ops
+	want := []Op{
+		{Line: 4, Session: "b", Background: true, Kind: OpStat, Path: "x", Want: NotFound},
+		{Line: 5, Session: "a", Background: true, Kind: OpWait, Length: 5, Want: OK},
+		{Line: 6, Session: "a", Kind: OpWait, Length: 100, Want: OK},
+		{Line: 7, Session: "a", Kind: OpStat, Path: "x", Want: OK},
+	}
+	if !reflect.DeepEqual(first[1:], want) {
+		t.Errorf("first = %+v\nwant %+v", first[1:], want)
+	}
+	// Another action may use the same Handle on the other side.
+	if op := sc.Actions[1].Ops[0]; !op.Background || op.Handle != "h" {
+		t.Errorf("second's write = %+v, want h in the background", op)
+	}
+}
+
 func TestParseDefaults(t *testing.T) {
 	sc, err := Parse(strings.NewReader("action a\nstat x notfound\n"), "named")
 	if err != nil {
@@ -113,6 +144,20 @@ func TestParseRefuses(t *testing.T) {
 		{"seeds in an action", "action a\nseeds d 10 1 ok\n", "seeds belongs in setup"},
 		// CI's report measures each action's noise instead (#576, #582).
 		{"noisy", "action a\nnoisy\nstat x ok\n", `no operation "noisy"`},
+		{"background in setup", "setup\n& mkdir d ok\naction a\nstat d ok\n", "& belongs in an action"},
+		{"background with no operation", "action a\n&\nstat x ok\n", "& with no operation"},
+		{"Session before background", "action a\n@a & stat x ok\nstat x ok\n", "& goes before the Session"},
+		{"background only", "action a\n& stat x ok\nwait 5 ok\naction b\nstat x ok\n", "action a has nothing to time"},
+		{"background only, last action", "action a\n& stat x ok\n", "action a has nothing to time"},
+		{"Handle used by both sides", "setup\nopen h x openif rw - ok\naction a\n& read h 0 1 ok\nquery h ok\n", "Handle h is used in the background and the foreground"},
+		{"Handle opened by the other side", "action a\nopen h x openif rw - ok\n& read h 0 1 ok\n", "Handle h is used in the background and the foreground"},
+		{"Handle closed by the other side", "action a\n& open h x openif rw - ok\nclose h ok\n", "Handle h is used in the background and the foreground"},
+		{"Handle's name reused by the other side", "action a\nopen h x openif rw - ok\nclose h ok\n& open h y openif rw - ok\n", "Handle h is used in the background and the foreground"},
+		{"Handle's failed open on the other side", "action a\n& open h x open r - notfound\nopen h y openif rw - ok\n", "Handle h is used in the background and the foreground"},
+		{"wait without a time", "action a\nwait ok\n", "takes 1 arguments and a status"},
+		{"bad wait", "action a\nwait soon ok\n", "isn't a number of milliseconds"},
+		{"too long a wait", "action a\nwait 9223372036854775807 ok\n", "isn't a number of milliseconds"},
+		{"wait that fails", "action a\nwait 5 notfound\n", "wait is always ok"},
 		{"duplicate action", "action a\nstat x ok\naction a\nstat x ok\n", "second action named a"},
 		{"cold with a Handle open", "cache cold\nsetup\nopen h x openif rw - ok\naction a\nstat x ok\n", "still open after setup"},
 		{"kept with a Handle open", "cache kept\nsetup\nopen h x openif rw - ok\naction a\nstat x ok\n", "kept scenario's restart"},
