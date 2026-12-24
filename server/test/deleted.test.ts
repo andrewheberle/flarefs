@@ -1163,6 +1163,30 @@ describe("deleted empty files", () => {
     expect(result.sizes).toEqual([100]);
   });
 
+  it.each([
+    { name: "the replaced file closes first", replacedFirst: true },
+    { name: "the deleted file closes first", replacedFirst: false },
+  ])("captures only the deleted file's empty Generation, not that of the empty file it replaced, when $name", async ({ replacedFirst }) => {
+    const result = await inVolume((sql) => {
+      const replaced = openAt(sql, ["doc"], NOW);
+      const deleted = openAt(sql, ["doc.tmp"], NOW);
+      // The rename's file takes the replaced file's history, and is then deleted while open.
+      posixRename(sql, { session: "a", folder: ROOT, name: "doc.tmp", toFolder: ROOT, toName: "doc" }, NOW + seconds(1));
+      remove(sql, ROOT, "doc", NOW + seconds(2));
+      const order = replacedFirst ? [replaced, deleted] : [deleted, replaced];
+      for (const file of order) {
+        release(sql, "a", file.handle, NOW + seconds(3));
+      }
+      return {
+        deleted: deleted.entry.id,
+        kept: sql.exec<{ ino: number }>("SELECT ino FROM history").toArray().map((r) => r.ino),
+        listed: listedAll(sql).map((f) => f.id),
+      };
+    });
+    expect(result.kept).toEqual([result.deleted]);
+    expect(result.listed).toEqual([result.deleted]);
+  });
+
   it("passes its history on to a file taking its name within 15 seconds", async () => {
     const result = await inVolume((sql) => {
       const id = write(sql, ["marker"], [], NOW).id;

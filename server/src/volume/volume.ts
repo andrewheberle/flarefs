@@ -4,7 +4,7 @@ import {
   arrive,
   capture,
   depart,
-  deletedPathKey,
+  deletedHistory,
   departing,
   leave,
   lineageOf,
@@ -733,11 +733,11 @@ function collect(sql: SqlStorage, ino: number, now: bigint): void {
   // recorded as it lost it.
   if (entry.id !== ROOT && entry.parent === 0) {
     // A Commit since the file lost its name may have left a Generation its
-    // history doesn't have yet. If it stayed empty and was deleted, rather
-    // than replaced by a rename, its empty Generation is captured, so its
-    // delete stays recorded.
+    // history doesn't have yet. If it stayed empty and its own delete was
+    // recorded, rather than it being replaced by a rename, its empty
+    // Generation is captured, so the delete stays recorded.
     const lineage = lineageOf(sql, entry.id);
-    capture(sql, entry.id, now, deletedPathKey(sql, lineage) !== null);
+    capture(sql, entry.id, now, deletedHistory(sql, entry.id) !== null);
     removeInode(sql, entry.id);
     settle(sql, lineage);
     recordHistoryChange(sql, entry.id, lineage, now);
