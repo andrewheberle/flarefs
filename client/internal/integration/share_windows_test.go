@@ -452,10 +452,10 @@ func noConflictedCopies(t *testing.T, s sides, dir string) {
 // Session, with every access × Share mode, and then from the other renames
 // a file onto it, renames its folder, or marks it delete pending (ADR
 // 0007's classic rules). It also holds a folder itself open, and renames
-// it from the other. The allowed differences are ADR 0006's, that an
-// open that skips the server blocks nothing in another Session, a folder's
-// included unless it asks for delete access, and ADR 0043's, that a file
-// open for writing can't be marked from another.
+// it, or the folder above it, from the other. The allowed differences are
+// ADR 0006's, that an open that skips the server blocks nothing in another
+// Session, a folder's included unless it asks for delete access, and ADR
+// 0043's, that a file open for writing can't be marked from another.
 func TestRenameAndDeleteMatchNTFS(t *testing.T) {
 	ntfs, vol := shareSetUp(t)
 	firsts := firstOpens()
@@ -465,7 +465,8 @@ func TestRenameAndDeleteMatchNTFS(t *testing.T) {
 			fmt.Sprintf(`over\target-%d`, i), fmt.Sprintf(`over\source-%d`, i),
 			fmt.Sprintf(`folder\dir-%d\inner`, i),
 			fmt.Sprintf(`delete\file-%d`, i),
-			fmt.Sprintf(`held\dir-%d\inner`, i))
+			fmt.Sprintf(`held\dir-%d\inner`, i),
+			fmt.Sprintf(`above\dir-%d\sub\inner`, i))
 	}
 	files = append(files, syncFile)
 	makeFiles(t, ntfs, files)
@@ -474,13 +475,15 @@ func TestRenameAndDeleteMatchNTFS(t *testing.T) {
 	kinds := []struct {
 		name string
 		run  func(s sides, i int, first open) string
-		// folder is whether the first open is of a folder.
-		folder bool
+		// refused is, where the first open is of a folder, NTFS's result
+		// when the rename is refused.
+		refused string
 	}{
-		{"rename onto an open file", renameOver, false},
-		{"rename the folder of an open file", renameFolder, false},
-		{"mark an open file delete pending", deletePending, false},
-		{"rename an open folder", renameHeldFolder, true},
+		{"rename onto an open file", renameOver, ""},
+		{"rename the folder of an open file", renameFolder, ""},
+		{"mark an open file delete pending", deletePending, ""},
+		{"rename an open folder", renameHeldFolder, "open folder " + status(uint32(windows.STATUS_SHARING_VIOLATION))},
+		{"rename the folder above an open folder", renameAboveHeldFolder, "rename " + status(uint32(windows.STATUS_ACCESS_DENIED))},
 	}
 	for _, k := range kinds {
 		t.Run(k.name, func(t *testing.T) {
@@ -500,14 +503,12 @@ func TestRenameAndDeleteMatchNTFS(t *testing.T) {
 					strings.HasPrefix(ntfsResults[i], "mark ok") &&
 					volResults[i] == "mark "+status(uint32(windows.STATUS_SHARING_VIOLATION))+
 						", probe a ok, probe b ok, after the mark closes: probe a ok, at the end: probe a ok"
-				if k.folder {
+				if k.refused != "" {
 					// A folder's open registers no Handle unless it asks
-					// for delete access (#510), so a rename NTFS refuses
-					// for its Share mode goes through. Nothing else may
-					// differ.
-					return firsts[i].access&bitDelete == 0 &&
-						ntfsResults[i] == "open folder "+status(uint32(windows.STATUS_SHARING_VIOLATION)) &&
-						volResults[i] == "rename ok"
+					// for delete access (#510), so a rename NTFS refuses,
+					// for the open's Share mode or for the open inside,
+					// goes through. Nothing else may differ.
+					return firsts[i].access&bitDelete == 0 && ntfsResults[i] == k.refused && volResults[i] == "rename ok"
 				}
 				return firsts[i].skipsServer() || oneWriter
 			})
@@ -554,18 +555,33 @@ func renameFolder(s sides, i int, first open) string {
 // renameHeldFolder holds dir-i open with first, as a folder, and renames
 // it from the other side.
 func renameHeldFolder(s sides, i int, first open) string {
-	da, db := s.paths(fmt.Sprintf(`held\dir-%d`, i))
-	h1, s1 := ntCreate(da, first.accessMask(), first.share, first.disposition, windows.FILE_DIRECTORY_FILE)
+	dir := fmt.Sprintf(`held\dir-%d`, i)
+	return holdAndRenameFolder(s, dir, dir, first)
+}
+
+// renameAboveHeldFolder holds dir-i\sub open with first, as a folder, and
+// renames dir-i from the other side.
+func renameAboveHeldFolder(s sides, i int, first open) string {
+	dir := fmt.Sprintf(`above\dir-%d`, i)
+	return holdAndRenameFolder(s, dir+`\sub`, dir, first)
+}
+
+// holdAndRenameFolder holds the folder held open with first through the
+// first side, and renames the folder renamed from the other.
+func holdAndRenameFolder(s sides, held, renamed string, first open) string {
+	ha, _ := s.paths(held)
+	_, rb := s.paths(renamed)
+	h1, s1 := ntCreate(ha, first.accessMask(), first.share, first.disposition, windows.FILE_DIRECTORY_FILE)
 	if s1 != 0 {
 		return "first " + status(s1)
 	}
 	defer func() { _ = windows.CloseHandle(h1) }()
-	h, so := ntCreate(db, windows.DELETE|windows.SYNCHRONIZE, shareAll, windows.FILE_OPEN, windows.FILE_DIRECTORY_FILE)
+	h, so := ntCreate(rb, windows.DELETE|windows.SYNCHRONIZE, shareAll, windows.FILE_OPEN, windows.FILE_DIRECTORY_FILE)
 	if so != 0 {
 		return "open folder " + status(so)
 	}
 	defer func() { _ = windows.CloseHandle(h) }()
-	return "rename " + status(renameTo(h, db+"-moved", false))
+	return "rename " + status(renameTo(h, rb+"-moved", false))
 }
 
 // deletePending holds file-i open with first, marks it delete pending from
