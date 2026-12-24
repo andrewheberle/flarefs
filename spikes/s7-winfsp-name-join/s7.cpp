@@ -246,21 +246,26 @@ struct Ntfs : FileSystem
  *
  * It is created case-insensitive and with FlushAndPurgeOnCleanup, as
  * FlareFS's client mounts. Its file context is set to UserContext2, one
- * for each open, as go-winfsp sets it for FlareFS. memfs as shipped keeps
- * one for each of the driver's FileNodes, so a joined open would also be
- * handed the older file's context, and read it even with ReadFile.
+ * for each open, as go-winfsp sets it for FlareFS, unless Stock is set.
+ * memfs as shipped keeps one for each of the driver's FileNodes, so a
+ * joined open is also handed the older file's context.
  */
 struct Memfs : FileSystem
 {
     bool Net;
     ULONG InfoTimeout;
+    bool Stock;
     MEMFS *M = 0;
     FSP_FILE_SYSTEM *Fs = 0;
     std::wstring Root;
 
-    Memfs(bool Net, ULONG InfoTimeout) : Net(Net), InfoTimeout(InfoTimeout) {}
+    Memfs(bool Net, ULONG InfoTimeout, bool Stock = false) :
+        Net(Net), InfoTimeout(InfoTimeout), Stock(Stock) {}
 
-    std::string Name() { return Net ? "memfs network" : "memfs disk"; }
+    std::string Name()
+    {
+        return std::string(Net ? "memfs network" : "memfs disk") + (Stock ? ", as shipped" : "");
+    }
     std::string Timeout()
     {
         char Buf[32];
@@ -279,7 +284,7 @@ struct Memfs : FileSystem
         if (!NT_SUCCESS(Result))
             return Result;
         Fs = MemfsFileSystem(M);
-        Fs->UmFileContextIsUserContext2 = TRUE;
+        Fs->UmFileContextIsUserContext2 = !Stock;
         Result = FspFileSystemSetMountPoint(Fs, 0);
         if (!NT_SUCCESS(Result))
             return Result;
@@ -375,7 +380,9 @@ struct Memfs : FileSystem
             MemfsFileNodeMapRemove(M->FileNodeMap, Old);
             swprintf_s(Old->FileName, MEMFS_MAX_PATH, L"\\%s", OldName.c_str());
             NTSTATUS Result = MemfsFileNodeMapInsert(M->FileNodeMap, Old, &Inserted);
-            MemfsFileNodeDereference(Old);
+            /* The reference taken above is kept. With memfs's own file
+             * context, the joined open's Close releases the old file
+             * rather than the new one, which would free it too soon. */
             if (!NT_SUCCESS(Result) || !Inserted)
                 return 0;
 
@@ -779,6 +786,18 @@ int wmain(int argc, wchar_t **argv)
             RunAll(Fs, N, Rows);
             Fs.Unmount();
         }
+
+    {
+        Memfs Fs(false, 1000, true);
+        NTSTATUS Result = Fs.Mount();
+        if (!NT_SUCCESS(Result))
+        {
+            fprintf(stderr, "s7: cannot mount %s: 0x%08lx\n", Fs.Name().c_str(), (unsigned long)Result);
+            return 2;
+        }
+        RunAll(Fs, N, Rows);
+        Fs.Unmount();
+    }
 
     if (0 == ExpectW)
         return 0;
