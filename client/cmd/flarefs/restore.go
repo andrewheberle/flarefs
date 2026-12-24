@@ -39,8 +39,8 @@ type restoreFlags struct {
 
 // restoreConfig is a validated request.
 type restoreConfig struct {
-	folder string
-	files  backupFilesConfig
+	place backupPlace
+	files backupFilesConfig
 	// toFolder is empty to restore to the Volume.
 	toFolder string
 	volume   volumeRestoreFlags
@@ -73,7 +73,7 @@ func newRestoreCommand(env environment) *restoreCommand {
 				"It changes nothing in the Backup, and can run during one. "+
 				"flarefs backup list shows which snapshots and files there are to restore. "+
 				"To get back an earlier Generation of a file from the Volume itself, see flarefs history.\n\n"+
-				"Exits with 0 once everything is restored, 65 if some files were skipped, 77 if the server refused the service key, 78 if the server URL isn't one it can use, and 1 for anything else. A dry run exits as the restore would, as far as it can tell."),
+				"Exits with 0 once everything is restored, 65 if some files were skipped, 77 if the server refused the service key, 78 if the server URL isn't one it can use, and 1 for anything else. A dry run exits as the restore would, as far as it can tell."+bucketHelp),
 			simplecommand.WithArgs(cobra.ExactArgs(2)),
 		),
 		env: env,
@@ -87,6 +87,7 @@ func (c *restoreCommand) Init(cd *simplecobra.Commandeer) error {
 	}
 	cd.CobraCommand.Use = "restore <folder> <path> (--to-folder <dir> | --to-volume) [flags]"
 	flags := cd.CobraCommand.Flags()
+	c.flags.bucketFlags.add(flags)
 	flags.StringVar(&c.flags.toFolder, "to-folder", "", "restore into this folder, which must exist")
 	flags.BoolVar(&c.flags.toVolume, "to-volume", false, "restore into a Volume: the one that was backed up, unless --server or --volume names another")
 	flags.BoolVar(&c.flags.beside, "beside", false, "with --to-volume, restore to a new file or folder beside the old one, leaving it as it is")
@@ -108,9 +109,9 @@ func (c *restoreCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, arg
 		return err
 	}
 	log := slog.New(slog.NewTextHandler(c.env.stderr, nil))
-	r, err := backup.Open(ctx, cfg.folder, log)
+	r, err := cfg.place.open(ctx, log)
 	if err != nil {
-		return fmt.Errorf("opening the Backup: %w", err)
+		return err
 	}
 	s, err := openSnapshot(ctx, r, cfg.files, c.env.stderr)
 	if err != nil {
@@ -166,7 +167,7 @@ func newRestoreConfig(args []string, flags restoreFlags, env environment) (resto
 	if err != nil {
 		return restoreConfig{}, err
 	}
-	return restoreConfig{folder: list.folder, files: *list.files, toFolder: flags.toFolder, volume: flags.volumeRestoreFlags, concurrency: flags.concurrency, dryRun: flags.dryRun}, nil
+	return restoreConfig{place: list.place, files: *list.files, toFolder: flags.toFolder, volume: flags.volumeRestoreFlags, concurrency: flags.concurrency, dryRun: flags.dryRun}, nil
 }
 
 // restoreOutput prints what a restore does: to w what it did, and to notes

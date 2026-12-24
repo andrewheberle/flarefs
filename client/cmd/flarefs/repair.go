@@ -32,6 +32,8 @@ type repairCommand struct {
 
 // repairFlags holds the command's flags as given.
 type repairFlags struct {
+	bucketFlags
+
 	server         string
 	adminTokenFile string
 	dryRun         bool
@@ -39,7 +41,7 @@ type repairFlags struct {
 
 // repairConfig is a validated request.
 type repairConfig struct {
-	folder string
+	place  backupPlace
 	server *url.URL
 	token  string
 	dryRun bool
@@ -67,7 +69,7 @@ func newRepairCommand(env environment) *repairCommand {
 				"And the bucket lock keeps a damaged object for 7 days after it was written, so one it still keeps can be repaired by a later run.\n\n"+
 				"Exits with 0 if no chunk it found is still lost, 65 if some are, 77 if the server refused the admin token, 78 if the server URL isn't one it can use, and 1 for anything else. "+
 				"A dry run repairs nothing: its status is 0 if every chunk it found looks repairable, and 65 if the Backup can't repair some. "+
-				"It can't tell which chunks the bucket lock keeps, or the server would refuse."),
+				"It can't tell which chunks the bucket lock keeps, or the server would refuse."+bucketHelp),
 			simplecommand.WithArgs(cobra.ExactArgs(1)),
 		),
 		env: env,
@@ -81,6 +83,7 @@ func (c *repairCommand) Init(cd *simplecobra.Commandeer) error {
 	}
 	cd.CobraCommand.Use = "repair <folder> --server <server-url> [flags]"
 	flags := cd.CobraCommand.Flags()
+	c.flags.bucketFlags.add(flags)
 	flags.StringVar(&c.flags.server, "server", "", "the server's URL, which the admin token is sent to (required)")
 	flags.StringVar(&c.flags.adminTokenFile, "admin-token-file", "", "read the admin token from this file instead of "+adminTokenEnv)
 	flags.BoolVar(&c.flags.dryRun, "dry-run", false, "check which lost chunks the Backup can repair, and send nothing")
@@ -93,9 +96,9 @@ func (c *repairCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args
 	if err != nil {
 		return err
 	}
-	r, err := backup.Open(ctx, cfg.folder, slog.New(slog.NewTextHandler(c.env.stderr, nil)))
+	r, err := cfg.place.open(ctx, slog.New(slog.NewTextHandler(c.env.stderr, nil)))
 	if err != nil {
-		return fmt.Errorf("opening the Backup: %w", err)
+		return err
 	}
 	volume, recorded := r.Volume()
 	if !volumeID.MatchString(volume) {
@@ -160,14 +163,14 @@ func newRepairConfig(args []string, flags repairFlags, env environment) (repairC
 	if len(args) != 1 {
 		return repairConfig{}, fmt.Errorf("want <folder>, got %d arguments", len(args))
 	}
-	if args[0] == "" {
-		return repairConfig{}, errors.New("the folder is empty")
+	place, err := flags.place(args[0], env)
+	if err != nil {
+		return repairConfig{}, err
 	}
-	cfg := repairConfig{folder: args[0], dryRun: flags.dryRun, concurrency: data.BulkTransfers}
+	cfg := repairConfig{place: place, dryRun: flags.dryRun, concurrency: data.BulkTransfers}
 	if flags.server == "" {
 		return cfg, nil
 	}
-	var err error
 	if cfg.server, err = parseServerURL(flags.server); err != nil {
 		return repairConfig{}, err
 	}

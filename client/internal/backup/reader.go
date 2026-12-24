@@ -38,7 +38,8 @@ type Reader struct {
 	// files is the Backup's folder. Any store of files can be one, if those
 	// it opens can be read at an offset.
 	files fs.FS
-	dir   string
+	// dir is that folder. It's empty for a bucket.
+	dir string
 	// bucket is set if files is a bucket's, and temp is then the folder for
 	// temporary files, or empty for the system's.
 	bucket bool
@@ -55,7 +56,12 @@ func Open(ctx context.Context, dir string, log *slog.Logger) (*Reader, error) {
 	if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("the folder %s doesn't exist", dir)
 	}
-	return newReader(os.DirFS(dir), dir, log)
+	r, err := newReader(os.DirFS(dir), "the folder "+dir, log)
+	if err != nil {
+		return nil, err
+	}
+	r.dir = dir
+	return r, nil
 }
 
 // readersAtOnce is how many requests a Reader makes at once to list a bucket.
@@ -80,19 +86,20 @@ func newBucketReader(ctx context.Context, s store, b Bucket, log *slog.Logger) (
 	return r, nil
 }
 
-func newReader(files fs.FS, dir string, log *slog.Logger) (*Reader, error) {
+// newReader returns a Reader of files, which are at where.
+func newReader(files fs.FS, where string, log *slog.Logger) (*Reader, error) {
 	b, err := fs.ReadFile(files, identityFile)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("the folder %s isn't a Backup: it has no %s", dir, identityFile)
+		return nil, fmt.Errorf("%s isn't a Backup: it has no %s", where, identityFile)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("opening the folder: %w", err)
+		return nil, fmt.Errorf("opening the Backup: %w", err)
 	}
-	id, err := parseIdentity(b, dir)
+	id, err := parseIdentity(b, where)
 	if err != nil {
 		return nil, err
 	}
-	return &Reader{files: files, dir: dir, id: *id, log: log}, nil
+	return &Reader{files: files, id: *id, log: log}, nil
 }
 
 // Volume returns the ID of the Volume the Backup is of, and the server it

@@ -116,10 +116,12 @@ func (s *Snapshot) Restore(ctx context.Context, at Found, cfg RestoreConfig) (_ 
 		return Restored{}, fmt.Errorf("opening the folder to restore to: %w", err)
 	}
 	defer func() { _ = root.Close() }()
-	if inside, err := isInside(root, s.dir); err != nil {
-		return Restored{}, err
-	} else if inside {
-		return Restored{}, fmt.Errorf("the folder %s is in the Backup itself: restore to another", cfg.To)
+	if s.dir != "" {
+		if inside, err := isInside(root, s.dir); err != nil {
+			return Restored{}, err
+		} else if inside {
+			return Restored{}, fmt.Errorf("the folder %s is in the Backup itself: restore to another", cfg.To)
+		}
 	}
 	if cfg.link == nil {
 		cfg.link = (*os.Root).Link

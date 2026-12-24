@@ -15,8 +15,9 @@ import (
 // bucket. Names have / between their parts, as in io/fs. The error for a file
 // that isn't there wraps fs.ErrNotExist.
 type store interface {
-	// put writes a file, over any that has the name. Once it returns, the
-	// file is durable, and until then the name has what it had.
+	// put writes a file, over any that has the name, with all of body: it
+	// starts from body's start, wherever body is. Once it returns, the file is
+	// durable, and until then the name has what it had.
 	put(ctx context.Context, name string, body io.ReadSeeker, size int64) error
 	// get reads n bytes of a file from the offset at, or up to its end if n
 	// is negative. The caller closes it.

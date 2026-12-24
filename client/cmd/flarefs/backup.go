@@ -59,6 +59,8 @@ type backupRunCommand struct {
 
 // backupFlags holds the command's flags as given.
 type backupFlags struct {
+	bucketFlags
+
 	serviceKeyFile string
 	concurrency    int
 	limitRate      iecbyte.Flag
@@ -67,13 +69,15 @@ type backupFlags struct {
 
 func newBackupRunCommand(env environment) *backupRunCommand {
 	return &backupRunCommand{
-		Command: simplecommand.New("run", "Takes a Backup into a local folder",
+		Command: simplecommand.New("run", "Takes a Backup into a folder or a bucket",
 			simplecommand.WithLong("Takes a Backup of the Volume <volume-id> served at <server-url> into <folder>, which must exist, and holds the Backups of one Volume. "+
 				"Each run adds a snapshot, and copies only the chunks the folder lacks. A run that was interrupted is finished by the next.\n\n"+
 				"Everything is copied as Cloudflare stores it, encrypted: restoring it needs the master key, which this command never sees.\n\n"+
 				"Needs a service account's key with the backup scope, from --service-key-file or else the "+serviceKeyEnv+" environment variable.\n\n"+
 				"Exits with 0 once the snapshot is complete, 65 if some of its chunks couldn't be had, which the next run tries again, "+
-				"77 if the server refused the key, 78 if the server URL isn't one it can use, and 1 for anything else."),
+				"77 if the server refused the key, 78 if the server URL isn't one it can use, and 1 for anything else."+bucketHelp+"\n\n"+
+				"A bucket has no lock that goes when a run dies, so after one was killed, the next can start 30 minutes later. "+
+				"A run into a bucket keeps temporary copies of a snapshot's records in --temp-dir, about 2 GB for 1 TiB of files."),
 			simplecommand.WithArgs(cobra.ExactArgs(3)),
 		),
 		env: env,
@@ -87,6 +91,7 @@ func (c *backupRunCommand) Init(cd *simplecobra.Commandeer) error {
 	}
 	cd.CobraCommand.Use = "run <server-url> <volume-id> <folder> [flags]"
 	flags := cd.CobraCommand.Flags()
+	c.flags.bucketFlags.add(flags)
 	flags.StringVar(&c.flags.serviceKeyFile, "service-key-file", "", "read the service account's key from this file instead of "+serviceKeyEnv)
 	flags.IntVar(&c.flags.concurrency, "concurrency", data.BulkTransfers, "how many chunks to download at once")
 	flags.Var(&c.flags.limitRate, "limit-rate", "the most to download a second, such as 5Mi (default: no limit)")
@@ -119,8 +124,9 @@ func newBackupConfig(args []string, flags backupFlags, env environment) (backup.
 	if !volumeID.MatchString(args[1]) {
 		return backup.Config{}, fmt.Errorf("volume ID %q must be 1-63 lower-case letters, digits or dashes, starting with a letter or digit", args[1])
 	}
-	if args[2] == "" {
-		return backup.Config{}, errors.New("the folder is empty")
+	place, err := flags.place(args[2], env)
+	if err != nil {
+		return backup.Config{}, err
 	}
 	if flags.concurrency < 1 || flags.concurrency > maxConcurrency {
 		return backup.Config{}, fmt.Errorf("--concurrency must be 1 to %d, not %d", maxConcurrency, flags.concurrency)
@@ -136,7 +142,7 @@ func newBackupConfig(args []string, flags backupFlags, env environment) (backup.
 		return backup.Config{}, fmt.Errorf("a Backup needs a service account's key with the backup scope: give it in %s or a file named by --service-key-file", serviceKeyEnv)
 	}
 	return backup.Config{
-		Server: server, Volume: args[1], ServiceKey: key.key, Folder: args[2],
+		Server: server, Volume: args[1], ServiceKey: key.key, Folder: place.folder, Bucket: place.bucket,
 		Concurrency: flags.concurrency, Rate: flags.limitRate.Get(), Full: flags.full,
 		Logger: slog.New(slog.NewTextHandler(env.stderr, nil)),
 	}, nil

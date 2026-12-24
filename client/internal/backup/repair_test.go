@@ -102,11 +102,16 @@ func (s *repairServer) serve(w http.ResponseWriter, r *http.Request) {
 // repair repairs the server's Volume from the fixture's Backup.
 func (f *fixture) repair(s *repairServer, token string, dryRun bool) (Repaired, error) {
 	f.t.Helper()
-	server, err := url.Parse(s.URL)
+	r, err := Open(f.t.Context(), f.dir, f.cfg.Logger)
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	r, err := Open(f.t.Context(), f.dir, f.cfg.Logger)
+	return f.repairFrom(r, s, token, dryRun)
+}
+
+func (f *fixture) repairFrom(r *Reader, s *repairServer, token string, dryRun bool) (Repaired, error) {
+	f.t.Helper()
+	server, err := url.Parse(s.URL)
 	if err != nil {
 		f.t.Fatal(err)
 	}

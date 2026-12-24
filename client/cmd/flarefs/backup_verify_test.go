@@ -45,7 +45,7 @@ func TestNewBackupVerifyConfig(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if cfg.folder != "/backups/dev" || cfg.read != tt.flags.read || cfg.snapshot != tt.flags.snapshot || (cfg.master != nil) != tt.wantMaster {
+			if cfg.place.folder != "/backups/dev" || cfg.read != tt.flags.read || cfg.snapshot != tt.flags.snapshot || (cfg.master != nil) != tt.wantMaster {
 				t.Errorf("config %+v", cfg)
 			}
 		})

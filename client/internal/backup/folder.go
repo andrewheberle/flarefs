@@ -86,7 +86,7 @@ type writer struct {
 	// folder is the store, if it's a folder on this machine, or nil if it's
 	// a bucket.
 	folder *folder
-	// where names the Backup's folder in messages.
+	// where names the folder or bucket in messages.
 	where string
 	log   *slog.Logger
 	// id is nil until the Backup is first written to.
@@ -167,7 +167,7 @@ type chunksInfo struct {
 // the one meant for it isn't mounted.
 func openFolder(ctx context.Context, dir, volume string, log *slog.Logger) (_ *writer, err error) {
 	f := &folder{dir: dir}
-	w := &writer{store: f, folder: f, where: dir, log: log}
+	w := &writer{store: f, folder: f, where: "the folder " + dir, log: log}
 	// Once before the lock, so it puts nothing in a folder that isn't a
 	// Backup's, and again under it, as another run may have made it one.
 	if err := w.identify(ctx, volume); err != nil {
@@ -230,13 +230,13 @@ func (w *writer) identify(ctx context.Context, volume string) error {
 		}
 		if w.folder != nil && files == nil {
 			if _, err := os.Stat(w.folder.dir); errors.Is(err, fs.ErrNotExist) {
-				return fmt.Errorf("the folder %s doesn't exist: make it first, or mount the disk it's on", w.where)
+				return fmt.Errorf("%s doesn't exist: make it first, or mount the disk it's on", w.where)
 			}
 		}
 		// A first run that was stopped leaves these before there's an identity.
 		ours := []string{lockFile, newIdentityFile, locksDir}
 		if slices.ContainsFunc(files, func(f stored) bool { return !slices.Contains(ours, f.name) }) {
-			return fmt.Errorf("the folder %s isn't empty, and isn't a Backup: use a new one", w.where)
+			return fmt.Errorf("%s isn't empty, and isn't a Backup: use a new one", w.where)
 		}
 		w.id = nil
 		return nil
@@ -249,20 +249,20 @@ func (w *writer) identify(ctx context.Context, volume string) error {
 		return err
 	}
 	if id.Volume != volume {
-		return fmt.Errorf("the folder %s is a Backup of the Volume %q: use a folder for each Volume", w.where, id.Volume)
+		return fmt.Errorf("%s is a Backup of the Volume %q: use a folder for each Volume", w.where, id.Volume)
 	}
 	w.id = id
 	return nil
 }
 
-// parseIdentity reads the content of the identityFile in the folder dir.
-func parseIdentity(b []byte, dir string) (*identity, error) {
+// parseIdentity reads the identity of the Backup at where.
+func parseIdentity(b []byte, where string) (*identity, error) {
 	id := &identity{}
 	if err := json.Unmarshal(b, id); err != nil {
-		return nil, fmt.Errorf("reading %s in %s: %w", identityFile, dir, err)
+		return nil, fmt.Errorf("reading %s in %s: %w", identityFile, where, err)
 	}
 	if id.Format != format {
-		return nil, fmt.Errorf("the folder %s has format %d, and this client knows only format %d: use a newer client", dir, id.Format, format)
+		return nil, fmt.Errorf("%s has format %d, and this client knows only format %d: use a newer client", where, id.Format, format)
 	}
 	return id, nil
 }
@@ -298,6 +298,9 @@ func (f *folder) mkdir(elem ...string) error {
 }
 
 func (f *folder) put(_ context.Context, name string, body io.ReadSeeker, _ int64) error {
+	if _, err := body.Seek(0, io.SeekStart); err != nil {
+		return fmt.Errorf("reading what to write: %w", err)
+	}
 	return f.write(func(w io.Writer) error {
 		_, err := io.Copy(w, body)
 		return err //nolint:wrapcheck // write says what failed.
@@ -362,7 +365,7 @@ func (f *folder) list(_ context.Context, dir string) ([]stored, error) {
 func (w *writer) bind(ctx context.Context, server, volume, keyID string) error {
 	if w.id != nil {
 		if w.id.KeyID != keyID {
-			return fmt.Errorf("the folder %s is a Backup of another Volume that had the ID %q, as its key was a different one: use a new folder", w.where, volume)
+			return fmt.Errorf("%s is a Backup of another Volume that had the ID %q, as its key was a different one: use a new folder", w.where, volume)
 		}
 		return nil
 	}
