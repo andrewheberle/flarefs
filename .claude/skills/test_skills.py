@@ -34,20 +34,26 @@ def frontmatter(text):
     end = next((i for i in range(1, len(lines)) if lines[i].rstrip() == "---"), None)
     if end is None:
         return None
-    return {m[1]: (m[2] or "").strip() for line in lines[1:end] if (m := re.match(r"([\w-]+):(?:\s+(.*))?$", line))}
+    fields = {}
+    for line in lines[1:end]:
+        if m := re.match(r"([\w-]+):(?:\s+(.*))?$", line):
+            value = (m[2] or "").strip()
+            # A quoted value keeps a #, and a plain one ends at a comment.
+            fields[m[1]] = value[1:-1] if len(value) > 1 and value[0] in ("'", '"') and value[-1] == value[0] else re.sub(r"(^|\s+)#.*", "", value)
+    return fields
 
 
 def prose(text):
     """Markdown without its code, as a link in code is only text."""
     out, fence = [], None
     for line in text.splitlines():
-        if m := re.match(r" {0,3}(`{3,}|~{3,})", line):
-            if fence is None:
-                fence = m[1]
-                continue
-            if m[1].startswith(fence):
-                fence = None
-                continue
+        if fence is None and (m := re.match(r" {0,3}(`{3,}|~{3,})", line)):
+            fence = m[1]
+            continue
+        # A fence closes on a line of its own character, as long as it or longer.
+        if fence is not None and (m := re.fullmatch(r" {0,3}(`{3,}|~{3,})\s*", line)) and m[1].startswith(fence):
+            fence = None
+            continue
         if fence is None:
             out.append(re.sub(r"(`+).*?\1", "", line))
     return "\n".join(out)
@@ -57,7 +63,7 @@ def links(text):
     """The targets of the relative links in Markdown, without their #fragment."""
     text = prose(text)
     inline = re.findall(r"\]\(\s*(<[^>]*>|[^)\s]+)", text)
-    references = re.findall(r"^ {0,3}\[[^\]]+\]:\s*(<[^>]*>|\S+)", text, re.M)
+    references = re.findall(r"^ {0,3}\[(?!\^)[^\]]+\]:\s*(<[^>]*>|\S+)", text, re.M)  # [^1]: is a footnote
     for target in inline + references:
         target = urllib.parse.unquote(target.strip("<>").split("#")[0].split("?")[0])
         # Not a URL, a link within the page, or an absolute path.
@@ -86,20 +92,20 @@ def problems(skill):
     else:
         found = [f"{skill.name}/SKILL.md: Claude Code doesn't know the field {f}" for f in fields if f not in FIELDS]
         # Without a name, Claude Code names a skill after its folder.
-        if (name := fields.get("name", skill.name).strip("'\"")) != skill.name:
+        if (name := fields.get("name", skill.name)) != skill.name:
             found.append(f"{skill.name}/SKILL.md: named {name}, not after its folder {skill.name}")
     for md in sorted(skill.rglob("*.md")):
         where, text = f"{skill.name}/{md.relative_to(skill).as_posix()}", md.read_text(encoding="utf-8")
-        found += [f"{where}: links to {t}, which doesn't exist" for t in dict.fromkeys(links(text))
-                  if not (md.parent / t).exists()]
+        linked = dict.fromkeys(links(text))
+        found += [f"{where}: links to {t}, which doesn't exist" for t in linked if not (md.parent / t).exists()]
         found += [f"{where}: names {p}, which isn't in the skill" for p in dict.fromkeys(own_files(text, skill))
-                  if not (skill / p).exists() and not (md.parent / p).exists()]
+                  if p not in linked and not (skill / p).exists() and not (md.parent / p).exists()]
     return found
 
 
 GOOD = """\
 ---
-name: tidy
+name: tidy  # after its folder
 description: Tidies things, such as: drawers.
 disable-model-invocation: true
 allowed-tools:
@@ -116,16 +122,22 @@ Follow [the reference](REFERENCE.md#rules "Rules"), its [examples][ex], and
 `[code](isnt-a-link.md)`
 
 ```
-[nor](is-this.md)
 python3 <skill-dir>/scripts/tidy.py
+```md
+[nor](is-this.md)
 ```
 
-Read `<skill-dir>/TIDYING.md`. scripts/tidy.py, in this skill, tidies.
+Read `<skill-dir>/TIDYING.md`. scripts/tidy.py, in this skill, tidies, as [it says](scripts/tidy.py).[^1]
 `docs/agents/lanes.md`, `board/now` and `.claude/skills/tidy/scripts/gone.py` aren't its own.
 
 [ex]: <reference/examples.md>
+[^1]: Ask someone.
 """
 GOOD_FILES = {"REFERENCE.md": "", "reference/examples.md": "Back to [the skill](../SKILL.md).\n", "TIDYING.md": "", "scripts/tidy.py": "", "board/index.html": ""}
+
+
+def without(path):
+    return {k: v for k, v in GOOD_FILES.items() if k != path}
 
 
 class TheChecks(unittest.TestCase):
@@ -162,12 +174,13 @@ class TheChecks(unittest.TestCase):
 
     def test_a_link_to_a_file_that_doesnt_exist(self):
         for name, files, where, missing in [
-            ("inline", {**GOOD_FILES, "REFERENCE.md": None}, "SKILL.md", "REFERENCE.md"),
-            ("by reference", {**GOOD_FILES, "reference/examples.md": None}, "SKILL.md", "reference/examples.md"),
+            ("inline", without("REFERENCE.md"), "SKILL.md", "REFERENCE.md"),
+            ("by reference", without("reference/examples.md"), "SKILL.md", "reference/examples.md"),
             ("from another file", {**GOOD_FILES, "reference/examples.md": "Back to [the skill](../SKIL.md)."}, "reference/examples.md", "../SKIL.md"),
+            ("to a file of its own", without("scripts/tidy.py"), "SKILL.md", "scripts/tidy.py"),
         ]:
             with self.subTest(name):
-                self.assertOneProblem(self.skill(files={k: v for k, v in files.items() if v is not None}), where, missing)
+                self.assertOneProblem(self.skill(files=files), where, missing)
 
     def test_a_file_of_its_own_that_doesnt_exist(self):
         for name, text, missing in [
