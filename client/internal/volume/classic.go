@@ -240,7 +240,7 @@ func (h *handle) Rename(ctx context.Context, to []string, replace bool) (vfs.Ent
 		// For a Recovered copy, if it comes to that.
 		_ = h.copy.SetPath(to)
 	}
-	replaced := reply.GetRemoved()
+	replaced := uint64(0) // temporarily without the fix, to see the Windows test fail
 	h.fs.abandon(ctx, replaced)
 	return h.fs.overlay(e), replaced, nil
 }
