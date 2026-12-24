@@ -94,9 +94,15 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          before=$(gh api rate_limit --jq '[.resources.graphql.used, .resources.core.used] | @tsv')
+          # The REST endpoint doesn't count GITHUB_TOKEN's GraphQL points, so
+          # this asks GraphQL, which charges nothing for the question.
+          used() {
+            echo "$(gh api graphql -f query='{rateLimit{used}}' --jq .data.rateLimit.used)" \
+              "$(gh api rate_limit --jq .resources.core.used)"
+          }
+          before=$(used)
           python3 .claude/skills/lanes/scripts/lanes.py --repo "$REPO" board --public "$RUNNER_TEMP/board.json"
-          after=$(gh api rate_limit --jq '[.resources.graphql.used, .resources.core.used] | @tsv')
+          after=$(used)
           read -r graphql core <<< "$before"
           read -r graphql2 core2 <<< "$after"
           # Other workflows share the allowance, so this is at most what
@@ -150,9 +156,15 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          before=$(gh api rate_limit --jq '[.resources.graphql.used, .resources.core.used] | @tsv')
+          # The REST endpoint doesn't count GITHUB_TOKEN's GraphQL points, so
+          # this asks GraphQL, which charges nothing for the question.
+          used() {
+            echo "$(gh api graphql -f query='{rateLimit{used}}' --jq .data.rateLimit.used)" \
+              "$(gh api rate_limit --jq .resources.core.used)"
+          }
+          before=$(used)
           python3 .claude/skills/lanes/scripts/lanes.py --repo "$REPO" board --public "$RUNNER_TEMP/board.json"
-          after=$(gh api rate_limit --jq '[.resources.graphql.used, .resources.core.used] | @tsv')
+          after=$(used)
           read -r graphql core <<< "$before"
           read -r graphql2 core2 <<< "$after"
           echo "Read the board with $((graphql2 - graphql)) GraphQL points and $((core2 - core)) REST requests, or fewer, as other workflows share the allowance." | tee -a "$GITHUB_STEP_SUMMARY"
