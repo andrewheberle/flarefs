@@ -127,6 +127,7 @@ func TestCopyChangeCutShort(t *testing.T) {
 		{name: "adding, inside the last block", write: fill(9, 3*blockSize), at: size, limit: end + 50},
 		{name: "adding, between two blocks", write: fill(9, 3*blockSize), at: size, limit: slotAt(12)},
 		{name: "adding, inside a later block", write: fill(9, 3*blockSize), at: size, limit: slotAt(12) + 1000},
+		{name: "overwriting part of a block, inside it", write: fill(9, 10), at: 100, limit: slotAt(0) + 1000},
 		{name: "adding from inside the last block", write: fill(9, 3*blockSize), at: size - 50, limit: slotAt(11) + 10},
 		{name: "past the end, inside the last block", write: fill(9, 2*blockSize), at: gap, limit: end + 50},
 		{name: "past the end, inside the gap", write: fill(9, 2*blockSize), at: gap, limit: slotAt(13) + 500},
@@ -143,4 +144,25 @@ func TestCopyChangeCutShort(t *testing.T) {
 			checkCutShort(t, m, c)
 		})
 	}
+}
+
+// TestCopyExtendTornTail checks that a write that covers a torn last block
+// whole, and makes it longer, replaces it, as it doesn't need what it held.
+func TestCopyExtendTornTail(t *testing.T) {
+	const size = 10*blockSize + 100
+	b := randomBytes(size, 1)
+	m := &model{t: t, c: cleanCopyFrom(t, b, chunkOf(t, b)), b: slices.Clone(b)}
+	m.write(m.b[:1], 0)
+	// Replacing the last block whole, at its length, isn't put back if
+	// torn.
+	restore := limitFileSize(t, slotAt(10)+50)
+	_, err := m.c.WriteAt(t.Context(), fill(9, 100), 10*blockSize)
+	restore()
+	if err == nil {
+		t.Fatal("the write went past the limit")
+	}
+	m.write(fill(7, 200), 10*blockSize)
+	m.b = m.b[:10*blockSize+200]
+	m.check()
+	m.commit()
 }

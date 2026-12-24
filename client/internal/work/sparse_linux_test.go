@@ -2,6 +2,7 @@ package work
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"syscall"
 	"testing"
@@ -142,4 +143,19 @@ func TestSparseChangeCutShort(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestSparseCutShortAfterCancel checks that a write to blocks never written
+// here, cancelled before it changed the file, doesn't leave them taken for
+// written, so a later write to them cut short makes them holes again.
+func TestSparseCutShortAfterCancel(t *testing.T) {
+	const size = 2 << 20
+	const k = 100
+	m := sparseModel(t, randomBytes(size, 1))
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := m.c.WriteAt(cancelled, randomBytes(3*blockSize, 2), k*blockSize); err == nil {
+		t.Fatal("the write went ahead with a cancelled context")
+	}
+	checkCutShort(t, m, cutShort{write: randomBytes(3*blockSize, 3), at: k * blockSize, limit: slotAt(k) + 10})
 }
