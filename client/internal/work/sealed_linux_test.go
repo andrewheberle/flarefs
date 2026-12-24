@@ -76,6 +76,9 @@ func checkCutShort(t *testing.T, m *model, c cutShort) {
 	t.Helper()
 	old := slices.Clone(m.b)
 	changed := slices.Clone(m.b)
+	// Dirty first: saving the State, with the limit lowered, would log
+	// to go test's log, whose writes the limit fails too.
+	m.write(m.b[:1], 0)
 	restore := limitFileSize(t, c.limit)
 	var err error
 	if c.write == nil {
