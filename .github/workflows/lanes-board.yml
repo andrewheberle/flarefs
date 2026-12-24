@@ -11,18 +11,19 @@ name: Lanes board
 # access. A timer catches the rest, such as a blocking link added. GitHub
 # turns the timer off after 60 days without activity in the repo.
 #
-# It never checks out or runs a pull request's code, and uses no text from
-# an event in a command. The update job reads with the scripts on main.
+# The update job, which can push, never checks out or runs a pull
+# request's code: it reads with the scripts on main. No text from an event
+# goes into a command.
 #
 # One update runs at a time, and each waits about 4 minutes after its push,
 # so updates are about 5 minutes apart: the first change after a quiet
 # spell shows at once. GitHub keeps one run waiting and drops older waiting
 # ones, which loses nothing, as each run reads everything again. The
 # GITHUB_TOKEN gets 1,000 GraphQL points an hour for the whole repo, and a
-# run costs about 34.
+# run costs about 30.
 #
 # A pull request that changes the lanes scripts or this workflow runs only
-# the read, with a read-only token, and pushes nothing.
+# the read job: its own scripts, with a read-only token, pushing nothing.
 on:
   issues:
     types:
@@ -92,22 +93,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          # The REST endpoint doesn't count GITHUB_TOKEN's GraphQL points, so
-          # this asks GraphQL, which charges nothing for the question.
-          used() {
-            echo "$(gh api graphql -f query='{rateLimit{used}}' --jq .data.rateLimit.used)" \
-              "$(gh api rate_limit --jq .resources.core.used)"
-          }
-          before=$(used)
-          python3 .claude/skills/lanes/scripts/lanes.py --repo "$REPO" board --public "$RUNNER_TEMP/board.json"
-          after=$(used)
-          read -r graphql core <<< "$before"
-          read -r graphql2 core2 <<< "$after"
-          # Other workflows share the allowance, so this is at most what
-          # the read used.
-          echo "Read the board with $((graphql2 - graphql)) GraphQL points and $((core2 - core)) REST requests, or fewer, as other workflows share the allowance." | tee -a "$GITHUB_STEP_SUMMARY"
+        run: .claude/skills/lanes/scripts/public-board.sh "$RUNNER_TEMP/board.json"
       - name: Push it to lanes-board
         env:
           GH_TOKEN: ${{ github.token }}
@@ -155,17 +141,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          set -euo pipefail
-          # The REST endpoint doesn't count GITHUB_TOKEN's GraphQL points, so
-          # this asks GraphQL, which charges nothing for the question.
-          used() {
-            echo "$(gh api graphql -f query='{rateLimit{used}}' --jq .data.rateLimit.used)" \
-              "$(gh api rate_limit --jq .resources.core.used)"
-          }
-          before=$(used)
-          python3 .claude/skills/lanes/scripts/lanes.py --repo "$REPO" board --public "$RUNNER_TEMP/board.json"
-          after=$(used)
-          read -r graphql core <<< "$before"
-          read -r graphql2 core2 <<< "$after"
-          echo "Read the board with $((graphql2 - graphql)) GraphQL points and $((core2 - core)) REST requests, or fewer, as other workflows share the allowance." | tee -a "$GITHUB_STEP_SUMMARY"
+          .claude/skills/lanes/scripts/public-board.sh "$RUNNER_TEMP/board.json"
           python3 -c 'import json, sys; b = json.load(open(sys.argv[1])); print({k: len(v) if isinstance(v, list) else v for k, v in b.items()})' "$RUNNER_TEMP/board.json" | tee -a "$GITHUB_STEP_SUMMARY"

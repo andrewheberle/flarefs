@@ -380,7 +380,8 @@ def board(snap, cfg, now, public=False):
     public: for anyone to read, so an outside PR is only its number, without its author or title.
     """
     if public:
-        snap = {**snap, "outside": [{"pr": o["pr"]} for o in snap["outside"]]}
+        snap = {**snap, "outside": [{"pr": o["pr"]} for o in snap["outside"]],
+                "merged": [{**m, "title": ""} if m.get("outside") else m for m in snap["merged"]]}
     p = plan(snap, DEFAULTS | {"builders": 99, "max_waiting": cfg["max_waiting"]}, now)
     issues, seen = snap["issues"], {n for u in p["underway"] + p["yours"] for n in u.get("issues", [])}
     held = {n for pr in snap["prs"] for n in pr["issues"]} | seen
@@ -392,7 +393,7 @@ def board(snap, cfg, now, public=False):
         "underway": p["underway"] + building, "queue": p["queue"],
         "next": [{"issue": a["issue"], "title": a["title"]} for a in p["do"] if a["action"] == "start"],
         "held": p["held"], "to_prepare": p["to_prepare"], "notes": p["notes"],
-        "merged": sorted(({"pr": m["pr"], "title": "" if public and m.get("outside") else m["title"], "at": m["at"]}
+        "merged": sorted(({"pr": m["pr"], "title": m["title"], "at": m["at"]}
                           for m in snap["merged"] if when(m["at"]) > now - dt.timedelta(hours=24)), key=lambda m: m["at"], reverse=True),
     }
 
@@ -558,12 +559,13 @@ def request_review(args, cfg):
 
 def write_board(args, cfg):
     now = dt.datetime.now(dt.timezone.utc)
+    snap = read_github(*args.repo.split("/"), now)
     if args.public:
         # The same whichever PC or workflow writes it, as the defaults stand in for this PC's settings.
-        path, data = pathlib.Path(args.public), board(read_github(*args.repo.split("/"), now), DEFAULTS, now, public=True)
+        path, data = pathlib.Path(args.public), board(snap, DEFAULTS, now, public=True)
     else:
         path = pathlib.Path(worktrees()[0][0]) / ".claude" / "lanes-board.json"  # git ignores it there
-        data = board(read_github(*args.repo.split("/"), now), cfg, now)
+        data = board(snap, cfg, now)
     path.write_text(json.dumps(data, indent=1))
     print(path)
 
