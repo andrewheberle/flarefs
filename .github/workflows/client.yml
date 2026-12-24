@@ -6,8 +6,8 @@ name: Client
 # request, so client-ok can be a required check: ADR 0008 needs one before
 # the toolchain line in client/go.mod lands.
 #
-# A pull request that changes only docs skips every job but client-ok, which
-# passes on the skips (changes.yml).
+# A pull request that changes only docs and skills skips every job but
+# client-ok, which passes on the skips (changes.yml).
 on:
   pull_request:
   push:
@@ -851,7 +851,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions: {}
     steps:
-      - name: Every client job passed, or the pull request is docs-only
+      - name: Every client job passed, or the pull request changes only docs and skills
         env:
           CHANGES: ${{ needs.changes.result }}
           CODE: ${{ needs.changes.outputs.code }}
@@ -860,7 +860,7 @@ jobs:
           echo "Results: $RESULTS"
           [ "$CHANGES" = success ] || exit 1
           if [ "$CODE" = false ]; then
-            echo "Docs-only: the client checks were skipped."
+            echo "Only docs and skills changed: the client checks were skipped."
             exit 0
           fi
           for result in $RESULTS; do

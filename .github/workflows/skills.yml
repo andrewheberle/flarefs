@@ -1,0 +1,93 @@
+name: Skills
+
+# Checks the skills in .claude/skills/ with Claude Code's own validator,
+# test_skills.py, which fails on what the validator lets through, and the
+# tests of the skills' scripts. It runs on every pull request, so skills-ok
+# can be a required check.
+#
+# A pull request that changes no skill, and neither this workflow nor
+# changes.yml, skips every job but skills-ok, which passes on the skip
+# (changes.yml). Every push to main runs in full.
+#
+# The job has no secrets and doesn't sign in, so the validator can't call
+# a model: it only reads the files.
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions: {}
+
+env:
+  # renovate: datasource=npm depName=@anthropic-ai/claude-code
+  CLAUDE_CODE_VERSION: 2.1.353
+
+jobs:
+  changes:
+    name: changes
+    uses: ./.github/workflows/changes.yml
+    permissions:
+      pull-requests: read
+
+  skills:
+    name: Validate and test
+    needs: changes
+    if: needs.changes.outputs.skills == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install Claude Code
+        env:
+          PREFIX: ${{ runner.temp }}/claude-code
+        run: |
+          npm install --prefix "$PREFIX" --no-audit --no-fund "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"
+          echo "$PREFIX/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Claude Code's validator
+        env:
+          # No update checks, telemetry or error reports.
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+        run: |
+          claude --version
+          claude plugin validate --strict .claude/skills
+      # The tests run when the validator fails, so one run shows every
+      # problem.
+      - name: What the validator lets through
+        if: ${{ !cancelled() }}
+        run: python3 -m unittest discover -v .claude/skills
+      - name: The lanes script's tests
+        if: ${{ !cancelled() }}
+        run: python3 -m unittest discover -v .claude/skills/lanes/scripts
+      - name: The CodeRabbit script's tests
+        if: ${{ !cancelled() }}
+        run: python3 -m unittest discover -v .claude/skills/coderabbit-loop/scripts
+
+  skills-ok:
+    name: skills-ok
+    if: always()
+    needs:
+      - changes
+      - skills
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Every skills job passed, or the pull request changes no skill
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          SKILLS: ${{ needs.changes.outputs.skills }}
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Results: $RESULTS"
+          [ "$CHANGES" = success ] || exit 1
+          if [ "$SKILLS" = false ]; then
+            echo "No skill changed: the skills checks were skipped."
+            exit 0
+          fi
+          for result in $RESULTS; do
+            [ "$result" = success ] || exit 1
+          done
