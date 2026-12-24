@@ -5,4 +5,8 @@
 open linux a get_extents 1
 open linux a open 1
 open linux a read_dir 3
+open windows a get_extents 1
+open windows a open 1
+open windows a read_dir 3
 list linux a download 1
+list windows a download 1

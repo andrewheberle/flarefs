@@ -23,7 +23,7 @@ Then `setup`, on a line of its own, followed by the operations that make the sta
 
 Each run works in a new folder of its own, `run1`, `run2` and so on, inside the folder the suite is given. Paths are relative to it, with `/` between names. Handles are named, and the name is reused once the Handle is closed. Handles still open after the last action are closed, unmeasured.
 
-An operation line is an optional `@b` (for **Session** b; `@a` is the default), the operation, its arguments, and the status the local file system gives it. The run stops at the first status that differs.
+An operation line is an optional `&` (to run it in the background), an optional `@b` (for **Session** b; `@a` is the default), the operation, its arguments, and the status the local file system gives it. The run stops at the first status that differs.
 
 | Operation | Arguments | Windows | Linux |
 | --- | --- | --- | --- |
@@ -43,6 +43,7 @@ An operation line is an optional `@b` (for **Session** b; `@a` is the default), 
 | `mkdir` | path | `CreateDirectory` | `mkdir(2)` |
 | `seed` | path size | Writes a file of new content | The same |
 | `seeds` | folder count size | Setup only: writes `count` files named `f001` on, 8 at a time | The same |
+| `wait` | milliseconds | Only waits, and is always `ok` | The same |
 
 - **Dispositions** are NtCreateFile's: `open`, `create`, `openif`, `overwrite`, `overwriteif` and `supersede`. On Linux:
   - `create` is `O_CREAT|O_EXCL`;
@@ -63,6 +64,26 @@ An operation line is an optional `@b` (for **Session** b; `@a` is the default), 
 - **Statuses:** `ok`, `notfound`, `exists`, `sharing` (a **Sharing violation**), `deletepending`, `denied`, `notempty`, `isdir` and `notdir`. Linux has no delete pending or **Share modes**, so a scenario that expects `sharing` or `deletepending` runs on Windows only.
 
 Every write is new random content, so every save uploads. A file of 64 KiB or less is always one chunk. A larger one is cut where its content says (ADR 0016), so its upload count can vary from run to run. Keep the files a scenario writes to 64 KiB or less.
+
+## Operations that overlap
+
+An action's operations run one after another, except that those marked `&` run in the background, alongside the others (#389). This lists a folder while a write to a file in it is under way:
+
+```
+action list
+& write h 16777316 100 ok
+wait 50 ok
+list docs ok
+```
+
+- **Order.** The action's `&` lines run in order, and so do its other lines, the foreground. The action ends when both have finished, and its counts cover both. When a status differs on one side, the other stops after the operation it's at.
+- **`wait`** lets the foreground start once the background is under way. Check that it's long enough: a foreground that starts too early overlaps the wrong part of the background, and nothing reports that.
+- **The time** of an action is what its foreground took, without its `wait`s and without the rest of the background. So the operation that might wait for the other is the one to put in the foreground.
+- **The overlap check.** Each foreground operation other than `wait` must start while the background is still running, as otherwise the time means nothing. When one doesn't, the integration harness fails the scenario, `flarefs-bench` reports it without failing, and a run against a plain folder, where everything is instant, ignores it. The message gives the run, the action and the operation.
+- **Refused:**
+  - `&` in the setup;
+  - a Handle used by both sides of one action, its open and close included, as Windows runs one Handle's operations one at a time. Another action may use it on the other side;
+  - an action with a background and nothing else but `wait`s, as it would have no time.
 
 ## Checks
 
