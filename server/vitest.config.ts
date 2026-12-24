@@ -4,6 +4,9 @@ import { RETIRED_TOKEN, TEST_ADMIN_TOKEN, TEST_CHUNK_PASS_KEY } from "./test/tok
 
 export default defineConfig({
   test: {
+    // vitest's default of 5 s is too short for the slowest tests on a slow
+    // machine, where they take up to 12 s with nothing wrong.
+    testTimeout: 20_000,
     // Seeds the master key in the emulated Secrets Store.
     setupFiles: ["./test/secrets.ts"],
     // workerd has no V8 coverage, so coverage is istanbul's instrumentation.

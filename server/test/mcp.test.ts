@@ -2,11 +2,13 @@ import { Client, StreamableHTTPClientTransport, type CallToolResult } from "@mod
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { Disposition, Want, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
 import { env } from "cloudflare:workers";
-import { connect, hello, toVolume, type TestClient } from "./client";
+import { runInDurableObject } from "cloudflare:test";
+import { connect, hello, type TestClient } from "./client";
 import { sealedKeyOf } from "./sealed";
 import { DEVICE_A, ORIGIN, oauthEnv, signInCli, signInMcp, standInForProvider, type Tokens } from "./oidc";
 import { devAuth, issueKey } from "./key";
 import { accountSessionKeyOf } from "../src/service";
+import { open } from "../src/volume/volume";
 import { RETIRED_TOKEN } from "./token";
 import { send } from "./web";
 
@@ -100,6 +102,21 @@ async function writeFile(name: string, content: Uint8Array<ArrayBuffer>, chunk =
   );
   await writer.call({ case: "release", value: { handle: opened.handle } });
   return committed.id;
+}
+
+/**
+ * Creates an empty file at each of `paths` in `volume`, in one step inside its
+ * object. A call each through a Session takes about 12 ms a file on a slow
+ * machine, nearly all of it waiting on the write.
+ */
+async function createFiles(volume: string, paths: readonly string[][]): Promise<void> {
+  const now = BigInt(Date.now()) * 1_000_000n;
+  await runInDurableObject(env.VOLUMES.get(env.VOLUMES.idFromName(volume)), (_, { storage }) => {
+    for (const path of paths) {
+      // No access or share, so it registers no Handle.
+      open(storage.sql, { session: "setup", path, disposition: Disposition.CREATE, want: Want.FILE, attributes: 0, access: 0, share: 0, posix: false }, now);
+    }
+  });
 }
 
 function utf8(text: string): Uint8Array<ArrayBuffer> {
@@ -230,9 +247,7 @@ describe("the MCP server", () => {
     await writer.call({ case: "open", value: { path: [FOLDER, folder], disposition: Disposition.CREATE, want: Want.FOLDER } });
     await writer.call({ case: "open", value: { path: [FOLDER, folder, "sub"], disposition: Disposition.CREATE, want: Want.FOLDER } });
     await writer.call({ case: "open", value: { path: [FOLDER, folder, "sub", "inside.txt"], disposition: Disposition.CREATE } });
-    for (let i = 0; i < 204; i++) {
-      await writer.call({ case: "open", value: { path: [FOLDER, folder, `f${String(i).padStart(3, "0")}.txt`], disposition: Disposition.CREATE } });
-    }
+    await createFiles("dev", Array.from({ length: 204 }, (_, i) => [FOLDER, folder, `f${String(i).padStart(3, "0")}.txt`]));
     const path = `/${FOLDER}/${folder}`;
     const first = jsonOf(await callTool("list_folder", { volume: "dev", path }));
     const firstEntries = first.entries as { name: string }[];
@@ -253,12 +268,7 @@ describe("the MCP server", () => {
     const wrong = await callTool("list_folder", { volume: "dev", path: `/${FOLDER}`, cursor: first.next_cursor });
     expect(wrong.isError).toBe(true);
     // Every Volume's root has ID 1, so only the Volume tells their cursors apart.
-    const open = await connect({}, toVolume("open", "Open"));
-    await open.call(hello("writer"));
-    for (let i = 0; i < 201; i++) {
-      await open.call({ case: "open", value: { path: [`${FOLDER}-${String(i)}`], disposition: Disposition.CREATE } });
-    }
-    open.close();
+    await createFiles("open", Array.from({ length: 201 }, (_, i) => [`${FOLDER}-${String(i)}`]));
     const root = jsonOf(await callTool("list_folder", { volume: "open" }));
     expect(root.next_cursor).toBeDefined();
     const otherVolume = await callTool("list_folder", { volume: "dev", cursor: root.next_cursor });
