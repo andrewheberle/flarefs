@@ -659,7 +659,7 @@ jobs:
         # A crash in stress-ng can depend on the CPU, as #484's did.
         run: |
           grep -m1 '^model name' /proc/cpuinfo
-          avx512=$(grep -m1 '^flags' /proc/cpuinfo | grep -o -w 'avx512[a-z0-9_]*' | tr '\n' ' ')
+          avx512=$(grep -m1 '^flags' /proc/cpuinfo | { grep -o -w 'avx512[a-z0-9_]*' || true; } | tr '\n' ' ')
           echo "AVX-512: ${avx512:-none}"
       - name: Install FUSE, gdb and pjdfstest's build dependency
         run: |
@@ -673,9 +673,11 @@ jobs:
           git -C "$SRC" checkout --quiet "$PJDFSTEST_COMMIT"
           cargo build --release --locked --manifest-path "$SRC/rust/Cargo.toml"
       - name: Build stress-ng
-        # BUILD_SMALL=1 builds in about half the time, with one version of
-        # each function rather than one per CPU. The binary isn't stripped,
-        # so the backtraces below name functions.
+        # A shallow fetch of the one commit, as the repo's history is large.
+        # BUILD_SMALL=1 builds one version of each function rather than one
+        # per CPU, which took 3 minutes rather than 5 in #484's triage. The
+        # binary isn't stripped, so the backtraces below name functions, and
+        # it replaces /usr/bin/stress-ng, which they read.
         env:
           SRC: ${{ runner.temp }}/stress-ng
         run: |
