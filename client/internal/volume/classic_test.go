@@ -950,25 +950,45 @@ func TestConflictedCopyLostAtCleanup(t *testing.T) {
 // final close, with the reply to the Commit at Cleanup lost, though it
 // landed. The save is in the file, with no Conflicted copy (#605).
 func TestCommitInDoubtAtCleanup(t *testing.T) {
-	s := newServer()
-	fsys := newWriteFS(t, s, t.TempDir())
-	losing(fsys, s, lose{"commit", true, session.ErrNoReply})
-	_, h := mustOpen(t, fsys, vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen,
-		Access: vfs.Access{Read: true, Write: true}, Share: shareRead})
-	mustWrite(t, h, "mine", 0)
-	if err := h.Cleanup(t.Context(), false); err == nil {
-		t.Fatal("Cleanup succeeded, though the Commit's reply was lost")
+	tests := []struct {
+		name string
+		lose []lose
+		// pushed has a push report the Commit's Generation before the
+		// final close.
+		pushed bool
+	}{
+		{"as it is", []lose{{"commit", true, session.ErrNoReply}}, false},
+		{"after a push", []lose{{"commit", true, session.ErrNoReply}}, true},
+		{"after a push, with the check at the final close failing", []lose{{"commit", true, session.ErrNoReply}, {"get_extents", false, errPastReconnect}}, true},
 	}
-	if err := h.Flush(t.Context()); err != nil {
-		t.Errorf("Flush at the final close = %v", err)
-	}
-	if err := h.Close(); err != nil {
-		t.Error(err)
-	}
-	if got, _ := s.content(3); got != "mineinal" {
-		t.Errorf("the file has %q", got)
-	}
-	if copies := s.copies("conflicted copy"); len(copies) > 0 {
-		t.Errorf("Conflicted copies %q", copies)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newServer()
+			fsys := newWriteFS(t, s, t.TempDir())
+			losing(fsys, s, tt.lose...)
+			_, h := mustOpen(t, fsys, vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen,
+				Access: vfs.Access{Read: true, Write: true}, Share: shareRead})
+			mustWrite(t, h, "mine", 0)
+			if err := h.Cleanup(t.Context(), false); err == nil {
+				t.Fatal("Cleanup succeeded, though the Commit's reply was lost")
+			}
+			if tt.pushed {
+				fsys.Apply([]*flarefsv1.Change{s.contentChange(3)})
+			}
+			// With the check failing, the save may fail too, but isn't taken
+			// for another machine's change.
+			if err := h.Flush(t.Context()); err != nil && (len(tt.lose) == 1 || errors.Is(err, vfs.ErrChangedElsewhere)) {
+				t.Errorf("Flush at the final close = %v", err)
+			}
+			if err := h.Close(); err != nil {
+				t.Error(err)
+			}
+			if got, _ := s.content(3); got != "mineinal" {
+				t.Errorf("the file has %q", got)
+			}
+			if copies := s.copies("conflicted copy"); len(copies) > 0 {
+				t.Errorf("Conflicted copies %q", copies)
+			}
+		})
 	}
 }

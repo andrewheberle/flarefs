@@ -2060,7 +2060,7 @@ func (c *Copy) discardLocked() {
 	c.closeLocked()
 	c.based, c.unsaved = nil, false
 	c.state = State{}
-	c.doubted.Store(false)
+	c.setDoubtsLocked(nil)
 	c.written = time.Time{}
 	c.replaced++
 	c.forget()

@@ -102,9 +102,10 @@ func (f *FS) newHandle(ctx context.Context, e vfs.Entry, h uint64, empty bool, o
 	if !e.Folder {
 		c, behind := f.acquire(e.ID, e.Generation)
 		if behind && fh.writable && !empty && c.InDoubt() {
-			f.settleDoubts(ctx, e.ID, e.Generation, c)
-			// Settled here, or by another open meanwhile.
-			behind = c.Generation() < e.Generation
+			// Settled here, or by another open meanwhile. If that can't be
+			// found out now, the open's next save does.
+			_, err := f.settleDoubts(ctx, e.ID, e.Generation, c)
+			behind = err == nil && c.Generation() < e.Generation
 		}
 		fh.copy, fh.stale = c, behind && !empty
 	}
@@ -272,17 +273,17 @@ func (f *FS) changedElsewhere(id, gen uint64, sharing *work.Copy) int {
 }
 
 // markStale marks stale those of hs that are opens for writing at a
-// Generation before gen, and returns how many. With maybeOwn, gen may be
+// Generation before gen, and returns how many. With mayBeOwn, gen may be
 // this Session's own, so it only notes it for those whose Working copy has a
 // Commit in doubt (ownMaybe).
-func markStale(hs []*handle, gen uint64, maybeOwn bool) int {
+func markStale(hs []*handle, gen uint64, mayBeOwn bool) int {
 	marked := 0
 	for _, h := range hs {
 		h.mu.Lock()
 		if h.writable && gen > h.foreign {
 			h.foreign = gen
 		}
-		if h.writable && !h.stale && gen > h.gen && (!maybeOwn || !h.ownMaybe()) {
+		if h.writable && !h.stale && gen > h.gen && (!mayBeOwn || !h.ownMaybe()) {
 			h.stale = true
 			marked++
 		}
@@ -546,8 +547,11 @@ func (h *handle) leaveIfMovedOn(ctx context.Context) {
 		h.fs.waitCommits(h.id)
 		gen = moved()
 	}
-	if gen > 0 && gen < math.MaxUint64 && h.copy.InDoubt() && h.fs.settleDoubts(ctx, h.id, gen, h.copy) {
-		// Its own Commit's, whose reply was lost.
+	if gen > 0 && gen < math.MaxUint64 && h.copy.InDoubt() {
+		// It may be its own Commit's, whose reply was lost. If it isn't, or
+		// that can't be found out now, the save does: through the file, which
+		// refuses it if another Session moved the file on.
+		_, _ = h.fs.settleDoubts(ctx, h.id, gen, h.copy)
 		return
 	}
 	h.fs.work.LeaveCopy(h.copy, gen)
@@ -1218,8 +1222,9 @@ func (f *FS) commitOnOwn(ctx context.Context, id, handle, base uint64, refused e
 		e, err := f.commitPieces(ctx, id, handle, gen, st.Times, content, size, pieces, nil)
 		return e, gen, err
 	}
-	// Nothing was written since: the save landed, with the times held then.
-	// Any held since go on their own.
+	// Nothing was written since: the save landed. The times held now went
+	// with it, unless some were held since, so they're set again, which
+	// changes no content.
 	if !st.Times.IsZero() {
 		if _, err := f.setInfoCall(ctx, id, vfs.Info{Created: timeOf(st.Times.Created), Written: timeOf(st.Times.Written), Changed: timeOf(st.Times.Changed)}); err != nil {
 			return vfs.Entry{}, gen, err
@@ -1232,26 +1237,26 @@ func (f *FS) commitOnOwn(ctx context.Context, id, handle, base uint64, refused e
 // whether the file, at Generation gen as this Session last heard, holds
 // what one of them sent. If it does, that Generation is this Session's own:
 // c goes on to it, with the opens that share it, and settleDoubts reports
-// true. A check that fails is logged, and settles nothing: the next save
-// finds out.
-func (f *FS) settleDoubts(ctx context.Context, id, gen uint64, c *work.Copy) bool {
+// true. A check that fails is logged and returned, and settles nothing: the
+// next save finds out.
+func (f *FS) settleDoubts(ctx context.Context, id, gen uint64, c *work.Copy) (bool, error) {
 	doubts := c.State().Doubts
 	if len(doubts) == 0 {
-		return false
+		return false, nil
 	}
 	got, d, landed, err := f.landed(ctx, id, doubts)
 	if err != nil {
 		f.log.DebugContext(ctx, "checking whether a save whose reply was lost landed", slog.Uint64("id", id), slog.Any("err", err))
-		return false
+		return false, err
 	}
 	if !landed || got != gen || !c.Settle(ctx, got, d) {
-		return false
+		return false, nil
 	}
 	f.log.InfoContext(ctx, "a save whose reply was lost had landed: carrying on from it", slog.Uint64("id", id), slog.Uint64("generation", got))
 	// Counted once, now the server's Used space has it.
 	f.savedCopy(id, uint64(d.Size), c)
 	f.advanced(id, got, false, c)
-	return true
+	return true, nil
 }
 
 // samePieces says whether a and b are the same content.
@@ -1718,6 +1723,7 @@ func (f *FS) holdsLeftover(ctx context.Context, d *work.Dir, st work.State) bool
 	}
 	content, err := d.OpenLeftover(ctx, st)
 	if err != nil {
+		f.log.Debug("opening changes left by a crash to compare them with their file", tracing.LogPath("file", st.Path), slog.Any("err", err))
 		return false
 	}
 	defer func() { _ = content.Close() }()

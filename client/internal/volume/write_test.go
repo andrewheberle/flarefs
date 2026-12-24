@@ -3771,11 +3771,20 @@ func TestCommitInDoubtSettled(t *testing.T) {
 // it landed isn't known, and opens the file for writing again: the open
 // finds that the save landed, and its first write works.
 func TestOpenAfterAFailedCloseSettlesTheDoubt(t *testing.T) {
-	for _, landed := range []bool{true, false} {
-		t.Run(fmt.Sprintf("landed %v", landed), func(t *testing.T) {
+	tests := []struct {
+		name string
+		lose []lose
+	}{
+		{"it landed", []lose{{"commit", true, session.ErrNoReply}}},
+		{"it didn't land", []lose{{"commit", false, session.ErrNoReply}}},
+		// The save settles it instead.
+		{"it landed, and the open can't check", []lose{{"commit", true, session.ErrNoReply}, {"get_extents", false, errPastReconnect}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
 			s := newServer()
 			fsys := newWriteFS(t, s, t.TempDir())
-			losing(fsys, s, lose{"commit", landed, session.ErrNoReply})
+			losing(fsys, s, tt.lose...)
 			h, err := fsys.OpenWrite(t.Context(), 3, true)
 			if err != nil {
 				t.Fatal(err)
