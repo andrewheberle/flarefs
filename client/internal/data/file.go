@@ -21,6 +21,23 @@ const Readahead = 512 << 10
 // at a 32 MiB file's average chunk, as the reader moves.
 const MaxReadahead = 8 << 20
 
+// MaxReadaheadChunks is the most chunks readahead fetches ahead of a
+// reader, however small they are (#505). The window holds 128 of the
+// smallest chunk FastCDC cuts (64 KiB, internal/work), so this binds only
+// on a file of smaller chunks, such as one another client cut differently.
+// Without it, a file of 1-byte chunks would queue a fetch, and its
+// goroutine, for each of 8 million.
+const MaxReadaheadChunks = 128
+
+// ReadFetchesAhead is how many of its later chunks a read spanning several
+// fetches while it waits on one (#505). With that one, a read takes at most
+// 4 of the 8 transfers kept for reads, so another file's read still finds
+// one while readahead fills its share. However many chunks one large read
+// spans, as a read on Windows can, it fetches at most 12 MiB early even at
+// MaxChunkLength, well within the smallest cache of 64 MiB, so a chunk it
+// fetched early isn't evicted before it's read.
+const ReadFetchesAhead = 3
+
 // span is the part of one extent a read covers.
 type span struct {
 	// extent is the extent's index in Content.Extents.
@@ -106,15 +123,15 @@ func (f *File) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
 	if !f.exact {
 		f.readahead(ctx, ss)
 	}
-	// The read waits on its chunks in turn, so it starts fetching the rest
-	// before it waits on the first (#505).
-	if len(ss) > 1 {
-		for _, s := range ss[1:] {
-			f.store.Want(ctx, f.content.Extents[s.extent])
-		}
-	}
 	n := 0
-	for _, s := range ss {
+	// The read waits on its chunks in turn, so before it waits on each it
+	// starts fetching the next few: wanted is how many it has asked for,
+	// the first by reading it (#505).
+	wanted := 1
+	for i, s := range ss {
+		for ; wanted < len(ss) && wanted <= i+ReadFetchesAhead; wanted++ {
+			f.store.Want(ctx, f.content.Extents[ss[wanted].extent])
+		}
 		got, err := f.store.ReadAt(ctx, f.content.Extents[s.extent], p[n:n+int(s.to-s.from)], s.from)
 		n += got
 		if err != nil {
@@ -156,12 +173,17 @@ func (f *File) readahead(ctx context.Context, ss []span) {
 	}
 	f.read = max(f.read, readTo)
 	f.fetched = max(f.fetched, chunksTo)
-	// The chunks holding the window's bytes that aren't fetched yet.
+	// The chunks holding the window's bytes that aren't fetched yet, up to
+	// MaxReadaheadChunks past the one holding the furthest byte read.
 	var ahead []Extent
 	if horizon := min(f.read+f.window, f.content.Size); horizon > f.fetched {
-		ahead = f.content.Extents[f.content.locate(f.fetched) : f.content.locate(horizon-1)+1]
-		end := ahead[len(ahead)-1]
-		f.fetched = end.Offset + int64(end.Length)
+		from := f.content.locate(f.fetched)
+		to := min(f.content.locate(horizon-1), f.content.locate(f.read-1)+MaxReadaheadChunks)
+		if to >= from {
+			ahead = f.content.Extents[from : to+1]
+			end := ahead[len(ahead)-1]
+			f.fetched = end.Offset + int64(end.Length)
+		}
 	}
 	f.window = min(f.window*2, MaxReadahead)
 	f.mu.Unlock()

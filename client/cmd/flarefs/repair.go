@@ -43,6 +43,9 @@ type repairConfig struct {
 	server *url.URL
 	token  string
 	dryRun bool
+	// concurrency is how many chunks to send at once: 8, as before a
+	// mount downloaded more at once (#505).
+	concurrency int
 }
 
 func newRepairCommand(env environment) *repairCommand {
@@ -105,7 +108,7 @@ func (c *repairCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args
 	if err := announceRepair(c.env.stderr, cfg, volume); err != nil {
 		return err
 	}
-	done, err := r.Repair(ctx, backup.RepairConfig{Server: cfg.server, AdminToken: cfg.token, Concurrency: data.BulkTransfers, DryRun: cfg.dryRun})
+	done, err := r.Repair(ctx, backup.RepairConfig{Server: cfg.server, AdminToken: cfg.token, Concurrency: cfg.concurrency, DryRun: cfg.dryRun})
 	if err != nil {
 		err = fmt.Errorf("repairing the Volume %s at %s: %w", volume, cfg.server, err)
 	}
@@ -160,7 +163,7 @@ func newRepairConfig(args []string, flags repairFlags, env environment) (repairC
 	if args[0] == "" {
 		return repairConfig{}, errors.New("the folder is empty")
 	}
-	cfg := repairConfig{folder: args[0], dryRun: flags.dryRun}
+	cfg := repairConfig{folder: args[0], dryRun: flags.dryRun, concurrency: data.BulkTransfers}
 	if flags.server == "" {
 		return cfg, nil
 	}

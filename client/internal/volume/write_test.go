@@ -21,6 +21,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/andrewheberle/flarefs/client/internal/data"
@@ -1507,51 +1508,43 @@ func TestCommitGoesAlongsideItsUploads(t *testing.T) {
 // TestCommitUploadsEightAtOnce checks that a Commit uploads up to 8
 // chunks at once, and no more: a mount downloads more at once (#505), but
 // more uploads haven't been measured, and could crowd out an office's
-// uplink (#563).
+// uplink (#563). synctest.Wait returns once every upload that can start
+// has, so the count is exact.
 func TestCommitUploadsEightAtOnce(t *testing.T) {
-	const want = 8
-	s := newServer()
-	s.uploadGate = make(chan struct{})
-	var open sync.Once
-	release := func() { open.Do(func() { close(s.uploadGate) }) }
-	fsys := newWriteFS(t, s, t.TempDir())
-	// Cleanups run last first, so a failure opens the gate before the
-	// file system's cleanups wait for its uploads.
-	t.Cleanup(release)
-	content := randomBytes(9, 12<<20)
-	e, h, err := fsys.Create(t.Context(), 2, "big.bin", vfs.CreateOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for off := 0; off < len(content); off += 128 << 10 {
-		mustWrite(t, h, string(content[off:off+128<<10]), int64(off))
-	}
-	flushed := make(chan error, 1)
-	go func() { flushed <- h.Flush(t.Context()) }()
-
-	deadline := time.Now().Add(5 * time.Second)
-	for s.inUpload.Load() < want {
-		if time.Now().After(deadline) {
-			t.Fatalf("%d uploads at once, want %d", s.inUpload.Load(), want)
+	synctest.Test(t, func(t *testing.T) {
+		const want = 8
+		s := newServer()
+		s.uploadGate = make(chan struct{})
+		fsys := newWriteFS(t, s, t.TempDir())
+		content := randomBytes(9, 12<<20)
+		e, h, err := fsys.Create(t.Context(), 2, "big.bin", vfs.CreateOptions{})
+		if err != nil {
+			t.Fatal(err)
 		}
-		time.Sleep(time.Millisecond)
-	}
-	// Give any more uploads time to start.
-	time.Sleep(50 * time.Millisecond)
-	release()
-	if err := <-flushed; err != nil {
-		t.Fatal(err)
-	}
-	_ = h.Close()
-	if got := s.mostInUpload.Load(); got != want {
-		t.Errorf("%d uploads at once, want %d", got, want)
-	}
-	if _, uploads, _ := s.counts(); uploads <= want {
-		t.Errorf("%d chunks uploaded, want more than %d, so they had to wait", uploads, want)
-	}
-	if got, _ := s.content(e.ID); got != string(content) {
-		t.Error("the server's content differs")
-	}
+		for off := 0; off < len(content); off += 128 << 10 {
+			mustWrite(t, h, string(content[off:off+128<<10]), int64(off))
+		}
+		flushed := make(chan error, 1)
+		go func() { flushed <- h.Flush(t.Context()) }()
+		synctest.Wait()
+		if got := s.inUpload.Load(); got != want {
+			t.Errorf("%d uploads at once, want %d", got, want)
+		}
+		close(s.uploadGate)
+		if err := <-flushed; err != nil {
+			t.Fatal(err)
+		}
+		_ = h.Close()
+		if got := s.mostInUpload.Load(); got != want {
+			t.Errorf("%d uploads at once, want %d", got, want)
+		}
+		if _, uploads, _ := s.counts(); uploads <= want {
+			t.Errorf("%d chunks uploaded, want more than %d, so they had to wait", uploads, want)
+		}
+		if got, _ := s.content(e.ID); got != string(content) {
+			t.Error("the server's content differs")
+		}
+	})
 }
 
 // TestCommitGoesAfterItsUploads checks that a Commit isn't marked

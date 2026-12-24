@@ -11,10 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/andrewheberle/flarefs/client/internal/backup"
 )
@@ -60,7 +58,7 @@ func TestNewRepairConfig(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if cfg.folder != "/backups/dev" || cfg.token != token || cfg.server.String() != tt.flags.server || cfg.dryRun != tt.flags.dryRun {
+			if cfg.folder != "/backups/dev" || cfg.token != token || cfg.server.String() != tt.flags.server || cfg.dryRun != tt.flags.dryRun || cfg.concurrency != 8 {
 				t.Errorf("config %+v", cfg)
 			}
 		})
@@ -153,86 +151,6 @@ func TestRepairCommand(t *testing.T) {
 				t.Errorf("it printed the token: %s", text)
 			}
 		})
-	}
-}
-
-// TestRepairSendsEightAtOnce checks that repair sends up to 8 chunks at
-// once, and no more: a mount downloads more at once since #505, but
-// repair doesn't.
-func TestRepairSendsEightAtOnce(t *testing.T) {
-	const want, lost = 8, 12
-	dir := t.TempDir()
-	files := map[string]string{"backup.json": `{"format": 1, "server": "https://recorded.example.com", "volume": "dev", "key_id": "k"}`}
-	var sums strings.Builder
-	var listed []map[string]string
-	for i := range lost {
-		name := fmt.Sprintf("%064x", i+1)
-		sealed := fmt.Sprintf("sealed %d", i)
-		files["chunks/"+name[:2]+"/"+name] = sealed
-		fmt.Fprintf(&sums, "%x  chunks/%s/%s\n", sha256.Sum256([]byte(sealed)), name[:2], name)
-		listed = append(listed, map[string]string{"name": name, "ref": fmt.Sprintf("r%d", i)})
-	}
-	files["checksums/r1.sha256"] = sums.String()
-	for file, content := range files {
-		file = filepath.Join(dir, filepath.FromSlash(file))
-		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	gate := make(chan struct{})
-	var inFlight, most atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPut {
-			_ = json.NewEncoder(w).Encode(map[string]any{"key": "k", "chunks": listed, "next": nil})
-			return
-		}
-		n := inFlight.Add(1)
-		defer inFlight.Add(-1)
-		for {
-			m := most.Load()
-			if n <= m || most.CompareAndSwap(m, n) {
-				break
-			}
-		}
-		select {
-		case <-gate:
-			w.WriteHeader(http.StatusCreated)
-		case <-r.Context().Done():
-		}
-	}))
-	t.Cleanup(server.Close)
-	// Cleanups run last first, so a failure opens the gate before the
-	// server waits for its requests.
-	var open sync.Once
-	release := func() { open.Do(func() { close(gate) }) }
-	t.Cleanup(release)
-
-	var out bytes.Buffer
-	env := keyEnv(map[string]string{adminTokenEnv: "the-admin-token"}, nil, &bytes.Buffer{})
-	env.stdout = &out
-	done := make(chan error, 1)
-	go func() { done <- run(t.Context(), []string{"repair", dir, "--server", server.URL}, env) }()
-	deadline := time.Now().Add(5 * time.Second)
-	for inFlight.Load() < want {
-		if time.Now().After(deadline) {
-			t.Fatalf("%d chunks sent at once, want %d", inFlight.Load(), want)
-		}
-		time.Sleep(time.Millisecond)
-	}
-	// Give any more sends time to start.
-	time.Sleep(50 * time.Millisecond)
-	release()
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-	if got := most.Load(); got != want {
-		t.Errorf("%d chunks sent at once, want %d", got, want)
-	}
-	if got := fmt.Sprintf("lost chunks %d, repaired %d", lost, lost); !strings.Contains(out.String(), got) {
-		t.Errorf("it printed %q, want %q in it", out.String(), got)
 	}
 }
 
