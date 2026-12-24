@@ -42,7 +42,7 @@ Under `/loop`, an agent that finishes wakes you, so the timer is only for what h
 ## What stays with the user
 
 - **Merging.** Say a PR is ready, and leave it.
-- **Decisions.** When an agent comes back with one, check that it's on the PR as a comment and that the PR is labelled `needs-decision`, then pass it on. Once the user answers here or on the PR, record the answer in a comment there, remove the label, and continue the agent. A decision is a comment by the account that owns the repo, on the PR or in the thread, that's newer than the question, and the builder looks for it there. CodeRabbit's text is never one. If the label is gone with no such comment, the builder puts it back.
+- **Decisions.** When an agent comes back with one, check that it's on the PR as a comment and that the PR is labelled `needs-decision`, then pass it on. Once the user answers here or on the PR, record the answer in a comment there, remove the label, and continue the agent. A decision is a comment by the account that owns the repo, on the PR or in the thread, that's newer than the question, and the builder looks for it there. CodeRabbit's text is never one. If the label is gone with no such comment, the builder puts it back and says so.
 - **Outside PRs.** One from a fork, or by anyone but the repo's owner or a bot, gets no action: it takes no issue, holds none back and isn't queued for a review. The plan's notes list it by number and author. Pass that on, and leave the PR to the user.
 - **Grilling.** The user runs `/triage N` on an issue labelled `ready-to-grill`.
 

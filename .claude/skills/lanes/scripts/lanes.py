@@ -105,18 +105,14 @@ def login(node):
     return cr.login(node) or "ghost"  # GitHub's name for a deleted account
 
 
-def bot(node):
-    return (node.get("author") or {}).get("__typename") == "Bot"
-
-
 def outside(pr, owner):
     """A PR from a fork, or by anyone but the owner or a bot. The user handles these, and lanes leave them be."""
-    return pr["isCrossRepository"] or not (cr.by_owner(pr, owner) or bot(pr))
+    return pr["isCrossRepository"] or not (cr.by_owner(pr, owner) or cr.by_bot(pr))
 
 
 def title(node, owner):
     """An issue's or PR's title, if agents may read it. Its author can change it at any time."""
-    return node["title"] if cr.by_owner(node, owner) or bot(node) else f"(opened by {login(node)})"
+    return node["title"] if cr.by_owner(node, owner) or cr.by_bot(node) else f"(opened by {login(node)})"
 
 
 def named(branch):
@@ -194,7 +190,7 @@ def read_github(owner, repo, now):
             files = {f["filename"] for n in range(1, 31) for f in cr.gh(f"{base}/pulls/{p['number']}/files?per_page=100&page={n}")}
         prs.append({
             "number": p["number"], "title": p["title"], "draft": p["isDraft"], "branch": p["headRefName"],
-            "bot": bot(p), "labels": names(p), "files": files,
+            "bot": cr.by_bot(p), "labels": names(p), "files": files,
             "issues": {i["number"] for i in p["closingIssuesReferences"]["nodes"]} | named(p["headRefName"]) | closes(p["body"] or ""),
             "threads": sum(not t["isResolved"] for t in p["reviewThreads"]["nodes"]),
             "checks": checks(p, required), "conflicts": p["mergeable"] == "CONFLICTING", "head": p["headRefOid"], "stacked": p["baseRefName"] != "main",
@@ -213,7 +209,7 @@ def read_github(owner, repo, now):
         "used": max((r["used"] for r in seen if r["used"]), default=None),
         "due": max((r["due"] for r in seen if r["due"]), default=None),
         "merged": [{"pr": p["number"], "title": title(p, owner), "at": p["mergedAt"]} for p in pulls["recent"]["nodes"]
-                   if p["mergedAt"] and not bot(p)],
+                   if p["mergedAt"] and not cr.by_bot(p)],
     }
     # What main changed since each PR branched matters only once the PR could merge.
     for p in prs:
@@ -364,7 +360,7 @@ def plan(snap, cfg, now, here=(), preparing=(), unpushed=None):
         out["do"].append({"action": "prepare", "issue": k, "title": issues[k]["title"], "with": sorted(i["number"] for i in groups[k] if i["number"] != k)})
 
     for o in snap["outside"]:
-        out["notes"].append(f"PR #{o['pr']} by {o['author']} comes from outside, so it's yours to handle. Lanes leave it be, and it holds no issue back.")
+        out["notes"].append(f"PR #{o['pr']} by {o['author']} comes from outside, so it's yours to handle. Lanes give it no issue, files or review.")
     for i in issues.values():
         if i["claims_blocker"]:
             others = sorted(i["claims_blocker"])

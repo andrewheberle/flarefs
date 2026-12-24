@@ -261,7 +261,7 @@ class Rabbit(unittest.TestCase):
     def read(self, runs=(), comments=()):
         suites = [{"checkRuns": {"nodes": [{"status": s, "conclusion": c, "title": t, "startedAt": at.isoformat()} for s, c, t, at in runs]}}]
         return lanes.rabbit({"commits": {"nodes": [{"commit": {"checkSuites": {"nodes": suites}}}]},
-                             "comments": {"nodes": [{"author": {"login": who}, "createdAt": at.isoformat(), "updatedAt": at.isoformat(), "body": body} for who, body, at in comments]}}, NOW, "andrewheberle")
+                             "comments": {"nodes": [{"author": {"login": who}, "createdAt": at.isoformat(), "updatedAt": at.isoformat(), "body": body} for who, body, at in comments]}}, NOW, OWNER)
 
     def test_status(self):
         skipped = ("COMPLETED", "SKIPPED", "Review skipped: automatic reviews are disabled", ago(5))
@@ -433,7 +433,7 @@ def raw_issue(number, *labels, touches=(), author=OWNER, kind="User", title=None
 
 def raw_pr(number, branch, files=(A,), author=OWNER, kind="User", fork=False, body="", closing=(), draft=False, title=None, runs=()):
     return {"number": number, "title": title or f"pr {number}", "body": body, "isDraft": draft, "mergeable": "MERGEABLE", "baseRefName": "main",
-            "headRefName": branch, "headRefOid": "abc", "isCrossRepository": fork, "author": {"login": author, "__typename": kind},
+            "headRefName": branch, "headRefOid": "abc", "isCrossRepository": fork, "author": {"login": author, "__typename": kind} if author else None,
             "labels": {"nodes": []}, "files": {"totalCount": len(files), "nodes": [{"path": f} for f in files]},
             "closingIssuesReferences": {"nodes": [{"number": n} for n in closing]}, "reviewThreads": {"nodes": []}, "head": {"nodes": []},
             "comments": {"nodes": []}, "commits": {"nodes": [{"commit": {"checkSuites": {"nodes": [{"checkRuns": {"nodes": list(runs)}}]}}}]}}
@@ -485,6 +485,7 @@ class Outside(unittest.TestCase):
             ("changing a ready issue's files", "stranger", raw_pr(10, "patch-1", files=[A], author="stranger", fork=True)),
             ("by someone else, from a branch here", "helper", raw_pr(10, "fix/1-x", files=[A], author="helper")),
             ("by a bot, from a fork", "renovate", raw_pr(10, "renovate/x", files=[A], author="renovate", kind="Bot", fork=True)),
+            ("by a deleted account", "ghost", raw_pr(10, "patch-1", files=[A], author=None, fork=True)),
         ]:
             with self.subTest(name):
                 _, after = from_github(self.issues, [theirs])

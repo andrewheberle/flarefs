@@ -21,7 +21,7 @@ QUERY = """
 query($owner:String!,$repo:String!,$num:Int!,$endCursor:String){
  repository(owner:$owner,name:$repo){pullRequest(number:$num){
   state isDraft labels(first:50){nodes{name}} headRefName headRefOid baseRefName isCrossRepository maintainerCanModify
-  reviews(last:100){nodes{author{login} submittedAt url commit{oid} body}}
+  reviews(last:100){nodes{author{login __typename} submittedAt url commit{oid} body}}
   comments(last:100){nodes{author{login __typename} createdAt url body}}
   reviewThreads(first:50,after:$endCursor){pageInfo{hasNextPage endCursor}
    nodes{id isResolved isOutdated path line
@@ -45,6 +45,11 @@ def by_owner(node, owner):
     """Whether the account that owns the repo wrote it. It's the one account agents take decisions and
     requests from, as anyone can write on a public repo. In an organization's repo no account matches."""
     return login(node).lower() == owner.lower()
+
+
+def by_bot(node):
+    """Whether an app wrote it, such as CodeRabbit or Renovate, rather than a person."""
+    return (node.get("author") or {}).get("__typename") == "Bot"
 
 
 def is_bot(node):
@@ -129,14 +134,14 @@ def state(owner, repo, num):
     ]
     reviews = [r for r in pr["reviews"]["nodes"] if is_bot(r) and r["body"].strip()]
 
-    def trusted(node):
+    def readable(node):
         return is_bot(node) or by_owner(node, owner)
 
     def stranger(node):
-        return not trusted(node) and (node["author"] or {}).get("__typename") != "Bot"
+        return not readable(node) and not by_bot(node)
 
     comments = pr["comments"]["nodes"]
-    left_out = [c["url"] for c in comments if stranger(c)]
+    left_out = [c["url"] for c in comments if stranger(c)] + [r["url"] for r in pr["reviews"]["nodes"] if stranger(r) and r["body"].strip()]
     open_threads, others = [], []
     for t in threads:
         notes = t["comments"]["nodes"]
@@ -148,7 +153,7 @@ def state(owner, repo, num):
         if t["isResolved"]:
             continue
         left_out += [n["url"] for n in notes if stranger(n)]
-        notes = [n for n in notes if trusted(n)]  # CodeRabbit's are among them, so it's never empty
+        notes = [n for n in notes if readable(n)]  # CodeRabbit's are among them, so it's never empty
         open_threads.append({
             "status": "needs_action" if is_bot(notes[-1]) else "awaiting_coderabbit",
             "path": t["path"], "line": t["line"], "outdated": t["isOutdated"],
@@ -173,9 +178,9 @@ def state(owner, repo, num):
         # The owner's and CodeRabbit's, but for the walkthrough: answers to body findings, and CodeRabbit's replies.
         "pr_comments": [
             {"author": login(c), "at": c["createdAt"], "url": c["url"], "body": clean(c["body"])[:3000]}
-            for c in comments if trusted(c) and "summarize by coderabbit.ai" not in c["body"]
+            for c in comments if readable(c) and "summarize by coderabbit.ai" not in c["body"]
         ],
-        # Other people's, on the PR and in CodeRabbit's open threads: to mention, not to read.
+        # Other people's, on the PR, in its reviews and in CodeRabbit's open threads: to mention, not to read.
         "comments_by_others": {"count": len(left_out), "links": left_out},
     }
 

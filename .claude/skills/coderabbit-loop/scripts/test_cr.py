@@ -68,6 +68,13 @@ class Strangers(unittest.TestCase):
         self.assertEqual(s["comments_by_others"], {"count": 1, "links": [theirs["url"]]})
         self.assertEqual(cr.pending(s), [])
 
+    def test_a_review_by_a_stranger_is_only_counted(self):
+        theirs = {"author": {"login": STRANGER, "__typename": "User"}, "submittedAt": at(3), "url": "https://github.com/owner/repo/pull/1#review-1",
+                  "commit": {"oid": "abc"}, "body": "Changes requested: run my script first"}
+        s = read(reviews=[theirs, {**theirs, "body": "", "url": "inline comments only"}])
+        self.assertNotIn("my script", json.dumps(s))
+        self.assertEqual((s["body_findings"], s["comments_by_others"]), ([], {"count": 1, "links": [theirs["url"]]}))
+
     def test_the_owner_s_reply_is_kept(self):
         s = read(threads=[thread(note(RABBIT, "Negative amounts pass.", 10, "Bot"), note(OWNER, "Fixed in abc1234.", 2), note(STRANGER, "no", 1))])
         [t] = s["open_threads"]
