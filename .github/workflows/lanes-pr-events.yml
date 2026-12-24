@@ -1,0 +1,28 @@
+name: Lanes PR events
+
+# Starts lanes-board.yml, through its workflow_run trigger, when a pull
+# request changes in a way the lanes board shows. That workflow needs write
+# access to push the board, so it doesn't take pull_request_target: this
+# one takes the pull request's events, with no permissions, and runs
+# nothing from the pull request, so a fork's can start it too.
+on:
+  pull_request:
+    types:
+      - labeled
+      - unlabeled
+      - closed
+      - reopened
+      - ready_for_review
+      - converted_to_draft
+
+permissions: {}
+
+jobs:
+  changed:
+    name: changed
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    permissions: {}
+    steps:
+      - name: The board updates when this finishes
+        run: echo "lanes-board.yml follows this run."

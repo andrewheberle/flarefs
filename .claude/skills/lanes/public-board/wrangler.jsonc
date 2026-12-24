@@ -1,0 +1,9 @@
+// The public lanes board: static files only, so no Worker runs and requests
+// to it aren't billed. Workers Builds deploys it when this folder changes on
+// main (docs/agents/lanes.md). The data comes from the lanes-board branch, in
+// the browser, so an update to it needs no build.
+{
+  "name": "flarefs-lanes",
+  "compatibility_date": "2026-12-18",
+  "assets": { "directory": "./public" }
+}

@@ -554,6 +554,62 @@ class Titles(unittest.TestCase):
                 self.assertNotIn(self.theirs, out.getvalue())
 
 
+class Public(unittest.TestCase):
+    """The board a workflow publishes, which anyone can read."""
+    issues = [raw_issue(1, "ready-for-agent", touches=[A]), raw_issue(2, "ready-for-agent", touches=[B], author="reporter")]
+    prs = [raw_pr(9, "issue/1", files=[A]), raw_pr(10, "patch-1", files=[C], author="stranger", fork=True, title="theirs"),
+           raw_pr(11, "fix/2-x", files=[B], author="helper", title="helper's")]
+    merged = [raw_merged(8, "stranger", fork=True, title="theirs"), raw_merged(7)]
+
+    def read(self, cfg=CFG):
+        with github(self.issues, self.prs, claims=[1], merged=self.merged):
+            snap = lanes.read_github(OWNER, "flarefs", NOW)
+        return lanes.board(snap, cfg, NOW, public=True)
+
+    def test_leaves_out_outside_authors(self):
+        b = self.read()
+        for login in ("stranger", "helper"):
+            with self.subTest(login):
+                self.assertNotIn(login, json.dumps(b))
+        self.assertIn("PR #10 comes from outside", " ".join(b["notes"]))
+        self.assertIn("PR #11 comes from outside", " ".join(b["notes"]))
+        self.assertEqual(b["merged"], [{"pr": 8, "title": "", "at": ago(5).isoformat()}, {"pr": 7, "title": "pr 7", "at": ago(5).isoformat()}])
+        self.assertIn("(opened by reporter)", json.dumps(b), "an issue's author shows, as on the private board")
+
+    def test_the_private_board_still_names_them(self):
+        with github(self.issues, self.prs, claims=[1], merged=self.merged):
+            snap = lanes.read_github(OWNER, "flarefs", NOW)
+        b = lanes.board(snap, CFG, NOW)
+        self.assertIn("PR #10 by stranger comes from outside", " ".join(b["notes"]))
+        self.assertEqual(b["merged"][0]["title"], "(opened by stranger)")
+
+    def test_holds_nothing_of_the_pc(self):
+        pc = CFG | {"builders": 0, "lead": False, "max_waiting": 1, "board": "a-slug-of-this-pc"}
+        self.assertEqual(self.read(pc), self.read(lanes.DEFAULTS), "no setting of the PC changes it")
+        text = json.dumps(self.read(pc))
+        for local in ("a-slug-of-this-pc", str(pathlib.Path.home()), "worktree"):
+            self.assertNotIn(local, text)
+
+    def test_the_command_writes_the_named_file(self):
+        with tempfile.TemporaryDirectory() as folder, github(self.issues, self.prs, claims=[1], merged=self.merged), \
+                mock.patch.object(lanes, "worktrees", side_effect=AssertionError("reads no worktree")), \
+                mock.patch.object(lanes.dt, "datetime", mock.Mock(now=lambda tz: NOW, fromisoformat=dt.datetime.fromisoformat)), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            path = pathlib.Path(folder) / "board.json"
+            lanes.write_board(argparse.Namespace(repo=f"{OWNER}/flarefs", public=str(path)), CFG | {"max_waiting": 1})
+            self.assertEqual(json.loads(path.read_text()), json.loads(json.dumps(self.read(lanes.DEFAULTS))))
+            self.assertEqual(out.getvalue().strip(), str(path))
+
+
+class Query(unittest.TestCase):
+    def test_asks_for_few_check_suites(self):
+        # GITHUB_TOKEN has 1,000 GraphQL points an hour for the whole repo. These cost a third of 5 suites and 10 runs.
+        self.assertIn('checkSuites(first:1,filterBy:{checkName:"CodeRabbit"})', lanes.PULLS)
+        self.assertIn('checkRuns(first:5,filterBy:{checkName:"CodeRabbit"', lanes.PULLS)
+        # A finished review can be several commits back.
+        self.assertIn("commits(last:20)", lanes.PULLS)
+
+
 class Trust(unittest.TestCase):
     def test_only_the_owner_is_read(self):
         def text(who, body):
