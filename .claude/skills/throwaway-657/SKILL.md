@@ -6,4 +6,4 @@ disable-model-invocation: true
 
 # Throwaway
 
-Read [the notes](NOTE.md), then run `python3 <skill-dir>/scripts/hello.py`.
+Read [the notes](NOTES.md), then run `python3 <skill-dir>/scripts/helo.py`.
