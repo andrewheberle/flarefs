@@ -208,7 +208,7 @@ A file's versions, the current one first:
 | `current` | `true` for the file's current version, `false` for earlier ones |
 | `size` | In bytes |
 | `created`, `written` | The file's times in that version |
-| `superseded` | When a later version replaced it. The current version has none. |
+| `superseded` | When a save, a rename or a delete replaced it. The current version has none. |
 | `machine` | The machine that saved it, if known. The current version doesn't have it. |
 | `name` | The file's name in that version, if it had one |
 
@@ -228,7 +228,7 @@ A restore, with `--restore`, once it's done:
 |---|---|
 | `id` | The deleted file's ID. Only with `--deleted`. |
 | `generation` | The version restored |
-| `path` | Where it was restored to |
+| `path` | Where it was restored to. For a file that's there, the path keeps the upper and lower case you gave it in. |
 
 - Times are RFC 3339 in UTC, always with nine decimals, such as `"2026-12-24T09:30:00.123000000Z"`, so they sort and compare as text. To compare one with a moment, leave the `Z` off the moment, as below.
 - A path is from the **Volume**'s root, with `/` between names.
@@ -238,11 +238,11 @@ A restore, with `--restore`, once it's done:
 For example, to restore the spreadsheets deleted from `Projects` since 09:00 UTC on 24 December, using [`jq`](https://jqlang.org/):
 
 ```sh
-flarefs history <server-url> <volume ID> --deleted /Projects --json > deleted.jsonl
-jq -r 'select(.deleted >= "2026-12-24T09:00:00" and (.path | endswith(".xlsx"))) | .id' deleted.jsonl |
-  while read -r id; do
-    flarefs history <server-url> <volume ID> --deleted /Projects --restore "$id" --json
-  done
+flarefs history <server-url> <volume ID> --deleted /Projects --json > deleted.jsonl &&
+  jq -r 'select(.deleted >= "2026-12-24T09:00:00" and (.path | endswith(".xlsx"))) | .id' deleted.jsonl |
+    while read -r id; do
+      flarefs history <server-url> <volume ID> --deleted /Projects --restore "$id" --json
+    done
 ```
 
 Each restore prints its line. One that's refused, such as when a file has the name again, prints its error, and the loop carries on.

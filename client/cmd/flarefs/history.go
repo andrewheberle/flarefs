@@ -328,16 +328,7 @@ func runHistory(ctx context.Context, c caller, cfg historyConfig, out io.Writer)
 	if err := restoreInto(ctx, c, target, disposition, file.GetId(), ref); err != nil {
 		return err
 	}
-	restored := strings.Join(target, "/")
-	if cfg.json {
-		err = printJSON(out, restoredLine{Generation: ref.String(), Path: restored})
-	} else {
-		_, err = fmt.Fprintf(out, "Restored %s to %s\n", ref, restored)
-	}
-	if err != nil {
-		return fmt.Errorf("printing the result: %w", err)
-	}
-	return nil
+	return printRestored(out, cfg.json, restoredLine{Generation: ref.String(), Path: strings.Join(target, "/")})
 }
 
 // listHistory prints file's current Generation, then those its history
@@ -430,10 +421,10 @@ func restoreInto(ctx context.Context, c caller, target []string, disposition fla
 // restores the one cfg names.
 func runDeleted(ctx context.Context, c caller, cfg historyConfig, out io.Writer) error {
 	d := cfg.deleted
-	if d.restore == 0 && cfg.json {
-		return listDeletedJSON(ctx, c, d.prefix, out)
-	}
 	if d.restore == 0 {
+		if cfg.json {
+			return listDeletedJSON(ctx, c, d.prefix, out)
+		}
 		return listDeleted(ctx, c, d.prefix, out)
 	}
 	var found *flarefsv1.DeletedFile
@@ -468,16 +459,7 @@ func runDeleted(ctx context.Context, c caller, cfg historyConfig, out io.Writer)
 		}
 		return err
 	}
-	restored := strings.Join(target, "/")
-	if cfg.json {
-		err = printJSON(out, restoredLine{ID: found.GetId(), Generation: ref.String(), Path: restored})
-	} else {
-		_, err = fmt.Fprintf(out, "Restored deleted file %d, as %s, to %s\n", found.GetId(), ref, restored)
-	}
-	if err != nil {
-		return fmt.Errorf("printing the result: %w", err)
-	}
-	return nil
+	return printRestored(out, cfg.json, restoredLine{ID: found.GetId(), Generation: ref.String(), Path: strings.Join(target, "/")})
 }
 
 // listDeleted prints the deleted files under prefix, newest first.
@@ -662,6 +644,23 @@ func printGenerationsJSON(out io.Writer, file *flarefsv1.Entry, earlier []*flare
 		}); err != nil {
 			return fmt.Errorf("printing the Generations: %w", err)
 		}
+	}
+	return nil
+}
+
+// printRestored prints the result of a restore, as a JSON line or a message.
+func printRestored(out io.Writer, asJSON bool, line restoredLine) error {
+	var err error
+	switch {
+	case asJSON:
+		err = printJSON(out, line)
+	case line.ID != 0:
+		_, err = fmt.Fprintf(out, "Restored deleted file %d, as %s, to %s\n", line.ID, line.Generation, line.Path)
+	default:
+		_, err = fmt.Fprintf(out, "Restored %s to %s\n", line.Generation, line.Path)
+	}
+	if err != nil {
+		return fmt.Errorf("printing the result: %w", err)
 	}
 	return nil
 }
