@@ -245,7 +245,7 @@ flarefs history <server-url> <volume ID> --deleted /Projects --json > deleted.js
     done
 ```
 
-Giving `--deleted` the file's own path, not the folder's, means the ID restores only a file that was deleted from there. That matters if the **Volume** is rolled back after the listing, as an ID can then belong to another file. So list again after a **Rollback**.
+If the **Volume** is rolled back, discard any listing made before it and list again, as an ID can then belong to another file. Giving `--deleted` the file's own path, not the folder's, makes restoring the wrong file less likely, as the ID is then looked for only at or under that path.
 
 Each restore prints its line. One that's refused, such as when a file has the name again, prints its error, and the loop carries on.
 
