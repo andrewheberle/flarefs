@@ -87,7 +87,7 @@ Without the `integration` tag, `go test ./...` stays off the network. CI runs th
 go test -tags integration,bench -count=1 -v -timeout 30m -run TestScenarios ./internal/integration/
 ```
 
-Each scenario's counts are checked against the budget committed beside it. On Linux and Windows a difference either way fails, so a change that adds or removes server calls updates the budget in the same PR, and the diff shows it. Times are reported, never checked. A scenario also fails if any of its mounts tried a chunk request again, as the counts cover only transfers that finished, so a stall would pass as a slow run. The failure quotes the lines those mounts logged of why.
+Each scenario's counts are checked against the budget committed beside it. On Linux and Windows a difference either way fails, so a change that adds or removes server calls updates the budget in the same PR, and the diff shows it. Times are reported, never checked. A scenario also fails if any of its mounts tried a chunk request again, as the counts cover only transfers that finished, so a stall would pass as a slow run. The failure quotes the lines those mounts logged of why. It fails too if an operation meant to overlap its action's background started after the background had ended, as its time would mean nothing ([Operations that overlap](internal/scenario/scenarios/README.md#operations-that-overlap)).
 
 - `FLAREFS_BENCH_UPDATE=1` writes the budgets for the platform from the run, instead of checking them.
 - `FLAREFS_BENCH_REPEAT` changes how many times each scenario runs.
@@ -124,6 +124,7 @@ go run ./cmd/flarefs-bench -a /mnt/flarefs -a-metrics 127.0.0.1:9464 -results re
 - Scenarios with two **Sessions** run only with a second mount of the same **Volume**, given by `-b` and `-b-metrics`. That mount needs its own `--cache-dir`.
 - Cold-cache scenarios run only with `-restart`, a shell command that restarts every mount with an empty cache. A clean unmount keeps the folder listings, so the command stops the mount's unit, removes its `volumes/<volume-id>/listings` under `--cache-dir`, and starts it again, as with `systemctl --user stop`, `rm` and `systemctl --user start`. It must return once the old mounts have stopped, and each mount must serve metrics at the same address again.
 - Differences from the budgets are reported, but don't fail the run, as a real **Volume** has other users and other latencies.
+- When an operation didn't overlap its action's background, the report has a `didn't overlap` line naming the run, the action and the operation, and the results file lists it. The run doesn't fail, as how long the background takes depends on the network. That action's time means nothing: ignore it, or run the scenario again.
 - `-run` picks scenarios by a regular expression, and `-repeat` sets the number of runs. The results file has the same format as CI's.
 
 `flarefs-bench series` turns a results file into the JSON the comparison reads, so a run against a real mount can be compared or charted the same way. `flarefs-bench chart` draws a few actions from the dashboard's `data.js` as an SVG, one panel each on its own scale; each run on `main` redraws the two the README shows.
