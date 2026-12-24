@@ -51,7 +51,7 @@ A multi-user file system on Cloudflare Workers, Durable Objects and R2, which Wi
 | Earlier versions of files, listed and restored | ✅ | `flarefs history`, in place or beside the file, and deleted files for 30 days; not Explorer's Previous Versions tab |
 | Lost chunks healed | ✅ | From clients whose chunk cache still holds them, and from a Backup with `flarefs repair` (ADR 0030) |
 | A whole **Volume** rolled back to any moment in the last 30 days | ✅ | By the operator, and it can be undone (ADR 0027) |
-| Backups outside Cloudflare | ✅ | `flarefs backup run` to a folder, daily if scheduled, `flarefs backup verify` to check it, `flarefs backup prune` to delete old snapshots, and `flarefs restore` for a file, a folder or a whole **Volume** (ADR 0028); S3-compatible stores in [#224](https://github.com/andrewheberle/flarefs/issues/224) |
+| Backups outside Cloudflare | ✅ | `flarefs backup run` to a folder or an S3-compatible bucket, daily if scheduled, `flarefs backup verify` to check it, `flarefs backup prune` to delete old snapshots from a folder, and `flarefs restore` for a file, a folder or a whole **Volume** (ADR 0028); pruning a bucket in [#687](https://github.com/andrewheberle/flarefs/issues/687) |
 | **Access** | | |
 | Per-user sign-in through one identity provider | ✅ | The Worker's own OAuth server (ADR 0034), for `flarefs login`, the web app and agents |
 | Per-**Volume** lists of who may use it | ✅ | Each **Volume**'s `users` list, for every client that signs in |
@@ -250,7 +250,7 @@ The design review's plan is in phases. Phases 0 and 1 (decisions and spikes) are
   1. a **Volume**'s **Incarnation** in Hello, and clients reacting when it changes ([#220](https://github.com/andrewheberle/flarefs/issues/220)), which is done;
   2. the operator's **Rollback** through point-in-time recovery ([#221](https://github.com/andrewheberle/flarefs/issues/221)), which is done;
   3. an incremental export for **Backups** ([#222](https://github.com/andrewheberle/flarefs/issues/222)), which is done;
-  4. `flarefs backup run` to a local folder ([#223](https://github.com/andrewheberle/flarefs/issues/223)), which is done; then to S3-compatible stores ([#224](https://github.com/andrewheberle/flarefs/issues/224));
+  4. `flarefs backup run` to a local folder ([#223](https://github.com/andrewheberle/flarefs/issues/223)), and to S3-compatible buckets ([#224](https://github.com/andrewheberle/flarefs/issues/224)), which are done;
   5. listing a **Backup**'s files with `flarefs backup list` ([#314](https://github.com/andrewheberle/flarefs/issues/314)), and restoring them to a local folder with `flarefs restore` ([#501](https://github.com/andrewheberle/flarefs/issues/501)) or into the same **Volume** ([#310](https://github.com/andrewheberle/flarefs/issues/310)), which are done;
   6. restoring a **Backup** into a new **Volume** ([#225](https://github.com/andrewheberle/flarefs/issues/225)), checking one with `flarefs backup verify` ([#313](https://github.com/andrewheberle/flarefs/issues/313)), and pruning its destination with `flarefs backup prune` ([#226](https://github.com/andrewheberle/flarefs/issues/226)), which are done.
 - **Protecting chunks** (ADR 0030): failing at once on a damaged chunk, healing lost chunks from clients that still hold them, and repairing them from a **Backup** ([#311](https://github.com/andrewheberle/flarefs/issues/311)) are done.

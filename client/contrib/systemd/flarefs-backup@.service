@@ -26,6 +26,9 @@
 #   # Any other flags of "flarefs backup run":
 #   Environment="FLAREFS_BACKUP_FLAGS=--limit-rate 5Mi"
 #
+# The folder can also be s3://<bucket>/<prefix>: its credentials go in a
+# file for EnvironmentFile= (docs/operating.md, "Backups in a bucket").
+#
 # systemd reads the key with LoadCredential=, and hands the run a copy only
 # it can read, so the key is never in the unit or its environment.
 #

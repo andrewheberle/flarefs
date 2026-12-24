@@ -4,7 +4,7 @@ A **Backup** is a copy of a **Volume** outside the Cloudflare account, for the t
 
 - **Pulled from outside, not pushed from the account.**
   - `flarefs backup` signs in with the key of a **Service account** with the `backup` scope (ADR 0036). It can read the export and chunks, and change nothing. ADR 0036 replaced the read-only backup token, a Worker secret of its own, planned here first.
-  - The destination is a local folder, or later any S3-compatible store. Its credentials never enter the account, so whoever takes over the account can't delete the **Backups**.
+  - The destination is a local folder, or a bucket of any S3-compatible service (#224). Its credentials never enter the account, so whoever takes over the account can't delete the **Backups**.
 - **What a Backup holds:**
   - chunks exactly as R2 stores them: ciphertext, under their keyed names (ADR 0023);
   - the **Volume**'s key, wrapped by the master key;
@@ -36,7 +36,13 @@ A **Backup** is a copy of a **Volume** outside the Cloudflare account, for the t
   - `keys/` holds the **Volume**'s key as each master key has wrapped it.
   - `snapshots/` holds two files for each snapshot: its records, sorted by key, and a manifest. The records are complete in themselves, so no snapshot depends on another, at about 1 GB each for the README's office. The manifest can be read without the master key: the server, the **Volume**, times, key IDs, counts, and the keyed names of missing chunks.
   - `chunks/` holds each chunk once, and `checksums/` a list of SHA-256s for each few thousand copied, as `sha256sum --check` reads them. A chunk counts as copied once its checksum is written. One that's copied again has its old checksum removed first, as the server may have sealed it again, as other bytes.
-- **The destination prunes itself.** `flarefs backup prune` (#226) keeps a schedule of snapshots, by default one a day for 30 days and one a month for 12 months, set by flags. It then deletes the chunks no kept snapshot names. It honours object locks at the destination, which are the defence against ransomware or a stolen credential there. Garbage collection in the account never touches a destination.
+- **A bucket holds the same files as a folder** (settled December 2026, in #224), so a copy of either works as the other. One small internal interface, with put, get, size, delete and list, is all a store has to give, and both implement it.
+  - **The client is `github.com/minio/minio-go/v7`.** It does the signing, multipart uploads and listing, and sends the `Content-MD5` that a bucket with a default lock requires of each upload. It adds 13 modules, counting itself, and about 3 MB to the binary. FlareFS adds its own retries for longer outages, and goes on with a download whose connection was lost.
+  - **Locking objects is left to the bucket.** FlareFS neither sets nor extends a lock, so its credentials need no right to, and one set of rules covers services whose locks differ. What a locked bucket refuses is harmless: a chunk that's there already is read, and its checksum recorded, and an unfinished snapshot's manifest that can't be removed no longer counts once a later snapshot has finished.
+  - **A run holds a lock made of small objects,** as a bucket has no lock that goes when a run dies, and not every service honours `If-None-Match`. It writes one in `locks/`, then looks for other runs' and stops if there's a live one. As listings show every object written before them, two that start together may both stop, but never both go on. It writes a new one every 5 minutes, since a locked bucket may refuse to replace the old, and looks again. A run that can't renew for 25 minutes stops, and others take a lock not renewed for 30 as dead. All ages are between times the bucket gives, so no machine's clock matters. A run that ends says so in one more object if the bucket won't delete the rest.
+  - **What a run reads at an offset is copied to a temporary file first:** a snapshot's records, about 1 GB each for the README's office. It's as encrypted there as in the bucket.
+  - **A bucket that fails is never taken for a damaged Backup.** A run, a check or a restore stops with an error of its own, rather than exporting in full or reporting chunks as missing.
+- **The destination prunes itself.** That works only for a folder so far, and #687 is for buckets. `flarefs backup prune` (#226) keeps a schedule of snapshots, by default one a day for 30 days and one a month for 12 months, set by flags. It then deletes the chunks no kept snapshot names. In a bucket, it will honour object locks, which are the defence against ransomware or a stolen credential there. Garbage collection in the account never touches a destination.
   - The newest complete snapshot always stays, and so does an unfinished one. For each day or month, in UTC, an incomplete snapshot counts only if none is complete (settled December 2026, from triaging #223).
   - It reads the records of every snapshot it keeps before it deletes anything, and deletes nothing if one can't be read, or if any manifest can't: what that snapshot needs isn't known then. If a snapshot can't be deleted, its chunks stay.
   - It takes a run's lock, as a run counts on the chunks it found.
@@ -59,11 +65,14 @@ A **Backup** is a copy of a **Volume** outside the Cloudflare account, for the t
   - Worker requests rise from 23% to about 27%, and R2 Class B reads from 19% to about 23%: about 0.38M chunk reads a month, plus a few thousand export pages.
   - DO requests barely move. DO rows read add about 10M a month, plus about 6M for a full export, of 25 billion. An export writes no rows. Logging the changes to **Generation history** that no other change covers adds about 0.1M rows a month, each removed 30 days later, whether or not anyone takes **Backups**.
   - The first **Backup** copies every chunk, about 6M with history's. That's 6M Worker requests and Class B reads, once: inside what the office leaves of the included amounts, or about $4 if something else has used them.
-  - The destination's storage, about 1.4 TB and 1 GB for each snapshot kept, is outside Cloudflare: free on a local disk, roughly $8-32 a month on B2 or S3.
+  - The destination's storage, about 1.4 TB and 1 GB for each snapshot kept, is outside Cloudflare: free on a local disk, about $10 a month on B2, $27 on R2 and $34 on S3 (`docs/operating.md` has the rest).
 
 ## Considered options
 
 - **A Worker on a cron pushing to S3.** Nothing outside Cloudflare is needed, but the destination's credentials would live in the account. It's safe only with write-only credentials and object locks at the destination. It may come later, as an option.
+- **AWS's own SDK for Go,** instead of `minio-go`. It's the reference client, but the largest: 5.4 MB, with an update to consider most weeks. AWS warns that its defaults, made for S3 itself, may not suit other services.
+- **Signing requests ourselves,** with AWS's signer alone. It's the smallest, but multipart uploads, retries and each service's quirks would be ours to keep right.
+- **FlareFS locking each object,** and extending the locks of chunks that snapshots still need. It would cover a chunk for as long as it's needed, but R2 has no such call, and extending millions of them has a cost on every run.
 - **Plaintext copies,** readable without the master key. Anyone who got the copy could read every file, which ADR 0023 exists to prevent.
 - **Snapshots kept in the account,** referenced by GC. They don't survive losing the account, which is this ADR's whole purpose (#177 keeps them for later).
 - **A full export every run.** Simpler, but it reads the whole **Volume** daily, and makes a large one slower to back up.

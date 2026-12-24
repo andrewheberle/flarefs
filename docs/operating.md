@@ -272,7 +272,7 @@ Each change logs `changed Device settings`, with the **Volume**, the **Device** 
 
 ## Backups
 
-A **Backup** is a copy of a **Volume** outside the account (ADR 0028), for losing the account or the bucket. `flarefs backup run` takes one into a local folder, on Linux or Windows. `flarefs backup list` shows what it holds, `flarefs backup verify` checks it, and `flarefs restore` gets files back out. `flarefs backup prune` deletes old snapshots, which a run never does.
+A **Backup** is a copy of a **Volume** outside the account (ADR 0028), for losing the account or the bucket. `flarefs backup run` takes one into a local folder, on Linux or Windows, or into an S3-compatible bucket (Backups in a bucket, below). `flarefs backup list` shows what it holds, `flarefs backup verify` checks it, and `flarefs restore` gets files back out. `flarefs backup prune` deletes old snapshots from a folder, which a run never does.
 
 1. Issue a **Service account** with the `backup` scope (above), and add `svc:<name>` to the **Volume**'s `users` list.
 2. On a machine outside Cloudflare, make a folder for this **Volume** alone. On a disk of its own, use a folder on the disk rather than where it's mounted: if the disk isn't mounted, the folder isn't there, and the run fails instead of filling the system disk.
@@ -289,7 +289,7 @@ The first run copies every chunk, and can take days. Stop it when you like, as t
 - 65: the snapshot is finished, but some chunks were missing or damaged. The snapshot's manifest names them all, and the log the first ten. The next run tries again those the **Volume** still needs. The earlier snapshot stays marked incomplete, and may go on lacking a chunk that only it needs. If it keeps happening, look for lost chunks (Logs to watch, above). While chunks from before v0.2.0 are still being sealed, it's expected.
 - 77: the server refused the key. A key lasts a year at most, so renew it before then.
 - 78: the server URL isn't one the client can use, such as an `http://` one, or the systemd unit has no server or folder set.
-- 1: anything else, such as no connection, a full disk, or another run using the folder.
+- 1: anything else, such as no connection, a full disk, a bucket that can't be used, or another run using the folder or bucket.
 
 **Keep the master key.** Nothing in the folder can be read or restored without it, so keep its copy outside Cloudflare, and not in the same folder. Someone with the folder alone can still see some of the **Volume**'s shape, such as how many files there are and their sizes, which ADR 0028 lists.
 
@@ -342,6 +342,72 @@ A service key needs both `--server` and `--volume`. Their names in the **Backup*
 
 To restore a whole **Volume**, see below.
 
+### Backups in a bucket
+
+`<folder>` can also be `s3://<bucket>/<prefix>` in `flarefs backup run`, `list` and `verify`, `flarefs restore` and `flarefs repair`. The bucket then holds the same files as a folder would, and nothing in it is readable without the master key. FlareFS has been tested with [versitygw](https://github.com/versity/versitygw), a small S3-compatible server, but **not yet with a real bucket of Amazon S3, Backblaze B2 or Cloudflare R2**. The steps for those come from their documentation.
+
+```sh
+export AWS_ENDPOINT_URL_S3=https://s3.us-west-004.backblazeb2.com AWS_REGION=us-west-004
+export AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=...
+flarefs backup run --service-key-file /etc/flarefs/backup-key "https://$API_HOST" <volume ID> s3://<bucket>/<volume ID>
+```
+
+- **Credentials** come only from those two variables and, for temporary ones, `AWS_SESSION_TOKEN`. There are no flags for them, as flags show in the process list, and `~/.aws` isn't read. They never reach a log.
+- **The endpoint and region** can also be flags, `--s3-endpoint` and `--s3-region`. For Amazon S3, give only the region. An `http://` endpoint is taken only on the same machine.
+- **Use a prefix, or a bucket, for each Volume.** The prefix needn't exist, but a run refuses one that holds anything else.
+
+#### Setting up the bucket
+
+FlareFS never locks an object or changes a lock: the bucket does it, by a rule you set. Without one, someone who steals the credentials can delete the **Backup**. Set the bucket up with an account the machine that takes the **Backup** has no credentials for, and give that machine a key for this bucket alone.
+
+| | Amazon S3 | Backblaze B2 | Cloudflare R2 |
+| --- | --- | --- | --- |
+| Endpoint | None: give only the region | `https://s3.<region>.backblazeb2.com` | `https://<account ID>.r2.cloudflarestorage.com`, region `auto` |
+| Protection | Object Lock with a default retention, which turns versioning on | Object Lock with a default retention, set when the bucket is made | A bucket lock rule: `npx wrangler r2 bucket lock add <bucket>` |
+| Lifecycle | Delete noncurrent versions after a set time, such as 90 days, and incomplete multipart uploads after 7 | Keep prior versions for a set time, such as 90 days, and cancel unfinished large files after 7 | None needed |
+| What the key may do | `s3:ListBucket` on the bucket; `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` on its objects | `listFiles`, `readFiles`, `writeFiles` | A token with **Object Read & Write** for the bucket |
+| What it must not have | `s3:DeleteObjectVersion`, `s3:PutObjectRetention`, `s3:BypassGovernanceRetention`, or any permission that changes the bucket | `deleteFiles`, `bypassGovernance`, `writeFileRetentions`, `writeBuckets` or `writeBucketRetentions` | An **Admin** permission |
+
+- **On S3 and B2, a stolen key can hide chunks but not destroy them.** Its deletes and overwrites leave the earlier version, which the lifecycle rule keeps for its set time. Notice within that time, with a weekly `flarefs backup verify`, and bring the versions back.
+- **On R2, a stolen key can destroy every chunk older than the lock.** R2 keeps no versions, so once a chunk's lock ends, only the key protects it. A lock that never ends (`Indefinite`) closes that gap, but then nothing in the bucket can ever be pruned. Use a Cloudflare account other than the one FlareFS runs in: a **Backup** in the same one is lost with it.
+- **A default lock ends while snapshots still need the chunk.** Each chunk is uploaded once and may be needed for years, but its lock counts from the upload. A longer lock covers more, and keeps what you may want to delete for as long.
+- **A locked bucket keeps a few small files a run would remove,** in `locks/` and `snapshots/`. They do no harm. Runs remove the ones in `locks/` once they can.
+
+#### Running it on a schedule
+
+- **A run that was killed holds its lock for 30 minutes.** A bucket has no lock that goes when a program dies, so a run writes a small file there and renews it every 5 minutes. A run that starts sooner exits with 1, and the next one goes on from there. One that's stopped with Ctrl-C or by systemd removes its lock. A run that can't reach the bucket for 25 minutes stops itself, and two that start at the same moment may both stop.
+- **It needs temporary space:** about 2 GB for 1 TiB of files, encrypted like the **Backup**, in the system's temporary folder or the one `--temp-dir` names. It's removed at the end. Listing a path, restoring and checking need about 1 GB. Where `/tmp` is in memory, use another: `--temp-dir /var/tmp`.
+- **With systemd,** put the credentials in a file that only root can read, and set in the override:
+  ```ini
+  [Service]
+  Environment=FLAREFS_BACKUP_FOLDER=s3://<bucket>/builds
+  Environment="FLAREFS_BACKUP_FLAGS=--temp-dir /var/tmp"
+  # AWS_ENDPOINT_URL_S3, AWS_REGION, AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, one to a line:
+  EnvironmentFile=/etc/flarefs/backup-bucket
+  ```
+- **In a container,** `--read-only` leaves nowhere to write a temporary file, so mount a folder on a disk that the container's user can write to: `--mount type=bind,source=/var/tmp/flarefs-backup,target=/scratch` with `--temp-dir /scratch`. Give the variables with `--env-file`. In Kubernetes, use an `emptyDir` with a `sizeLimit` of a few GB, not `medium: Memory`, and `envFrom` with a Secret. Neither needs the `/backup` mount.
+
+#### Starting from a folder's Backup
+
+A **Backup** can be copied from a folder to a bucket or back with any tool, such as `aws s3 cp --recursive`, and runs then add to the copy. It saves downloading every chunk again. Copy it after a run that exited with 0, and with no run under way. For a bucket with a lock, the tool has to send a checksum with each upload, as the AWS CLI does.
+
+#### What the bucket costs
+
+FlareFS's own Cloudflare bill is the same wherever a **Backup** goes. The bucket's service bills you for the rest. For 1 TiB of files with a daily run and 42 snapshots kept, about 1,460 GB, it's estimated at ([#177](https://github.com/andrewheberle/flarefs/issues/177), December 2026):
+
+| | Backblaze B2 | Cloudflare R2 | Amazon S3 Standard, `us-east-1` |
+| --- | --- | --- | --- |
+| Storage, a month | $10 | $27, at the price for 2027 | $34 |
+| The first **Backup**, 6M uploads, once | $0 | About $23 | $30 |
+| Daily runs, a month: 0.38M uploads and 0.18M listing calls | $0 | $0, within the 1M included | About $3 |
+| Reading all 1.4 TB back | $0 | $0 | About $120 |
+
+- Old versions, and snapshots beyond 42 while a bucket can't be pruned, add to the storage: about 1 GB for each snapshot, and the chunks only it needs.
+- Each run also downloads about 1.9 GB, the last snapshot's records and the checksums, so about 55 GB a month. B2 and R2 don't charge for it, and it's within S3's free 100 GB a month if nothing else uses that.
+- `flarefs backup verify` reads the records of every snapshot, about 40 GB for 42 of them, and with `--read`, every chunk. On S3, that's downloaded at about 9 cents a GB beyond the free amount.
+
+Check the current prices: [B2](https://www.backblaze.com/cloud-storage/pricing), [R2](https://developers.cloudflare.com/r2/pricing/), [S3](https://aws.amazon.com/s3/pricing/).
+
 ### Checking a Backup
 
 A run checks what it downloads, and that each chunk its own snapshot needs is there. It doesn't look at older snapshots, or notice a chunk that was damaged since. `flarefs backup verify` does, for every finished snapshot, or the one `--snapshot <ID>` names. It has three levels:
@@ -367,7 +433,7 @@ flarefs backup verify --read --master-key-file "$SECRETS_DIR/master-key-1" /mnt/
 
 ### Pruning old snapshots
 
-Each run adds a snapshot, so a folder only grows until you prune it. `flarefs backup prune` deletes old snapshots, then every chunk that none of the others needs:
+Each run adds a snapshot, so a folder only grows until you prune it. A **Backup** in a bucket can't be pruned yet ([#687](https://github.com/andrewheberle/flarefs/issues/687)), so a bucket goes on growing. `flarefs backup prune` deletes old snapshots, then every chunk that none of the others needs:
 
 ```sh
 flarefs backup prune /mnt/backups/<volume ID> --dry-run
@@ -439,7 +505,7 @@ What comes back is every file and folder in the snapshot. **Generation history**
 
 ### Scheduling Backups
 
-Each way below runs one **Backup** and exits, so whatever schedules it sees the exit status. Two runs never use a folder at once: the second exits with an error.
+Each way below runs one **Backup** and exits, so whatever schedules it sees the exit status. Two runs never use a folder at once: the second exits with an error. For a bucket, see also Running it on a schedule, below.
 
 **With systemd.** The `.deb` and `.rpm` install the `flarefs-backup@` service and a daily timer, neither enabled ([client/contrib/systemd](../client/contrib/systemd/flarefs-backup@.service), also in the `.tar.gz`). For the **Volume** `builds`, as root:
 
