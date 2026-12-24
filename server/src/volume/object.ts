@@ -19,6 +19,7 @@ import {
   Kind,
   type Reply,
   type RenewResultSchema,
+  type Restore,
 } from "../gen/flarefs/v1/flarefs_pb";
 import type { MessageInitShape } from "@bufbuild/protobuf";
 import type { Principal } from "../auth";
@@ -1662,6 +1663,9 @@ export class VolumeObject extends DurableObject<Env> {
           return held;
         }
       }
+      if (c.case === "restore") {
+        return this.restore(id, c.value, attachment, session, now);
+      }
       // Each call is one transaction, so a refusal part-way leaves nothing behind.
       return this.ctx.storage.transactionSync((): Reply => {
         switch (c.case) {
@@ -1883,22 +1887,6 @@ export class VolumeObject extends DurableObject<Env> {
               },
             });
           }
-          case "restore": {
-            const request = {
-              session,
-              id: toId(c.value.id),
-              handle: toHandle(c.value.handle),
-              baseGeneration: toCount(c.value.baseGeneration, "base Generation"),
-              historyId: toId(c.value.historyId),
-              fromId: toId(c.value.fromId),
-              fromGeneration: toCount(c.value.fromGeneration, "Generation"),
-            };
-            const entry = withinSize(sql, attachment.size, () => restore(sql, request, now));
-            // Unlike a Commit's, its chunks need no note for a mark in
-            // progress: the history it came from still references them, and
-            // only a run's last phase expires history.
-            return create(ReplySchema, { id, result: { case: "restore", value: toMessage(entry) } });
-          }
           default: {
             const unhandled: never = c;
             return refusal(id, Code.UNIMPLEMENTED, `unhandled call ${String(unhandled)}`);
@@ -1911,6 +1899,44 @@ export class VolumeObject extends DurableObject<Env> {
       }
       throw err;
     }
+  }
+
+  /**
+   * Makes a kept Generation a file's next one, in one transaction, and logs
+   * who restored what once it's done. The line gives the file's ID and only
+   * the extension of its name, as logs can be exported and kept elsewhere.
+   */
+  private restore(id: bigint, call: Restore, attachment: Attachment, session: string, now: bigint): Reply {
+    const { sql } = this.ctx.storage;
+    const request = {
+      session,
+      id: toId(call.id),
+      handle: toHandle(call.handle),
+      baseGeneration: toCount(call.baseGeneration, "base Generation"),
+      historyId: toId(call.historyId),
+      fromId: toId(call.fromId),
+      fromGeneration: toCount(call.fromGeneration, "Generation"),
+    };
+    // Unlike a Commit's, its chunks need no note for a mark in progress: the
+    // history it came from still references them, and only a run's last
+    // phase expires history.
+    const { entry, into, superseded, machine } = this.ctx.storage.transactionSync(() =>
+      withinSize(sql, attachment.size, () => restore(sql, request, now)),
+    );
+    console.log({
+      message: "restored a Generation",
+      volume: this.ctx.id.name ?? this.ctx.id.toString(),
+      principal: attachment.principal,
+      device: attachment.device,
+      machine,
+      into,
+      file: entry.id,
+      generation: entry.generation,
+      superseded,
+      from: `${String(request.fromId)}:${String(request.fromGeneration)}`,
+      extension: loggedExtension(entry.name),
+    });
+    return create(ReplySchema, { id, result: { case: "restore", value: toMessage(entry) } });
   }
 
   /**
@@ -2676,6 +2702,16 @@ function abandoned(attachment: Attachment): boolean {
 function parseExpiry(value: string | null): number | null {
   const n = value === null ? NaN : Number(value);
   return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+/**
+ * What a log line gives of a file's name: its extension in lower case, as
+ * "*.docx", or "*" for a name without one, as the client's logs do. A name
+ * such as ".profile" has none.
+ */
+function loggedExtension(name: string): string {
+  const dot = name.lastIndexOf(".");
+  return dot <= 0 ? "*" : `*${name.slice(dot).toLowerCase()}`;
 }
 
 /** Converts a Generation a history keeps to its message. */

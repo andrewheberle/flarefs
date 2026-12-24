@@ -176,6 +176,11 @@ To go from a client's trace to the Worker's, take the Ray ID on the client's `ch
 - `chunk migration`: chunks stored before encryption (v0.2.0) being sealed, with how many remain.
 - `extent list migration`: files' extent lists stored before they were shared (ADR 0039) being moved to the new format, with how many of their pages remain. An `extent list migration batch` error ends the pass, and the next run's goes on from there.
 - `re-wrapped the Volume's key`: a rotation reaching a **Volume**.
+- `restored a Generation`: one for each file `flarefs history` restored, whether an earlier **Generation** or a deleted file. It covers only those: files put back from a **Backup** with `flarefs restore --to-volume` look like any other save. To keep these lines past seven days, export the logs (Sending them elsewhere, above). It has:
+  - **Who:** the **Principal**, the **Device** (`null` for a sign-in without one) and the machine's name, as the client reported it.
+  - **Which file:** `file` is the ID of the file restored into, as `flarefs history` shows it, and `extension` is its name's extension, such as `*.docx`, or `*` if it has none. The name and path are left out on purpose, as a name that's been logged or exported can't be taken back.
+  - **What changed:** `generation` is the file's new **Generation**, `superseded` the one it replaced (`null` for a new file), and `from` the one restored, as `<id>:<generation>`.
+  - **Where it went:** `into` is `existing file`, `deleted file's old path`, or `another file`, such as a new one beside it.
 - `mcp tool call`: one per agent's call to the MCP server, with the **Principal**, the OAuth client (none for a **Service account**'s key), the tool, the **Volume**, the file's ID, the result and how long it took, and no file names (ADR 0035). An agent's **Grant** is listed and revoked like any other.
 
 ## Rolling a Volume back

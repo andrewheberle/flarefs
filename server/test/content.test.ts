@@ -377,7 +377,7 @@ describe("restore of a Generation of many pages", () => {
     await inVolume((sql) => {
       const { file, first, request } = replaced(sql);
       const exec = vi.spyOn(sql, "exec");
-      const entry = restore(sql, request, LATER);
+      const { entry } = restore(sql, request, LATER);
       const queries = exec.mock.calls.map(([query]) => query);
       exec.mockRestore();
       expect(entry).toMatchObject({ generation: 3, size: first.length * 1000 });

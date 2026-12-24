@@ -539,6 +539,26 @@ export interface RestoreRequest {
   readonly fromGeneration: number;
 }
 
+/** Where a {@link restore} put a Generation, in the words its log line uses. */
+export type RestoredInto =
+  /** A file that already had the history the Generation came from. */
+  | "existing file"
+  /** A new file at the path the history's deleted file had. */
+  | "deleted file's old path"
+  /** A file with a history of its own, such as a new one beside the file. */
+  | "another file";
+
+/** What a {@link restore} did. */
+export interface Restored {
+  /** The file restored into, as it is now. */
+  readonly entry: Entry;
+  readonly into: RestoredInto;
+  /** The Generation it superseded, or `null` if the file was new. */
+  readonly superseded: number | null;
+  /** The machine whose Session made it, or `null` where that isn't known. */
+  readonly machine: string | null;
+}
+
 /**
  * Makes an earlier Generation that file `historyId`'s history keeps file
  * `id`'s next Generation, as a {@link commit} of its extents would: the
@@ -554,7 +574,7 @@ export interface RestoreRequest {
  * neither a file nor a deleted file, or its history doesn't keep the
  * Generation ({@link Code.NOT_FOUND}).
  */
-export function restore(sql: SqlStorage, request: RestoreRequest, now: bigint): Entry {
+export function restore(sql: SqlStorage, request: RestoreRequest, now: bigint): Restored {
   const history = historyOf(sql, request.historyId);
   const kept = keptGeneration(sql, history.lineage, request.fromId, request.fromGeneration);
   if (kept === null) {
@@ -565,12 +585,33 @@ export function restore(sql: SqlStorage, request: RestoreRequest, now: bigint): 
   }
   const entry = writableFile(sql, request, "restore");
   requireKept(sql, request.fromId, request.fromGeneration);
+  let into: RestoredInto;
   if (history.deletedPathKey !== null && entry.name !== "" && pathKey(pathOf(sql, entry.id)) === history.deletedPathKey) {
     inherit(sql, entry.id, history.lineage, now);
+    into = "deleted file's old path";
+  } else if (lineageOf(sql, entry.id) !== history.lineage) {
+    into = "another file";
+  } else {
+    into = tookDeletedHistory(sql, entry, request.historyId) ? "deleted file's old path" : "existing file";
   }
-  return supersede(sql, entry, { session: request.session, size: kept.size }, now, (generation) => {
+  const restored = supersede(sql, entry, { session: request.session, size: kept.size }, now, (generation) => {
     copyExtents(sql, request.fromId, request.fromGeneration, entry.id, generation);
   });
+  return {
+    entry: restored,
+    into,
+    superseded: entry.generation === 0 ? null : entry.generation,
+    machine: sql.exec<{ machine: string }>("SELECT machine FROM sessions WHERE session = ?", request.session).toArray()[0]?.machine ?? null,
+  };
+}
+
+/**
+ * Reports whether file `entry`, which has the history of file `historyId`,
+ * is a new one that took it from that file once deleted: it was created at
+ * the deleted file's path within moments of the delete, and never saved to.
+ */
+function tookDeletedHistory(sql: SqlStorage, entry: Entry, historyId: number): boolean {
+  return entry.generation === 0 && entry.id !== historyId && namedEntry(sql, historyId) === null;
 }
 
 /**

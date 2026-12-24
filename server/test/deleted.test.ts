@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Code, Disposition, Want, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
 import { recordChunk } from "../src/volume/chunks";
 import { commit, deletedFiles, generations, restore, type CommitRequest } from "../src/volume/content";
@@ -19,7 +19,7 @@ import {
   type Entry,
   type OpenResult,
 } from "../src/volume/volume";
-import { connect, hello, type TestClient } from "./client";
+import { TEST_PRINCIPAL, connect, hello, toVolume, type TestClient } from "./client";
 
 const NS_PER_SECOND = 1_000_000_000n;
 const NS_PER_DAY = 86_400n * NS_PER_SECOND;
@@ -418,7 +418,7 @@ describe("restoring a deleted file", () => {
       const later = NOW + 2n * NS_PER_DAY;
       mkdir(sql, ["Docs"], later);
       const file = openAt(sql, ["Docs", "doc"], later, { disposition: Disposition.CREATE });
-      const entry = restore(
+      const { entry } = restore(
         sql,
         { session: "a", id: file.entry.id, handle: file.handle, baseGeneration: 0, historyId: id, fromId: id, fromGeneration: 1 },
         later,
@@ -449,7 +449,7 @@ describe("restoring a deleted file", () => {
       const id = deleted(sql);
       const later = NOW + 2n * NS_PER_DAY;
       const file = openAt(sql, ["doc (restored)"], later, { disposition: Disposition.CREATE });
-      const entry = restore(
+      const { entry } = restore(
         sql,
         { session: "a", id: file.entry.id, handle: file.handle, baseGeneration: 0, historyId: id, fromId: id, fromGeneration: 2 },
         later,
@@ -502,41 +502,50 @@ function resultOf<C extends NonNullable<Reply["result"]["case"]>>(reply: Reply, 
 
 const SHARE_ALL = { read: true, write: true, delete: true };
 
-describe("listing and restoring deleted files over a Session", () => {
-  /** Through `client`, saves chunk `n` (salted) to a new file at `path` in two Generations, closes it and deletes it. */
-  async function deleteOne(client: TestClient, folder: string, name: string, salt: number): Promise<bigint> {
-    const made = resultOf(
-      await client.call({
-        case: "open",
-        value: { path: [folder], disposition: Disposition.OPEN_IF, want: Want.FOLDER, share: SHARE_ALL },
-      }),
-      "open",
-    );
-    const opened = resultOf(
-      await client.call({
-        case: "open",
-        value: { path: [folder, name], disposition: Disposition.CREATE, access: { read: true, write: true }, share: SHARE_ALL },
-      }),
-      "open",
-    );
-    const id = opened.entry?.id ?? 0n;
-    for (const [base, n] of [[0n, 1], [1n, 2]] as const) {
-      const sha256 = await runInDurableObject(env.VOLUMES.get(env.VOLUMES.idFromName("dev")), (_, state) =>
-        chunk(state.storage.sql, n, salt).sha256,
-      );
-      resultOf(
-        await client.call({
-          case: "commit",
-          value: { id, handle: opened.handle, baseGeneration: base, size: 100n, extents: [{ sha256, length: 100 }] },
-        }),
-        "commit",
-      );
-    }
-    resultOf(await client.call({ case: "release", value: { handle: opened.handle } }), "release");
-    resultOf(await client.call({ case: "unlink", value: { folder: made.entry?.id ?? 0n, name } }), "unlink");
-    return id;
-  }
+function randomSalt(): number {
+  return Math.floor(Math.random() * 2 ** 32);
+}
 
+/**
+ * Through `client`, saves chunks 1 and 2 (salted) to a new file `name` in
+ * `folder` as two Generations, closes it, and deletes it unless `unlink` is false.
+ */
+async function deleteOne(client: TestClient, folder: string, name: string, salt: number, unlink = true): Promise<bigint> {
+  const made = resultOf(
+    await client.call({
+      case: "open",
+      value: { path: [folder], disposition: Disposition.OPEN_IF, want: Want.FOLDER, share: SHARE_ALL },
+    }),
+    "open",
+  );
+  const opened = resultOf(
+    await client.call({
+      case: "open",
+      value: { path: [folder, name], disposition: Disposition.CREATE, access: { read: true, write: true }, share: SHARE_ALL },
+    }),
+    "open",
+  );
+  const id = opened.entry?.id ?? 0n;
+  for (const [base, n] of [[0n, 1], [1n, 2]] as const) {
+    const sha256 = await runInDurableObject(env.VOLUMES.get(env.VOLUMES.idFromName("dev")), (_, state) =>
+      chunk(state.storage.sql, n, salt).sha256,
+    );
+    resultOf(
+      await client.call({
+        case: "commit",
+        value: { id, handle: opened.handle, baseGeneration: base, size: 100n, extents: [{ sha256, length: 100 }] },
+      }),
+      "commit",
+    );
+  }
+  resultOf(await client.call({ case: "release", value: { handle: opened.handle } }), "release");
+  if (unlink) {
+    resultOf(await client.call({ case: "unlink", value: { folder: made.entry?.id ?? 0n, name } }), "unlink");
+  }
+  return id;
+}
+
+describe("listing and restoring deleted files over a Session", () => {
   it("lists a deleted file and restores it to its path, by its last ID after the new file tunneled into its history", async () => {
     const a = await connect();
     await a.call(hello());
@@ -593,6 +602,167 @@ describe("listing and restoring deleted files over a Session", () => {
       value: { id: target.entry?.id ?? 0n, handle: target.handle, baseGeneration: 0n, historyId: id, fromId: id, fromGeneration: 2n },
     });
     expect(resultOf(refused, "error").code).toBe(Code.ACCESS_DENIED);
+    a.close();
+  });
+});
+
+describe("logging restores over a Session", () => {
+  const DEVICE = "0123456789abcdef0123456789abcdef";
+  const MESSAGE = "restored a Generation";
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  /** Collects what the object logs, and gives the restore lines among it. */
+  function restoreLines(): () => unknown[] {
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    return () =>
+      log.mock.calls
+        .map(([line]: unknown[]) => line)
+        .filter((line) => typeof line === "object" && line !== null && "message" in line && line.message === MESSAGE);
+  }
+
+  /** Opens a file to restore into, as `flarefs history` does. */
+  async function target(client: TestClient, path: string[], disposition: Disposition): Promise<{ id: bigint; handle: bigint }> {
+    const opened = resultOf(
+      await client.call({
+        case: "open",
+        value: { path, disposition, access: { write: true, delete: true }, share: { read: true } },
+      }),
+      "open",
+    );
+    return { id: opened.entry?.id ?? 0n, handle: opened.handle };
+  }
+
+  /** Saves `name` in a new folder in two Generations, and closes it. */
+  async function saveOne(client: TestClient, name: string): Promise<{ folder: string; id: bigint }> {
+    const folder = `secret-${crypto.randomUUID()}`;
+    const id = await deleteOne(client, folder, name, randomSalt(), false);
+    return { folder, id };
+  }
+
+  /** Makes every delete so far too long ago for a new file to take its history. */
+  function endTunneling(): Promise<void> {
+    return runInDurableObject(env.VOLUMES.get(env.VOLUMES.idFromName("dev")), (_, state) => {
+      state.storage.sql.exec("UPDATE tunnels SET left_ns = 0");
+    });
+  }
+
+  it("logs a restore over an existing file, with who made it, and not the file's name or path", async () => {
+    const lines = restoreLines();
+    const a = await connect({}, toVolume("dev", "FlareFS dev", undefined, DEVICE));
+    await a.call({ case: "hello", value: { protocolVersion: 1, machine: "desk-7", deviceId: DEVICE } });
+    const { folder, id } = await saveOne(a, "Payroll 2026.DOCX");
+    const into = await target(a, [folder, "Payroll 2026.DOCX"], Disposition.OPEN);
+    expect(lines()).toEqual([]);
+    resultOf(
+      await a.call({ case: "restore", value: { ...into, baseGeneration: 2n, historyId: id, fromId: id, fromGeneration: 1n } }),
+      "restore",
+    );
+    expect(lines()).toEqual([
+      {
+        message: MESSAGE,
+        volume: "dev",
+        principal: TEST_PRINCIPAL,
+        device: DEVICE,
+        machine: "desk-7",
+        into: "existing file",
+        file: Number(id),
+        generation: 3,
+        superseded: 2,
+        from: `${String(id)}:1`,
+        extension: "*.docx",
+      },
+    ]);
+    expect(JSON.stringify(lines())).not.toMatch(/payroll|secret/i);
+    a.close();
+  });
+
+  it.each([
+    { what: "beside an existing file", deleted: false, tunnels: false, beside: true, into: "another file" },
+    { what: "of a deleted file to its old path", deleted: true, tunnels: false, beside: false, into: "deleted file's old path" },
+    { what: "of a deleted file beside its old path", deleted: true, tunnels: false, beside: true, into: "another file" },
+    { what: "of a file deleted within 15 seconds to its old path", deleted: true, tunnels: true, beside: false, into: "deleted file's old path" },
+    { what: "of a file deleted within 15 seconds beside its old path", deleted: true, tunnels: true, beside: true, into: "another file" },
+  ])("logs a restore $what", async ({ deleted, tunnels, beside, into }) => {
+    const lines = restoreLines();
+    const a = await connect();
+    await a.call(hello());
+    const folder = `secret-${crypto.randomUUID()}`;
+    const id = await deleteOne(a, folder, "Payroll", randomSalt(), deleted);
+    if (!tunnels) {
+      await endTunneling();
+    }
+    const made = await target(a, [folder, beside ? "Payroll (restored)" : "Payroll"], Disposition.CREATE);
+    resultOf(
+      await a.call({ case: "restore", value: { ...made, baseGeneration: 0n, historyId: id, fromId: id, fromGeneration: 1n } }),
+      "restore",
+    );
+    expect(lines()).toEqual([
+      {
+        message: MESSAGE,
+        volume: "dev",
+        principal: TEST_PRINCIPAL,
+        device: null,
+        machine: "test-machine",
+        into,
+        file: Number(made.id),
+        generation: 1,
+        superseded: null,
+        from: `${String(id)}:1`,
+        extension: "*",
+      },
+    ]);
+    expect(JSON.stringify(lines())).not.toMatch(/payroll|secret/i);
+    a.close();
+  });
+
+  it("logs a restore by an earlier file's ID as over the file that has its history and content", async () => {
+    const lines = restoreLines();
+    const a = await connect();
+    await a.call(hello());
+    const folder = `secret-${crypto.randomUUID()}`;
+    const old = await deleteOne(a, folder, "Payroll.xlsx", randomSalt());
+    // Saved again within 15 seconds, as Office replaces a document.
+    const id = await deleteOne(a, folder, "Payroll.xlsx", randomSalt(), false);
+    const into = await target(a, [folder, "Payroll.xlsx"], Disposition.OPEN);
+    resultOf(
+      await a.call({ case: "restore", value: { ...into, baseGeneration: 2n, historyId: old, fromId: old, fromGeneration: 1n } }),
+      "restore",
+    );
+    expect(lines()).toMatchObject([
+      { into: "existing file", file: Number(id), generation: 3, superseded: 2, from: `${String(old)}:1`, extension: "*.xlsx" },
+    ]);
+    a.close();
+  });
+
+  it("logs nothing for a refused restore", async () => {
+    const lines = restoreLines();
+    const a = await connect();
+    await a.call(hello());
+    const { folder, id } = await saveOne(a, "Payroll.docx");
+    const into = await target(a, [folder, "Payroll.docx"], Disposition.OPEN);
+    const stale = await a.call({ case: "restore", value: { ...into, baseGeneration: 1n, historyId: id, fromId: id, fromGeneration: 1n } });
+    expect(resultOf(stale, "error").code).toBe(Code.STALE_GENERATION);
+    const unkept = await a.call({ case: "restore", value: { ...into, baseGeneration: 2n, historyId: id, fromId: id, fromGeneration: 9n } });
+    expect(resultOf(unkept, "error").code).toBe(Code.NOT_FOUND);
+    expect(lines()).toEqual([]);
+    a.close();
+  });
+
+  it("logs nothing for a restore undone because it would pass the Volume's size", async () => {
+    const lines = restoreLines();
+    const a = await connect();
+    await a.call(hello());
+    const { folder, id } = await saveOne(a, "Payroll.docx");
+    const full = await connect({}, toVolume("dev", "FlareFS dev", 1));
+    await full.call(hello());
+    const made = await target(full, [folder, "Payroll (restored).docx"], Disposition.CREATE);
+    const refused = await full.call({ case: "restore", value: { ...made, baseGeneration: 0n, historyId: id, fromId: id, fromGeneration: 1n } });
+    expect(resultOf(refused, "error").code).toBe(Code.NO_SPACE);
+    expect(lines()).toEqual([]);
+    full.close();
     a.close();
   });
 });
@@ -681,7 +851,7 @@ describe("restoring by a last ID whose record tunneling removed", () => {
       const listed = deletedFiles(sql, { prefix: [], limit: 0, afterDeletedNs: 0n, afterId: 0 }).files.map((f) => f.id);
       // Restored to its path within 15 seconds, the new file inherits the history at once.
       const c = openAt(sql, ["doc"], NOW + seconds(4), { disposition: Disposition.CREATE });
-      const entry = restore(
+      const { entry } = restore(
         sql,
         { session: "a", id: c.entry.id, handle: c.handle, baseGeneration: 0, historyId: b, fromId: a, fromGeneration: 1 },
         NOW + seconds(4),
@@ -718,7 +888,7 @@ describe("deleted files' records across expiry and tunnel cleanup", () => {
       const c = openAt(sql, ["doc"], NOW + seconds(14), { disposition: Disposition.CREATE });
       // Another delete, past 15 seconds after the last, between the CLI's Open and Restore.
       remove(sql, ROOT, "other", NOW + seconds(19));
-      const entry = restore(
+      const { entry } = restore(
         sql,
         { session: "a", id: c.entry.id, handle: c.handle, baseGeneration: 0, historyId: b, fromId: a, fromGeneration: 1 },
         NOW + seconds(19),
