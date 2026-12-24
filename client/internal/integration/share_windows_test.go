@@ -474,11 +474,13 @@ func TestRenameAndDeleteMatchNTFS(t *testing.T) {
 	kinds := []struct {
 		name string
 		run  func(s sides, i int, first open) string
+		// folder is whether the first open is of a folder.
+		folder bool
 	}{
-		{"rename onto an open file", renameOver},
-		{"rename the folder of an open file", renameFolder},
-		{"mark an open file delete pending", deletePending},
-		{"rename an open folder", renameHeldFolder},
+		{"rename onto an open file", renameOver, false},
+		{"rename the folder of an open file", renameFolder, false},
+		{"mark an open file delete pending", deletePending, false},
+		{"rename an open folder", renameHeldFolder, true},
 	}
 	for _, k := range kinds {
 		t.Run(k.name, func(t *testing.T) {
@@ -500,7 +502,7 @@ func TestRenameAndDeleteMatchNTFS(t *testing.T) {
 						", probe a ok, probe b ok, after the mark closes: probe a ok, at the end: probe a ok"
 				// A folder's open registers no Handle unless it asks for
 				// delete access (#510).
-				folderSkips := k.name == "rename an open folder" && firsts[i].access&bitDelete == 0
+				folderSkips := k.folder && firsts[i].access&bitDelete == 0
 				return firsts[i].skipsServer() || oneWriter || folderSkips
 			})
 		})

@@ -48,9 +48,10 @@ func (f *FS) Resolve(ctx context.Context, path []string) (vfs.Entry, error) {
 // cache with no call (ADR 0006), and so is one that only finds a folder
 // and asks for no delete access (opensFolder), and one that only reads and
 // clashes with this Session's own opens (clashesWithOwn). The rest are one
-// Open call by path (ADR 0010). The server's Sharing violation drops the cached listing of
-// the folder, since another Session is working in it: Office's next lookup
-// of the owner file then finds who has the document open.
+// Open call by path (ADR 0010). The server's Sharing violation drops the
+// cached listing of the folder, since another Session is working in it:
+// Office's next lookup of the owner file then finds who has the document
+// open.
 func (f *FS) Open(ctx context.Context, req vfs.OpenRequest) (vfs.Entry, vfs.Handle, error) {
 	d, ok := dispositions[req.Disposition]
 	if !ok {
@@ -68,10 +69,13 @@ func (f *FS) Open(ctx context.Context, req vfs.OpenRequest) (vfs.Entry, vfs.Hand
 		Access:      protoAccess(req.Access),
 		Share:       protoAccess(req.Share),
 	}
-	if skipsServer(req) || f.opensFolder(req) {
+	if skips := skipsServer(req); skips || f.opensFolder(req) {
 		e, err := f.Resolve(ctx, req.Path)
 		missing := errors.Is(err, fs.ErrNotExist) && !errors.Is(err, vfs.ErrPathNotFound)
 		switch {
+		case err == nil && !skips && !e.Folder:
+			// A push replaced the folder with a file meanwhile: only the
+			// server can answer an open of that.
 		case err == nil:
 			if err := check(e, req.Want); err != nil {
 				return vfs.Entry{}, nil, fmt.Errorf("opening %s: %w", tracing.Quote(strings.Join(req.Path, `\`)), err)
@@ -79,8 +83,9 @@ func (f *FS) Open(ctx context.Context, req vfs.OpenRequest) (vfs.Entry, vfs.Hand
 			h := f.newHandle(e, 0, false, o, 0, keptShareMode(req))
 			h.path = req.Path
 			return e, h, nil
-		case missing && req.Disposition == vfs.DispositionOpenIf:
-			// The server creates it.
+		case missing && req.Disposition == vfs.DispositionOpenIf, !skips:
+			// The server creates it, or answers what the cache no longer
+			// holds.
 		default:
 			return vfs.Entry{}, nil, fmt.Errorf("opening %s: %w", tracing.Quote(strings.Join(req.Path, `\`)), err)
 		}
@@ -155,7 +160,7 @@ func skipsServer(req vfs.OpenRequest) bool {
 // access. Windows opens a rename's target folder to add a file, and Go's
 // os.ReadDir lists one without sharing delete.
 func (f *FS) opensFolder(req vfs.OpenRequest) bool {
-	if req.Disposition != vfs.DispositionOpen && req.Disposition != vfs.DispositionOpenIf || req.Access.Delete {
+	if req.Access.Delete || (req.Disposition != vfs.DispositionOpen && req.Disposition != vfs.DispositionOpenIf) {
 		return false
 	}
 	e, ok := f.Cached(req.Path)
