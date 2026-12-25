@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -101,6 +102,8 @@ func (c *restoreCommand) toVolume(ctx context.Context, cfg restoreConfig, r *bac
 		return err
 	}
 	held := &heldHandles{handles: map[uint64]bool{}}
+	// Only OnHello uses these, and it's called for one Hello at a time.
+	connected, incarnation := false, []byte(nil)
 	calls, err := session.Open(ctx, session.Config{
 		Dialer:           c.env.newDialer(dialCfg),
 		Machine:          machineName(c.env.hostname),
@@ -110,6 +113,14 @@ func (c *restoreCommand) toVolume(ctx context.Context, cfg restoreConfig, r *bac
 		// Uploading a large file can outlast the sign-in.
 		Tokens:  sessionTokenSource(dialCfg),
 		Handles: held.list,
+		OnHello: func(info session.Info) {
+			if connected && !bytes.Equal(info.Incarnation, incarnation) {
+				// The calls first: those that settle a file outlast ctx.
+				held.stop()
+				stop(errRolledBack)
+			}
+			connected, incarnation = true, info.Incarnation
+		},
 	})
 	if err != nil {
 		return restoreRefused(ctx, target.server, fmt.Errorf("opening a session: %w", err))
@@ -124,21 +135,81 @@ func (c *restoreCommand) toVolume(ctx context.Context, cfg restoreConfig, r *bac
 	if errors.Is(err, backup.ErrNotEmpty) {
 		err = fmt.Errorf("%w, and restoring / would replace those that differ from the snapshot: nothing was written. Give --into-existing to do that, or to carry on with a restore of / that was interrupted, with the --snapshot it was from", err)
 	}
+	if held.isStopped() {
+		// Whatever err is, even nil: the files it restored may be gone.
+		err = errRestoreRolledBack
+		if cfg.dryRun {
+			err = errRolledBack
+		}
+		return out.result(s.ID, done, err)
+	}
 	return out.result(s.ID, done, restoreRefused(ctx, target.server, err))
 }
 
+// errRestoreRolledBack ends a restore whose Volume was rolled back while it
+// ran. A dry run ends with errRolledBack, as it restored nothing.
+var errRestoreRolledBack = errors.New("the Volume was rolled back while this ran, so files it restored may be gone: check that they're still wanted, then run it again")
+
 // heldHandles makes calls on a Session, and keeps which Handles they opened
 // and haven't released, for the Session to be resumed with if its connection
-// drops (ADR 0040).
+// drops (ADR 0040). It makes none once the Volume has been rolled back, as the
+// IDs they carry may then be other files' (ADR 0027).
 type heldHandles struct {
 	calls backup.Caller
 
 	mu      sync.Mutex
 	handles map[uint64]bool
+	// calling holds what cancels each call in progress, by its context.
+	calling map[context.Context]context.CancelFunc
+	// stopped is whether the Volume was rolled back.
+	stopped bool
+}
+
+// stop ends the calls in progress, and refuses any made later. Once it
+// returns, none of them is sent on a new connection.
+func (h *heldHandles) stop() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.stopped = true
+	for _, cancel := range h.calling {
+		cancel()
+	}
+}
+
+func (h *heldHandles) isStopped() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.stopped
+}
+
+// begin returns the context for a call, which stop cancels, and what to call
+// once it's done.
+func (h *heldHandles) begin(ctx context.Context) (context.Context, func(), error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.stopped {
+		return nil, nil, errRolledBack
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	if h.calling == nil {
+		h.calling = map[context.Context]context.CancelFunc{}
+	}
+	h.calling[ctx] = cancel
+	return ctx, func() {
+		cancel()
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		delete(h.calling, ctx)
+	}, nil
 }
 
 // Call implements backup.Caller.
 func (h *heldHandles) Call(ctx context.Context, msg *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
+	ctx, done, err := h.begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	if r := msg.GetRelease(); r != nil {
 		// Before it's sent: if the connection drops, the server releases
 		// those the resume doesn't list.

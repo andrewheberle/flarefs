@@ -335,6 +335,12 @@ flarefs restore --master-key-file "$SECRETS_DIR/master-key-1" /mnt/backups/<volu
 - **It stops** if the **Volume** reaches its size. A dry run can't tell that it will.
 - **It restores 8 files at once,** and uploads up to 8 chunks at once for all of them. `--concurrency` changes both, from 1 to 64. It uses up to 1 MiB of memory for each chunk.
 - **If it's killed, or loses the server for good,** files it was just making can be left empty, up to as many as it restores at once. Run it again to fill them in. Read-only files it had just restored can be left writable.
+- **If the Volume is rolled back while it runs,** it stops with `the Volume was rolled back while this ran, so files it restored may be gone`, and exits with 1. First check that the files are still wanted, as the **Rollback** may have been made to undo this very restore. Then run it again:
+  - For a restore of `/`, add `--into-existing`, and `--snapshot` with the ID of the same snapshot, which the first line it printed gives.
+  - With `--beside`, delete or rename the new file or folder first, if it's still there.
+  - Files it was restoring at the moment the **Volume** went back to can be left empty, up to as many as it restores at once. Running it again fills them in, except with `--beside`, which starts afresh. Read-only files it had just restored by then can be left writable, and running it again doesn't change that.
+
+  A dry run stops in the same way, and says that what it found may be out of date. A **Rollback** in the last moments of a restore can go unnoticed, so after making one, check what a restore that was running at the time brought back.
 - **Only chunks the Volume lacks are uploaded.** For content the **Volume** still has, such as in its history, that's none.
 
 It signs in as `flarefs history` does, so the person, or the **Service account** with the `client` scope, has to be on the **Volume**'s `users` list, and a `backup` key won't do.
