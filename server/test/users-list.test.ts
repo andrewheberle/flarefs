@@ -286,6 +286,21 @@ describe("a Session whose Principal is on the Volume's users list", () => {
     again.client.close();
   });
 
+  it("resumes with its Handles when it was just added, and the object wakes with the older list", async () => {
+    const who = await alice();
+    const a = await mount(who, [ALICE]);
+    const { handle } = await hold(a.client);
+    setObjectVolumes(listing([]));
+    await hibernate();
+    void a.client.call({ case: "lookup", value: { path: [] } });
+    expect(await a.client.closed).toBe(RECONNECT_CLOSE);
+
+    const again = await mount(who, [ALICE], a, [handle]);
+    expect(again.hello.resumed).toBe(true);
+    expect(codeOf(await again.client.call({ case: "release", value: { handle } }))).toBe("ok");
+    again.client.close();
+  });
+
   it("renews from the web app by the Worker's list, which has just let the request in", async () => {
     const { browser } = await signInWeb(provider);
     const client = await connect({ Origin: WEB_ORIGIN }, (request) =>
@@ -334,11 +349,14 @@ describe("an object whose FLAREFS_VOLUMES can't be read", () => {
     a.client.close();
   });
 
-  it("still ends a Session whose credential isn't valid", async () => {
+  it.each([
+    { name: "isn't valid", credential: () => Promise.resolve("not-a-token") },
+    { name: "is for another Device", credential: async () => (await alice()).credential },
+  ])("still ends a Session whose credential $name", async ({ credential }) => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     const a = await mount(await alice(), [ALICE]);
     setObjectVolumes("not JSON");
-    void a.client.call({ case: "renew", value: { credential: "not-a-token" } });
+    void a.client.call({ case: "renew", value: { credential: await credential() } });
     expect(await a.client.closed).toBe(EXPIRED_CLOSE);
   });
 });

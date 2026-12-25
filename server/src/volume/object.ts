@@ -23,7 +23,7 @@ import {
 } from "../gen/flarefs/v1/flarefs_pb";
 import type { MessageInitShape } from "@bufbuild/protobuf";
 import type { Principal } from "../auth";
-import { ConfigError, allowed, oauthSettings, parseSessionGrace, parseVolumes, type VolumeConfig } from "../config";
+import { ConfigError, allowed, oauthSettings, parseSessionGrace, parseVolumes } from "../config";
 import { GRANT_IDLE_TTL_S, authenticateToken } from "../oauth";
 import { holderOf, issueChunkPass, parseChunkPassKey } from "../pass";
 import { changesBetween, changesSince, lastSeq, latestSeq, reachesBack, type Change } from "./changes";
@@ -490,15 +490,15 @@ export class VolumeObject extends DurableObject<Env> {
     }
     // A Session whose WebSocket has gone without a close reaching us (a crash
     // or a deploy) gets a grace, as after a drop, so a deploy keeps every
-    // open document's lock for its client to resume (ADR 0040). So does one whose Principal is no longer on the Volume's users list
-    // (ADR 0041), as a deploy that changes the list needn't close its
-    // WebSocket.
+    // open document's lock for its client to resume (ADR 0040). So does one
+    // whose Principal isn't on the Volume's users list (ADR 0041), as a
+    // deploy that changes the list needn't close its WebSocket.
     const live = new Set<string>();
     const sockets = ctx.getWebSockets();
-    const volumes = sockets.length === 0 ? null : this.readVolumes();
+    const listed = sockets.length === 0 ? null : this.usersCheck();
     for (const ws of sockets) {
       const attachment = readAttachment(ws);
-      if (attachment !== null && volumes !== null && !this.listed(volumes, attachment.principal)) {
+      if (attachment !== null && listed !== null && !listed(attachment.principal)) {
         this.sendBack(ws, attachment);
       } else if (attachment?.session != null) {
         live.add(attachment.session);
@@ -1255,12 +1255,20 @@ export class VolumeObject extends DurableObject<Env> {
   }
 
   /**
-   * The Volumes in the object's own config, or `null` if it can't be read,
-   * which is logged: the object then can't tell who's on a `users` list.
+   * Whether a Principal may use this Volume, by the object's own config, as
+   * the Worker checks it at an upgrade.
+   *
+   * @returns the check, or `null` if the object can't tell, which is logged,
+   * as its config can't be read.
    */
-  private readVolumes(): readonly VolumeConfig[] | null {
+  private usersCheck(): ((principal: string) => boolean) | null {
+    const id = this.ctx.id.name;
     try {
-      return parseVolumes(Reflect.get(this.env, "FLAREFS_VOLUMES"));
+      if (id === undefined) {
+        throw new ConfigError("the object wasn't given its Volume's ID as its name");
+      }
+      const volume = parseVolumes(Reflect.get(this.env, "FLAREFS_VOLUMES")).find((v) => v.id === id);
+      return (principal) => volume !== undefined && allowed(volume, principal);
     } catch (err) {
       if (err instanceof ConfigError) {
         console.error({ message: "can't check a Volume's users list: bad configuration", error: err.message });
@@ -1270,16 +1278,11 @@ export class VolumeObject extends DurableObject<Env> {
     }
   }
 
-  /** Whether `volumes` lets `principal` use this Volume, as the Worker checks it at an upgrade. */
-  private listed(volumes: readonly VolumeConfig[], principal: string): boolean {
-    const volume = volumes.find((v) => v.id === this.ctx.id.name);
-    return volume !== undefined && allowed(volume, principal);
-  }
-
   /**
    * Detaches a WebSocket's Session, if it has one, and closes it with
    * {@link RECONNECT_CLOSE}, for its client to reconnect through the Worker.
-   * The caller puts the Session into its grace.
+   * The caller puts the Session into its grace: with {@link drop}, before
+   * this, or with the constructor's own sweep.
    */
   private sendBack(ws: WebSocket, attachment: Attachment): void {
     console.warn({ message: "closed a WebSocket whose Principal isn't on the Volume's users list", principal: attachment.principal, device: attachment.device });
@@ -2121,7 +2124,7 @@ export class VolumeObject extends DurableObject<Env> {
    * messages wait until it's done. If the credential can't be checked, the
    * WebSocket is closed with 1011, and the client reconnects.
    *
-   * It also checks the Principal is still on the Volume's `users` list, by
+   * For a credential that could renew it, it also checks the Principal is on the Volume's `users` list, by
    * the object's own config. If it isn't, the Session's connection is ended
    * with {@link RECONNECT_CLOSE}, and it gets a grace, so a client the
    * Worker still lets in resumes it with its Handles. If the config can't be
@@ -2138,18 +2141,18 @@ export class VolumeObject extends DurableObject<Env> {
         return;
       }
       // The WebSocket may have closed, or its Session ended, while this awaited.
-      const session = readAttachment(ws)?.session;
-      if (ws.readyState !== WebSocket.READY_STATE_OPEN || session == null) {
+      const attachment = readAttachment(ws);
+      const session = attachment?.session;
+      if (ws.readyState !== WebSocket.READY_STATE_OPEN || attachment === null || session == null) {
         return;
       }
-      const attachment = readAttachment(ws);
-      if (principal !== null && attachment !== null) {
-        const volumes = this.readVolumes();
-        if (volumes === null) {
+      if (renewRefusal(this.ctx.storage.sql, attachment, principal) === null) {
+        const listed = this.usersCheck();
+        if (listed === null) {
           sendReply(ws, refusal(id, Code.SIGN_IN_EXPIRED, "the server couldn't check the Volume's users list: renew the sign-in again later"));
           return;
         }
-        if (!this.listed(volumes, attachment.principal)) {
+        if (!listed(attachment.principal)) {
           this.drop(ws, false);
           this.sendBack(ws, attachment);
           return;

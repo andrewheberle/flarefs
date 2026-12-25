@@ -27,9 +27,13 @@ Add it to `FLAREFS_VOLUMES` in `wrangler.production.jsonc`, with its `id`, `labe
 
 Who may use a **Volume** is its `users` list: emails, or `"*"` for everyone who signs in. Change the list and deploy.
 
-A change to the list applies to new **Sessions**, and to every chunk and web request, as soon as the Worker runs the new config. For a **Session** that's already open, it applies when the **Volume**'s object next wakes with the new config, or when the **Session** renews its sign-in, about hourly while in use. By Cloudflare's documentation, an object can take some minutes after a deploy to run the new config. An idle **Volume**'s object wakes for the next call or change, and applies the list before answering it. The **Session**'s connection is then closed, and its client reconnects: the mount of someone no longer on the list ends, and any locks it held are freed within 90 seconds, while someone who's still on it carries on with the files they have open. A **Service account**'s **Session** doesn't renew, so for one the change applies when the object wakes. To end someone's **Sessions** at once, revoke their **Grants** (below), or the **Service account** or its key, after deploying the change. Someone still on another **Volume**'s list then signs in again for it.
+A change to the list applies to new **Sessions**, and to every chunk and web request, as soon as the Worker runs the new config. For a **Session** that's already open, it applies when the **Volume**'s object next wakes with the new config, or when the **Session** renews its sign-in, about hourly while in use. By Cloudflare's documentation, an object can take some minutes after a deploy to run the new config. An idle **Volume**'s object wakes for the next call, and applies the list before answering it. A **Service account**'s **Session** doesn't renew, so for one the change applies when the object wakes.
 
-If the object can't read `FLAREFS_VOLUMES`, it closes no **Session** over the list, but renews none either until a deploy corrects it. The Worker refuses every request meanwhile.
+The **Session**'s connection is then closed, and its client reconnects through the Worker. The mount of someone no longer on the list ends, and any locks it held are freed within 90 seconds. Someone who's on it carries on with the files they have open.
+
+To end someone's **Sessions** at once, revoke their **Grants** (below), or the **Service account** or its key, once the deploy has finished. Someone still on another **Volume**'s list then signs in again for it.
+
+If the object can't read `FLAREFS_VOLUMES`, it logs an error and closes no **Session** over the list, but native clients' **Sessions** can't renew until a deploy corrects it.
 
 Signing in gives each client a **Grant**. Access tokens last an hour and refresh tokens 30 days, renewed while in use. Each renewal asks the identity provider again, so a user the provider has disabled or removed loses access within the hour. A provider that gives no refresh token isn't asked again, and its users keep access until their **Grants** expire unused, 30 days after their last renewal.
 
