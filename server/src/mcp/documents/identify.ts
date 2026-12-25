@@ -38,8 +38,12 @@ export type Identified =
   /** Anything else, by its type, as in "application/zip". */
   | { readonly kind: "other"; readonly type: string };
 
-/** The types {@link sniff} gives that may be documents. */
-export const DOCUMENT_TYPES: ReadonlySet<string> = new Set(["application/pdf", "application/zip", "application/x-ole-storage"]);
+/** The types {@link sniff} gives that may be documents, and how they're named before more of the file is read. */
+export const DOCUMENT_TYPES: ReadonlyMap<string, string> = new Map([
+  ["application/pdf", "a PDF"],
+  ["application/zip", "a ZIP archive (application/zip), such as an Office document"],
+  ["application/x-ole-storage", "a compound file (application/x-ole-storage), such as an older Office document"],
+]);
 
 /** The most of a compound file read to name it, and of a package's content types. */
 const MAX_IDENTIFY_BYTES = 5 * 1024 * 1024;

@@ -230,6 +230,58 @@ describe("reading documents' text", () => {
     expect(ai.given[1]?.bytes).toEqual(first);
   });
 
+  it.each([
+    { name: "a PDF", file: "paged.pdf", make: (): Uint8Array<ArrayBuffer> => pdf([["paged"]]), sent: "document.pdf" },
+    { name: "a Word document", file: "paged.docx", make: (): Uint8Array<ArrayBuffer> => docx({ body: wordParagraph("paged") }), sent: "document.docx" },
+    {
+      name: "an Excel workbook",
+      file: "paged.xlsx",
+      make: (): Uint8Array<ArrayBuffer> => xlsx([{ name: "Sheet1", cells: [{ ref: "A1", string: "paged" }] }]),
+      sent: "document.xlsx",
+    },
+    {
+      name: "a macro-enabled Excel workbook",
+      file: "paged.xlsm",
+      make: (): Uint8Array<ArrayBuffer> => xlsx([{ name: "Sheet1", cells: [{ ref: "A1", string: "paged" }] }], { macros: true }),
+      sent: "document.xlsm",
+    },
+    {
+      name: "an OpenDocument text document",
+      file: "paged.odt",
+      make: (): Uint8Array<ArrayBuffer> => openDocument("application/vnd.oasis.opendocument.text", "paged"),
+      sent: "document.odt",
+    },
+  ])("pages through $name's text to its end with both tools, losing and repeating nothing", async ({ file, make, sent }) => {
+    // A table, padded as a workbook's conversion pads it; tidied for a workbook, as it is for the rest.
+    const rows = Array.from({ length: 12_000 }, (_, i) => `| ${String(i).padEnd(8)} | ${"value".padEnd(12)} |      |`);
+    const answer = `# ${sent}\n## Sheet1\n| Row      | Value        |      |\n| -------- | ------------ | ---- |\n${rows.join("\n")}\n`;
+    const workbook = sent.endsWith(".xlsx") || sent.endsWith(".xlsm");
+    const whole = workbook ? tidyTables(answer.replace(`# ${sent}\n`, "")) : answer.replace(`# ${sent}\n`, "");
+    const generation = await writeFile(file, make());
+    await writeFile(file, make());
+    const ai = fakeAi(() => markdown(answer, sent));
+    for (const read of [
+      (offset: number): Promise<CallToolResult> => readFile(file, ai.binding, { offset }),
+      (offset: number): Promise<CallToolResult> =>
+        callTool("read_generation", { volume: "dev", path: `/${FOLDER}/${file}`, generation: Number(generation), offset }, ai.binding),
+    ]) {
+      let offset = 0;
+      let text = "";
+      for (;;) {
+        const page = documentOf(await read(offset));
+        text += page.text;
+        expect(page.note).toContain(CAUTION);
+        const next = /read on with offset (\d+)/.exec(page.note);
+        if (next === null) {
+          break;
+        }
+        offset = Number(next[1]);
+      }
+      expect(offset).toBeGreaterThan(0);
+      expect(text).toBe(whole);
+    }
+  });
+
   it("pages through a long text by offset to its end, losing and repeating nothing, with both tools", async () => {
     // Lines of varied length, some with characters of two UTF-16 units.
     const lines = Array.from({ length: 6000 }, (_, i) => `Line ${String(i)} ${"😀".repeat(i % 7)}${"x".repeat(i % 61)}`);
@@ -495,12 +547,23 @@ describe("refusing documents", () => {
     await writeFile("unreachable.pdf", pdf([["x"]]));
     const ai = { toMarkdown: (): Promise<unknown> => Promise.reject(new Error("secret detail")) };
     const message = refusalOf(await readFile("unreachable.pdf", ai));
-    expect(message).toContain("couldn't be reached");
+    expect(message).toContain("failed to convert it");
     expect(message).not.toContain("secret detail");
   });
 });
 
 describe("logging documents", () => {
+  it("logs a failed conversion's format, size and time, and not its error", async () => {
+    const content = pdf([["x"]]);
+    await writeFile("failing.pdf", content);
+    const ai = fakeAi(() => ({ format: "error", error: "secret detail" }));
+    const logs = vi.spyOn(console, "log");
+    refusalOf(await readFile("failing.pdf", ai.binding));
+    const line = logs.mock.calls.map(([l]: unknown[]) => l).find((l) => JSON.stringify(l).includes("mcp tool call"));
+    expect(line).toMatchObject({ result: "damaged", document: { format: "pdf", bytes: content.length, chars: 0 } });
+    expect(JSON.stringify(logs.mock.calls)).not.toContain("secret detail");
+  });
+
   it("logs a document's format, sizes and time, and nothing of its name, text or metadata", async () => {
     const file = "Board minutes - confidential.pdf";
     const content = pdf([["Merger with Initech"]], { title: "Project Falcon", author: "Alice Example" });
@@ -549,16 +612,18 @@ describe("tidying tables", () => {
     },
     {
       name: "leaves text outside a table as it is",
-      input: "Some   text  |  with a bar\n\n| A  |\n| -- |\n| 1  |\n\n  indented   text",
-      want: "Some   text  |  with a bar\n\n| A |\n| --- |\n| 1 |\n\n  indented   text",
+      input: "Some   text  |  with a bar\n|  starts   with a bar  |\n\n| A  |\n| -- |\n| 1  |\n\n  indented   text",
+      want: "Some   text  |  with a bar\n|  starts   with a bar  |\n\n| A |\n| --- |\n| 1 |\n\n  indented   text",
     },
   ])("$name", ({ input, want }) => {
     expect(tidyTables(input)).toBe(want);
   });
 
   it("finds no text in headings, metadata and pictures alone", () => {
-    expect(hasNoText("## Sheet1\n![alt](x.png)\n## Metadata\n- Title=Report\n## Contents")).toBe(true);
-    expect(hasNoText("## Sheet1\n| Name |\n| --- |\n| Rent |")).toBe(false);
+    expect(hasNoText("## Page 1\n![alt](x.png)\n## Metadata\n- Title=Report\n## Contents", "pdf")).toBe(true);
+    expect(hasNoText("## Sheet1\n| Name |\n| --- |\n| Rent |", "xlsx")).toBe(false);
+    // Only a PDF's metadata is the conversion's own.
+    expect(hasNoText("## Metadata\nThe fields we collect.", "docx")).toBe(false);
   });
 });
 

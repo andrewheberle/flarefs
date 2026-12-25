@@ -3,8 +3,8 @@ import { nameKey } from "../volume/names";
 import { Refusal } from "../volume/refusal";
 import { MAX_IMAGE_BYTES, MAX_TEXT_BYTES, decodeText, formatSize, sniff, type TextEncoding } from "./content";
 import { diffLines, hunks, splitLines } from "./diff";
-import { MAX_CONVERTED_CHARS, convert, type Conversion, type DocumentConverter } from "./documents/convert";
-import { DOCUMENT_TYPES, FORMATS, identify, type DocumentFormat, type Identified } from "./documents/identify";
+import { CONVERSION_TIMEOUT_MS, MAX_CONVERTED_CHARS, convert, type Conversion, type DocumentConverter } from "./documents/convert";
+import { DOCUMENT_TYPES, FORMATS, identify, type DocumentFormat } from "./documents/identify";
 import { MAX_DOCUMENT_CHARS, prepare, renderDocument } from "./documents/render";
 import { ask, type ResultOf, type WorkerSession } from "./session";
 
@@ -90,9 +90,14 @@ export interface Tool {
 export class ToolError extends Error {
   override readonly name = "ToolError";
 
+  /**
+   * @param document for the log: the document the call converted, if it
+   * got that far
+   */
   constructor(
     message: string,
     readonly result: string,
+    readonly document: DocumentLog | null = null,
   ) {
     super(message);
   }
@@ -398,7 +403,7 @@ async function outcome(body: () => Promise<Answer>): Promise<ToolOutcome> {
     const file = thrown instanceof InFile ? String(thrown.file) : null;
     const err = thrown instanceof InFile ? thrown.cause : thrown;
     if (err instanceof ToolError) {
-      return failed(err.message, err.result, file);
+      return { ...failed(err.message, err.result, file), document: err.document };
     }
     if (err instanceof Refusal) {
       return failed(refusalMessage(err.code), Code[err.code].toLowerCase().replaceAll("_", "-"), file);
@@ -837,7 +842,7 @@ async function readContent(
       return content([{ type: "image", data: (await read(0, size)).toBase64(), mimeType: sniffed.type }]);
     case "binary":
       if (DOCUMENT_TYPES.has(sniffed.type)) {
-        return readDocument(context, readChunk, extents, size, await identify(sniffed.type, size, read), a);
+        return readDocument(context, readChunk, extents, size, sniffed.type, a);
       }
       throw new ToolError(refusedType(sniffed.type, size), "refused-type");
     case "maybe-text": {
@@ -890,9 +895,18 @@ async function readDocument(
   readChunk: (hash: string) => Promise<Uint8Array | null>,
   extents: readonly Extent[],
   size: number,
-  identified: Identified,
+  type: string,
   a: Readonly<Record<string, unknown>>,
 ): Promise<ReadContent> {
+  if (size > MAX_DOCUMENT_BYTES) {
+    // Before any of it is read, so named by its first bytes alone.
+    const exact = formatSize(size) === formatSize(MAX_DOCUMENT_BYTES) ? ` (${String(size)} bytes, over ${String(MAX_DOCUMENT_BYTES)})` : "";
+    throw new ToolError(
+      `The file is ${DOCUMENT_TYPES.get(type) ?? type}, ${formatSize(size)}${exact}, over the ${formatSize(MAX_DOCUMENT_BYTES)} a document's text can be read from.`,
+      "too-large",
+    );
+  }
+  const identified = await identify(type, size, (start, end) => readRange(readChunk, extents, start, end));
   switch (identified.kind) {
     case "other":
       throw new ToolError(refusedType(identified.type, size), "refused-type");
@@ -917,60 +931,69 @@ async function readDocument(
       "no-converter",
     );
   }
-  if (size > MAX_DOCUMENT_BYTES) {
-    const exact = formatSize(size) === formatSize(MAX_DOCUMENT_BYTES) ? ` (${String(size)} bytes, over ${String(MAX_DOCUMENT_BYTES)})` : "";
-    throw new ToolError(`The file is ${what}${exact}, over the ${formatSize(MAX_DOCUMENT_BYTES)} a document's text can be read from.`, "too-large");
-  }
   const offset = optionalInteger(a, "offset", 0) ?? 0;
   const bytes = await readAll(readChunk, extents, size);
   const began = Date.now();
   const conversion = await convert(context.converter, bytes, format);
-  const ms = Date.now() - began;
-  const markdown = converted(conversion, what, bytes);
+  const log: DocumentLog = {
+    format,
+    bytes: size,
+    chars: conversion.kind === "ok" ? conversion.markdown.length : conversion.kind === "too-much-text" ? conversion.chars : 0,
+    ms: Date.now() - began,
+  };
+  const markdown = converted(conversion, format, what, bytes, log);
   const rendered = renderDocument(prepare(markdown, format), format, size, offset);
   if (rendered.kind === "bad-offset") {
-    throw new ToolError(rendered.message, "bad-arguments");
+    throw new ToolError(rendered.message, "bad-arguments", log);
   }
   return {
     content: [
       { type: "text", text: rendered.text },
       { type: "text", text: rendered.note },
     ],
-    document: { format, bytes: size, chars: markdown.length, ms },
+    document: log,
   };
 }
 
-/** A conversion's Markdown, or the refusal of one that failed, in words of ours. */
-function converted(conversion: Conversion, what: string, bytes: Uint8Array): string {
+/**
+ * A conversion's Markdown, or the refusal of one that failed, in words of
+ * ours, carrying `log` for the call's log line.
+ */
+function converted(conversion: Conversion, format: DocumentFormat, what: string, bytes: Uint8Array, log: DocumentLog): string {
   switch (conversion.kind) {
     case "ok":
       return conversion.markdown;
     case "error":
-      return conversionError(what, bytes);
+      // A PDF names its encryption in its trailer; Office files protected by a password were refused before.
+      if (format === "pdf" && includesBytes(bytes, ENCRYPT)) {
+        throw new ToolError(`The file is ${what}, protected by a password, so its text can't be read.`, "encrypted", log);
+      }
+      throw new ToolError(`The file is ${what}, but it couldn't be converted: it may be damaged or protected by a password.`, "damaged", log);
     case "timeout":
-      throw new ToolError(`The file is ${what}. Workers AI didn't convert it within 30 seconds, so it was given up. Try again later.`, "conversion-timeout");
+      throw new ToolError(
+        `The file is ${what}. Workers AI didn't convert it within ${String(CONVERSION_TIMEOUT_MS / 1000)} seconds, so it was given up. Try again later.`,
+        "conversion-timeout",
+        log,
+      );
     case "failed":
-      throw new ToolError(`The file is ${what}. Workers AI couldn't be reached to convert it. Try again later.`, "conversion-failed");
+      throw new ToolError(
+        `The file is ${what}. Workers AI failed to convert it: the file may be damaged, or Workers AI unavailable. Try again later.`,
+        "conversion-failed",
+        log,
+      );
     case "malformed":
-      throw new ToolError(`The file is ${what}. Workers AI gave an answer FlareFS doesn't understand, so its text can't be read.`, "conversion-malformed");
+      throw new ToolError(`The file is ${what}. Workers AI gave an answer FlareFS doesn't understand, so its text can't be read.`, "conversion-malformed", log);
     case "too-much-text":
       throw new ToolError(
         `The file is ${what}, which converts to ${conversion.chars.toLocaleString("en")} characters, over the ${MAX_CONVERTED_CHARS.toLocaleString("en")} a document's text can be read from.`,
         "too-much-text",
+        log,
       );
     default: {
       const unhandled: never = conversion;
       throw new Error(`unhandled conversion ${JSON.stringify(unhandled)}`);
     }
   }
-}
-
-/** The refusal of a document Workers AI couldn't convert: protected by a password, if a PDF says so, and otherwise damaged or protected. */
-function conversionError(what: string, bytes: Uint8Array): never {
-  if (what.startsWith(FORMATS.pdf.what) && includesBytes(bytes, ENCRYPT)) {
-    throw new ToolError(`The file is ${what}, protected by a password, so its text can't be read.`, "encrypted");
-  }
-  throw new ToolError(`The file is ${what}, but it couldn't be converted: it may be damaged or protected by a password.`, "damaged");
 }
 
 /** The key a PDF's trailer names its encryption by. */

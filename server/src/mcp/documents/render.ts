@@ -68,6 +68,10 @@ function tidyTable(block: readonly string[]): string[] {
   const rows = block.map((line) => cellsOf(line.replace(/\r$/, "")).map((c) => c.replace(/\s+/g, " ").trim()));
   const separator = rows[1];
   const hasHeader = separator !== undefined && separator.length > 0 && separator.every((c) => /^:?-+:?$/.test(c));
+  if (!hasHeader) {
+    // Not a table, which Markdown starts with a heading and a separator.
+    return [...block];
+  }
   const used = (cells: readonly string[]): number => {
     let n = cells.length;
     while (n > 0 && cells[n - 1] === "") {
@@ -75,11 +79,7 @@ function tidyTable(block: readonly string[]): string[] {
     }
     return n;
   };
-  const body = hasHeader ? rows.slice(2) : rows;
-  const kept = body.filter((cells) => used(cells) > 0);
-  if (!hasHeader) {
-    return kept.map((cells) => row(cells.slice(0, used(cells))));
-  }
+  const kept = rows.slice(2).filter((cells) => used(cells) > 0);
   const header = rows[0] ?? [];
   const width = Math.max(1, used(header), ...kept.map(used));
   const fit = (cells: readonly string[], filler: string): string[] => Array.from({ length: width }, (_, i) => cells[i] ?? filler);
@@ -122,16 +122,16 @@ export function hasPictures(markdown: string): boolean {
 }
 
 /**
- * Reports whether `markdown` holds no text besides headings, a PDF's
- * metadata and pictures' alt text, as a scan or a document of pictures
- * gives.
+ * Reports whether `markdown`, a document of `format`, holds no text
+ * besides headings, a PDF's metadata and pictures' alt text, as a scan or
+ * a document of pictures gives.
  */
-export function hasNoText(markdown: string): boolean {
+export function hasNoText(markdown: string, format: DocumentFormat): boolean {
   let inMetadata = false;
   for (const line of markdown.split("\n")) {
     const heading = /^\s*#{1,6}\s*(.*)$/.exec(line);
     if (heading !== null) {
-      inMetadata = /^metadata\s*$/i.test(heading[1] ?? "");
+      inMetadata = format === "pdf" && /^metadata\s*$/i.test(heading[1] ?? "");
       continue;
     }
     if (inMetadata) {
@@ -170,7 +170,7 @@ export function renderDocument(text: string, format: DocumentFormat, size: numbe
       ? "the whole text"
       : `characters ${String(start)} to ${String(end)} of ${String(text.length)}${end < text.length ? `; read on with offset ${String(end)}` : ", the end"}`;
   const notes: string[] = [];
-  if (hasNoText(text)) {
+  if (hasNoText(text, format)) {
     notes.push("No text was found besides headings, metadata and pictures' descriptions: the document may be a scan, or only pictures.");
   }
   if (hasPictures(text)) {
