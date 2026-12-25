@@ -942,6 +942,23 @@ func holdFlushes(t *testing.T, d *Dir) *flushHold {
 
 func (h *flushHold) let() { h.once.Do(func() { close(h.release) }) }
 
+// whileHeld fails the test if f doesn't return while the flushes are held
+// back, which they are until the test lets them go: so f doesn't wait for
+// one. The limit is generous, for slow runners.
+func whileHeld(t *testing.T, what string, f func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f()
+	}()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatalf("%s waited for a flush held back", what)
+	}
+}
+
 // waitEntered waits for a flush to begin.
 func (h *flushHold) waitEntered(t *testing.T) {
 	t.Helper()
@@ -961,7 +978,7 @@ func heldModel(t *testing.T, root string, b []byte) (*model, *flushHold) {
 	d := sparseDir(t, root, store)
 	h := holdFlushes(t, d)
 	c := d.Acquire(1)
-	within(t, "the fill", func() {
+	whileHeld(t, "the fill", func() {
 		if err := c.FillSparse(t.Context(), State{Generation: 3}, pieces, int64(len(b))); err != nil {
 			t.Error(err)
 		}
@@ -1012,7 +1029,7 @@ func TestSparseFlush(t *testing.T) {
 	t.Run("the first write", func(t *testing.T) {
 		root := t.TempDir()
 		m, h := heldModel(t, root, randomBytes(size, 1))
-		within(t, "the first write", func() { m.write(randomBytes(10, 2), 3<<20) })
+		whileHeld(t, "the first write", func() { m.write(randomBytes(10, 2), 3<<20) })
 		h.waitEntered(t)
 		// A crash before the flush: the base is there, if not yet on
 		// disk.
@@ -1026,7 +1043,7 @@ func TestSparseFlush(t *testing.T) {
 		m.c.dir.flushes.Wait()
 		h = holdFlushes(t, m.c.dir)
 		m.write(randomBytes(64<<10, 2), 3<<20)
-		within(t, "the Commit", func() { m.commit() })
+		whileHeld(t, "the Commit", func() { m.commit() })
 		h.waitEntered(t)
 		// A crash after the Commit, with only the old base on disk: it
 		// reads the same as the new one.
@@ -1085,7 +1102,7 @@ func TestSparseFlush(t *testing.T) {
 		m, h := heldModel(t, root, randomBytes(size, 1))
 		m.write(randomBytes(10, 2), 3<<20)
 		h.waitEntered(t)
-		within(t, "the discard", m.c.Discard)
+		whileHeld(t, "the discard", m.c.Discard)
 		h.let()
 		m.c.dir.flushes.Wait()
 		entries, err := os.ReadDir(root)
