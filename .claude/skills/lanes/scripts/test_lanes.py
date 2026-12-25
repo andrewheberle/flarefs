@@ -253,7 +253,7 @@ class Usage(unittest.TestCase):
 
     def test_reads_the_5_hour_and_weekly_rows(self):
         stream = "\n".join(['{"type": "system"}', "not JSON", report(row("session", 26), row("weekly_all", 29, NOW + dt.timedelta(days=3))), '{"type": "result"}'])
-        self.assertEqual(lanes.usage(stream, NOW), {"session": {"percent": 26, "resets": NOW + dt.timedelta(hours=2)},
+        self.assertEqual(lanes.parse_usage(stream, NOW), {"session": {"percent": 26, "resets": NOW + dt.timedelta(hours=2)},
                                                     "weekly_all": {"percent": 29, "resets": NOW + dt.timedelta(days=3)}})
 
     def test_what_counts(self):
@@ -268,7 +268,7 @@ class Usage(unittest.TestCase):
             ("a row for one model", [row("weekly_opus", 99), row("session", 5), week], {"percent": 5, "resets": NOW + dt.timedelta(hours=2)}),
         ]:
             with self.subTest(name):
-                read = lanes.usage(report(*rows), NOW)
+                read = lanes.parse_usage(report(*rows), NOW)
                 self.assertEqual(read["session"], want)
                 self.assertEqual(read["weekly_all"]["percent"], 10)
                 self.assertNotIn("weekly_opus", read)
@@ -276,7 +276,7 @@ class Usage(unittest.TestCase):
     def test_unreadable(self):
         for stream in ["", "Current session: 26% used", '{"usage_report": {"rate_limits": null}}', '{"usage_report": []}', "[1, 2]"]:
             with self.subTest(stream):
-                self.assertEqual(lanes.usage(stream, NOW), {"session": None, "weekly_all": None})
+                self.assertEqual(lanes.parse_usage(stream, NOW), {"session": None, "weekly_all": None})
 
     def test_runs_claude_without_stdin_and_with_a_timeout(self):
         calls = []
@@ -293,7 +293,7 @@ class Usage(unittest.TestCase):
         self.assertTrue(kw["timeout"])
 
     def test_claude_missing_or_failing(self):
-        for err in [FileNotFoundError("claude"), subprocess.TimeoutExpired("claude", 30), subprocess.CalledProcessError(1, "claude")]:
+        for err in [FileNotFoundError("claude"), subprocess.TimeoutExpired("claude", 60), subprocess.CalledProcessError(1, "claude")]:
             with self.subTest(err=err), mock.patch.object(lanes.subprocess, "run", side_effect=[err]):
                 self.assertEqual(lanes.read_usage(NOW), {"session": None, "weekly_all": None})
 
@@ -387,7 +387,7 @@ class QuotaCommands(unittest.TestCase):
         args = argparse.Namespace(number=1, repo="o/r", preparing="")
         with mock.patch.object(lanes, "read_github", lambda *_: self.snap), mock.patch.object(lanes, "local_work", lambda *_: (set(), {}, [])), \
                 mock.patch.object(lanes, "read_usage", mock.Mock(return_value=usage)) as reader:
-            result, _ = lanes.make_plan(args, CFG, check)
+            result, _ = lanes.make_plan(args, CFG, quota=check)
         return result, reader
 
     def test_the_plan_reads_it(self):
@@ -547,7 +547,7 @@ class Writing(unittest.TestCase):
                 raise RuntimeError(fail)
             return {"object": {"sha": "abc"}, "html_url": "url"}
         args = argparse.Namespace(number=1, repo="o/r", preparing="")
-        with mock.patch.object(lanes.cr, "gh", gh), mock.patch.object(lanes, "make_plan", lambda *_: (result, NOW)), \
+        with mock.patch.object(lanes.cr, "gh", gh), mock.patch.object(lanes, "make_plan", lambda *_, **__: (result, NOW)), \
                 mock.patch.object(lanes, "missing", lambda: list(lacks)), mock.patch.object(lanes, "git"), \
                 mock.patch.object(lanes, "worktrees", lambda: [("/repo", "main")]), contextlib.redirect_stdout(io.StringIO()) as out:
             try:
@@ -600,7 +600,7 @@ class Ready(unittest.TestCase):
     def run_main(self, *argv, lacks=()):
         empty = {"do": [], "held": [], "yours": [], "underway": [], "queue": [], "prepared": [], "to_prepare": 0, "notes": [], "left": [], "finished": False, "slot": NOW}
         with mock.patch.object(sys, "argv", ["lanes.py", *argv]), mock.patch.object(lanes, "missing", lambda: list(lacks)), \
-                mock.patch.object(lanes, "make_plan", lambda *_: (empty, NOW)), contextlib.redirect_stdout(io.StringIO()) as out:
+                mock.patch.object(lanes, "make_plan", lambda *_, **__: (empty, NOW)), contextlib.redirect_stdout(io.StringIO()) as out:
             try:
                 lanes.main()
             except SystemExit as err:

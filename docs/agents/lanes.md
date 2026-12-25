@@ -112,13 +112,13 @@ Each PC reads its own account's usage once a round, with `claude -p "/usage"`, a
 - `--max-session`, 70 by default: past this share of the 5-hour limit, the PC starts no issue, prepares none and adds no Touches lists. Its open PRs still get finished, and the lead still asks for reviews.
 - `--max-week`, 85 by default: the same, for the weekly limit across all models.
 
-Past 95% of either, a fixed number, the PC starts no agent at all, even for its own PRs, and only asks for reviews if it's the lead. Agents already running carry on. The plan says which limit it's past, how far, and when it resets, and the PC's loop wakes just after the reset to start again. At 95% of the week, its open PRs wait for the weekly reset.
+Past 95% of either, a fixed number, the PC starts no agent at all, even for its own PRs, and only asks for reviews if it's the lead. Agents already running carry on. The plan says which limit it's past, how far, and when it resets, and the PC's loop wakes just after the reset to start again. Past 95% of the week, its open PRs wait for the weekly reset.
 
 To choose the 5-hour limit, start from 100, take 10 to finish up, and take the most that one issue has used of the 5 hours on that account, once for each builder. With one builder and issues of up to 20%, that's 70. With one builder at 40%, or two at 20%, it's 50. An account that does other work needs a lower one too.
 
 When two PCs share an account, they see the same total, and both may start an issue within minutes of each other just under the limit. Set lower limits on both.
 
-If the usage can't be read, because `claude` is missing, times out or prints something the script doesn't know, the PC carries on with its set number of builders, and every plan says that nothing guards the quota. Its report is experimental in Claude Code (`SDKUsageReport`), so an update may change it. The figures can be up to an hour old, and reading them used no quota that showed when tried.
+If the usage can't be read, because `claude` is missing, times out or prints something the script doesn't know, the PC carries on with its set number of builders, and every plan says that nothing guards the quota. Its report is experimental in Claude Code (`SDKUsageReport`), so an update may change it. The figures can be up to an hour old, and reading them used no measurable quota when tried.
 
 ## Winding a PC down
 

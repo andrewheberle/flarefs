@@ -267,7 +267,7 @@ def rank(issue, issues, family=()):
     return (NEXT not in issue["labels"], -unblocks, "bug" not in issue["labels"], issue["number"])
 
 
-def at(time, now):
+def clock(time, now):
     """A time for people, with its day if it isn't soon."""
     return time.astimezone().strftime("%a %H:%M %Z" if time - now > dt.timedelta(hours=20) else "%H:%M %Z")
 
@@ -280,7 +280,7 @@ def over(usage, cfg, now):
         return None
     # It carries on once every limit it's past has reset, so the one that resets last is the one to wait for.
     kind, r = max(stop or passed, key=lambda p: p[1]["resets"] or dt.datetime.max.replace(tzinfo=dt.timezone.utc))
-    name, until = LIMITS[kind][0], f" until {at(r['resets'], now)}" if r["resets"] else ""
+    name, until = LIMITS[kind][0], f" until {clock(r['resets'], now)}" if r["resets"] else ""
     return {"limit": name, "percent": r["percent"], "max": STOP if stop else cfg[LIMITS[kind][1]], "resets": r["resets"], "stop": bool(stop),
             "why": f"starting {'no agent' if stop else 'nothing new'}{until}, as the {name} limit is at {r['percent']}%"}
 
@@ -526,7 +526,7 @@ def local_work(prs, repo):
 USAGE = ["claude", "-p", "/usage", "--output-format", "stream-json", "--verbose", "--no-session-persistence"]
 
 
-def usage(stream, now):
+def parse_usage(stream, now):
     """The 5-hour and weekly rows of a /usage report: {"percent", "resets"} each, or None where it can't be read.
 
     A row whose reset has passed is out of date, so it counts as unread.
@@ -538,7 +538,7 @@ def usage(stream, now):
         except ValueError:
             continue
         report = report.get("usage_report") if isinstance(report, dict) else None
-        limits = ((report or {}).get("rate_limits") or {}).get("limits") if isinstance(report, dict) else None
+        limits = (report.get("rate_limits") or {}).get("limits") if isinstance(report, dict) else None
         for r in limits if isinstance(limits, list) else []:
             if not isinstance(r, dict) or r.get("kind") not in LIMITS:
                 continue
@@ -561,7 +561,7 @@ def read_usage(now):
         out = subprocess.run(USAGE, capture_output=True, text=True, check=True, timeout=60, stdin=subprocess.DEVNULL).stdout
     except (OSError, subprocess.SubprocessError):
         out = ""
-    return usage(out, now)
+    return parse_usage(out, now)
 
 
 def make_plan(args, cfg, quota=True):
@@ -642,7 +642,7 @@ def claim(args, cfg):
 
 def request_review(args, cfg):
     writable(cfg)
-    result, _ = make_plan(args, cfg, False)  # the lead asks for reviews whatever the quota
+    result, _ = make_plan(args, cfg, quota=False)  # the lead asks for reviews whatever the quota
     if not any(a["action"] == "request-review" and a["pr"] == args.number for a in result["do"]):
         sys.exit(f"Not asking for a review of #{args.number}: it isn't first in the queue with a slot free, or this PC isn't the lead")
     # The label makes the PR eligible, so it has to be there before the request.
