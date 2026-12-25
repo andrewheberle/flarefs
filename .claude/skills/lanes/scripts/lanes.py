@@ -99,7 +99,7 @@ query($owner:String!,$repo:String!){repository(owner:$owner,name:$repo){
   head:commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{__typename
    ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}}
   ...rabbit}}
- main:ref(qualifiedName:"refs/heads/main"){target{... on Commit{history(first:1,path:".claude/skills/lanes"){nodes{oid}}}}}
+ main:ref(qualifiedName:"refs/heads/main"){target{... on Commit{file(path:".claude/skills/lanes"){oid} history(first:1,path:".claude/skills/lanes"){nodes{oid}}}}}
  recent:pullRequests(first:15,states:[MERGED,CLOSED],orderBy:{field:UPDATED_AT,direction:DESC}){nodes{number title mergedAt isCrossRepository author{login __typename} ...rabbit}}}}
 # Few check suites and runs on each commit: they cost GraphQL points, and the workflow that writes the
 # public board has 1,000 an hour for the whole repo. A finished review can be several commits back.
@@ -209,6 +209,7 @@ def read_github(owner, repo, now):
             "checks": checks(p, required), "conflicts": p["mergeable"] == "CONFLICTING", "head": p["headRefOid"], "stacked": p["baseRefName"] != "main",
             "rabbit": seen[-1], "behind": set(),
         })
+    main = pulls["main"]["target"]
     snapshot = {
         "issues": {i["number"]: {
             "number": i["number"], "title": title(i, owner), "labels": names(i), "bot": login(i) in ("renovate", "dependabot"),
@@ -219,7 +220,7 @@ def read_github(owner, repo, now):
             "touches": touches(trusted(i, owner)),
         } for i in issues},
         "prs": prs, "outside": others, "claims": claims,
-        "main_skill": next((c["oid"] for c in pulls["main"]["target"]["history"]["nodes"]), None),
+        "main_skill": main["file"] and {"commit": main["history"]["nodes"][0]["oid"], "tree": main["file"]["oid"]},
         "used": max((r["used"] for r in seen if r["used"]), default=None),
         "due": max((r["due"] for r in seen if r["due"]), default=None),
         "merged": [{"pr": p["number"], "title": title(p, owner), "at": p["mergedAt"], "outside": outside(p, owner)} for p in pulls["recent"]["nodes"]
@@ -532,7 +533,7 @@ def skill_version():
     return m[1] if m else None
 
 
-def followed_skill(version, loop):
+def session_notes(version, loop):
     """A note if the session follows an old copy of SKILL.md. version: the one its copy gives, or None.
 
     loop: whether the lanes loop is asking. One that gives no version began before SKILL.md had them.
@@ -542,12 +543,16 @@ def followed_skill(version, loop):
     return [f"This session follows an old copy of the lanes skill. Read {SKILL} again now, follow it from this round on, and tell the user that you did."]
 
 
-def main_skill(commit):
-    """A note if this PC's checkout lacks commit, main's newest change to the lanes skill. Changes of its own don't matter."""
+def checkout_notes(main):
+    """A note if this PC's checkout lacks main's newest change to the lanes skill. Changes of its own don't matter.
+
+    main: the commit of that change, and the skill's tree on main, or None if main has no such skill.
+    The tree settles it for a shallow clone, which may not have the commit.
+    """
     try:
-        if commit:
-            git("merge-base", "--is-ancestor", commit, "HEAD", cwd=HERE)
-    except subprocess.CalledProcessError:  # it isn't in HEAD, or was never fetched
+        if main and git("rev-parse", "HEAD:.claude/skills/lanes", cwd=HERE) != main["tree"]:
+            git("merge-base", "--is-ancestor", main["commit"], "HEAD", cwd=HERE)
+    except subprocess.CalledProcessError:  # the commit isn't in HEAD, or was never fetched
         return [f"This PC's lanes skill is older than main's on GitHub. Ask the user to pull main in {HERE.parents[3]}, and don't pull it yourself."]
     return []
 
@@ -601,7 +606,7 @@ def make_plan(args, cfg, quota=True):
     here, unpushed, finished = local_work(snap["prs"], args.repo)
     usage = read_usage(now) if quota else None
     result = plan(snap, cfg, now, here, {int(n) for n in re.findall(r"\d+", args.preparing)}, unpushed, usage)
-    result["notes"] = main_skill(snap["main_skill"]) + result["notes"]
+    result["notes"] = checkout_notes(snap["main_skill"]) + result["notes"]
     result["notes"] += [f"The worktree {path} is finished with, as its PR has merged." for path in finished]
     return result, now
 
@@ -752,7 +757,7 @@ def main():
         cfg["dry_run"] = cfg["dry_run"] or bool(lacks)
         result, now = make_plan(args, cfg)
         result["dry_run"] = cfg["dry_run"]
-        result["notes"] = ["This PC is back on a dry run until this is fixed. " + problem for problem in lacks] + followed_skill(args.skill, args.json) + result["notes"]
+        result["notes"] = ["This PC is back on a dry run until this is fixed. " + problem for problem in lacks] + session_notes(args.skill, args.json) + result["notes"]
         print(json.dumps(result, indent=1, default=str) if args.json else show(result, cfg, now))
     else:
         {"brief": brief, "claim": claim, "request-review": request_review, "board": write_board}[args.command](args, cfg)

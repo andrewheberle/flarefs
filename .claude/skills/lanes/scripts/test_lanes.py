@@ -589,6 +589,11 @@ class Writing(unittest.TestCase):
         self.assertEqual([c[-1] for c in calls], ["labels[]=review-ready", "body=@coderabbitai review"])
 
 
+def nothing():
+    """A plan with nothing in it."""
+    return {"do": [], "held": [], "yours": [], "underway": [], "queue": [], "prepared": [], "to_prepare": 0, "notes": [], "left": [], "finished": False, "slot": NOW}
+
+
 class Ready(unittest.TestCase):
     """A PC goes live only with the merge guard and the plugin."""
 
@@ -601,7 +606,7 @@ class Ready(unittest.TestCase):
         self.addCleanup(env.stop)
 
     def run_main(self, *argv, lacks=()):
-        empty = {"do": [], "held": [], "yours": [], "underway": [], "queue": [], "prepared": [], "to_prepare": 0, "notes": [], "left": [], "finished": False, "slot": NOW}
+        empty = nothing()
         with mock.patch.object(sys, "argv", ["lanes.py", *argv]), mock.patch.object(lanes, "missing", lambda: list(lacks)), \
                 mock.patch.object(lanes, "make_plan", lambda *_, **__: (empty, NOW)), contextlib.redirect_stdout(io.StringIO()) as out:
             try:
@@ -680,14 +685,13 @@ class FollowedSkill(unittest.TestCase):
     """The copy of SKILL.md a session follows, against the one on this PC."""
 
     def notes(self, *argv, disk="lanes.py plan --json --skill 0badcafe --preparing <issues>"):
-        """The notes of a plan with nothing else to say. disk: what SKILL.md holds now."""
-        result = {"do": [], "held": [], "yours": [], "underway": [], "queue": [], "prepared": [], "to_prepare": 0, "notes": [], "left": [], "finished": False, "slot": NOW}
+        """What a plan with nothing else to say prints, and the path of its SKILL.md. disk: what that file holds now."""
         with tempfile.TemporaryDirectory() as folder:
             skill = pathlib.Path(folder) / "SKILL.md"
             skill.write_text(disk)
             with mock.patch.object(sys, "argv", ["lanes.py", "plan", *argv]), mock.patch.object(lanes, "SKILL", skill), \
                     mock.patch.object(lanes, "load_config", lambda: dict(lanes.DEFAULTS)), \
-                    mock.patch.object(lanes, "make_plan", lambda *_, **__: (result, NOW)), contextlib.redirect_stdout(io.StringIO()) as out:
+                    mock.patch.object(lanes, "make_plan", lambda *_, **__: (nothing(), NOW)), contextlib.redirect_stdout(io.StringIO()) as out:
                 lanes.main()
             return out.getvalue(), str(skill)
 
@@ -731,9 +735,9 @@ class MainSkill(unittest.TestCase):
         self.git("commit", "--quiet", "-m", text)
         return self.git("rev-parse", "HEAD")
 
-    def notes(self, *newest):
-        """The plan's notes when newest is main's last commit to the skill, on GitHub."""
-        with github(skill=newest), mock.patch.object(lanes, "HERE", self.here), mock.patch.object(lanes, "local_work", lambda *_: (set(), {}, [])):
+    def notes(self, newest, tree="another"):
+        """The plan's notes, joined, when GitHub gives newest as main's last commit to the skill, and tree as what's in its folder."""
+        with github(skill=newest and (newest, tree)), mock.patch.object(lanes, "HERE", self.here), mock.patch.object(lanes, "local_work", lambda *_: (set(), {}, [])):
             result, _ = lanes.make_plan(argparse.Namespace(repo=f"{OWNER}/flarefs", preparing=""), CFG, quota=False)
         return " ".join(result["notes"])
 
@@ -761,7 +765,11 @@ class MainSkill(unittest.TestCase):
         self.assertBehind(self.notes(self.newest))
 
     def test_main_without_the_skill(self):
-        self.assertEqual(self.notes(), "")
+        self.assertEqual(self.notes(None), "")
+
+    def test_the_same_files_without_the_commit(self):
+        # A shallow clone doesn't have an old commit, and a branch that was squash merged has it under another ID
+        self.assertEqual(self.notes("f" * 40, self.git("rev-parse", "HEAD:.claude/skills/lanes")), "")
 
 
 # --- GitHub as read_github and brief read it
@@ -787,13 +795,13 @@ def raw_merged(number, author=OWNER, kind="User", fork=False, title=None):
             "author": {"login": author, "__typename": kind}, "comments": {"nodes": []}, "commits": {"nodes": []}}
 
 
-def github(issues=(), prs=(), claims=(), merged=(), skill=()):
+def github(issues=(), prs=(), claims=(), merged=(), skill=None):
     """A stand-in for cr.gh that answers what read_github and brief ask."""
     def gh(*args):
         if args[0] == "graphql":
             if "pullRequests" in args[2]:
                 return {"data": {"repository": {"open": {"nodes": list(prs)}, "recent": {"nodes": list(merged)},
-                                                "main": {"target": {"history": {"nodes": [{"oid": c} for c in skill]}}}}}}
+                                                "main": {"target": {"file": skill and {"oid": skill[1]}, "history": {"nodes": [{"oid": skill[0]}] if skill else []}}}}}}
             if "issue(number" in args[2]:
                 return {"data": {"repository": {"issue": next(i for i in issues if f"num={i['number']}" in args)}}}
             return {"data": {"repository": {"issues": {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": list(issues)}}}}
