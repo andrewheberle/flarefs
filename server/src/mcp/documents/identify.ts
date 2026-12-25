@@ -33,8 +33,8 @@ export type Identified =
   | { readonly kind: "document"; readonly format: DocumentFormat }
   /** A document the tools don't read: `what` names it, and `saveAs`, where there's one, the format to save it in. */
   | { readonly kind: "unread"; readonly what: string; readonly saveAs: string | null }
-  /** An Office document protected by a password, which hides even its format. */
-  | { readonly kind: "encrypted" }
+  /** A document protected by a password: `what` names it, as far as that shows. */
+  | { readonly kind: "encrypted"; readonly what: string }
   /** Anything else, by its type, as in "application/zip". */
   | { readonly kind: "other"; readonly type: string };
 
@@ -111,7 +111,8 @@ const OPEN_DOCUMENTS: ReadonlyMap<string, Identified> = new Map([
 
 /** The older Office formats, by a stream only they have. */
 const COMPOUND: readonly { readonly stream: string; readonly is: Identified }[] = [
-  { stream: "EncryptedPackage", is: { kind: "encrypted" } },
+  // Protection hides an Office file's format, as its package is encrypted whole.
+  { stream: "EncryptedPackage", is: { kind: "encrypted", what: "an Office document" } },
   { stream: "WordDocument", is: { kind: "unread", what: "an older Word document (.doc)", saveAs: "a Word document (.docx)" } },
   { stream: "Workbook", is: { kind: "unread", what: "an older Excel workbook (.xls)", saveAs: "an Excel workbook (.xlsx)" } },
   { stream: "Book", is: { kind: "unread", what: "an older Excel workbook (.xls)", saveAs: "an Excel workbook (.xlsx)" } },
@@ -173,7 +174,10 @@ async function identifyZip(size: number, read: (start: number, end: number) => P
     try {
       const text = new TextDecoder().decode(await readZipEntry(first, size, 128, read));
       if (/^[a-z]+\/[a-z0-9.+-]+$/i.test(text)) {
-        return OPEN_DOCUMENTS.get(text) ?? { kind: "other", type: text };
+        const known = OPEN_DOCUMENTS.get(text) ?? { kind: "other", type: text };
+        return known.kind === "document" && (await openDocumentEncrypted(entries, size, read))
+          ? { kind: "encrypted", what: FORMATS[known.format].what }
+          : known;
       }
     } catch (err) {
       if (!(err instanceof ZipError)) {
@@ -182,6 +186,30 @@ async function identifyZip(size: number, read: (start: number, end: number) => P
     }
   }
   return zip;
+}
+
+/**
+ * Reports whether an OpenDocument file, of `entries`, is protected by a
+ * password: its manifest then gives each encrypted entry's encryption data.
+ * One whose manifest can't be read is left for Workers AI to refuse.
+ */
+async function openDocumentEncrypted(
+  entries: readonly ZipEntryInfo[],
+  size: number,
+  read: (start: number, end: number) => Promise<Uint8Array>,
+): Promise<boolean> {
+  const manifest = entries.find((e) => e.name === "META-INF/manifest.xml");
+  if (manifest === undefined) {
+    return false;
+  }
+  try {
+    return new TextDecoder().decode(await readZipEntry(manifest, size, MAX_IDENTIFY_BYTES, read)).includes("encryption-data");
+  } catch (err) {
+    if (err instanceof ZipError) {
+      return false;
+    }
+    throw err;
+  }
 }
 
 /** An Office Open XML package, by the content types its `[Content_Types].xml` entry, `types`, lists. */
@@ -200,6 +228,7 @@ async function identifyPackage(
     }
     throw err;
   }
-  const listed = new Set(Array.from(xml.matchAll(/ContentType\s*=\s*"([^"]*)"/g), (m) => (m[1] ?? "").toLowerCase()));
+  // XML quotes an attribute's value in either kind of quote.
+  const listed = new Set(Array.from(xml.matchAll(/ContentType\s*=\s*(?:"([^"]*)"|'([^']*)')/g), (m) => (m[1] ?? m[2] ?? "").toLowerCase()));
   return PACKAGES.find((p) => listed.has(p.type.toLowerCase()))?.is ?? unknown;
 }

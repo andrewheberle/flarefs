@@ -911,7 +911,7 @@ async function readDocument(
     case "other":
       throw new ToolError(refusedType(identified.type, size), "refused-type");
     case "encrypted":
-      throw new ToolError(`The file is an Office document protected by a password, ${formatSize(size)}, so its text can't be read.`, "encrypted");
+      throw new ToolError(`The file is ${identified.what} protected by a password, ${formatSize(size)}, so its text can't be read.`, "encrypted");
     case "unread": {
       const saveAs = identified.saveAs === null ? "" : ` Saved as ${identified.saveAs}, it can be.`;
       throw new ToolError(`The file is ${identified.what}, ${formatSize(size)}, whose text FlareFS doesn't read.${saveAs}`, "refused-format");

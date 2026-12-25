@@ -3,7 +3,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { Disposition, Want, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
 import { convert, converterOf, MAX_CONVERTED_CHARS, type ConverterFile } from "../src/mcp/documents/convert";
 import { identify } from "../src/mcp/documents/identify";
-import { hasNoText, MAX_DOCUMENT_CHARS, tidyTables } from "../src/mcp/documents/render";
+import { hasNoText, hasPictures, MAX_DOCUMENT_CHARS, prepare, tidyTables } from "../src/mcp/documents/render";
 import { connect, hello, type TestClient } from "./client";
 import { compoundFile, docx, openDocument, pdf, pptx, wordParagraph, xlsx, zip } from "./documents";
 import { devAuth } from "./key";
@@ -520,6 +520,20 @@ describe("refusing documents", () => {
       make: (): Uint8Array<ArrayBuffer> => openDocument("application/vnd.oasis.opendocument.presentation", "x"),
       want: [".odp)", "Saved as a PDF"],
     },
+    {
+      name: "an OpenDocument text document protected by a password",
+      file: "locked.odt",
+      make: (): Uint8Array<ArrayBuffer> =>
+        zip([
+          { name: "mimetype", data: "application/vnd.oasis.opendocument.text", stored: true },
+          { name: "content.xml", data: new Uint8Array([1, 2, 3, 4]), stored: true },
+          {
+            name: "META-INF/manifest.xml",
+            data: '<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"><manifest:file-entry manifest:full-path="content.xml"><manifest:encryption-data manifest:checksum-type="SHA1/1K"/></manifest:file-entry></manifest:manifest>',
+          },
+        ]),
+      want: ["an OpenDocument text document (.odt) protected by a password"],
+    },
     { name: "an EPUB", file: "book.epub", make: (): Uint8Array<ArrayBuffer> => openDocument("application/epub+zip", "x"), want: ["application/epub+zip"] },
     { name: "another archive", file: "photos.zip", make: (): Uint8Array<ArrayBuffer> => zip([{ name: "a.txt", data: "a" }]), want: ["application/zip"] },
     { name: "a damaged archive", file: "cut.docx", make: (): Uint8Array<ArrayBuffer> => docx({ body: wordParagraph("x") }).slice(0, 200), want: ["application/zip"] },
@@ -620,6 +634,33 @@ describe("tidying tables", () => {
     expect(tidyTables(input)).toBe(want);
   });
 
+  it("tidies a table of more rows than a call takes arguments", () => {
+    const rows = Array.from({ length: 200_000 }, (_, i) => `| ${String(i)} |    |`);
+    const tidied = tidyTables(["| A |    |", "| - | -- |", ...rows].join("\n")).split("\n");
+    expect(tidied).toHaveLength(200_002);
+    expect(tidied[0]).toBe("| A |");
+    expect(tidied.at(-1)).toBe("| 199999 |");
+  });
+
+  it("drops only the heading of the name the document was sent under", () => {
+    expect(prepare("# document.docx\n\nText", "docx")).toBe("Text");
+    expect(prepare("# document.docx", "docx")).toBe("");
+    expect(prepare("# document.docx Summary\nText", "docx")).toBe("# document.docx Summary\nText");
+  });
+
+  it("finds pictures in one pass, however many unclosed markers there are", () => {
+    expect(hasPictures("a ![x](y) b")).toBe(true);
+    expect(hasPictures("![]()")).toBe(true);
+    expect(hasPictures("![a] (b) ![c]d(e)")).toBe(false);
+    expect(hasPictures("![a]b ![c](d)")).toBe(true);
+    const markers = "![".repeat(200_000);
+    const began = Date.now();
+    expect(hasPictures(markers)).toBe(false);
+    expect(hasNoText(`${markers}]`, "docx")).toBe(false);
+    expect(hasPictures(`${markers}](x)`)).toBe(true);
+    expect(Date.now() - began).toBeLessThan(1000);
+  });
+
   it("finds no text in headings, metadata and pictures alone", () => {
     expect(hasNoText("## Page 1\n![alt](x.png)\n## Metadata\n- Title=Report\n## Contents", "pdf")).toBe(true);
     expect(hasNoText("## Sheet1\n| Name |\n| --- |\n| Rent |", "xlsx")).toBe(false);
@@ -687,6 +728,12 @@ describe("telling documents apart", () => {
         return archive;
       },
       want: { kind: "other", type: "application/zip" },
+    },
+    {
+      name: "content types in single quotes",
+      archive: (): Uint8Array<ArrayBuffer> =>
+        zip([{ name: "[Content_Types].xml", data: "<Types><Override ContentType='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml'/></Types>" }]),
+      want: { kind: "document", format: "xlsx" },
     },
     { name: "an unknown package", archive: (): Uint8Array<ArrayBuffer> => zip([{ name: "[Content_Types].xml", data: "<Types/>" }]), want: { kind: "other", type: "application/zip" } },
     {

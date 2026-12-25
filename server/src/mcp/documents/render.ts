@@ -27,7 +27,8 @@ const CAUTION =
  * workbook's tables with {@link tidyTables}.
  */
 export function prepare(markdown: string, format: DocumentFormat): string {
-  const heading = new RegExp(`^\\s*#\\s+${escapeRegExp(convertedName(format))}[ \\t]*(\\r?\\n)*`);
+  // Only a heading of the name alone, not a real one that starts with it.
+  const heading = new RegExp(`^\\s*#\\s+${escapeRegExp(convertedName(format))}[ \\t]*(\\r?\\n|$)(\\r?\\n)*`);
   const text = markdown.replace(heading, "");
   return format === "xlsx" || format === "xlsm" ? tidyTables(text) : text;
 }
@@ -54,7 +55,10 @@ export function tidyTables(markdown: string): string {
       block.push(lines[i] ?? "");
       i++;
     }
-    out.push(...tidyTable(block));
+    // Row by row: a spread of a table's rows can be more arguments than a call takes.
+    for (const line of tidyTable(block)) {
+      out.push(line);
+    }
   }
   return out.join("\n");
 }
@@ -81,7 +85,7 @@ function tidyTable(block: readonly string[]): string[] {
   };
   const kept = rows.slice(2).filter((cells) => used(cells) > 0);
   const header = rows[0] ?? [];
-  const width = Math.max(1, used(header), ...kept.map(used));
+  const width = kept.reduce((widest, cells) => Math.max(widest, used(cells)), Math.max(1, used(header)));
   const fit = (cells: readonly string[], filler: string): string[] => Array.from({ length: width }, (_, i) => cells[i] ?? filler);
   const dashes = fit(separator, "---").map((c) => `${c.startsWith(":") ? ":" : ""}---${c.length > 1 && c.endsWith(":") ? ":" : ""}`);
   return [row(fit(header, "")), row(dashes), ...kept.map((cells) => row(cells.slice(0, used(cells))))];
@@ -116,9 +120,55 @@ function row(cells: readonly string[]): string {
   return `|${cells.map((c) => (c === "" ? " " : ` ${c} `)).join("|")}|`;
 }
 
+/**
+ * Finds the pictures in `markdown`, `![alt](src)`, empty ones (`![]()`)
+ * included, as a regular expression would, with no `]` in the alt text or
+ * `)` in the source. It scans once: the next `]` and `)` are kept, not
+ * looked for again at each `![`, as a regular expression does.
+ *
+ * @returns each picture's start and end (exclusive).
+ */
+function pictures(markdown: string): { readonly start: number; readonly end: number }[] {
+  const found: { start: number; end: number }[] = [];
+  let close = -1;
+  let paren = -1;
+  for (let at = markdown.indexOf("!["); at >= 0; ) {
+    if (close < at + 2) {
+      close = markdown.indexOf("]", at + 2);
+      if (close < 0) {
+        break;
+      }
+    }
+    if (markdown.charAt(close + 1) !== "(") {
+      at = markdown.indexOf("![", at + 1);
+      continue;
+    }
+    if (paren < close + 2) {
+      paren = markdown.indexOf(")", close + 2);
+      if (paren < 0) {
+        break;
+      }
+    }
+    found.push({ start: at, end: paren + 1 });
+    at = markdown.indexOf("![", paren + 1);
+  }
+  return found;
+}
+
 /** Reports whether `markdown` holds pictures, empty ones (`![]()`) included. */
 export function hasPictures(markdown: string): boolean {
-  return /!\[[^\]]*\]\([^)]*\)/.test(markdown);
+  return pictures(markdown).length > 0;
+}
+
+/** `markdown` without its pictures. */
+function withoutPictures(markdown: string): string {
+  let out = "";
+  let from = 0;
+  for (const picture of pictures(markdown)) {
+    out += markdown.slice(from, picture.start);
+    from = picture.end;
+  }
+  return out + markdown.slice(from);
 }
 
 /**
@@ -128,7 +178,7 @@ export function hasPictures(markdown: string): boolean {
  */
 export function hasNoText(markdown: string, format: DocumentFormat): boolean {
   let inMetadata = false;
-  for (const line of markdown.split("\n")) {
+  for (const line of withoutPictures(markdown).split("\n")) {
     const heading = /^\s*#{1,6}\s*(.*)$/.exec(line);
     if (heading !== null) {
       inMetadata = format === "pdf" && /^metadata\s*$/i.test(heading[1] ?? "");
@@ -137,7 +187,7 @@ export function hasNoText(markdown: string, format: DocumentFormat): boolean {
     if (inMetadata) {
       continue;
     }
-    const rest = line.replace(/!\[[^\]]*\]\([^)]*\)/g, "").replace(/[\s|:\-*_>#]/g, "");
+    const rest = line.replace(/[\s|:\-*_>#]/g, "");
     if (rest !== "") {
       return false;
     }
