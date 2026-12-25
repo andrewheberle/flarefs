@@ -196,19 +196,19 @@ func (a *allocFS) Deallocate(id uint64) {
 
 // pastEndLocked is how much of the file id's allocation is past its size.
 func (a *allocFS) pastEndLocked(id uint64) uint64 {
-	a.fakeFS.mu.Lock()
+	a.mu.Lock()
 	size := a.entries[id].Size
-	a.fakeFS.mu.Unlock()
+	a.mu.Unlock()
 	return max(a.allocated[id], size) - size
 }
 
 func (a *allocFS) freeLocked() uint64 {
-	a.fakeFS.mu.Lock()
+	a.mu.Lock()
 	var used uint64
 	for _, e := range a.entries {
 		used += e.Size
 	}
-	a.fakeFS.mu.Unlock()
+	a.mu.Unlock()
 	for id := range a.allocated {
 		used += a.pastEndLocked(id)
 	}
