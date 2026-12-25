@@ -813,12 +813,12 @@ func (s *Store) cached(name [32]byte) bool {
 	return s.ready(name)
 }
 
-// ensure returns once the chunk, named name, is on disk and checked, and whether it had
-// to be downloaded, by this call or one it waited for. A chunk that couldn't
-// be cached isn't on disk, so ensure returns its bytes, b, which nothing may
-// change, and otherwise nil. Readers of the same
-// chunk share one fetch, which carries on if they give up. readahead says
-// readahead is asking, which a fetch it starts records.
+// ensure returns once the chunk, named name, can be read, and whether it had
+// to be downloaded, by this call or one it waited for. The chunk is then on
+// disk and checked, and b is nil; or, if it couldn't be cached, b is its
+// bytes, which nothing may change. Readers of the same chunk share one
+// fetch, which carries on if they give up. readahead says readahead is
+// asking, which a fetch it starts records.
 func (s *Store) ensure(ctx context.Context, k *sealer, name [32]byte, e Extent, readahead bool) (b []byte, downloaded bool, err error) {
 	s.mu.Lock()
 	if el, ok := s.byName[name]; ok {

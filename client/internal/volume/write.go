@@ -1457,7 +1457,7 @@ func (f *FS) uploadChunks(ctx context.Context, content io.ReaderAt, plan uploadP
 			}
 			f.uploaded.Add(1)
 			if err := f.chunks.Put(p.Hash, b); err != nil {
-				f.log.DebugContext(ctx, "caching an uploaded chunk", slog.Any("err", err))
+				f.log.DebugContext(ctx, "caching an uploaded chunk", logattr.Local("err", err))
 			}
 		})
 	}

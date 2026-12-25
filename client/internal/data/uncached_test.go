@@ -184,7 +184,7 @@ func TestStoreSharesWhatItCannotCache(t *testing.T) {
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if s.openedUsed > 24<<20 {
+		if s.openedUsed > openedLimit {
 			t.Errorf("%d bytes of chunks in memory, want at most 24 MiB", s.openedUsed)
 		}
 	})
