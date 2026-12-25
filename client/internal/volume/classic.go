@@ -202,6 +202,7 @@ func (h *handle) SetDelete(ctx context.Context, pending bool) (vfs.Entry, error)
 	}}}, func(reply *flarefsv1.Reply) {
 		if r := reply.GetSetDelete(); r != nil {
 			h.fs.Updated(meta.EntryOf(r))
+			h.fs.markedAlone(h.id, r.GetDeletePending() && reply.GetSoleHolder())
 		}
 	})
 	if err != nil {
@@ -452,7 +453,15 @@ func (h *handle) cleanupDelete(ctx context.Context) {
 	// Nor is what was written to an earlier version saved.
 	h.fs.noteAbandoned(ctx, h.id, h.fs.work.AbandonOlder)
 	h.fs.dropped(h.id)
-	// The server says nothing to this Session when it removes the file.
+	// The server says nothing to this Session when it removes the file. If
+	// no other Session has a Handle on it, nor can get one while it's
+	// marked, it goes with this machine's last release, which is this or
+	// one made with it, as WinFsp cleans up the opens kept for the delete
+	// together (#509). Otherwise its entry is asked for again.
+	if h.fs.deletesAlone(h.id) {
+		h.releaseAtCleanup(ctx, func() { h.fs.Deleted(h.id) })
+		return
+	}
 	h.releaseAtCleanup(ctx, func() { h.fs.Stale(h.id) })
 }
 

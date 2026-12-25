@@ -1198,7 +1198,13 @@ type Reply struct {
 	// after it: a folder's written and changed times move when a name in it
 	// does, and the Session that made the call isn't pushed its changes.
 	// Empty for other calls, and from a server older than this field.
-	Folders       []*Entry `protobuf:"bytes,22,rep,name=folders,proto3" json:"folders,omitempty"`
+	Folders []*Entry `protobuf:"bytes,22,rep,name=folders,proto3" json:"folders,omitempty"`
+	// For a SetDelete that marks the file or folder Delete pending: whether
+	// this Session holds every Handle on it. No other Session can open it while
+	// it's marked, so it then goes when this Session releases its last Handle
+	// on it, and the server doesn't tell this Session it went. False for other
+	// calls, for one that unmarks, and from a server older than this field.
+	SoleHolder    bool `protobuf:"varint,24,opt,name=sole_holder,json=soleHolder,proto3" json:"sole_holder,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1439,6 +1445,13 @@ func (x *Reply) GetFolders() []*Entry {
 		return x.Folders
 	}
 	return nil
+}
+
+func (x *Reply) GetSoleHolder() bool {
+	if x != nil {
+		return x.SoleHolder
+	}
+	return false
 }
 
 type isReply_Result interface {
@@ -4757,7 +4770,7 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\x06parent\x18\x03 \x01(\x04R\x06parent\x12*\n" +
 	"\x04kind\x18\x04 \x01(\x0e2\x16.flarefs.v1.ChangeKindR\x04kind\x12'\n" +
 	"\x05entry\x18\x05 \x01(\v2\x11.flarefs.v1.EntryR\x05entry\x12)\n" +
-	"\x06folder\x18\x06 \x01(\v2\x11.flarefs.v1.EntryR\x06folder\"\xb8\t\n" +
+	"\x06folder\x18\x06 \x01(\v2\x11.flarefs.v1.EntryR\x06folder\"\xd9\t\n" +
 	"\x05Reply\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12)\n" +
 	"\x05error\x18\x02 \x01(\v2\x11.flarefs.v1.ErrorH\x00R\x05error\x12/\n" +
@@ -4785,7 +4798,9 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\vcreate_file\x18\x17 \x01(\v2\x11.flarefs.v1.EntryH\x00R\n" +
 	"createFile\x12\x18\n" +
 	"\aremoved\x18\x14 \x01(\x04R\aremoved\x12+\n" +
-	"\afolders\x18\x16 \x03(\v2\x11.flarefs.v1.EntryR\afoldersB\b\n" +
+	"\afolders\x18\x16 \x03(\v2\x11.flarefs.v1.EntryR\afolders\x12\x1f\n" +
+	"\vsole_holder\x18\x18 \x01(\bR\n" +
+	"soleHolderB\b\n" +
 	"\x06result\"E\n" +
 	"\x05Error\x12$\n" +
 	"\x04code\x18\x01 \x01(\x0e2\x10.flarefs.v1.CodeR\x04code\x12\x16\n" +

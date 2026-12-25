@@ -208,6 +208,102 @@ func TestUpdatedSize(t *testing.T) {
 	}
 }
 
+// TestStaleKeepsListing checks that dropping an entry whose file may have
+// gone keeps the listing of its folder, so lookups of the folder's other
+// names are still answered without a call (#509).
+func TestStaleKeepsListing(t *testing.T) {
+	tests := []struct {
+		name    string
+		pending bool
+		stale   func(c *Cache)
+	}{
+		{"Stale", false, func(c *Cache) { c.Stale(4) }},
+		{"StaleIfDeletePending", true, func(c *Cache) { c.StaleIfDeletePending(4) }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v := newFakeVolume()
+			v.set(2, &flarefsv1.Entry{Id: 4, Parent: 2, Name: "notes.txt", Kind: flarefsv1.Kind_KIND_FILE, DeletePending: tt.pending},
+				&flarefsv1.Entry{Id: 6, Parent: 2, Name: "plan.txt", Kind: flarefsv1.Kind_KIND_FILE})
+			c := New(v)
+			ctx := context.Background()
+			if _, err := c.Lookup(ctx, 2, "notes.txt"); err != nil {
+				t.Fatal(err)
+			}
+			// The server has removed it since.
+			v.set(2, &flarefsv1.Entry{Id: 6, Parent: 2, Name: "plan.txt", Kind: flarefsv1.Kind_KIND_FILE})
+			tt.stale(c)
+			calls := v.callCount()
+			if e, err := c.Lookup(ctx, 2, "plan.txt"); err != nil || e.ID != 6 {
+				t.Errorf("Lookup(plan.txt) = %v, %v", e, err)
+			}
+			if _, err := c.Lookup(ctx, 2, "missing.txt"); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("Lookup(missing.txt) = %v, want not found", err)
+			}
+			if n := v.callCount() - calls; n != 0 {
+				t.Errorf("%d calls for the folder's other names, want none", n)
+			}
+			if _, err := c.Lookup(ctx, 2, "notes.txt"); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("Lookup(notes.txt) = %v, want not found", err)
+			}
+			if n := v.callCount() - calls; n != 1 {
+				t.Errorf("%d calls for the dropped name, want 1", n)
+			}
+		})
+	}
+}
+
+// TestDeleted checks that a file this Session alone had open, and deleted,
+// goes from the cache by its ID, with no call to find that out, and that a
+// file put at its name since stays (#509).
+func TestDeleted(t *testing.T) {
+	tests := []struct {
+		name   string
+		before func(c *Cache)
+		// want is Docs' listing afterwards.
+		want []string
+	}{
+		{"listed", func(*Cache) {}, nil},
+		{"its name taken since", func(c *Cache) {
+			c.Created(vfs.Entry{ID: 9, Parent: 2, Name: "NOTES.txt"})
+		}, []string{"NOTES.txt"}},
+		{"its entry dropped", func(c *Cache) { c.Stale(4) }, nil},
+		{"removed already", func(c *Cache) { c.Removed(2, "notes.txt") }, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v := newFakeVolume()
+			c := New(v)
+			ctx := context.Background()
+			if _, err := c.ReadDir(ctx, 2); err != nil {
+				t.Fatal(err)
+			}
+			tt.before(c)
+			v.set(2) // the server removed it, and says nothing
+			calls := v.callCount()
+			c.Deleted(4)
+			c.Deleted(4) // again, as the Release is answered
+			entries, err := c.ReadDir(ctx, 2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, e := range entries {
+				got = append(got, e.Name)
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("listing %q, want %q", got, tt.want)
+			}
+			if _, err := c.GetInfo(ctx, 4); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("GetInfo(4) = %v, want not found", err)
+			}
+			if n := v.callCount() - calls; n != 0 {
+				t.Errorf("%d calls, want none", n)
+			}
+		})
+	}
+}
+
 func TestStale(t *testing.T) {
 	tests := []struct {
 		name  string

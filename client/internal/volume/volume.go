@@ -140,6 +140,12 @@ type FS struct {
 	// came between an Open's reply and its handle being added.
 	opening      int
 	pushedDuring map[uint64]uint64
+	// alone are the files this Session marked Delete pending while it held
+	// every Handle on them, by ID, so that the server removes them at its
+	// last release here. They're forgotten as the last handle to them here
+	// goes, at a SetDelete that unmarks them, and at a reconnect that
+	// doesn't resume the Session.
+	alone map[uint64]bool
 
 	// refreshes tracks the refreshes of open files' extents that pushes
 	// started, for tests to wait for.
@@ -190,6 +196,7 @@ func New(c Caller, opts Options) *FS {
 		commits: map[uint64]int{},
 
 		pushedDuring: map[uint64]uint64{},
+		alone:        map[uint64]bool{},
 
 		holdsCommits:  opts.HoldsCommits,
 		acceptsDeltas: opts.AcceptsDeltas,
@@ -554,6 +561,27 @@ func (f *FS) addHandle(h *handle, opened uint64) {
 	f.fenceLateOpen(h, opened)
 }
 
+// markedAlone records whether this Session holds every Handle on the file
+// id, which a SetDelete has just marked Delete pending, or forgets it.
+func (f *FS) markedAlone(id uint64, alone bool) {
+	f.hmu.Lock()
+	defer f.hmu.Unlock()
+	if alone {
+		f.alone[id] = true
+	} else {
+		delete(f.alone, id)
+	}
+}
+
+// deletesAlone reports whether this Session marked the file id Delete
+// pending while it held every Handle on it, so that releasing the last of
+// them here removes it.
+func (f *FS) deletesAlone(id uint64) bool {
+	f.hmu.Lock()
+	defer f.hmu.Unlock()
+	return f.alone[id]
+}
+
 // beginOpen notes an Open under way whose handle isn't added yet, from
 // before its call is sent, and returns the reconnect round it began in;
 // endOpen ends it, once the handle is added or the Open failed.
@@ -598,6 +626,7 @@ func (f *FS) dropHandle(h *handle) {
 	hs := slices.DeleteFunc(f.handles[h.id], func(x *handle) bool { return x == h })
 	if len(hs) == 0 {
 		delete(f.handles, h.id)
+		delete(f.alone, h.id)
 	} else {
 		f.handles[h.id] = hs
 	}

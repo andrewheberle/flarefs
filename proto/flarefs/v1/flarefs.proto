@@ -168,6 +168,13 @@ message Reply {
   // does, and the Session that made the call isn't pushed its changes.
   // Empty for other calls, and from a server older than this field.
   repeated Entry folders = 22;
+
+  // For a SetDelete that marks the file or folder Delete pending: whether
+  // this Session holds every Handle on it. No other Session can open it while
+  // it's marked, so it then goes when this Session releases its last Handle
+  // on it, and the server doesn't tell this Session it went. False for other
+  // calls, for one that unmarks, and from a server older than this field.
+  bool sole_holder = 24;
 }
 
 // A refused call.

@@ -79,7 +79,7 @@ import {
   type DeviceSeen,
   type SettingsView,
 } from "./settings";
-import { holders } from "./handles";
+import { holders, otherHasHandle } from "./handles";
 import {
   closeSession,
   endGraces,
@@ -1805,7 +1805,13 @@ export class VolumeObject extends DurableObject<Env> {
               },
               now,
             );
-            return create(ReplySchema, { id, result: { case: "setDelete", value: toMessage(entry) } });
+            // While it's marked no other Session can open it, so the answer
+            // holds until this Session unmarks it or releases its last Handle.
+            return create(ReplySchema, {
+              id,
+              result: { case: "setDelete", value: toMessage(entry) },
+              soleHolder: entry.deletePending && !otherHasHandle(sql, session, entry.id),
+            });
           }
           case "rename": {
             const { moved, replaced } = rename(
