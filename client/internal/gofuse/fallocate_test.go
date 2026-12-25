@@ -61,9 +61,11 @@ func TestFallocateInsideTheFileDoesNothing(t *testing.T) {
 	fh := k.openWrite(node)
 	k.fsys.takeLog()
 	for _, r := range []struct{ off, length uint64 }{{0, 10}, {3, 4}, {9, 1}, {10, 0}} {
-		if st := k.fallocate(node, fh, r.off, r.length, 0); st != fuse.OK {
-			t.Fatalf("Fallocate(%d, %d) = %v", r.off, r.length, st)
-		}
+		t.Run(fmt.Sprintf("%d+%d", r.off, r.length), func(t *testing.T) {
+			if st := k.fallocate(node, fh, r.off, r.length, 0); st != fuse.OK {
+				t.Errorf("Fallocate = %v", st)
+			}
+		})
 	}
 	k.flush(node, fh)
 	k.close(node, fh)
@@ -77,7 +79,6 @@ func TestFallocateInsideTheFileDoesNothing(t *testing.T) {
 // would send none (#459). A plain one still works after.
 func TestFallocateRefusesOtherModes(t *testing.T) {
 	const (
-		keepSize  = 0x01
 		punchHole = 0x02
 		noHide    = 0x04
 		collapse  = 0x08
@@ -86,12 +87,12 @@ func TestFallocateRefusesOtherModes(t *testing.T) {
 		unshare   = 0x40
 	)
 	modes := map[string]uint32{
-		"punch hole":         keepSize | punchHole,
+		"punch hole":         fallocKeepSize | punchHole,
 		"punch hole alone":   punchHole,
 		"no hide stale":      noHide,
 		"collapse range":     collapse,
 		"zero range":         zero,
-		"zero range, kept":   zero | keepSize,
+		"zero range, kept":   zero | fallocKeepSize,
 		"insert range":       insert,
 		"unshare range":      unshare,
 		"a mode yet to come": 0x80,
@@ -154,7 +155,8 @@ type allocFS struct {
 	// size is the Volume's size, or 0 for none.
 	size uint64
 
-	amu       sync.Mutex
+	// allocMu guards allocated.
+	allocMu   sync.Mutex
 	allocated map[uint64]uint64
 	// afterAllocate, if set, runs once, after an allocation is counted.
 	afterAllocate func()
@@ -175,26 +177,27 @@ func (a *allocFS) Allocate(ctx context.Context, id, size uint64) error {
 	if err != nil {
 		return err
 	}
-	a.amu.Lock()
+	a.allocMu.Lock()
 	if size > a.allocated[id] {
 		if size > e.Size && size-e.Size > a.freeLocked()+a.pastEndLocked(id) {
-			a.amu.Unlock()
+			a.allocMu.Unlock()
 			return fmt.Errorf("allocating %d bytes: %w", size, vfs.ErrNoSpace)
 		}
 		a.allocated[id] = size
 	}
-	a.amu.Unlock()
+	a.allocMu.Unlock()
 	once(&a.afterAllocate)
 	return nil
 }
 
 func (a *allocFS) Deallocate(id uint64) {
-	a.amu.Lock()
-	defer a.amu.Unlock()
+	a.allocMu.Lock()
+	defer a.allocMu.Unlock()
 	delete(a.allocated, id)
 }
 
 // pastEndLocked is how much of the file id's allocation is past its size.
+// a.allocMu is held.
 func (a *allocFS) pastEndLocked(id uint64) uint64 {
 	a.mu.Lock()
 	size := a.entries[id].Size
@@ -202,6 +205,7 @@ func (a *allocFS) pastEndLocked(id uint64) uint64 {
 	return max(a.allocated[id], size) - size
 }
 
+// freeLocked is the Volume's free space. a.allocMu is held.
 func (a *allocFS) freeLocked() uint64 {
 	a.mu.Lock()
 	var used uint64
@@ -216,8 +220,8 @@ func (a *allocFS) freeLocked() uint64 {
 }
 
 func (a *allocFS) Space() vfs.Space {
-	a.amu.Lock()
-	defer a.amu.Unlock()
+	a.allocMu.Lock()
+	defer a.allocMu.Unlock()
 	return vfs.Space{Total: a.size, Free: a.freeLocked()}
 }
 
@@ -258,8 +262,8 @@ func TestFallocateKeepSizeReservesUntilTheLastClose(t *testing.T) {
 	k.flush(first, a)
 	k.close(first, a)
 	k.close(first, b)
-	if got := k.free(); got >= before-(32<<10) {
-		t.Errorf("with an open of the next version left, %d bytes are free, want the reservation held", got)
+	if got, want := k.free(), before-(64<<10)+4096; got != want {
+		t.Errorf("with an open of the next version left, %d bytes are free, want %d, the reservation held", got, want)
 	}
 	k.flush(second, c)
 	k.close(second, c)
@@ -319,8 +323,8 @@ func TestFallocateKeepSizeRacingTheLastClose(t *testing.T) {
 		// It may succeed or find the file closed: either way, nothing is
 		// left reserved.
 		_ = k.fallocate(node, fh, 0, 64<<10, fallocKeepSize)
-		a.amu.Lock()
-		defer a.amu.Unlock()
+		a.allocMu.Lock()
+		defer a.allocMu.Unlock()
 		if len(a.allocated) != 0 {
 			t.Errorf("after the last close, %v is still allocated", a.allocated)
 		}
@@ -347,8 +351,8 @@ func TestFallocateKeepSizeRacingTheLastClose(t *testing.T) {
 			})
 		}
 		wg.Wait()
-		a.amu.Lock()
-		defer a.amu.Unlock()
+		a.allocMu.Lock()
+		defer a.allocMu.Unlock()
 		if len(a.allocated) != 0 {
 			t.Errorf("after every open closed, %v is still allocated", a.allocated)
 		}

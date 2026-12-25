@@ -72,6 +72,10 @@ func (r *rawFS) Fallocate(cancel <-chan struct{}, in *fuse.FallocateIn) fuse.Sta
 	if end <= e.Size {
 		return fuse.OK
 	}
+	// No write can make the file longer between reading its size and this:
+	// the kernel holds the node's lock for a plain fallocate, as for a
+	// write, and the opens that share the open's Working copy are all on
+	// its node (nodes.go). A write through a mapping doesn't change the size.
 	return o.fail(f.Truncate(ctx, int64(end)))
 }
 

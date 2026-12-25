@@ -51,6 +51,17 @@ func fallocate(path string, flag int, mode uint32, off, length int64) error {
 	return err
 }
 
+// wantSize checks that path's size is want.
+func wantSize(t *testing.T, path string, want int64) {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Errorf("stat: %v", err)
+	} else if info.Size() != want {
+		t.Errorf("the file's size is %d, want %d", info.Size(), want)
+	}
+}
+
 // metered is a mount that serves its metrics.
 type metered struct {
 	*mount
@@ -168,10 +179,12 @@ func TestFallocateInsideTheFile(t *testing.T) {
 	}
 	commits := m.commits()
 	time.Sleep(20 * time.Millisecond) // so that a change of time would show
-	for _, r := range [][2]int64{{0, 100 << 10}, {4096, 8192}, {0, 1}} {
-		if err := fallocate(path, os.O_RDWR, 0, r[0], r[1]); err != nil {
-			t.Fatalf("fallocate(%d, %d): %v", r[0], r[1], err)
-		}
+	for _, r := range []struct{ off, length int64 }{{0, 100 << 10}, {4096, 8192}, {0, 1}} {
+		t.Run(fmt.Sprintf("%d+%d", r.off, r.length), func(t *testing.T) {
+			if err := fallocate(path, os.O_RDWR, 0, r.off, r.length); err != nil {
+				t.Errorf("fallocate: %v", err)
+			}
+		})
 	}
 	var after unix.Stat_t
 	if err := unix.Stat(path, &after); err != nil {
@@ -206,6 +219,7 @@ func TestFallocatePastTheVolumeSize(t *testing.T) {
 			if err := fallocate(path, os.O_RDWR, mode, 0, 1<<20); !errors.Is(err, syscall.ENOSPC) {
 				t.Errorf("fallocate: %v, want ENOSPC", err)
 			}
+			wantSize(t, path, 100<<10)
 			if !contentIs(path, content) {
 				t.Error("the file changed")
 			}
@@ -240,9 +254,7 @@ func TestFallocateKeepSizeHeldUntilTheLastClose(t *testing.T) {
 	if err := syscall.Fallocate(int(a.Fd()), fallocKeepSize, 0, 200<<10); err != nil {
 		t.Fatalf("fallocate: %v", err)
 	}
-	if info, err := a.Stat(); err != nil || info.Size() != 0 {
-		t.Errorf("the file's size is %v, %v, want 0", info.Size(), err)
-	}
+	wantSize(t, path, 0)
 	if _, free := statSpace(t, m.dir); free != smallVolumeSize-200<<10 {
 		t.Errorf("%d bytes free while reserved, want %d", free, smallVolumeSize-200<<10)
 	}
@@ -272,9 +284,7 @@ func TestFallocateKeepSizeWithoutAVolumeSize(t *testing.T) {
 	if err := fallocate(path, os.O_RDWR|os.O_CREATE|os.O_TRUNC, fallocKeepSize, 0, 1<<30); err != nil {
 		t.Fatalf("fallocate: %v", err)
 	}
-	if info, err := os.Stat(path); err != nil || info.Size() != 0 {
-		t.Errorf("the file's size is %v, %v, want 0", info.Size(), err)
-	}
+	wantSize(t, path, 0)
 }
 
 // TestFallocateOtherModes refuses the modes FlareFS doesn't support with
@@ -294,9 +304,11 @@ func TestFallocateOtherModes(t *testing.T) {
 		"insert range":   unix.FALLOC_FL_INSERT_RANGE,
 		"unshare range":  unix.FALLOC_FL_UNSHARE_RANGE,
 	} {
-		if err := fallocate(path, os.O_RDWR, mode, 0, 4096); !errors.Is(err, syscall.EOPNOTSUPP) {
-			t.Errorf("%s: %v, want EOPNOTSUPP", name, err)
-		}
+		t.Run(name, func(t *testing.T) {
+			if err := fallocate(path, os.O_RDWR, mode, 0, 4096); !errors.Is(err, syscall.EOPNOTSUPP) {
+				t.Errorf("fallocate: %v, want EOPNOTSUPP", err)
+			}
+		})
 	}
 	if err := fallocate(path, os.O_RDWR, 0, math.MaxInt64-10, 100); err == nil {
 		t.Error("a range that overflows was taken")
@@ -344,9 +356,7 @@ func TestFallocateFillsTheLocalDisk(t *testing.T) {
 		t.Fatalf("fallocate past the mount's file size limit: %v, want it to fail as it fills the local disk", err)
 	}
 	t.Logf("fallocate past the mount's file size limit: %v", err)
-	if info, err := f.Stat(); err != nil || info.Size() != 1 {
-		t.Errorf("after the fallocate failed, the file's size is %v, %v, want 1", info.Size(), err)
-	}
+	wantSize(t, path, 1)
 	if err := f.Close(); err != nil {
 		t.Fatalf("saving the file: %v", err)
 	}
