@@ -124,7 +124,9 @@ func (f *FS) Open(ctx context.Context, req vfs.OpenRequest) (vfs.Entry, vfs.Hand
 	if replaced(e, r) {
 		// Any content this machine was writing to it is gone too, as on a
 		// local disk. Opens of a version from before the one overwritten
-		// keep theirs, and what they haven't saved.
+		// keep theirs, and what they haven't saved. Another open mustn't run
+		// between the caches having the new Generation and this: see
+		// handle.Overwrite.
 		empty = true
 		f.work.Leave(e.ID, e.Generation-1)
 		c, _ := f.work.AcquireAt(e.ID, e.Generation-1)
@@ -251,6 +253,13 @@ func (h *handle) Rename(ctx context.Context, to []string, replace bool) (vfs.Ent
 // Overwrite implements vfs.Handle. It opens the file again, overwriting
 // it, with the open's own access and Share mode, and releases the first
 // Handle for the second, without waiting for the reply.
+//
+// The caches have the new Generation before the Working copy goes on to it
+// here, which a save no longer allows (commitCall). An open made in between
+// would get a Working copy of its own, and what was written through it would
+// then be dropped, with no error. Only WinFsp prevents that: it holds a lock
+// during an overwrite that keeps every other open on the mount out. So don't
+// let opens run during an overwrite without fixing this first (#685).
 func (h *handle) Overwrite(ctx context.Context, supersede bool, attributes uint32) (vfs.Entry, error) {
 	if h.folder {
 		return vfs.Entry{}, vfs.ErrIsFolder

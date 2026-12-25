@@ -145,8 +145,10 @@ func (f *FS) addOpen(h *handle, e vfs.Entry, opened uint64) {
 // throughout (ADR 0043). behind reports that there are unsaved changes based
 // on an earlier Generation: the open gets their copy, which is no base for
 // its own writes, so it's stale if it can write; they go to a Conflicted
-// copy when their open saves. While this Session commits the file, which
-// moves the copy on, the decision waits for the Commit's outcome.
+// copy when their open saves. While this Session commits the file, that
+// decision waits for the Commit's outcome: the Commit moves the copy on
+// before anything here learns of its Generation, unless the connection dropped
+// after it landed and before its answer arrived.
 func (f *FS) acquire(id, gen uint64) (c *work.Copy, behind bool) {
 	c, behind = f.work.AcquireAt(id, gen)
 	if behind && f.committing(id) {
@@ -374,8 +376,9 @@ func (h *handle) Superseded(gen uint64) bool {
 	if h.folder || !h.fs.work.Behind(h.copy, gen) {
 		return false
 	}
-	// It may be this Session's own Commit, whose Generation the cache has
-	// before the Working copy does.
+	// It may be this Session's own Commit, if the connection dropped after it
+	// landed: a reconnect can learn of its Generation before the Working copy
+	// goes on to it.
 	h.fs.waitCommits(h.id)
 	return h.fs.work.Behind(h.copy, gen)
 }
@@ -542,8 +545,9 @@ func (h *handle) leaveIfMovedOn(ctx context.Context) {
 	}
 	gen := moved()
 	if gen > 0 && h.fs.committing(h.id) {
-		// It may be this Session's own Commit's Generation, which the
-		// Working copy hasn't gone on to yet.
+		// It may be this Session's own Commit's Generation, if the
+		// connection dropped after it landed, which the Working copy hasn't
+		// gone on to yet.
 		h.fs.waitCommits(h.id)
 		gen = moved()
 	}
@@ -959,9 +963,9 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 		var e vfs.Entry
 		var err error
 		if !lost {
-			e, err = f.commitPieces(ctx, id, handle, st.Generation, st.Times, content, size, pieces, nil)
+			e, err = f.commitPieces(ctx, c, id, handle, st.Generation, st.Times, content, size, pieces, nil)
 			if code(err) == flarefsv1.Code_CODE_STALE_GENERATION && len(st.Doubts) > 0 {
-				e, base, err = f.commitOnOwn(ctx, id, handle, base, err, st, content, size, pieces)
+				e, base, err = f.commitOnOwn(ctx, c, id, handle, base, err, st, content, size, pieces)
 			}
 		}
 		if code(err) == flarefsv1.Code_CODE_NO_SPACE {
@@ -1061,8 +1065,9 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 // commitPieces uploads what the server lacks, and commits, setting the
 // times given. A chunk that went missing meanwhile is uploaded, and the
 // Commit tried again once. A plan, if not nil, is what to upload instead
-// of planning it.
-func (f *FS) commitPieces(ctx context.Context, id, handle, base uint64, times work.Times, content io.ReaderAt, size int64, pieces []work.Piece, planned *uploadPlan) (vfs.Entry, error) {
+// of planning it. c is the Working copy the pieces are of, which goes on to
+// the new Generation as the server's answer is recorded (commitCall).
+func (f *FS) commitPieces(ctx context.Context, c *work.Copy, id, handle, base uint64, times work.Times, content io.ReaderAt, size int64, pieces []work.Piece, planned *uploadPlan) (vfs.Entry, error) {
 	var plan uploadPlan
 	var err error
 	if planned != nil {
@@ -1072,7 +1077,7 @@ func (f *FS) commitPieces(ctx context.Context, id, handle, base uint64, times wo
 	}
 	// Counted once: a retry checks the same chunks again.
 	f.reused.Add(uint64(plan.reused))
-	e, err := f.uploadAndCommit(ctx, id, handle, base, times, content, size, pieces, plan)
+	e, err := f.uploadAndCommit(ctx, c, id, handle, base, times, content, size, pieces, plan)
 	if code(err) == flarefsv1.Code_CODE_MISSING_CHUNK {
 		// A chunk seen in the Volume has gone from it, such as after garbage
 		// collection condemned it: ask about every chunk, trusting neither
@@ -1081,7 +1086,7 @@ func (f *FS) commitPieces(ctx context.Context, id, handle, base uint64, times wo
 		if plan, err = f.planUploads(ctx, id, pieces, true); err != nil {
 			return vfs.Entry{}, err
 		}
-		e, err = f.uploadAndCommit(ctx, id, handle, base, times, content, size, pieces, plan)
+		e, err = f.uploadAndCommit(ctx, c, id, handle, base, times, content, size, pieces, plan)
 	}
 	return e, err
 }
@@ -1092,22 +1097,22 @@ func (f *FS) commitPieces(ctx context.Context, id, handle, base uint64, times wo
 // until they're recorded (ADR 0021). It refuses the Commit at once if
 // another chunk is missing, such as one the chunk cache wrongly said it had
 // (ADR 0022). Otherwise the Commit goes after the uploads.
-func (f *FS) uploadAndCommit(ctx context.Context, id, handle, base uint64, times work.Times, content io.ReaderAt, size int64, pieces []work.Piece, plan uploadPlan) (vfs.Entry, error) {
+func (f *FS) uploadAndCommit(ctx context.Context, c *work.Copy, id, handle, base uint64, times work.Times, content io.ReaderAt, size int64, pieces []work.Piece, plan uploadPlan) (vfs.Entry, error) {
 	if len(plan.upload) == 0 || f.holdsCommits == nil || !f.holdsCommits() {
 		if err := f.uploadChunks(ctx, content, plan); err != nil {
 			return vfs.Entry{}, err
 		}
-		e, err := f.commitCall(ctx, id, handle, base, times, size, pieces, nil)
+		e, err := f.commitCall(ctx, c, id, handle, base, times, size, pieces, nil)
 		if errors.Is(err, session.ErrConnectionLost) {
 			// The connection dropped before the Commit's reply arrived.
-			return f.afterLostReply(ctx, id, handle, base, times, size, pieces, nil)
+			return f.afterLostReply(ctx, c, id, handle, base, times, size, pieces, nil)
 		}
 		return e, inDoubt(base, err)
 	}
 	trace.SpanFromContext(ctx).SetAttributes(attribute.Bool("flarefs.alongside", true))
 	uploaded := make(chan error, 1)
 	go func() { uploaded <- f.uploadChunks(ctx, content, plan) }()
-	e, err := f.commitCall(ctx, id, handle, base, times, size, pieces, plan.upload)
+	e, err := f.commitCall(ctx, c, id, handle, base, times, size, pieces, plan.upload)
 	// Wait for both, and believe the Commit's reply over the uploads': an
 	// upload that reported failure may still have recorded its chunk, for
 	// instance when its response was lost, and the Commit can land on it.
@@ -1117,7 +1122,7 @@ func (f *FS) uploadAndCommit(ctx context.Context, id, handle, base uint64, times
 	}
 	if errors.Is(err, session.ErrConnectionLost) {
 		// The connection dropped before the Commit's reply arrived.
-		return f.afterLostReply(ctx, id, handle, base, times, size, pieces, upErr)
+		return f.afterLostReply(ctx, c, id, handle, base, times, size, pieces, upErr)
 	}
 	if upErr != nil && code(err) == flarefsv1.Code_CODE_MISSING_CHUNK {
 		// Refused for the chunk that failed to upload.
@@ -1150,8 +1155,8 @@ func inDoubt(base uint64, err error) error {
 // refused with CODE_NO_HANDLE, and Flush commits through the Handle
 // registered in its place. If the check fails, or the Commit sent again
 // loses its reply too, the Commit is in doubt (inDoubt).
-func (f *FS) afterLostReply(ctx context.Context, id, handle, base uint64, times work.Times, size int64, pieces []work.Piece, upErr error) (vfs.Entry, error) {
-	gen, _, landed, err := f.landed(ctx, id, []work.Doubt{{Base: base, Size: size, Pieces: pieces}})
+func (f *FS) afterLostReply(ctx context.Context, c *work.Copy, id, handle, base uint64, times work.Times, size int64, pieces []work.Piece, upErr error) (vfs.Entry, error) {
+	gen, _, landed, err := f.landed(ctx, c, id, []work.Doubt{{Base: base, Size: size, Pieces: pieces}})
 	if err != nil {
 		return vfs.Entry{}, &work.InDoubtError{Base: base, Err: err}
 	}
@@ -1159,7 +1164,7 @@ func (f *FS) afterLostReply(ctx context.Context, id, handle, base uint64, times 
 		if upErr != nil {
 			return vfs.Entry{}, upErr
 		}
-		e, err := f.commitCall(ctx, id, handle, base, times, size, pieces, nil)
+		e, err := f.commitCall(ctx, c, id, handle, base, times, size, pieces, nil)
 		return e, inDoubt(base, err)
 	}
 	return vfs.Entry{ID: id, Generation: gen, Size: uint64(size)}, nil
@@ -1169,8 +1174,9 @@ func (f *FS) afterLostReply(ctx context.Context, id, handle, base uint64, times 
 // the Commits sent, on top of its base: if so, that one landed, and the
 // file's Generation is this Session's own. It returns the file's
 // Generation, and the Commit that landed, which goes in the caches as
-// callRecording's does.
-func (f *FS) landed(ctx context.Context, id uint64, sent []work.Doubt) (gen uint64, which work.Doubt, landed bool, err error) {
+// callRecording's does. c, the Working copy the Commits are of, goes on to
+// that Generation first, as in commitCall.
+func (f *FS) landed(ctx context.Context, c *work.Copy, id uint64, sent []work.Doubt) (gen uint64, which work.Doubt, landed bool, err error) {
 	match := func(r *flarefsv1.GetExtentsResult) (work.Doubt, bool) {
 		for _, d := range sent {
 			if r.GetGeneration() > d.Base && holds(r, d.Size, d.Pieces) {
@@ -1185,6 +1191,7 @@ func (f *FS) landed(ctx context.Context, id uint64, sent []work.Doubt) (gen uint
 			return
 		}
 		if d, ok := match(r); ok {
+			c.Advance(r.GetGeneration())
 			// The Commit's reply, with its entry, is lost, so drop the
 			// cached one.
 			f.Apply([]*flarefsv1.Change{{Id: id, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}})
@@ -1209,8 +1216,8 @@ func (f *FS) landed(ctx context.Context, id uint64, sent []work.Doubt) (gen uint
 // committed on top of it, or if it's that content, is saved already. It
 // returns the base the content went on, or base and refused, the refusal,
 // if none landed: another Session changed the file.
-func (f *FS) commitOnOwn(ctx context.Context, id, handle, base uint64, refused error, st work.State, content io.ReaderAt, size int64, pieces []work.Piece) (vfs.Entry, uint64, error) {
-	gen, d, landed, err := f.landed(ctx, id, st.Doubts)
+func (f *FS) commitOnOwn(ctx context.Context, c *work.Copy, id, handle, base uint64, refused error, st work.State, content io.ReaderAt, size int64, pieces []work.Piece) (vfs.Entry, uint64, error) {
+	gen, d, landed, err := f.landed(ctx, c, id, st.Doubts)
 	if err != nil {
 		return vfs.Entry{}, base, err
 	}
@@ -1219,7 +1226,7 @@ func (f *FS) commitOnOwn(ctx context.Context, id, handle, base uint64, refused e
 	}
 	f.log.InfoContext(ctx, "a save whose reply was lost had landed: carrying on from it", slog.Uint64("id", id), slog.Uint64("generation", gen))
 	if size != d.Size || !samePieces(pieces, d.Pieces) {
-		e, err := f.commitPieces(ctx, id, handle, gen, st.Times, content, size, pieces, nil)
+		e, err := f.commitPieces(ctx, c, id, handle, gen, st.Times, content, size, pieces, nil)
 		return e, gen, err
 	}
 	// Nothing was written since: the save landed. The times held now went
@@ -1244,7 +1251,7 @@ func (f *FS) settleDoubts(ctx context.Context, id, gen uint64, c *work.Copy) (bo
 	if len(doubts) == 0 {
 		return false, nil
 	}
-	got, d, landed, err := f.landed(ctx, id, doubts)
+	got, d, landed, err := f.landed(ctx, c, id, doubts)
 	if err != nil {
 		f.log.DebugContext(ctx, "checking whether a save whose reply was lost landed", slog.Uint64("id", id), slog.Any("err", err))
 		return false, err
@@ -1300,7 +1307,14 @@ func holds(r *flarefsv1.GetExtentsResult, size int64, pieces []work.Piece) bool 
 // uploading alongside it, the Commit is marked await_chunks and lists them,
 // and the server holds it until they're recorded. It carries only what
 // changed since base if it can (deltaOf).
-func (f *FS) commitCall(ctx context.Context, id, handle, base uint64, times work.Times, size int64, pieces, uploading []work.Piece) (vfs.Entry, error) {
+//
+// c, the Working copy the pieces are of, goes on to the new Generation before
+// the caches have it. An open made from then on, though the save hasn't
+// returned, so shares c, and isn't taken for one of another Session's version
+// (#685). Once that's recorded, the Commit has landed, even if the connection
+// fails before the call returns: trying it again on top of base would make a
+// Conflicted copy.
+func (f *FS) commitCall(ctx context.Context, c *work.Copy, id, handle, base uint64, times work.Times, size int64, pieces, uploading []work.Piece) (vfs.Entry, error) {
 	var hashes [][]byte
 	if len(uploading) > 0 {
 		hashes = make([][]byte, len(uploading))
@@ -1309,11 +1323,16 @@ func (f *FS) commitCall(ctx context.Context, id, handle, base uint64, times work
 		}
 	}
 	extents := cachedExtents(pieces)
+	// Set on another goroutine, which can still be recording the answer when
+	// a call whose connection failed returns.
+	var recorded atomic.Pointer[vfs.Entry]
 	record := func(reply *flarefsv1.Reply) {
 		if r := reply.GetCommit(); r != nil {
 			e := meta.EntryOf(r)
+			c.Advance(e.Generation)
 			f.Saved(e)
 			f.extents.Put(id, data.Content{Generation: e.Generation, Size: size, Extents: extents})
+			recorded.Store(&e)
 		}
 	}
 	send := func(delta *flarefsv1.Delta) (*flarefsv1.Reply, error) {
@@ -1337,6 +1356,9 @@ func (f *FS) commitCall(ctx context.Context, id, handle, base uint64, times work
 		reply, err = send(nil)
 	}
 	if err != nil {
+		if e := recorded.Load(); e != nil {
+			return *e, nil
+		}
 		return vfs.Entry{}, fmt.Errorf("committing %d: %w", id, err)
 	}
 	r := reply.GetCommit()

@@ -3236,7 +3236,8 @@ func TestCopiesSavedInOneSecond(t *testing.T) {
 }
 
 // lose is a call whose reply is lost, by its kind, made first if landed.
-// Its error is session.ErrConnectionLost, unless err is set.
+// Nothing it says is recorded. Its error is session.ErrConnectionLost,
+// unless err is set.
 type lose struct {
 	kind   string
 	landed bool
@@ -3255,7 +3256,7 @@ func losing(fsys *FS, s *server, order ...lose) (left func() []lose) {
 		}
 		l := order[0]
 		if l.landed {
-			_, _ = s.Call(ctx, m)
+			_, _ = s.Call(session.WithRecord(ctx, nil), m)
 		}
 		order = order[1:]
 		return true, cmp.Or(l.err, session.ErrConnectionLost)
@@ -3748,6 +3749,163 @@ func TestNextSaveAfterALostReply(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestSaveWhoseConnectionFailsOnceRecorded fails a Commit's call just after
+// its answer is recorded, with another Session's save behind it or without.
+// The Commit landed, so the save isn't tried again, which would make a
+// Conflicted copy of what the file already had, and the next goes on from it.
+func TestSaveWhoseConnectionFailsOnceRecorded(t *testing.T) {
+	for _, held := range []bool{false, true} {
+		for _, lost := range []error{session.ErrConnectionLost, session.ErrNoReply} {
+			for _, changed := range []bool{false, true} {
+				t.Run(fmt.Sprintf("held=%t, %v, changed elsewhere=%t", held, lost, changed), func(t *testing.T) {
+					s := newServer()
+					var opts []func(*Options)
+					if held {
+						opts = append(opts, holding)
+					}
+					fsys := newWriteFS(t, s, t.TempDir(), opts...)
+					failed := false
+					fsys.call = &interceptor{s, func(ctx context.Context, m *flarefsv1.ClientMessage) (bool, error) {
+						if m.GetCommit() == nil || failed {
+							return false, nil
+						}
+						failed = true
+						if _, err := s.Call(ctx, m); err != nil {
+							return true, err
+						}
+						if changed {
+							s.commitElsewhere(3, []byte("theirs"))
+						}
+						return true, lost
+					}}
+					h, err := fsys.OpenWrite(t.Context(), 3, true)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer func() { _ = h.Close() }()
+					mustWrite(t, h, "mine", 0)
+					if err := h.Flush(t.Context()); err != nil {
+						t.Fatalf("the save = %v, though it landed", err)
+					}
+					if changed {
+						wantSavedInTheFile(t, s, "theirs")
+						return
+					}
+					mustWrite(t, h, "more", 8)
+					if err := h.Flush(t.Context()); err != nil {
+						t.Fatalf("the next save = %v", err)
+					}
+					wantSavedInTheFile(t, s, "mineinalmore")
+				})
+			}
+		}
+	}
+}
+
+// TestSaveRecordedOnceItGaveUp records a Commit's answer only once its call
+// has failed for want of one, as when the two race. The Working copy has gone
+// on to the new Generation by the next save, which still finds out that the
+// Commit landed.
+func TestSaveRecordedOnceItGaveUp(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	var record func()
+	fsys.call = &interceptor{s, func(ctx context.Context, m *flarefsv1.ClientMessage) (bool, error) {
+		if m.GetCommit() == nil || record != nil {
+			return false, nil
+		}
+		reply, err := s.Call(session.WithRecord(ctx, nil), m)
+		if err != nil {
+			return true, err
+		}
+		record = func() { session.Record(ctx, reply) }
+		return true, session.ErrNoReply
+	}}
+	h, err := fsys.OpenWrite(t.Context(), 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, h, "mine", 0)
+	if err := h.Flush(t.Context()); err == nil {
+		t.Fatal("the save succeeded, though it had no answer")
+	}
+	record()
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	again, err := fsys.OpenWrite(t.Context(), 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = again.Close() }()
+	mustWrite(t, again, "more", 8)
+	if err := again.Flush(t.Context()); err != nil {
+		t.Fatalf("the next save = %v", err)
+	}
+	wantSavedInTheFile(t, s, "mineinalmore")
+}
+
+// newerCopies gives the files a CreateFile makes a high Generation, so that
+// one taken for the original's would show.
+type newerCopies struct{ *server }
+
+func (n newerCopies) Call(ctx context.Context, m *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
+	if m.GetCreateFile() == nil {
+		return n.server.Call(ctx, m)
+	}
+	reply, err := n.server.Call(session.WithRecord(ctx, nil), m)
+	if err != nil {
+		return nil, err
+	}
+	reply.GetCreateFile().Generation = 100
+	session.Record(ctx, reply)
+	return reply, nil
+}
+
+// TestACopyBesideLeavesTheOriginalsVersion saves a Conflicted and a Recovered
+// copy while the original is open here: its Working copy stays on its own
+// Generation.
+func TestACopyBesideLeavesTheOriginalsVersion(t *testing.T) {
+	t.Run("a Conflicted copy", func(t *testing.T) {
+		s := newServer()
+		fsys := newWriteFS(t, s, t.TempDir())
+		fsys.call = newerCopies{s}
+		h := conflicting(t, fsys, s)
+		flushUntilSaved(t, h, 1)
+		wantOneCopy(t, s, "conflicted copy", "mineinal")
+		if got := h.(*handle).copy.Generation(); got != 1 {
+			t.Errorf("the original's Working copy is on Generation %d, want 1", got)
+		}
+	})
+	t.Run("a Recovered copy", func(t *testing.T) {
+		root := t.TempDir()
+		leaveDirty(t, root, nil)
+		crashed, err := work.OpenDir(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer crashed.Close()
+		if err := crashed.SetKey(make([]byte, work.KeyLength)); err != nil {
+			t.Fatal(err)
+		}
+		s := newServer()
+		fsys := newWriteFS(t, s, t.TempDir())
+		fsys.call = newerCopies{s}
+		h, err := fsys.OpenRead(t.Context(), 3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = h.Close() }()
+		if err := fsys.recoverCrashed(t.Context(), crashed); err != nil {
+			t.Fatal(err)
+		}
+		wantOneCopy(t, s, "unsaved changes", "unsaved")
+		if got := h.(*handle).copy.Generation(); got != 1 {
+			t.Errorf("the original's Working copy is on Generation %d, want 1", got)
+		}
+	})
 }
 
 // landsLater loses the reply to the next Commit, which hasn't landed yet,
