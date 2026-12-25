@@ -9,7 +9,8 @@
   S8.on("open", async (msg) => {
     name = msg.name;
     const file = new File([msg.bytes], name, { type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" });
-    superdoc = new window.SuperDoc({
+    // Kept on window too, for stage 2 to check its edit landed.
+    window.s8superdoc = superdoc = new window.SuperDoc({
       selector: "#editor",
       toolbar: "#toolbar",
       document: file,

@@ -74,9 +74,9 @@
   const media = {};
 
   // Who is editing. A second user, in stage 4, gets another index.
-  const random = (n) => crypto.getRandomValues(new Uint32Array(1))[0] % n;
-  const myIndex = 2 + random(1000);
-  const myId = String(random(1e9));
+  const [a, b] = crypto.getRandomValues(new Uint32Array(2));
+  const myIndex = 2 + (a & 1023);
+  const myId = String(b);
   const myUnique = myId + myIndex;
   const participants = new Map([
     [myUnique, { id: myUnique, idOriginal: myId, username: S8.user, indexUser: myIndex, connectionId: myUnique, isCloseCoAuthoring: false, view: false }],

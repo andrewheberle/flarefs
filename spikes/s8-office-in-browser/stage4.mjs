@@ -24,6 +24,8 @@ const server = spawn(process.execPath, [join(here, "server.mjs")], {
   env: { ...process.env, S8_PAGE_PORT: String(PORT) },
   stdio: ["ignore", "pipe", "inherit"],
 });
+// Stop the server however this script ends.
+process.on("exit", () => server.kill());
 await new Promise((ok, fail) => {
   server.stdout.on("data", (d) => String(d).includes("editor:") && ok());
   server.on("exit", (c) => fail(new Error(`server exited with ${c}`)));

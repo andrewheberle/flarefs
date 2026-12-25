@@ -169,7 +169,7 @@ Two things for hosting:
 
 ### Content Security Policy and origins
 
-The editor's origin sends this policy, where `<page>` is the page's origin. Stage 2 runs with it enforced, and neither editor reported a violation:
+The editor's origin sends this policy, where `<page>` is the page's origin. Stage 2 runs with it enforced, and neither editor reported a violation. CI fails if one does:
 
 ```
 default-src 'self';
@@ -186,7 +186,7 @@ base-uri 'none'; form-action 'none'; object-src 'none'
 
 - Euro-Office needs `unsafe-inline` for scripts, as its pages have inline scripts and event handlers, and `unsafe-eval` and `wasm-unsafe-eval` for its code and x2t. It runs its editor in a frame of its own origin (`frame-src 'self'`), and the wrapper reaches into that frame, so the wrapper and the editor must share an origin.
 - SuperDoc needed no more than the same policy. It would likely run with less, but the spike didn't narrow it.
-- The page's own policy is `default-src 'self'; frame-src <editor>`. It needs nothing of the editor's permissions, and talks to it only by `postMessage`, each side checking the other's origin.
+- The page's own policy is `default-src 'self'; frame-src <editor>`. It needs nothing of the editor's permissions, and talks to it only by `postMessage`, each side checking the other's origin. The harness tells the editor the page's origin in the frame's URL; a real editor would have it fixed in its config.
 - So the web app stays as strict as it is (`serveApp` in `server/src/worker.ts`), and the editor goes on a hostname of its own, as the brief's Q7 expected. `connect-src 'self'` keeps the editor from sending a document anywhere but its own origin.
 
 ## Stage 3: checks by hand
@@ -198,7 +198,7 @@ Not done yet. The checklist is on the PR. Results go here:
 
 ### What the emulated phone and tablet showed
 
-In Chromium, with an iPad's screen, both editors opened in about the same time as on the desktop, and a tap and typing put text where the tap was. Euro-Office shows its desktop interface, which fits a tablet. On an iPhone's screen it shows the same desktop interface, cramped: the document doesn't fit the width, and most of the toolbar is behind **More**. Typing works, but it isn't usable for more than a word. SuperDoc on the phone has a short toolbar, but also doesn't fit the page to the screen. None of this is Safari, which iPhones and iPads use whatever the browser's name, so stage 3's real devices decide.
+From `devices.mjs`. In Chromium, with an iPad's screen, both editors opened in about the same time as on the desktop, and a tap and typing put text where the tap was. Euro-Office shows its desktop interface, which fits a tablet. On an iPhone's screen it shows the same desktop interface, cramped: the document doesn't fit the width, and most of the toolbar is behind **More**. Typing works, but it isn't usable for more than a word. SuperDoc on the phone has a short toolbar, but also doesn't fit the page to the screen. None of this is Safari, which iPhones and iPads use whatever the browser's name, so stage 3's real devices decide.
 
 ### What a phone interface would take
 
@@ -280,7 +280,7 @@ Drafts for the maintainer to file once stage 3 is done.
 
 > ADR 0025 leaves editing out of the web app. Spike S8 (#602) found that Euro-Office, as CryptPad builds it, edits Word and Excel files in the browser with no editor server, on an origin of its own. This ADR decides whether FlareFS offers it, and how:
 >
-> - The editor runs on a hostname of its own, with the Content Security Policy in S8's `FINDINGS.md`. The web app's own policy doesn't change. The two talk only by `postMessage`.
+> - The editor runs on a hostname of its own, with the Content Security Policy in S8's `FINDINGS.md`. The web app's own policy doesn't change. The two talk only by `postMessage`, and the editor's pages accept messages only from the web app's origin, fixed in their config. (S8's harness takes it from the frame's URL, which a real editor mustn't.)
 > - The web app opens the file for writing through its **Session**, so the one-writer rule (ADR 0043) holds: a document open in desktop Word shows as **Locked** in the browser, and the reverse. It keeps the **Handle** listed while the editor is open, and saves through the upload path (#212).
 > - Before opening, the web app reads the file's parts and refuses files the editor would damage, offering the download instead: macros, pivot tables, Office 2016 chart types, and comments on a point.
 > - What happens to unsaved edits when a tab loses its **Session** for more than 90 s (ADR 0040).

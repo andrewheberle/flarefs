@@ -6,7 +6,7 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile, rm } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { unzipSync } from "fflate";
 
 const here = import.meta.dirname;
@@ -35,7 +35,7 @@ async function unpack(zipPath, dest, keep = () => true) {
   for (const [name, data] of Object.entries(files)) {
     if (name.endsWith("/")) continue;
     const out = join(dest, name);
-    if (!out.startsWith(dest)) throw new Error(`zip entry outside ${dest}: ${name}`);
+    if (!out.startsWith(dest + sep)) throw new Error(`zip entry outside ${dest}: ${name}`);
     await mkdir(dirname(out), { recursive: true });
     await writeFile(out, data);
   }

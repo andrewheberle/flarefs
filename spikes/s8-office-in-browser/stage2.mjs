@@ -33,6 +33,8 @@ const server = spawn(process.execPath, [join(here, "server.mjs")], {
   env: { ...process.env, S8_PAGE_PORT: String(PORT), S8_CSP: process.env.S8_CSP ?? "enforce" },
   stdio: ["ignore", "pipe", "inherit"],
 });
+// Stop the server however this script ends.
+process.on("exit", () => server.kill());
 await new Promise((ok, fail) => {
   server.stdout.on("data", (d) => String(d).includes("editor:") && ok());
   server.on("exit", (c) => fail(new Error(`server exited with ${c}`)));
@@ -84,6 +86,14 @@ const EDITORS = {
       await p.keyboard.press("Control+Home");
       await p.keyboard.type(`${MARKER} `, { delay: 30 });
       await p.waitForTimeout(800);
+      // On some machines the keys don't reach the text of some files (on
+      // GitHub's runner, testComment.docx). Then make the same edit through
+      // SuperDoc's own editor, so every run edits the file.
+      const landed = await sd.evaluate((m) => window.s8superdoc?.activeEditor?.state.doc.textContent.includes(m), MARKER);
+      if (!landed) {
+        await sd.evaluate((m) => window.s8superdoc.activeEditor.commands.insertContentAt(1, `${m} `), MARKER);
+        await p.waitForTimeout(500);
+      }
     },
   },
 };
@@ -232,6 +242,10 @@ if (i > 0) {
       failed = true;
       console.error(`\n${marker} differs from ${process.argv[i + 1]}.\nWant:\n${want}\nGot:\n${got}`);
     }
+  }
+  if (violations.size) {
+    failed = true;
+    console.error("\nThe editors reported Content Security Policy violations; FINDINGS.md records none.");
   }
   process.exit(failed ? 1 : 0);
 }

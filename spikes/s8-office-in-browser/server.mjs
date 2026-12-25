@@ -17,7 +17,7 @@ import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
 import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { networkInterfaces } from "node:os";
-import { extname, join, normalize, resolve } from "node:path";
+import { extname, join, normalize, resolve, sep } from "node:path";
 import { brotliCompressSync, constants } from "node:zlib";
 
 const here = import.meta.dirname;
@@ -129,7 +129,7 @@ const sent = { page: 0, editor: 0 };
 
 function serveFile(req, res, root, rel, headers = {}) {
   const path = normalize(join(root, decodeURIComponent(rel)));
-  if (!path.startsWith(resolve(root))) return notFound(res);
+  if (!path.startsWith(resolve(root) + sep)) return notFound(res);
   if (!existsSync(path) || !statSync(path).isFile()) return notFound(res);
   const type = TYPES[extname(path)] ?? "application/octet-stream";
   const acceptsBr = /\bbr\b/.test(req.headers["accept-encoding"] ?? "");

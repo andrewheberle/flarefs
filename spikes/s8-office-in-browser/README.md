@@ -16,6 +16,7 @@ What it found is in [FINDINGS.md](FINDINGS.md).
 - `editor/`: the editor's side. `euro.js` runs x2t and Euro-Office in the frame, and answers the editor's calls to its server; `superdoc-frame.js` does the same for SuperDoc. `channel.js` is the message protocol they share.
 - `stage2.mjs`: stage 2, one browser. Opens each test file in each editor in headless Chromium, types into it, saves, and compares the saved file with the original. Also measures the download and the time to open, and collects Content Security Policy reports.
 - `stage4.mjs`: stage 4, two browsers on one document through the relay.
+- `devices.mjs`: opens the editors on an emulated phone and tablet, taps and types, and keeps screenshots in `out/devices/`.
 - `.github/workflows/s8-spike.yml`, at the repo's root: runs stages 1 and 2 on Linux, and fails if a fidelity row differs from FINDINGS.md.
 
 The editors are AGPL, and the fonts in Euro-Office's release have terms of their own. So the harness fetches them from pinned releases, and none of them is committed or uploaded: `vendor/`, `fixtures/`, `out/` and `node_modules/` are ignored. The test files are from [Apache POI's test data](https://github.com/apache/poi/tree/ae74620de8a828f4ec1466773bfb52202a3bc433/test-data) (Apache-2.0), at a pinned commit.
@@ -38,6 +39,7 @@ node stage2.mjs             # about 10 minutes
 node stage2.mjs --expect FINDINGS.md   # as CI runs it
 node stage2.mjs --files sample.docx,WithChart.xlsx --no-sizes   # a few files, no download sizes
 node stage4.mjs             # two browsers, through the relay
+node devices.mjs            # an emulated phone and tablet
 ```
 
 Saved files go to `out/stage1/` and `out/stage2/`, named for the editor that saved them. `out/stage2/differences.md` lists what changed in each.
@@ -54,6 +56,6 @@ This listens on every network interface, and prints the page's address on the lo
 
 On the page, choose an editor and a test file, or your own file, and **Open**. Edit, then **Save**: the saved file is kept in `out/stage2/` on the PC, and the page offers it as a download too. The time it took to open shows beside the buttons.
 
-Without `--lan`, the server listens on 127.0.0.1 only. `S8_PAGE_PORT=9000` moves both ports.
+Anyone on the network can then reach the harness, save files into `out/stage2/` and post to its relay, so use it on a trusted network and stop it afterwards. Without `--lan`, the server listens on 127.0.0.1 only. `S8_PAGE_PORT=9000` moves both ports.
 
 The page sends nothing anywhere but the harness. SuperDoc's telemetry, which is on by default, is turned off in `editor/superdoc-frame.js` and `stage1.mjs`.
