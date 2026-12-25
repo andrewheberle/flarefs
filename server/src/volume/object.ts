@@ -23,7 +23,7 @@ import {
 } from "../gen/flarefs/v1/flarefs_pb";
 import type { MessageInitShape } from "@bufbuild/protobuf";
 import type { Principal } from "../auth";
-import { oauthSettings, parseSessionGrace } from "../config";
+import { ConfigError, allowed, oauthSettings, parseSessionGrace, parseVolumes, type VolumeConfig } from "../config";
 import { GRANT_IDLE_TTL_S, authenticateToken } from "../oauth";
 import { holderOf, issueChunkPass, parseChunkPassKey } from "../pass";
 import { changesBetween, changesSince, lastSeq, latestSeq, reachesBack, type Change } from "./changes";
@@ -217,6 +217,15 @@ export const TOOL_HEADER = "X-FlareFS-Tool";
 export const EXPIRED_CLOSE = 4401;
 
 /**
+ * The close code for a WebSocket whose Principal isn't on the Volume's
+ * `users` list in the object's own config (ADR 0041): "service restart",
+ * after which a client reconnects. The object can have an older config than
+ * the Worker for some minutes after a deploy, so the reconnect lets the
+ * Worker's list decide.
+ */
+export const RECONNECT_CLOSE = 1012;
+
+/**
  * The most changes a Renew pushes to catch its Session up (ADR 0041). Past
  * it, the reply sets `caches_stale` instead, and the client clears its
  * caches, so a Session expired over a busy weekend costs no more rows read.
@@ -366,6 +375,9 @@ export class VolumeObject extends DurableObject<Env> {
    */
   private readonly renewing = new Map<WebSocket, Promise<void>>();
 
+  /** The WebSockets {@link sendBack} has closed, whose messages already on their way go unanswered. */
+  private readonly sentBack = new WeakSet<WebSocket>();
+
   /**
    * The held Commits waiting for each chunk (lowercase hex), in the order
    * they arrived, so an upload visits only those waiting for it.
@@ -478,12 +490,18 @@ export class VolumeObject extends DurableObject<Env> {
     }
     // A Session whose WebSocket has gone without a close reaching us (a crash
     // or a deploy) gets a grace, as after a drop, so a deploy keeps every
-    // open document's lock for its client to resume (ADR 0040).
+    // open document's lock for its client to resume (ADR 0040). So does one whose Principal is no longer on the Volume's users list
+    // (ADR 0041), as a deploy that changes the list needn't close its
+    // WebSocket.
     const live = new Set<string>();
-    for (const ws of ctx.getWebSockets()) {
-      const session = readAttachment(ws)?.session;
-      if (session != null) {
-        live.add(session);
+    const sockets = ctx.getWebSockets();
+    const volumes = sockets.length === 0 ? null : this.readVolumes();
+    for (const ws of sockets) {
+      const attachment = readAttachment(ws);
+      if (attachment !== null && volumes !== null && !this.listed(volumes, attachment.principal)) {
+        this.sendBack(ws, attachment);
+      } else if (attachment?.session != null) {
+        live.add(attachment.session);
       }
     }
     const since = lastSeq(ctx.storage.sql);
@@ -591,6 +609,10 @@ export class VolumeObject extends DurableObject<Env> {
     // client sent just behind a Renew finds the Session renewed (ADR 0041).
     for (let ahead = this.renewing.get(ws); ahead !== undefined; ahead = this.renewing.get(ws)) {
       await ahead;
+    }
+    if (this.sentBack.has(ws)) {
+      // Closed as the object woke for this message, or just ahead of it.
+      return;
     }
     const attachment = readAttachment(ws);
     if (attachment !== null && expired(attachment) && !attachment.renews) {
@@ -1230,6 +1252,44 @@ export class VolumeObject extends DurableObject<Env> {
   async completeRollback(attempt: string): Promise<string | null> {
     await this.settle();
     return finishedAs(this.ctx.storage.sql, attempt);
+  }
+
+  /**
+   * The Volumes in the object's own config, or `null` if it can't be read,
+   * which is logged: the object then can't tell who's on a `users` list.
+   */
+  private readVolumes(): readonly VolumeConfig[] | null {
+    try {
+      return parseVolumes(Reflect.get(this.env, "FLAREFS_VOLUMES"));
+    } catch (err) {
+      if (err instanceof ConfigError) {
+        console.error({ message: "can't check a Volume's users list: bad configuration", error: err.message });
+        return null;
+      }
+      throw err;
+    }
+  }
+
+  /** Whether `volumes` lets `principal` use this Volume, as the Worker checks it at an upgrade. */
+  private listed(volumes: readonly VolumeConfig[], principal: string): boolean {
+    const volume = volumes.find((v) => v.id === this.ctx.id.name);
+    return volume !== undefined && allowed(volume, principal);
+  }
+
+  /**
+   * Detaches a WebSocket's Session, if it has one, and closes it with
+   * {@link RECONNECT_CLOSE}, for its client to reconnect through the Worker.
+   * The caller puts the Session into its grace.
+   */
+  private sendBack(ws: WebSocket, attachment: Attachment): void {
+    console.warn({ message: "closed a WebSocket whose Principal isn't on the Volume's users list", principal: attachment.principal, device: attachment.device });
+    this.sentBack.add(ws);
+    ws.serializeAttachment({ ...attachment, session: null } satisfies Attachment);
+    try {
+      ws.close(RECONNECT_CLOSE, "the Volume's users list may have changed: reconnect");
+    } catch {
+      // Already closing.
+    }
   }
 
   /** Ends a WebSocket's Session, if it has one, and closes it with `code`. */
@@ -2060,6 +2120,12 @@ export class VolumeObject extends DurableObject<Env> {
    * renews the Session through {@link renewSession}. The WebSocket's later
    * messages wait until it's done. If the credential can't be checked, the
    * WebSocket is closed with 1011, and the client reconnects.
+   *
+   * It also checks the Principal is still on the Volume's `users` list, by
+   * the object's own config. If it isn't, the Session's connection is ended
+   * with {@link RECONNECT_CLOSE}, and it gets a grace, so a client the
+   * Worker still lets in resumes it with its Handles. If the config can't be
+   * read, the Session stays as it is, not renewed.
    */
   private renew(ws: WebSocket, id: bigint, credential: string): Promise<void> {
     const work = (async (): Promise<void> => {
@@ -2075,6 +2141,19 @@ export class VolumeObject extends DurableObject<Env> {
       const session = readAttachment(ws)?.session;
       if (ws.readyState !== WebSocket.READY_STATE_OPEN || session == null) {
         return;
+      }
+      const attachment = readAttachment(ws);
+      if (principal !== null && attachment !== null) {
+        const volumes = this.readVolumes();
+        if (volumes === null) {
+          sendReply(ws, refusal(id, Code.SIGN_IN_EXPIRED, "the server couldn't check the Volume's users list: renew the sign-in again later"));
+          return;
+        }
+        if (!this.listed(volumes, attachment.principal)) {
+          this.drop(ws, false);
+          this.sendBack(ws, attachment);
+          return;
+        }
       }
       const result = this.renewSession(session, principal);
       if (result !== null) {
