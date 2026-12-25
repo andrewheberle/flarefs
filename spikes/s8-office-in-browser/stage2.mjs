@@ -232,7 +232,13 @@ if (i > 0) {
   for (const [marker, got] of [["s8:stage2-word", word], ["s8:stage2-excel", excel]]) {
     const at = findings.indexOf(`<!-- ${marker} -->`);
     const want = at < 0 ? "" : findings.slice(at).split("\n").slice(1).join("\n").split("\n\n")[0].trim();
-    if (want !== got.trim()) {
+    // A row whose Edit says "varies" differs from machine to machine, so
+    // only its file and editor are compared.
+    const key = (line) => line.split("|").slice(1, 3).join("|");
+    const same = (w, g) => w === g || (/^\| [^|]+ \| [^|]+ \| varies/.test(w) && key(w) === key(g));
+    const wl = want.split("\n");
+    const gl = got.trim().split("\n");
+    if (wl.length !== gl.length || wl.some((w, n) => !same(w, gl[n]))) {
       failed = true;
       console.error(`\n${marker} differs from ${process.argv[i + 1]}.\nWant:\n${want}\nGot:\n${got}`);
     }

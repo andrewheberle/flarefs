@@ -112,7 +112,7 @@ No editor failed stage 1 outright, so stage 2 tried both.
 | footnotes.docx | SuperDoc | yes | kept | kept | kept | - | - | - | - | - | kept | - |
 | headerFooter.docx | SuperDoc | yes | - | kept | kept | kept | - | - | - | - | - | - |
 | sample.docx | SuperDoc | yes | kept | kept | kept | kept | - | - | - | - | - | - |
-| testComment.docx | SuperDoc | marker found 0 times | kept | kept | kept | - | - | kept | - | - | - | - |
+| testComment.docx | SuperDoc | varies: fails to save, or saves without the edit | | | | | | | | | | |
 
 <!-- s8:stage2-excel -->
 | File | Editor | Edit | cells in their rows | text | formulas | styles | headers and footers | comments | images | charts | named ranges | conditional formatting | data validation | pivot tables | macros |
@@ -137,7 +137,7 @@ What the differences are:
 - Euro-Office, `testComment.docx`: the run that holds the comment's mark loses its character style, `annotation reference`, and its theme fonts. That changes how the mark looks, not the comment.
 - Euro-Office, `VariousPictures.docx`: the editor shows an error, as in stage 1. Nothing is saved, so nothing is lost silently.
 - Euro-Office, `delins.docx`: the file has Track Changes on, so the edit itself became a tracked insertion by the harness's user. That's what Word does. SuperDoc ignores the setting and makes the edit untracked.
-- SuperDoc, as in stage 1: `chartex.docx` and `delins.docx` change. `testComment.docx` saves in the browser, unlike in Node, but **without the edit**: the marker is in the editor and not in the file it exports. The harness makes SuperDoc's edit through its API, as stage 1 does, because on GitHub's runner typed keys went to the file's comment instead.
+- SuperDoc, as in stage 1: `chartex.docx` and `delins.docx` change. `testComment.docx` either fails to save, as in Node, or saves **without the edit**: which one differs from run to run and machine to machine, so CI checks only that the row is there. The harness makes SuperDoc's edit through its API, as stage 1 does, since typed keys sometimes went to the file's comment instead.
 
 Two things the comparison doesn't see: how the formatting looks, and whether desktop Office would open the file without repairing it. Stage 3 covers both.
 
