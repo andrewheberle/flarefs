@@ -159,9 +159,9 @@ To go from a client's trace to the Worker's, take the Ray ID on the client's `ch
 **What they hold.** Treat both as personal data. Anyone with access to the account's observability data can read them:
 
 - Traces give the names of the KV keys the Worker uses, and the OAuth server's keys (ADR 0034) contain the user's email address.
-- The logs name the **Principal** too: in lines such as a sign-in's or a restore's, and in the event for each **Session** that connects, with its **Device**'s ID if it has one, an ID for its **Grant** (not the one that listing **Grants** shows) and the client's IP address. An agent's tool call opens a **Session** of its own, whose event has the same except the IP address.
+- The logs name the **Principal** too: in lines such as a sign-in's or a restore's, and in the event for each **Session** that connects. That event also has the **Device**'s ID, if there is one, an ID for the **Grant** (not the one that listing **Grants** shows) or the **Service account**'s key, and the client's IP address. Most of an agent's tool calls open a **Session** too, whose event has all of these but the IP address.
 - The line for each restore gives the machine's name and the file's extension too.
-- Listing or revoking **Grants** by email puts the address in the URL the logs record.
+- Listing or revoking **Grants** by email puts the email address in the URL the logs record.
 - Both give each request's city and the **Volume**'s ID.
 
 **Sending them elsewhere.** `"destinations"` in either block exports it to an OpenTelemetry service, such as Grafana Cloud, and `"persist": false` beside it stops Cloudflare keeping a copy: see [Cloudflare's guide](https://developers.cloudflare.com/workers/observability/opentelemetry-export/). An export sends those email addresses to that service, under its own retention and access.
