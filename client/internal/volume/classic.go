@@ -223,6 +223,10 @@ func (h *handle) Rename(ctx context.Context, to []string, replace bool) (vfs.Ent
 	}}}, func(reply *flarefsv1.Reply) {
 		if r := reply.GetRename(); r != nil {
 			h.fs.Renamed(meta.EntryOf(r))
+			// Before anything else hears that the name is another file's, or a
+			// save under way could make a Conflicted copy. abandon does the
+			// rest, which can block.
+			h.fs.work.MarkGone(reply.GetRemoved())
 		}
 	})
 	if err != nil {
@@ -240,6 +244,7 @@ func (h *handle) Rename(ctx context.Context, to []string, replace bool) (vfs.Ent
 		// For a Recovered copy, if it comes to that.
 		_ = h.copy.SetPath(to)
 	}
+	h.fs.abandon(ctx, reply.GetRemoved())
 	return h.fs.overlay(e), nil
 }
 

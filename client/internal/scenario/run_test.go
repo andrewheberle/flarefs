@@ -246,6 +246,138 @@ func TestRunClosesHandlesWhenItStops(t *testing.T) {
 	}
 }
 
+// runText runs the scenario in text against a new plain folder, once.
+func runText(t *testing.T, text string) (*Result, string, error) {
+	t.Helper()
+	sc, err := Parse(strings.NewReader(text), "both")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	r, err := Run(t.Context(), sc, Folder(dir), Options{})
+	return r, dir, err
+}
+
+func TestRunTimesTheForeground(t *testing.T) {
+	r, _, err := runText(t, `setup
+seed x 1 ok
+action both
+& wait 2000 ok
+& stat x ok
+wait 500 ok
+stat x ok
+wait 500 ok
+stat x ok
+action alone
+wait 500 ok
+stat x ok
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range r.Actions {
+		if a.MedianMS >= 500 {
+			t.Errorf("%s took %v ms, want the stats' time only", a.Name, a.MedianMS)
+		}
+	}
+	if r.NotOverlapped != nil {
+		t.Errorf("not overlapped: %v, want none", r.NotOverlapped)
+	}
+}
+
+func TestRunEndsWithTheBackground(t *testing.T) {
+	// The second action's stat finds what the background made after the
+	// foreground ended.
+	_, _, err := runText(t, "action both\n& wait 1000 ok\n& mkdir d ok\nstat d notfound\naction after\nstat d ok\n")
+	if err != nil {
+		t.Error(err)
+	}
+}
+
+func TestRunReportsWhatDidNotOverlap(t *testing.T) {
+	r, _, err := runText(t, `repeat 2
+setup
+seed x 1 ok
+action early
+& wait 1000 ok
+stat x ok
+action late
+& stat x ok
+wait 500 ok
+stat x ok
+find x ok
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, n := range r.NotOverlapped {
+		got = append(got, n.String())
+	}
+	want := []string{
+		"run 1, late, line 10 (stat): the background had already ended, so its time means nothing",
+		"run 1, late, line 11 (find): the background had already ended, so its time means nothing",
+		"run 2, late, line 10 (stat): the background had already ended, so its time means nothing",
+		"run 2, late, line 11 (find): the background had already ended, so its time means nothing",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("not overlapped:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestRunStopsAtEitherSidesStatus(t *testing.T) {
+	tests := []struct {
+		name, ops, want string
+	}{
+		// Each other side is still at work, on its own Handle, when the
+		// status differs, and stops without its last operation.
+		{"background", "& wait 50 ok\n& stat x notfound\nopen h x open rw rwd ok\nwait 2000 ok\nwrite h 0 1 ok\nmkdir d ok\n",
+			"both, run 1, act, line 5 (stat): want notfound, got ok"},
+		{"foreground", "& open h x open rw rwd ok\n& wait 2000 ok\n& write h 0 1 ok\n& mkdir d ok\nwait 50 ok\nstat x notfound\n",
+			"both, run 1, act, line 9 (stat): want notfound, got ok"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, dir, err := runText(t, "setup\nseed x 1 ok\naction act\n"+tt.ops)
+			var re *ResultError
+			if !errors.As(err, &re) || re.Error() != tt.want {
+				t.Errorf("Run = %v, want %q", err, tt.want)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "run1", "d")); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("the other side went on: stat d = %v", err)
+			}
+		})
+	}
+}
+
+func TestRunFixedContentWithABackground(t *testing.T) {
+	// What each side writes is the same however the two interleave.
+	content := func(background, foreground string) (string, string) {
+		t.Helper()
+		_, dir, err := runText(t, "content fixed\naction act\n& wait "+background+" ok\n& seed x 64 ok\n& wait 200 ok\nwait "+foreground+" ok\nseed y 64 ok\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		x, err := os.ReadFile(filepath.Join(dir, "run1", "x"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		y, err := os.ReadFile(filepath.Join(dir, "run1", "y"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(x), string(y)
+	}
+	x1, y1 := content("0", "100")
+	x2, y2 := content("100", "0")
+	if x1 != x2 || y1 != y2 {
+		t.Error("the content changed with the order the two sides wrote in")
+	}
+	if x1 == y1 {
+		t.Error("both sides wrote the same content")
+	}
+}
+
 func TestSummariseVaried(t *testing.T) {
 	perRun := []map[string]Counts{
 		{"a": {"open": 1, "fs/Read": 1}},

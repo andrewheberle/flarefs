@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
@@ -163,6 +164,8 @@ type fakeConn struct {
 	// stallPing makes each ping wait until its context is done, as a ping
 	// on a connection that has silently died does.
 	stallPing atomic.Bool
+	// pingDelay, if set, is how long a ping takes before it gives pingErr.
+	pingDelay atomic.Int64
 	pings     atomic.Int32
 	// credential is the token the connection was dialled with.
 	credential string
@@ -323,6 +326,7 @@ func (c *fakeConn) Ping(ctx context.Context) error {
 		<-ctx.Done()
 		return ctx.Err()
 	}
+	time.Sleep(time.Duration(c.pingDelay.Load()))
 	if p := c.pingErr.Load(); p != nil {
 		return *p
 	}
@@ -360,6 +364,12 @@ func (c *fakeConn) reply(r *flarefsv1.Reply) {
 // lookup is a call to send in tests.
 func lookup(path string) *flarefsv1.ClientMessage {
 	return &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Lookup{Lookup: &flarefsv1.Lookup{Path: []string{path}}}}
+}
+
+// setInfo is a call that changes something, so one whose connection drops
+// before its reply fails rather than being sent again.
+func setInfo() *flarefsv1.ClientMessage {
+	return &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_SetInfo{SetInfo: &flarefsv1.SetInfo{}}}
 }
 
 // answerLookups replies to each Lookup with an Entry named after its path.
@@ -1149,6 +1159,142 @@ func TestStalledPingDropsTheConnection(t *testing.T) {
 	// One interval to the next ping, one for its timeout, and slack.
 	if d := time.Since(start); d > time.Second {
 		t.Errorf("the stall was noticed after %v", d)
+	}
+}
+
+// TestLatePingWithRepliesKeepsTheConnection checks that a connection stays up
+// when the server answers pings only after the calls sent before them, which
+// takes longer than the ping timeout, and that those calls succeed.
+func TestLatePingWithRepliesKeepsTheConnection(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const calls = 15 // answered one a second, so past two ping timeouts
+		f := newFakeServer()
+		queue := make(chan *flarefsv1.ClientMessage, calls)
+		f.onCall = func(_ *fakeConn, m *flarefsv1.ClientMessage) { queue <- m }
+		cfg := testConfig(f)
+		cfg.PingInterval = 5 * time.Second
+		var logs bytes.Buffer
+		cfg.Logger = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		s := open(t, cfg)
+		c := nextConn(t, f)
+		c.stallPing.Store(true)
+
+		errs := make(chan error, calls)
+		for range calls {
+			go func() {
+				_, err := s.Call(t.Context(), setInfo())
+				errs <- err
+			}()
+		}
+		for range calls {
+			time.Sleep(time.Second)
+			answerAll(c, <-queue)
+		}
+		c.stallPing.Store(false)
+		for range calls {
+			if err := <-errs; err != nil {
+				t.Errorf("Call: %v", err)
+			}
+		}
+		time.Sleep(time.Minute) // the pings are answered in time again
+		if n := f.helloCount(); n != 1 {
+			t.Errorf("the client connected %d times, want 1", n)
+		}
+		_ = s.Close()
+		synctest.Wait()
+		if want := `level=DEBUG msg="ping timed out, but the server is answering calls, so pinging again"`; !strings.Contains(logs.String(), want) {
+			t.Errorf("the log doesn't say the connection was kept:\n%s", &logs)
+		}
+	})
+}
+
+// TestPingDropsTheConnection checks when a connection is dropped whose pings
+// fail from the start. The first ping is sent after 5 s, and times out 5 s
+// later.
+func TestPingDropsTheConnection(t *testing.T) {
+	call := func(t *testing.T, s *Session) {
+		if _, err := s.Call(t.Context(), setInfo()); err != nil {
+			t.Errorf("Call: %v", err)
+		}
+	}
+	for _, tt := range []struct {
+		name string
+		// pingErr is how each ping fails, 3 s after it's sent, or nil to
+		// never answer one.
+		pingErr error
+		// traffic is what goes on meanwhile.
+		traffic func(*testing.T, *Session, *fakeConn)
+		want    time.Duration
+	}{
+		{name: "nothing arrives", want: 10 * time.Second},
+		{
+			name: "only pushes arrive",
+			traffic: func(_ *testing.T, _ *Session, c *fakeConn) {
+				for range 20 {
+					time.Sleep(time.Second)
+					c.push(&flarefsv1.Change{Seq: 1})
+					c.send(&flarefsv1.ServerMessage{Kind: &flarefsv1.ServerMessage_Usage{Usage: &flarefsv1.Usage{}}})
+					c.send(&flarefsv1.ServerMessage{Kind: &flarefsv1.ServerMessage_LostChunks{LostChunks: &flarefsv1.LostChunks{}}})
+				}
+			},
+			want: 10 * time.Second,
+		},
+		{
+			name: "a reply arrives only before the ping",
+			traffic: func(t *testing.T, s *Session, _ *fakeConn) {
+				time.Sleep(4 * time.Second)
+				call(t, s)
+			},
+			want: 10 * time.Second,
+		},
+		{
+			// The ping sent at 10 s, once the first times out, times out too.
+			name: "replies stop",
+			traffic: func(t *testing.T, s *Session, _ *fakeConn) {
+				for range 9 {
+					time.Sleep(time.Second)
+					call(t, s)
+				}
+			},
+			want: 15 * time.Second,
+		},
+		{
+			name:    "a ping fails while replies arrive",
+			pingErr: errors.New("no pong"),
+			traffic: func(t *testing.T, s *Session, _ *fakeConn) {
+				for range 7 {
+					time.Sleep(time.Second)
+					call(t, s)
+				}
+			},
+			want: 8 * time.Second,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newFakeServer()
+				f.onCall = answerAll
+				cfg := testConfig(f)
+				cfg.PingInterval = 5 * time.Second
+				start := time.Now()
+				s := open(t, cfg)
+				c := nextConn(t, f)
+				if tt.pingErr != nil {
+					c.pingDelay.Store(int64(3 * time.Second))
+					c.pingErr.Store(&tt.pingErr)
+				} else {
+					c.stallPing.Store(true)
+				}
+				if tt.traffic != nil {
+					go tt.traffic(t, s, c)
+				}
+				<-c.closed
+				if d := time.Since(start); d != tt.want {
+					t.Errorf("the connection was dropped after %s, want %s", d, tt.want)
+				}
+				time.Sleep(time.Minute) // for the traffic to end
+			})
+		})
 	}
 }
 

@@ -110,6 +110,50 @@ func TestWebSocketDialer(t *testing.T) {
 	}
 }
 
+// TestWebSocketPingTimeoutKeepsTheConnection checks that a ping whose time
+// runs out waiting for its answer leaves the connection open, and that the
+// answer coming late does no harm, as the Session may then ping again (#693).
+func TestWebSocketPingTimeoutKeepsTheConnection(t *testing.T) {
+	answer := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = c.CloseNow() }()
+		// Pings are answered only while a Read is in progress.
+		select {
+		case <-answer:
+		case <-r.Context().Done():
+			return
+		}
+		_, _, _ = c.Read(r.Context())
+	}))
+	defer srv.Close()
+	server, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr, err := WebSocketDialer{Server: server, Volume: "home", Tokens: staticTokens("t")}.Dial(t.Context())
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	defer func() { _ = tr.Close() }()
+	go func() { _, _ = tr.Read(context.Background()) }() // takes the answers
+
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	if err := tr.Ping(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the unanswered ping: err = %v, want context.DeadlineExceeded", err)
+	}
+	close(answer) // the first ping's answer goes out ahead of the second's
+	ctx, cancel = context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := tr.Ping(ctx); err != nil {
+		t.Errorf("the ping after it: %v", err)
+	}
+}
+
 // TestOpenOverWebSocket checks how Open treats each refusal of the
 // upgrade: a refused credential or an unknown Volume fails at once, saying
 // which, while a 5xx or 429 is retried until the reconnect timeout.

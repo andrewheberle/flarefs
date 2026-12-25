@@ -249,7 +249,7 @@ describe("read-only entries", () => {
       setInfo(sql, { id: g.entry.id, attributes: READONLY }, NOW);
       return {
         replace: codeOf(() => rename(sql, { session: "a", id: f.entry.id, handle: f.handle, to: ["g"], replace: true }, NOW)),
-        renamed: rename(sql, { session: "a", id: g.entry.id, handle: g.handle, to: ["h"], replace: false }, NOW),
+        renamed: rename(sql, { session: "a", id: g.entry.id, handle: g.handle, to: ["h"], replace: false }, NOW).moved,
       };
     });
     expect(result.replace).toBe(Code.ACCESS_DENIED);
@@ -274,7 +274,7 @@ describe("classic Rename", () => {
       const d = folderAt(sql, ["d"]);
       const f = openAt(sql, ["f.txt"]);
       const seq = lastSeq(sql);
-      const moved = rename(sql, { session: "a", id: f.entry.id, handle: f.handle, to: ["D", "g.txt"], replace: false }, LATER);
+      const { moved } = rename(sql, { session: "a", id: f.entry.id, handle: f.handle, to: ["D", "g.txt"], replace: false }, LATER);
       return {
         d,
         f: f.entry,
@@ -298,7 +298,7 @@ describe("classic Rename", () => {
   it("changes only the case of a name", async () => {
     const result = await inVolume((sql) => {
       const f = openAt(sql, ["report.txt"]);
-      return { f: f.entry, moved: rename(sql, { session: "a", id: f.entry.id, handle: f.handle, to: ["REPORT.TXT"], replace: false }, NOW) };
+      return { f: f.entry, moved: rename(sql, { session: "a", id: f.entry.id, handle: f.handle, to: ["REPORT.TXT"], replace: false }, NOW).moved };
     });
     expect(result.moved).toMatchObject({ id: result.f.id, name: "REPORT.TXT" });
   });
@@ -308,11 +308,12 @@ describe("classic Rename", () => {
       const f = openAt(sql, ["f"]);
       const g = openAt(sql, ["g"], { access: 0 }).entry;
       const without = codeOf(() => rename(sql, { session: "a", id: f.entry.id, handle: f.handle, to: ["g"], replace: false }, NOW));
-      const moved = rename(sql, { session: "a", id: f.entry.id, handle: f.handle, to: ["g"], replace: true }, NOW);
-      return { without, moved, f: f.entry, replacedKept: exists(sql, g.id), names: readDir(sql, ROOT).map((e) => e.name) };
+      const { moved, replaced } = rename(sql, { session: "a", id: f.entry.id, handle: f.handle, to: ["g"], replace: true }, NOW);
+      return { without, moved, replaced, f: f.entry, g, replacedKept: exists(sql, g.id), names: readDir(sql, ROOT).map((e) => e.name) };
     });
     expect(result.without).toBe(Code.EXISTS);
     expect(result.moved).toMatchObject({ id: result.f.id, name: "g" });
+    expect(result.replaced).toBe(result.g.id);
     expect(result.replacedKept).toBe(false);
     expect(result.names).toEqual(["g"]);
   });

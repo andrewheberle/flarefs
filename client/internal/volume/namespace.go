@@ -117,9 +117,10 @@ func (f *FS) Unlink(ctx context.Context, parent uint64, name string, folder bool
 // abandon gives up the unsaved changes of the file the server says a call
 // removed or replaced: nobody can open it again, so uploading them is waste,
 // and saving them as a Conflicted or Recovered copy would bring back what
-// the user deleted (#402). It goes by the ID in the reply, as the cache can
+// the user deleted (#402). What a view goes on writing to it is dropped as
+// well (handle.WriteAt). It goes by the ID in the reply, as the cache can
 // be behind the server and give the name to another file, whose changes must
-// be kept. A server older than that field gives 0, and the changes are then
+// be kept. A server older than that field, or than its use for the call, gives 0, and the changes are then
 // saved as ever, as they are when another Session takes the name.
 func (f *FS) abandon(ctx context.Context, removed uint64) {
 	if removed == 0 {

@@ -196,6 +196,59 @@ flarefs history <server-url> <volume ID> --deleted <folder>
 
 lists the deleted files at or under that folder (`/` for the whole **Volume**) whose history is still kept, newest first, empty files included. `--restore <id>` as well restores a file's newest kept version to the path it had, recreating any folders that have gone, and is refused if that name is taken. The file gets its history back, and its times and attributes, as above. With `--beside` too, it goes into a new file beside that path instead. A file emptied before it was deleted restores its last content. Deleted folders aren't listed: a restore recreates those a file was in, but not empty ones (#674).
 
+### History in scripts: `--json`
+
+With `--json`, `history` prints one JSON object a line in place of its tables and messages, and nothing else on standard output. An empty listing prints nothing. Errors go to standard error, and the exit status is the same as without it. A long listing of deleted files prints as it arrives, so one that fails part way has printed some lines already: check the exit status before relying on the list being whole.
+
+A file's versions, the current one first:
+
+| Field | Value |
+|---|---|
+| `generation` | The version's ID, `"<id>:<generation>"`, as `--restore` takes it. The current version can't be restored, as it isn't in the history yet. |
+| `current` | `true` for the file's current version, `false` for earlier ones |
+| `size` | In bytes |
+| `created`, `written` | The file's times in that version |
+| `superseded` | When a save, a rename or a delete replaced it. The current version has none. |
+| `machine` | The machine that saved it, if known. The current version doesn't have it. |
+| `name` | The file's name in that version, if it had one |
+
+Deleted files, with `--deleted`:
+
+| Field | Value |
+|---|---|
+| `id` | The deleted file's ID, as `--restore` takes it with `--deleted` |
+| `path` | The path it had |
+| `deleted` | When it was deleted |
+| `generation` | Its newest kept version, which a restore brings back |
+| `size`, `created`, `written`, `machine` | That version's, as above |
+
+A restore, with `--restore`, once it's done:
+
+| Field | Value |
+|---|---|
+| `id` | The deleted file's ID. Only with `--deleted`. |
+| `generation` | The version restored |
+| `path` | Where it was restored to. For a file that's there, the path keeps the upper and lower case you gave it in. |
+
+- Times are RFC 3339 in UTC, always with nine decimals, such as `"2026-12-24T09:30:00.123000000Z"`, so they sort and compare as text. To compare one with a moment, leave the `Z` off the moment, as below.
+- A path is from the **Volume**'s root, with `/` between names.
+- A field whose value isn't known, or doesn't apply, is left out.
+- The field names are part of the command's interface. A release can add fields, so ignore those you don't know. Renaming or removing one is a breaking change, and the release notes say so.
+
+For example, to restore the spreadsheets deleted from `Projects` since 09:00 UTC on 24 December, using [`jq`](https://jqlang.org/):
+
+```sh
+flarefs history <server-url> <volume ID> --deleted /Projects --json > deleted.jsonl &&
+  jq -r 'select(.deleted >= "2026-12-24T09:00:00" and (.path | endswith(".xlsx"))) | .id, .path' deleted.jsonl |
+    while read -r id && IFS= read -r path; do
+      flarefs history <server-url> <volume ID> --deleted "$path" --restore "$id" --json
+    done
+```
+
+If the **Volume** is rolled back, discard any listing made before it and list again, as an ID can then belong to another file. Giving `--deleted` the file's own path, not the folder's, makes restoring the wrong file less likely, as the ID is then looked for only at or under that path.
+
+Each restore prints its line. One that's refused, such as when a file has the name again, prints its error, and the loop carries on.
+
 `history` signs in the same way `mount` does.
 
 ## Files FlareFS isn't suited for
@@ -204,6 +257,20 @@ FlareFS is built for documents. Some large files that applications rewrite in pl
 
 - **Disk images** (VM disks and the like): here be dragons. A busy virtual machine writes all over its disk, and each **Commit** of an image tens of GiB in size sends a list of tens of thousands of chunks. Keep them off a **Volume**.
 - **Databases used in place**, such as SQLite, Access, or MYOB and QuickBooks company files in single-user mode: they work from one machine, and a busy one commits often. Only one machine at a time can open one for writing (ADR 0043). On the second, Access says the file is in use, and SQLite opens it read-only, so its first write fails with "attempt to write a readonly database". Close it on one machine before opening it on another. A database kept open on the second machine keeps showing it as it was when it was opened, so quit and reopen it there to see the first machine's changes. Even a fresh read of a database another machine has open for writing isn't reliable: it can fail, or show it as it was at an earlier save. For a read you can rely on, close it on the other machine first.
+
+  **For SQLite, use [WAL mode](https://www.sqlite.org/wal.html)** if the application allows it. With 60 ms of delay to the server, a small transaction took about 170 ms rather than the default mode's 560 ms, both with `synchronous` at `FULL`. Now and then one takes longer, up to a few seconds, while SQLite copies the changes into the database. All of this was tested on Linux, and not on Windows.
+
+  To turn it on, use the application's own setting if it has one. Otherwise close the application, then run this once with SQLite's command-line tool. Check the path first, as SQLite makes a new database if there's none there. It prints `wal` if it worked, and the database stays in that mode unless the application sets another:
+
+  ```sh
+  sqlite3 path/to/file.db "PRAGMA journal_mode=WAL;"
+  ```
+
+  `PRAGMA journal_mode=DELETE;` goes back to the default.
+
+  - Still use the database from one machine at a time, as above. SQLite says WAL mode doesn't work over a network file system, because every program using the database has to share memory. Programs on one machine can do that on a mount, but programs on two machines can't.
+  - While the database is open, recent changes are in a `-wal` file beside it. Close the application before you copy, move or restore the database. If a `-wal` file is still there after a crash, keep the two together: without it, changes can be lost or the database left corrupt.
+  - Leave `synchronous` at `FULL`, SQLite's usual default, unless you can afford to lose recent work. With `NORMAL`, often suggested alongside WAL mode, a transaction takes under 1 ms because it isn't sent to the server. It stays on this machine alone until SQLite next copies the `-wal` file into the database, by default once that file reaches 1,000 pages (about 4 MB), or when the application closes the database. If the machine is lost before then, so are those transactions. If FlareFS is killed or crashes before then, they end up in a **Recovered copy** of the `-wal` file, and the database opens without them.
 - **Large PST files**: they work. Outlook's OST cache belongs on the local disk, not on a **Volume**.
 
 **Volume** names follow Windows rules on every machine (ADR 0011). So on Linux, `chmod` only sets or clears the Windows read-only attribute, from the owner's write bit. `chown` to another user, hard links (ADR 0042), symlinks, device nodes, FIFOs and extended attributes are refused.
@@ -278,7 +345,7 @@ To go back to an earlier version, unmount, then copy `device-id` into the defaul
 | A command says the device ID in `device-id` isn't 32 lowercase hex characters | The file the message names is damaged. Restore it from a backup, as a new ID can't open what's cached, unsaved changes included. The one file to delete instead is one in [the state folder](#your-machines-cache-and-device-id) that's empty or cut short, on a machine where no FlareFS command has worked since it was installed or upgraded: a command was stopped while making it, so nothing has used it. The next command then copies the earlier version's ID or makes one. Don't delete one in the default cache folder, as an earlier version may have used it. |
 | A sign-in stopped working after `device-id` was deleted | Sign-ins belong to the machine's identity. Sign in again. |
 | The log warns that a **Working copy** was kept unread | It couldn't be opened, often because it was sealed with another machine identity's key. It's tried again at each mount. If its file was written meanwhile, it's set aside as `kept-<id>-<time>` and `kept-<id>-<time>.json` in `work/<volume ID>/` under `--cache-dir`, with `kept-<id>-<time>.base` for a copy of a file that had content (ADR 0038). To try one again, stop the client and rename them back to `<id>`, `<id>.json` and `<id>.base`, if no files have those names. Do it soon: a `.base` copy reads what wasn't written from the file's chunks, which can be deleted 31 days after the file last held them (ADR 0022). |
-| Saving fails saying the disk is full, or the log says the **Volume** is full | The **Volume** has reached the size its operator gave it. Delete or shrink files, or ask your operator for a bigger size. See [When the Volume is full](#when-the-volume-is-full). |
+| A program says the disk is full, or that a quota is exceeded, or the log says the **Volume** is full | Either this machine's own disk or the **Volume** is full, and the log tells which. If it warns that "this machine's disk is full, or over a quota, not the Volume", free some space on the disk that holds `--cache-dir`, whose path is on that line in this machine's own log, then try again. The warning comes at the first failure, then at most once every 10 minutes while they go on, so look back that far. No such line doesn't prove it's the **Volume**, as `--log-level error` hides it. Then compare the free space `df` or Explorer shows for the mount, which is the **Volume**'s, with that of the disk that holds `--cache-dir`. If it's the **Volume** that's full, it has reached the size its operator gave it: delete or shrink files, or ask your operator for a bigger size. See [When the Volume is full](#when-the-volume-is-full). |
 | A **Recovered copy**'s log line says blocks were lost | A crash tore part of the **Working copy**, or a chunk it reads from is gone from the **Volume** (ADR 0038). Those blocks are recovered as zeros, or the copy ends early if the last block was cut short. |
 
 ## Agents: the MCP server

@@ -51,13 +51,32 @@ Anyone can comment on this public repo, or open a PR from a fork, so agents take
 - **PR comments.** `cr.py state` gives that account's comments, on the PR and in CodeRabbit's threads, and CodeRabbit's. It counts other people's, their reviews included, with links, and leaves out other bots'. Only that account's comments ask CodeRabbit for a review, or keep `cr.py wait` waiting for an answer. A review that someone else started still counts towards the hourly limit.
 - **Decisions.** A decision is a comment by that account, on the PR or in the thread, that's newer than the question. CodeRabbit's text is never one.
 - **Outside PRs.** A PR from a fork, or by anyone but that account or a bot, takes no issue, holds no issue back, isn't queued for a review and never gets an action. The plan's notes list it by number and author, for the user to handle.
-- **Titles.** The plan, the board and `brief` show an issue or outside PR that someone else opened by its number and author, as its author can change its title at any time. Bots' titles show as they are.
+- **Titles.** The plan, the board and `brief` show an issue or outside PR that someone else opened by its number and author, as its author can change its title at any time. The public board leaves out an outside PR's author too. Bots' titles show as they are.
 
 Agents post from that same account, as they use its `gh` login. So the check proves which account wrote a comment, not that the user did.
 
 ## The board
 
-A private claude.ai page shows the user what waits on them, each lane's progress, the review queue and what can start next. One PC writes it at the end of each round, from what GitHub says, so nothing depends on it. That can be any PC whose loop is running, as each sees the same picture. The page is `.claude/skills/lanes/board/index.html`.
+The board shows what waits on the user, each lane's progress, the review queue and what can start next. It's worked out from what GitHub says, by `lanes.py board`, so any PC, or a workflow, gets the same picture.
+
+### The public board
+
+The Lanes board workflow (`.github/workflows/lanes-board.yml`) runs `lanes.py board --public` and pushes the result, as `board.json`, to the branch `lanes-board`. That branch holds one commit, replaced each time. A static page, `.claude/skills/lanes/public-board/`, reads the file straight from GitHub in the browser, so an update needs no build of the site.
+
+- **When it runs:** when an issue is opened, closed, reopened or labelled, on a comment by the owner or CodeRabbit, when a CI workflow finishes, on a pull request's labels, closing or readiness (through the Lanes PR events workflow, which has no permissions), every 15 minutes, and by hand. Updates are about 5 minutes apart, and GitHub's file server caches for 5 minutes, so a change shows within about 10, or 25 if only the timer catches it.
+- **What it costs GitHub:** a run uses about 34 of the 1,000 GraphQL points an hour that `GITHUB_TOKEN` has for the whole repo, and 2 REST requests, plus one for each PR ready to merge.
+- **What's public:** everything the private board shows, but an outside PR is only its number, in the file as on the page. It holds no PC's name, path or setting, as it's the same whoever writes it. The page asks search engines not to index it.
+- **When it's old:** after 45 minutes it says the workflow hasn't updated it. Look at the workflow's runs: a failed one leaves the last data in place.
+
+The maintainer sets it up once, after it reaches `main`:
+
+1. In Cloudflare, under **Workers & Pages**, create an application from this repo with Workers Builds. Set its root directory to `.claude/skills/lanes/public-board`, its deploy command to `npx wrangler deploy`, and its production branch to `main`. Its config, `wrangler.jsonc`, names the Worker `flarefs-lanes` and serves only `public/`.
+2. In its build settings, limit the build watch paths to `.claude/skills/lanes/public-board/*`, and turn off builds for branches other than `main`. Without those two settings, every merge and every update of the data can start a build, and builds are limited to 3,000 minutes a month on the Free plan.
+3. If GitHub turns the workflow's timer off after 60 days without activity in the repo, turn it back on under **Actions**, **Lanes board**.
+
+### The private board
+
+Until #710 retires it, a private claude.ai page shows the same, written by one PC at the end of each round. That can be any PC whose loop is running. The page is `.claude/skills/lanes/board/index.html`.
 
 To set it up, on a PC signed in to the account that will own it:
 
@@ -85,3 +104,31 @@ After a change to the page, publish it again to the same artifact. Its data stay
 3. In `~/.claude/settings.json`, keep merging for the user: `"permissions": {"deny": ["Bash(gh pr merge *)"]}`. It stops the usual command and not every way to merge, so it's a guardrail rather than a lock.
 4. Say what the PC does, for example `python3 ~/.claude/skills/lanes/scripts/lanes.py config --builders 2`. A new PC does nothing, on a dry run. One PC should be the lead: `--lead yes`.
 5. Run `/lanes` to see the plan. When it looks right, `config --dry-run no`, and `/loop /lanes`. A PC can't go live without steps 2 and 3, and goes back to a dry run if either stops being true.
+
+## The account's quota
+
+Each PC reads its own account's usage once a round, with `claude -p "/usage"`, and holds back before the account runs out partway through an issue. Two settings, shown and changed with `lanes.py config`, say how far it goes:
+
+- `--max-session`, 70 by default: past this share of the 5-hour limit, the PC starts no issue, prepares none and adds no Touches lists. Its open PRs still get finished, and the lead still asks for reviews.
+- `--max-week`, 85 by default: the same, for the weekly limit across all models.
+
+Past 95% of either, a fixed number, the PC starts no agent at all, even for its own PRs, and only asks for reviews if it's the lead. Agents already running carry on. The plan says which limit it's past, how far, and when it resets, and the PC's loop wakes just after the reset to start again. Past 95% of the week, its open PRs wait for the weekly reset.
+
+To choose the 5-hour limit, start from 100, take 10 to finish up, and take the most that one issue has used of the 5 hours on that account, once for each builder. With one builder and issues of up to 20%, that's 70. With one builder at 40%, or two at 20%, it's 50. An account that does other work needs a lower one too.
+
+When two PCs share an account, they see the same total, and both may start an issue within minutes of each other just under the limit. Set lower limits on both.
+
+If the usage can't be read, because `claude` is missing, times out or prints something the script doesn't know, the PC carries on with its set number of builders, and every plan says that nothing guards the quota. Its report is experimental in Claude Code (`SDKUsageReport`), so an update may change it. The figures can be up to an hour old, and reading them used no measurable quota when tried.
+
+## Winding a PC down
+
+Do this before switching the PC to another account, for example, or handing it back. Leave its loop running, as only the loop gives its open PRs their review loop, fixes and `main`.
+
+1. If it's the lead, make another PC the lead first (`--lead yes` there), or no reviews are requested.
+2. On this PC, run `lanes.py config --builders 0 --triage 0 --lead no`, or ask its session to. If it keeps the private board, add `--board ''`.
+3. Merge or close its PRs as they become ready. The plan says that the PC is finishing up, and lists what it has left. If you close one without merging it, delete its branch too, as the branch is what claims the issue.
+4. The loop ends by itself once the PC has no claim, open PR or running agent left, and says so.
+
+With 0 builders but another role, the PC finishes its PRs in the same way, and its loop carries on for that role. Stopping the loop instead stops everything at once, and leaves its PRs where they are until the loop runs there again.
+
+To start again, set its number of builders and any role it had, such as `lanes.py config --builders 1`, and run `/loop /lanes`.

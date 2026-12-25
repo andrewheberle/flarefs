@@ -127,6 +127,21 @@ func TestRunRestartsForAColdCache(t *testing.T) {
 	isEmpty(t, mount)
 }
 
+func TestWriteReportSaysWhatDidNotOverlap(t *testing.T) {
+	var out strings.Builder
+	err := writeReport(&out, &scenario.Result{
+		Scenario: "list-during-write", Cache: "cold", Runs: 1,
+		Actions:       []scenario.ActionResult{{Name: "list", TimesMS: []float64{1}}},
+		NotOverlapped: []scenario.NotOverlapped{{Run: 1, Action: "list", Line: 28, Kind: scenario.OpList}},
+	})
+	if err != nil {
+		t.Errorf("writeReport = %v, want no error", err)
+	}
+	if want := "  didn't overlap: run 1, list, line 28 (list): the background had already ended"; !strings.Contains(out.String(), want) {
+		t.Errorf("the report lacks %q:\n%s", want, out.String())
+	}
+}
+
 func TestRunWithTwoSessions(t *testing.T) {
 	// Against a plain folder, both Sessions are the same folder.
 	mount := t.TempDir()

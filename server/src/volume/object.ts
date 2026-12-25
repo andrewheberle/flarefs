@@ -1745,7 +1745,7 @@ export class VolumeObject extends DurableObject<Env> {
             return create(ReplySchema, { id, result: { case: "setDelete", value: toMessage(entry) } });
           }
           case "rename": {
-            const entry = rename(
+            const { moved, replaced } = rename(
               sql,
               {
                 session,
@@ -1756,7 +1756,11 @@ export class VolumeObject extends DurableObject<Env> {
               },
               now,
             );
-            return create(ReplySchema, { id, result: { case: "rename", value: toMessage(entry) } });
+            return create(ReplySchema, {
+              id,
+              result: { case: "rename", value: toMessage(moved) },
+              removed: BigInt(replaced ?? 0),
+            });
           }
           case "posixRename": {
             const { moved, replaced } = posixRename(

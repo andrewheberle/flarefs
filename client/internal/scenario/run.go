@@ -63,6 +63,23 @@ type Result struct {
 	Cache    string         `json:"cache"`
 	Runs     int            `json:"runs"`
 	Actions  []ActionResult `json:"actions"`
+	// NotOverlapped are the foreground operations, in any run, that
+	// started after their action's background had ended, so their action's
+	// time doesn't show what the scenario is for.
+	NotOverlapped []NotOverlapped `json:"not_overlapped,omitempty"`
+}
+
+// NotOverlapped is a foreground operation that started too late to overlap
+// its action's background.
+type NotOverlapped struct {
+	Run    int    `json:"run"`
+	Action string `json:"action"`
+	Line   int    `json:"line"`
+	Kind   Kind   `json:"kind"`
+}
+
+func (n NotOverlapped) String() string {
+	return fmt.Sprintf("run %d, %s, %s: the background had already ended, so its time means nothing", n.Run, n.Action, Op{Line: n.Line, Kind: n.Kind})
 }
 
 // ActionResult is what one action took, over the measured runs.
@@ -75,8 +92,9 @@ type ActionResult struct {
 	// run, and PerRun then holds every measured run's counts.
 	Varied map[string]bool     `json:"varied,omitempty"`
 	PerRun []map[string]Counts `json:"per_run,omitempty"`
-	// Times are how long each measured run of the action took, without
-	// the wait for its counts to settle.
+	// Times are how long each measured run of the action's foreground
+	// took, without its waits, the rest of the background, or the wait for
+	// its counts to settle.
 	TimesMS  []float64 `json:"times_ms"`
 	MedianMS float64   `json:"median_ms"`
 	P90MS    float64   `json:"p90_ms"`
@@ -127,7 +145,7 @@ func Run(ctx context.Context, sc *Scenario, tgt Target, opt Options) (*Result, e
 	for i := range runs {
 		r = &run{
 			sc: sc, n: i + 1, dirs: map[string]string{}, handles: map[string]*handle{},
-			data: mrand.NewChaCha8(seed),
+			data: mrand.NewChaCha8(seed), backgroundData: mrand.NewChaCha8(backgroundSeed(seed)),
 		}
 		if !sc.FixedContent {
 			seed[0]++
@@ -156,14 +174,12 @@ func Run(ctx context.Context, sc *Scenario, tgt Target, opt Options) (*Result, e
 			if err := sleep(ctx, opt.Gap); err != nil {
 				return nil, err
 			}
-			start := time.Now()
 			after, err := r.do(ctx, a.Name, a.Ops, tgt, opt)
-			took := time.Since(start) - r.settled
 			if err != nil {
 				return nil, err
 			}
 			if measured {
-				times[j] = append(times[j], took)
+				times[j] = append(times[j], r.took)
 				if after != nil {
 					d := map[string]Counts{}
 					for _, s := range sc.Sessions {
@@ -175,6 +191,7 @@ func Run(ctx context.Context, sc *Scenario, tgt Target, opt Options) (*Result, e
 			counts = after
 		}
 		r.closeAll()
+		res.NotOverlapped = append(res.NotOverlapped, r.notOverlapped...)
 		if opt.Logf != nil {
 			state := "measured"
 			if !measured {
@@ -226,32 +243,106 @@ func percentile(v []float64, p float64) float64 {
 	return s[max(0, min(i, len(s)-1))]
 }
 
-// run is one run of a scenario: its folders, and the Handles open in it.
-type run struct {
-	sc      *Scenario
-	n       int
-	dirs    map[string]string
-	handles map[string]*handle
-	data    *mrand.ChaCha8
-	// settled is how long the last do waited for counts to settle.
-	settled time.Duration
+// backgroundSeed is the seed of what a run's background writes, given the
+// run's own.
+func backgroundSeed(seed [32]byte) [32]byte {
+	seed[31] ^= 0xff
+	return seed
 }
 
-// do runs ops, then waits for the target's counts to settle and returns
-// them, or nil if the target has none.
+// run is one run of a scenario: its folders, and the Handles open in it.
+type run struct {
+	sc   *Scenario
+	n    int
+	dirs map[string]string
+	// data and backgroundData are what the foreground and the background
+	// write: one each, so what a write writes doesn't depend on how the two
+	// interleave.
+	data, backgroundData *mrand.ChaCha8
+	// took is how long the last do's foreground took, without its waits.
+	took time.Duration
+	// notOverlapped are the foreground operations that started after their
+	// background had ended.
+	notOverlapped []NotOverlapped
+
+	// mu guards handles, which both sides of an action use. A Handle is
+	// used by one side only, so it needs no guard of its own.
+	mu      sync.Mutex
+	handles map[string]*handle
+}
+
+// do runs ops, those in the background alongside the others, then waits
+// for the target's counts to settle and returns them, or nil if the target
+// has none. When either side fails, the other stops after the operation
+// it's at, and do returns once both have.
 func (r *run) do(ctx context.Context, action string, ops []Op, tgt Target, opt Options) (map[string]Counts, error) {
+	var foreground, background []Op
 	for _, op := range ops {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if got := r.exec(op); got != op.Want {
-			return nil, &ResultError{Scenario: r.sc.Name, Action: action, Run: r.n, Op: op, Got: got}
+		if op.Background {
+			background = append(background, op)
+		} else {
+			foreground = append(foreground, op)
 		}
 	}
+	both, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	// ended is closed when the background ends, and stays nil without one.
+	var ended chan struct{}
+	if background != nil {
+		ended = make(chan struct{})
+		go func() {
+			defer close(ended)
+			for _, op := range background {
+				if err := r.step(both, action, op); err != nil {
+					stop(err)
+					return
+				}
+			}
+		}()
+	}
+	var waited time.Duration
 	start := time.Now()
-	c, err := settle(ctx, tgt, r.sc.Sessions, opt.Quiet)
-	r.settled = time.Since(start)
-	return c, err
+	for _, op := range foreground {
+		opStart := time.Now()
+		if op.Kind != OpWait {
+			select {
+			case <-ended:
+				r.notOverlapped = append(r.notOverlapped, NotOverlapped{Run: r.n, Action: action, Line: op.Line, Kind: op.Kind})
+			default:
+			}
+		}
+		if err := r.step(both, action, op); err != nil {
+			stop(err)
+			break
+		}
+		if op.Kind == OpWait {
+			waited += time.Since(opStart)
+		}
+	}
+	r.took = time.Since(start) - waited
+	if ended != nil {
+		<-ended
+	}
+	if both.Err() != nil {
+		// The first side to fail, or ctx, stopped both.
+		return nil, context.Cause(both)
+	}
+	return settle(ctx, tgt, r.sc.Sessions, opt.Quiet)
+}
+
+// step makes op, and returns a *ResultError if its result differs from the
+// scenario's, or ctx's error if ctx is done.
+func (r *run) step(ctx context.Context, action string, op Op) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if op.Kind == OpWait {
+		return sleep(ctx, time.Duration(op.Length)*time.Millisecond)
+	}
+	if got := r.exec(op); got != op.Want {
+		return &ResultError{Scenario: r.sc.Name, Action: action, Run: r.n, Op: op, Got: got}
+	}
+	return nil
 }
 
 // exec makes op and returns its result.
@@ -262,7 +353,9 @@ func (r *run) exec(op Op) Status {
 		h, got := openHandle(p, op)
 		if got == OK {
 			h.path, h.deleteOnClose = p, op.DeleteOnClose
+			r.mu.Lock()
 			r.handles[op.Handle] = h
+			r.mu.Unlock()
 		}
 		return got
 	case OpStat:
@@ -276,19 +369,23 @@ func (r *run) exec(op Op) Status {
 	case OpMkdir:
 		return resultOf(os.Mkdir(p, 0o755))
 	case OpSeed:
-		return resultOf(os.WriteFile(p, r.bytes(op.Length), 0o644))
+		return resultOf(os.WriteFile(p, r.bytes(op), 0o644))
 	case OpSeeds:
-		return r.seeds(p, int(op.Offset), op.Length)
+		return r.seeds(p, op)
 	}
+	r.mu.Lock()
 	h := r.handles[op.Handle]
+	if op.Kind == OpClose {
+		delete(r.handles, op.Handle)
+	}
+	r.mu.Unlock()
 	switch op.Kind {
 	case OpClose:
-		delete(r.handles, op.Handle)
 		return h.close()
 	case OpRead:
 		return h.read(op.Offset, op.Length)
 	case OpWrite:
-		return h.write(op.Offset, r.bytes(op.Length))
+		return h.write(op.Offset, r.bytes(op))
 	case OpTruncate:
 		return h.truncate(op.Length)
 	case OpSetBasic:
@@ -313,19 +410,25 @@ func (r *run) path(session, p string) string {
 	return filepath.Join(r.dirs[session], filepath.FromSlash(p))
 }
 
-// bytes returns n bytes of new content, so every write uploads new chunks.
-func (r *run) bytes(n int64) []byte {
-	b := make([]byte, n)
-	_, _ = r.data.Read(b)
+// bytes returns new content for op to write, so every write uploads new
+// chunks.
+func (r *run) bytes(op Op) []byte {
+	data := r.data
+	if op.Background {
+		data = r.backgroundData
+	}
+	b := make([]byte, op.Length)
+	_, _ = data.Read(b)
 	return b
 }
 
-// seeds writes n files of size bytes into dir, named f001, f002 and so
-// on, 8 at a time, and returns the first failure's status.
-func (r *run) seeds(dir string, n int, size int64) Status {
+// seeds writes op's files into dir, named f001, f002 and so on, 8 at a
+// time, and returns the first failure's status.
+func (r *run) seeds(dir string, op Op) Status {
+	n := int(op.Offset)
 	content := make([][]byte, n)
 	for i := range content {
-		content[i] = r.bytes(size)
+		content[i] = r.bytes(op)
 	}
 	statuses := make([]Status, n)
 	var g sync.WaitGroup
@@ -346,7 +449,8 @@ func (r *run) seeds(dir string, n int, size int64) Status {
 	return OK
 }
 
-// closeAll closes the Handles a run left open.
+// closeAll closes the Handles a run left open. Neither side of an action
+// may be running.
 func (r *run) closeAll() {
 	for k, h := range r.handles {
 		h.close()

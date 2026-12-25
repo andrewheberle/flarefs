@@ -19,3 +19,10 @@ reparse_*
 
 # By design: FlareFS has no named streams.
 stream_*
+
+# Not excluded, but create_share_test can fail by chance, at one point. Just
+# after an open that WinFsp's kernel refuses, it opens the same file only to
+# read, and the client can still count the refused open, a gap ADR 0006
+# accepts (#694). The failure is ASSERT(INVALID_HANDLE_VALUE != Handle1) in
+# create_share_dotest, on the open under its "GitHub issue #364" comment. A
+# failure anywhere else in it has another cause.

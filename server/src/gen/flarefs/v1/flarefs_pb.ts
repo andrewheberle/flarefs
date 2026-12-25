@@ -493,10 +493,10 @@ export type Reply = Message<"flarefs.v1.Reply"> & {
 
   /**
    * The file or folder whose name the call took: what Unlink removed, or what
-   * PosixRename replaced. 0 for other calls, if a rename replaced nothing, and
-   * from a server older than this field. The client discards that file's
-   * unsaved changes, so it must be told which file it was: its cache can be
-   * behind, and name another.
+   * PosixRename or Rename replaced. 0 for other calls, if a rename replaced
+   * nothing, and from a server older than this field, or for Rename, older
+   * than its use there. The client discards that file's unsaved changes, so it
+   * must be told which file it was: its cache can be behind, and name another.
    *
    * @generated from field: uint64 removed = 20;
    */

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Scenario is a parsed scenario file.
@@ -66,6 +67,12 @@ type Action struct {
 	Ops  []Op
 }
 
+// background reports whether any of the action's operations run in the
+// background.
+func (a Action) background() bool {
+	return slices.ContainsFunc(a.Ops, func(op Op) bool { return op.Background })
+}
+
 // Kind is what an operation does.
 type Kind string
 
@@ -87,6 +94,8 @@ const (
 	OpMkdir    Kind = "mkdir"
 	OpSeed     Kind = "seed"
 	OpSeeds    Kind = "seeds"
+	// OpWait only waits. An action's time leaves it out.
+	OpWait Kind = "wait"
 )
 
 // Disposition says what an open does when the file exists or doesn't, as
@@ -155,7 +164,10 @@ type Op struct {
 	Line int
 	// Session is the Session the operation goes through.
 	Session string
-	Kind    Kind
+	// Background is whether the operation runs alongside the action's
+	// other ones, after the action's background operations before it.
+	Background bool
+	Kind       Kind
 	// Handle names the open Handle the operation uses or, for open, the
 	// one it opens.
 	Handle string
@@ -169,7 +181,8 @@ type Op struct {
 	// the file when the Handle closes.
 	Dir, File, DeleteOnClose bool
 	// For read and write, the offset and length; for truncate, seed and
-	// seeds, the size. For seeds, Offset is the number of files.
+	// seeds, the size. For seeds, Offset is the number of files. For wait,
+	// Length is the time in milliseconds.
 	Offset, Length int64
 	// For rename: replace an existing file. For delete: mark the file
 	// delete pending, or clear it.
@@ -199,6 +212,9 @@ func Parse(r io.Reader, name string) (*Scenario, error) {
 	if err := s.Err(); err != nil {
 		return nil, fmt.Errorf("reading %s: %w", name, err)
 	}
+	if err := p.endAction(); err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
+	}
 	if len(p.sc.Actions) == 0 {
 		return nil, fmt.Errorf("%s: no actions", name)
 	}
@@ -215,6 +231,9 @@ type parser struct {
 	line    int
 	section string // "", "setup" or "action"
 	open    map[string]bool
+	// sides holds, for each Handle the current action uses, whether it
+	// uses it in the background.
+	sides map[string]bool
 }
 
 func (p *parser) parseLine(f []string) error {
@@ -247,7 +266,10 @@ func (p *parser) parseLine(f []string) error {
 				}
 			}
 		}
-		p.section = "action"
+		if err := p.endAction(); err != nil {
+			return err
+		}
+		p.section, p.sides = "action", map[string]bool{}
 		p.sc.Actions = append(p.sc.Actions, Action{Name: f[1]})
 		return nil
 	}
@@ -263,6 +285,20 @@ func (p *parser) parseLine(f []string) error {
 	} else {
 		a := &p.sc.Actions[len(p.sc.Actions)-1]
 		a.Ops = append(a.Ops, op)
+	}
+	return nil
+}
+
+// endAction checks the action that the next action line, or the end of the
+// file, ends. One with a background is timed by its other operations, so
+// it needs one.
+func (p *parser) endAction() error {
+	if len(p.sc.Actions) == 0 {
+		return nil
+	}
+	a := p.sc.Actions[len(p.sc.Actions)-1]
+	if a.background() && !slices.ContainsFunc(a.Ops, func(op Op) bool { return !op.Background && op.Kind != OpWait }) {
+		return fmt.Errorf("action %s has nothing to time: every operation is in the background or a wait", a.Name)
 	}
 	return nil
 }
@@ -353,11 +389,21 @@ func (p *parser) header(f []string) error {
 // its result, not counting open's flags.
 var arity = map[Kind]int{
 	OpOpen: 5, OpClose: 1, OpRead: 3, OpWrite: 3, OpTruncate: 2, OpSetBasic: 1, OpQuery: 1,
-	OpFlush: 1, OpRename: 3, OpDelete: 2, OpStat: 1, OpList: 1, OpFind: 1, OpMkdir: 1, OpSeed: 2, OpSeeds: 3,
+	OpFlush: 1, OpRename: 3, OpDelete: 2, OpStat: 1, OpList: 1, OpFind: 1, OpMkdir: 1, OpSeed: 2, OpSeeds: 3, OpWait: 1,
 }
 
 func (p *parser) op(f []string) (Op, error) {
 	op := Op{Line: p.line, Session: "a"}
+	if f[0] == "&" {
+		if p.section != "action" {
+			return op, errors.New("& belongs in an action: setup runs its operations one at a time")
+		}
+		op.Background = true
+		f = f[1:]
+		if len(f) == 0 {
+			return op, errors.New("& with no operation")
+		}
+	}
 	if strings.HasPrefix(f[0], "@") {
 		op.Session = f[0][1:]
 		if !slices.Contains(p.sc.Sessions, op.Session) {
@@ -366,6 +412,9 @@ func (p *parser) op(f []string) (Op, error) {
 		f = f[1:]
 		if len(f) == 0 {
 			return op, errors.New("a Session with no operation")
+		}
+		if f[0] == "&" {
+			return op, errors.New("& goes before the Session")
 		}
 	}
 	op.Kind = Kind(f[0])
@@ -429,8 +478,29 @@ func (p *parser) op(f []string) (Op, error) {
 				op.Length, err = size(args[2])
 			}
 		}
+	case OpWait:
+		if op.Length, err = millis(args[0]); err == nil && op.Want != OK {
+			err = errors.New("wait is always ok")
+		}
+	}
+	if err == nil && op.Handle != "" {
+		err = p.keepSide(op)
 	}
 	return op, err
+}
+
+// keepSide refuses a Handle that the action uses both in the background
+// and in the foreground: Windows runs one Handle's operations one at a
+// time, so they wouldn't overlap.
+func (p *parser) keepSide(op Op) error {
+	if p.section != "action" {
+		return nil
+	}
+	if side, used := p.sides[op.Handle]; used && side != op.Background {
+		return fmt.Errorf("the Handle %s is used in the background and the foreground of one action", op.Handle)
+	}
+	p.sides[op.Handle] = op.Background
+	return nil
 }
 
 func (p *parser) parseOpen(op *Op, args []string) error {
@@ -495,6 +565,15 @@ func size(s string) (int64, error) {
 	n, err := strconv.ParseInt(s, 10, 64)
 	if err != nil || n < 0 {
 		return 0, fmt.Errorf("%q isn't a size in bytes", s)
+	}
+	return n, nil
+}
+
+// millis reads a wait's time, of an hour at most.
+func millis(s string) (int64, error) {
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || n < 0 || n > time.Hour.Milliseconds() {
+		return 0, fmt.Errorf("%q isn't a number of milliseconds, up to an hour", s)
 	}
 	return n, nil
 }
