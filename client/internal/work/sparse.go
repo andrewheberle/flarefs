@@ -131,8 +131,9 @@ func (c *Copy) saveBase(ctx context.Context, k *keys, st State, b *base, synced 
 // a file and the close after a Commit wait for no flush (#581). A later
 // save, or the copy's removal, stops it from replacing the base, and Close
 // waits for it. Until it ends, the base it replaces, if any, stays, and a
-// failure is logged (ADR 0038). c.mu is held.
-func (c *Copy) saveBaseLater(ctx context.Context, k *keys, st State, b *base) {
+// failure is logged as failed says, with the base's Generation (ADR 0038).
+// c.mu is held.
+func (c *Copy) saveBaseLater(ctx context.Context, k *keys, st State, b *base, failed string) {
 	d := c.dir
 	n := d.saves.Add(1)
 	c.lastSave.Store(n)
@@ -143,7 +144,7 @@ func (c *Copy) saveBaseLater(ctx context.Context, k *keys, st State, b *base) {
 		defer d.flushes.Done()
 		if err := d.writeBase(ctx, c, st, sealed, n, true); err != nil {
 			_, log := d.sources()
-			log.WarnContext(ctx, "can't force a Working copy's base to disk: after a power cut, the changes not yet saved to the server may not be recoverable", logattr.Local("err", err))
+			log.WarnContext(ctx, failed, slog.Uint64("generation", b.generation), logattr.Local("err", err))
 		}
 	}()
 }

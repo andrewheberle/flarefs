@@ -880,23 +880,38 @@ func TestSparseLeftoverNeedsItsBase(t *testing.T) {
 			t.Error("opened a sparse leftover with nothing to read its base from")
 		}
 	})
-	t.Run("damaged base", func(t *testing.T) {
-		root := t.TempDir()
-		m := sparseModelIn(t, root, randomBytes(1<<20, 1))
-		m.write(randomBytes(10, 2), 5000)
-		m.c.dir.Close()
-		if err := os.WriteFile(m.c.dir.basePath("1"), nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		d := sparseDir(t, root, m.store)
-		states, unreadable, err := d.Leftovers(t.Context())
-		if err != nil || len(states) != 0 || unreadable != 1 {
-			t.Errorf("Leftovers = %d, %d unreadable, %v: want it unreadable", len(states), unreadable, err)
-		}
-		if _, err := os.Stat(d.contentPath("1")); err != nil {
-			t.Errorf("the leftover isn't kept: %v", err)
-		}
-	})
+	// A power cut before a base was flushed can leave it empty or cut
+	// short (#581).
+	for _, damage := range []struct {
+		name string
+		cut  func(b []byte) []byte
+	}{
+		{"empty base", func([]byte) []byte { return nil }},
+		{"base cut short", func(b []byte) []byte { return b[:len(b)/2] }},
+	} {
+		t.Run(damage.name, func(t *testing.T) {
+			root := t.TempDir()
+			m := sparseModelIn(t, root, randomBytes(1<<20, 1))
+			m.write(randomBytes(10, 2), 5000)
+			m.c.dir.Close()
+			path := m.c.dir.basePath("1")
+			b, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, damage.cut(b), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			d := sparseDir(t, root, m.store)
+			states, unreadable, err := d.Leftovers(t.Context())
+			if err != nil || len(states) != 0 || unreadable != 1 {
+				t.Errorf("Leftovers = %d, %d unreadable, %v: want it unreadable", len(states), unreadable, err)
+			}
+			if _, err := os.Stat(d.contentPath("1")); err != nil {
+				t.Errorf("the leftover isn't kept: %v", err)
+			}
+		})
+	}
 }
 
 // flushHold holds back d's flushes of files to disk, for TestSparseFlush.

@@ -540,7 +540,8 @@ func (d *Dir) Close() {
 		c.closeLocked()
 		c.mu.Unlock()
 	}
-	// Each was begun holding its Copy's lock, so none begins after.
+	// Each was begun holding its Copy's lock, with content, and the Dir not
+	// closed: so none begins after.
 	d.flushes.Wait()
 }
 
@@ -1255,7 +1256,7 @@ func (c *Copy) FillSparse(ctx context.Context, st State, pieces []Piece, size in
 			err = c.saveBase(ctx, k, st, b, false)
 		}
 		if err == nil {
-			c.saveBaseLater(ctx, k, st, b)
+			c.saveBaseLater(ctx, k, st, b, "can't force a Working copy's base to disk: after a power cut, the changes not yet saved to the server may not be recoverable")
 		}
 	}
 	if err != nil {
@@ -1756,10 +1757,12 @@ func (c *Copy) rebaseLocked(ctx context.Context, gen uint64, size int64, pieces 
 	}
 	b := &base{generation: gen, size: size, horizon: min(c.content.horizon, size), pieces: pieces}
 	k, err := c.dir.key()
-	if err == nil && c.unsaved {
-		err = c.saveBase(ctx, k, c.state, b, true)
-	} else if err == nil {
-		c.saveBaseLater(ctx, k, c.state, b)
+	if err == nil {
+		if c.unsaved {
+			err = c.saveBase(ctx, k, c.state, b, true)
+		} else {
+			c.saveBaseLater(ctx, k, c.state, b, "can't save a Working copy's base after a Commit: a crash leaves it reading from the Generation before, whose chunks may go 31 days after this Commit")
+		}
 	}
 	if err != nil {
 		log.WarnContext(ctx, "can't move a Working copy's base to the Generation just committed: it reads from the one before, whose chunks may go 31 days after this Commit",
