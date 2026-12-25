@@ -411,6 +411,8 @@ func TestSparseCopyRebases(t *testing.T) {
 		}
 	}
 	m.check()
+	// The new base is saved in the background (#581).
+	m.c.dir.flushes.Wait()
 	k, err := m.c.dir.key()
 	if err != nil {
 		t.Fatal(err)
