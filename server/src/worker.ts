@@ -17,6 +17,7 @@ import {
 } from "./config";
 import { serveDownload } from "./download";
 import { keyring, type Keyring } from "./keyring";
+import { converterOf } from "./mcp/documents/convert";
 import { MCP_PATH, serveMcp } from "./mcp/server";
 import { authenticateToken, challenge, grantStore, resourcesOf, serveOAuth } from "./oauth";
 
@@ -390,6 +391,9 @@ async function serveMcpRoute(request: Request, env: Env, ctx: ExecutionContext, 
       return openWorkerSession((r) => volumeObject(env, volume).fetch(r), principal, volume);
     },
     read: (v, hash) => readForDownload(env, ctx, configOf(v.id), hash),
+    // Workers AI's binding, which turns on reading documents: optional, so
+    // not in the generated Env.
+    converter: converterOf(Reflect.get(env, "AI")),
   });
 }
 

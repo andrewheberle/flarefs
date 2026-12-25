@@ -70,6 +70,7 @@ function racingVolume(commitAfter: number): ToolContext {
     volumes: [volume],
     open: () => Promise.resolve(session),
     read: (_volume, hash) => Promise.resolve(new TextEncoder().encode(`g${String(Number.parseInt(hash.slice(0, 2), 16))}\n`)),
+    converter: null,
   };
 }
 
