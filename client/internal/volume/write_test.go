@@ -51,9 +51,11 @@ type server struct {
 	commits     int
 	uploads     int
 	fetches     int
-	releases    int
-	calls       int
-	opens       []*flarefsv1.Open
+	// fetchedBy counts each chunk's downloads.
+	fetchedBy map[[32]byte]int
+	releases  int
+	calls     int
+	opens     []*flarefsv1.Open
 	// onOpen, if set, runs before each Open, outside the lock; an error
 	// it returns is the Open's.
 	onOpen func(*flarefsv1.Open) error
@@ -326,11 +328,12 @@ func (s *server) timesOf(id uint64) (created, written, changed int64) {
 
 func newServer() *server {
 	s := &server{
-		files:    map[uint64]*sfile{1: {folder: true}},
-		chunks:   map[[32]byte][]byte{},
-		handles:  map[uint64]uint64{},
-		deleters: map[uint64]bool{},
-		nextID:   10,
+		files:     map[uint64]*sfile{1: {folder: true}},
+		chunks:    map[[32]byte][]byte{},
+		fetchedBy: map[[32]byte]int{},
+		handles:   map[uint64]uint64{},
+		deleters:  map[uint64]bool{},
+		nextID:    10,
 
 		commitArrived: make(chan struct{}),
 		stored:        make(chan struct{}),
@@ -829,6 +832,7 @@ func (s *server) Fetch(_ context.Context, hash [32]byte) ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.fetches++
+	s.fetchedBy[hash]++
 	b, ok := s.chunks[hash]
 	if !ok {
 		return nil, data.ErrNoChunk
@@ -1529,8 +1533,13 @@ func TestSaveWithoutAChunkCache(t *testing.T) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if distinct := len(s.chunks); s.fetches == 0 || s.fetches > distinct {
-		t.Errorf("%d downloads, want at least 1 and at most the %d chunks there are", s.fetches, distinct)
+	if s.fetches == 0 {
+		t.Error("nothing was downloaded, want the chunks around the change")
+	}
+	for hash, n := range s.fetchedBy {
+		if n != 1 {
+			t.Errorf("chunk %x was downloaded %d times, want 1", hash[:4], n)
+		}
 	}
 }
 

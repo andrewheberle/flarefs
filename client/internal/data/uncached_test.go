@@ -271,6 +271,67 @@ func TestStoreMakesRoom(t *testing.T) {
 	}
 }
 
+// TestStoreMakesRoomPastAStuckFile checks that a chunk whose file can't be
+// removed, as one that's open can't on Windows, stays cached and isn't taken
+// for room made, and that the log says why only in the warning, not for each
+// chunk.
+func TestStoreMakesRoomPastAStuckFile(t *testing.T) {
+	const size = 1 << 20
+	d := useFaultyDisk(t)
+	f := newFakeFetcher()
+	s := openStore(t, t.TempDir(), 1<<30, f)
+	held := make([]Extent, 70)
+	for i := range held {
+		var b []byte
+		b, held[i] = numbered(i, size)
+		if err := s.Put(held[i].Hash, b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// No system removes a folder that isn't empty.
+	stuck := s.fileOf(held[0].Hash)
+	if err := os.Remove(stuck); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(stuck, "in the way"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	s.log = slog.New(slog.NewTextHandler(&logs, nil))
+	before := s.Stats()
+	d.fail(errDiskFull)
+	for i := range 3 {
+		b, e := numbered(1000+i, size)
+		f.chunks[e.Hash] = b
+		mustRead(t, s, e, b)
+	}
+	if got := s.Stats(); got.Used != before.Used || got.Evictions != 0 {
+		t.Errorf("%d bytes cached after %d evictions, want %d after 0", got.Used, got.Evictions, before.Used)
+	}
+	if !s.Has(held[0].Hash) {
+		t.Error("the chunk whose file couldn't be removed left the cache")
+	}
+	if n := strings.Count(logs.String(), "\n"); n != 1 || !strings.Contains(logs.String(), "making room") {
+		t.Errorf("logged %d lines, want 1 that says room couldn't be made:\n%s", n, logs.String())
+	}
+}
+
+// TestCachedGivesUncachedChunks checks that a chunk only in memory can be
+// given to a Volume that lost it (ADR 0030), though it isn't taken to be in
+// the Volume.
+func TestCachedGivesUncachedChunks(t *testing.T) {
+	b, e := numbered(1, 100)
+	useFaultyDisk(t).fail(errDiskFull)
+	s := openStore(t, t.TempDir(), 1<<20, newFakeFetcher(b))
+	mustRead(t, s, e, b)
+	if got, err := s.Cached(t.Context(), e.Hash); err != nil || !bytes.Equal(got, b) {
+		t.Errorf("Cached gave %d bytes, %v; want the chunk", len(got), err)
+	}
+	if s.Has(e.Hash) {
+		t.Error("Has says the Volume has the chunk")
+	}
+}
+
 func readNew(t *testing.T, s *Store, e Extent, b []byte) {
 	t.Helper()
 	mustRead(t, s, e, b)

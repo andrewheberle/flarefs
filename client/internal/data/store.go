@@ -675,7 +675,9 @@ var ErrNotCached = errors.New("the chunk isn't cached")
 var errWrongBytes = errors.New("the cached file doesn't hold its chunk")
 
 // Cached returns a chunk the cache holds, opened and checked against its
-// hash, without fetching it: ErrNotCached if it isn't cached. A cached copy
+// hash, without fetching it: ErrNotCached if it isn't cached. One only in
+// memory, as it couldn't be written to disk, was checked when it was
+// downloaded. Nothing may change what Cached returns. A cached copy
 // that no longer opens, or doesn't match its hash, is dropped, and counts
 // as not cached. It doesn't count as a read.
 func (s *Store) Cached(ctx context.Context, hash [32]byte) ([]byte, error) {
@@ -686,7 +688,11 @@ func (s *Store) Cached(ctx context.Context, hash [32]byte) ([]byte, error) {
 	name := k.name(hash)
 	s.mu.Lock()
 	el, ok := s.byName[name]
+	inMemory, uncached := s.uncached(name)
 	s.mu.Unlock()
+	if uncached {
+		return inMemory, nil
+	}
 	if !ok {
 		return nil, ErrNotCached
 	}
@@ -973,7 +979,14 @@ func (s *Store) write(ctx context.Context, k *sealer, name, hash [32]byte, b []b
 		if err == nil {
 			return int64(len(sealed)), nil
 		}
-		if try == writeTries || !diskfull.Is(err) || !s.makeRoom(int64(len(sealed))+roomBeyond) {
+		retry := false
+		if try < writeTries && diskfull.Is(err) {
+			var rerr error
+			if retry, rerr = s.makeRoom(int64(len(sealed)) + roomBeyond); rerr != nil {
+				err = errors.Join(err, rerr)
+			}
+		}
+		if !retry {
 			err = fmt.Errorf("caching chunk %x: %w", hash, err)
 			s.warnUncached(ctx, err)
 			return 0, err
@@ -983,8 +996,9 @@ func (s *Store) write(ctx context.Context, k *sealer, name, hash [32]byte, b []b
 
 // makeRoom drops the least recently read chunks until at least need bytes are
 // freed, or dropping another would take the cache below roomFloor. It reports
-// whether it dropped any.
-func (s *Store) makeRoom(need int64) bool {
+// whether it freed any. It stops at a file it can't remove, such as one that's
+// open on Windows, and returns why: that chunk stays cached.
+func (s *Store) makeRoom(need int64) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var freed int64
@@ -993,15 +1007,22 @@ func (s *Store) makeRoom(need int64) bool {
 		if el == nil {
 			break
 		}
-		size := el.Value.(*chunk).size
-		if s.used-size < roomFloor {
+		c := el.Value.(*chunk)
+		if s.used-c.size < roomFloor {
 			break
 		}
-		s.remove(el)
+		err := os.Remove(s.path(c.name))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return freed > 0, fmt.Errorf("making room for it: %w", err)
+		}
+		s.forget(el)
 		s.evictions.Add(1)
-		freed += size
+		// A file that had already gone frees nothing.
+		if err == nil {
+			freed += c.size
+		}
 	}
-	return freed > 0
+	return freed > 0, nil
 }
 
 // warnUncached logs that a chunk couldn't be cached, for the reason err gives,
