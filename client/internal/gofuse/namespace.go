@@ -252,6 +252,9 @@ func (r *rawFS) truncate(ctx context.Context, in *fuse.SetAttrIn, id, size uint6
 			return vfs.Entry{}, syscall.EBADF
 		}
 		err = f.Truncate(ctx, int64(size))
+		// Set after the Truncate, as Write does: a flush beginning in
+		// between would clear it without committing the change.
+		f.unflushed.Store(true)
 	} else {
 		err = r.fsys.Truncate(ctx, id, int64(size))
 	}

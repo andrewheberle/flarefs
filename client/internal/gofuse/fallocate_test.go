@@ -70,6 +70,24 @@ func TestFallocateAfterAFlushIsCommittedAtRelease(t *testing.T) {
 	}
 }
 
+// TestFtruncateAfterAFlushIsCommittedAtRelease changes the size through an
+// open after its last flush has begun, as TestFallocateAfterAFlushIsCommittedAtRelease does
+// with fallocate: the Release commits it.
+func TestFtruncateAfterAFlushIsCommittedAtRelease(t *testing.T) {
+	k := newKernel(t)
+	node := k.lookup()
+	fh := k.openWrite(node)
+	k.flush(node, fh)
+	in := &fuse.SetAttrIn{SetAttrInCommon: fuse.SetAttrInCommon{InHeader: fuse.InHeader{NodeId: node}, Valid: fuse.FATTR_SIZE | fuse.FATTR_FH, Fh: fh, Size: 4}}
+	if st := k.r.SetAttr(nil, in, &fuse.AttrOut{}); st != fuse.OK {
+		t.Fatalf("SetAttr = %v", st)
+	}
+	k.close(node, fh)
+	if got := string(k.fsys.contents[3]); got != "aaaa" {
+		t.Errorf("after the Release, the file has %q committed, want \"aaaa\"", got)
+	}
+}
+
 // TestFallocateInsideTheFileDoesNothing reserves a range the file already
 // has: nothing is written, and no Commit is made at the close (#459).
 func TestFallocateInsideTheFileDoesNothing(t *testing.T) {
