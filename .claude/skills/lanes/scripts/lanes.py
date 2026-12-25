@@ -24,6 +24,7 @@ DEFAULTS = {"dry_run": True, "lead": False, "builders": 0, "triage": 0, "max_wai
 REVIEW_EVERY = dt.timedelta(minutes=60)
 CLAIM = "issue/"  # one branch name per issue, so only one PC can create it
 PLUGIN = "mattpocock-skills"  # BUILDER.md and TRIAGE.md use its skills
+SKILL = HERE.parent / "SKILL.md"  # what a loop follows, from the copy its session read when it started
 
 # Labels that carry state GitHub doesn't have. docs/agents/triage-labels.md describes them.
 NEXT, GRILL, MERGE, DECIDE, REVIEW = "next", "ready-to-grill", "ready-to-merge", "needs-decision", "review-ready"
@@ -98,6 +99,7 @@ query($owner:String!,$repo:String!){repository(owner:$owner,name:$repo){
   head:commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{__typename
    ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}}
   ...rabbit}}
+ main:ref(qualifiedName:"refs/heads/main"){target{... on Commit{history(first:1,path:".claude/skills/lanes"){nodes{oid}}}}}
  recent:pullRequests(first:15,states:[MERGED,CLOSED],orderBy:{field:UPDATED_AT,direction:DESC}){nodes{number title mergedAt isCrossRepository author{login __typename} ...rabbit}}}}
 # Few check suites and runs on each commit: they cost GraphQL points, and the workflow that writes the
 # public board has 1,000 an hour for the whole repo. A finished review can be several commits back.
@@ -217,6 +219,7 @@ def read_github(owner, repo, now):
             "touches": touches(trusted(i, owner)),
         } for i in issues},
         "prs": prs, "outside": others, "claims": claims,
+        "main_skill": next((c["oid"] for c in pulls["main"]["target"]["history"]["nodes"]), None),
         "used": max((r["used"] for r in seen if r["used"]), default=None),
         "due": max((r["due"] for r in seen if r["due"]), default=None),
         "merged": [{"pr": p["number"], "title": title(p, owner), "at": p["mergedAt"], "outside": outside(p, owner)} for p in pulls["recent"]["nodes"]
@@ -523,6 +526,32 @@ def local_work(prs, repo):
     return here, unpushed, finished
 
 
+def skill_version():
+    """The version SKILL.md on this PC gives in its plan command, or None. A test keeps it in step with the file."""
+    m = re.search(r"--skill ([0-9a-f]{8})\b", SKILL.read_text(encoding="utf-8"))
+    return m[1] if m else None
+
+
+def followed_skill(version, loop):
+    """A note if the session follows an old copy of SKILL.md. version: the one its copy gives, or None.
+
+    loop: whether the lanes loop is asking. One that gives no version began before SKILL.md had them.
+    """
+    if version == skill_version() or not (version or loop):
+        return []
+    return [f"This session follows an old copy of the lanes skill. Read {SKILL} again now, follow it from this round on, and tell the user that you did."]
+
+
+def main_skill(commit):
+    """A note if this PC's checkout lacks commit, main's newest change to the lanes skill. Changes of its own don't matter."""
+    try:
+        if commit:
+            git("merge-base", "--is-ancestor", commit, "HEAD", cwd=HERE)
+    except subprocess.CalledProcessError:  # it isn't in HEAD, or was never fetched
+        return [f"This PC's lanes skill is older than main's on GitHub. Ask the user to pull main in {HERE.parents[3]}, and don't pull it yourself."]
+    return []
+
+
 # The account's usage, as Claude Code reports it. The Agent SDK calls this SDKUsageReport, and experimental.
 USAGE = ["claude", "-p", "/usage", "--output-format", "stream-json", "--verbose", "--no-session-persistence"]
 
@@ -572,6 +601,7 @@ def make_plan(args, cfg, quota=True):
     here, unpushed, finished = local_work(snap["prs"], args.repo)
     usage = read_usage(now) if quota else None
     result = plan(snap, cfg, now, here, {int(n) for n in re.findall(r"\d+", args.preparing)}, unpushed, usage)
+    result["notes"] = main_skill(snap["main_skill"]) + result["notes"]
     result["notes"] += [f"The worktree {path} is finished with, as its PR has merged." for path in finished]
     return result, now
 
@@ -696,7 +726,8 @@ def main():
         s.add_argument("--max-session", type=percent, help="past this share of the account's 5-hour limit, start nothing new")
         s.add_argument("--max-week", type=percent, help="past this share of the account's weekly limit, start nothing new")
         if name == "plan":
-            s.add_argument("--json", action="store_true")
+            s.add_argument("--json", action="store_true", help="for the lanes loop")
+            s.add_argument("--skill", metavar="VERSION", help="the version in the SKILL.md this session follows, to hear if it has changed")
     for name in ("brief", "claim", "request-review"):
         sub.add_parser(name).add_argument("number", type=int)
     for s in ("plan", "claim", "request-review"):
@@ -721,7 +752,7 @@ def main():
         cfg["dry_run"] = cfg["dry_run"] or bool(lacks)
         result, now = make_plan(args, cfg)
         result["dry_run"] = cfg["dry_run"]
-        result["notes"] = ["This PC is back on a dry run until this is fixed. " + problem for problem in lacks] + result["notes"]
+        result["notes"] = ["This PC is back on a dry run until this is fixed. " + problem for problem in lacks] + followed_skill(args.skill, args.json) + result["notes"]
         print(json.dumps(result, indent=1, default=str) if args.json else show(result, cfg, now))
     else:
         {"brief": brief, "claim": claim, "request-review": request_review, "board": write_board}[args.command](args, cfg)

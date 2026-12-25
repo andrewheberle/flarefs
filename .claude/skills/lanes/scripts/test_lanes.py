@@ -1,5 +1,5 @@
 """Run with: python3 -m unittest discover .claude/skills/lanes/scripts"""
-import argparse, contextlib, datetime as dt, io, json, os, pathlib, subprocess, sys, tempfile, unittest
+import argparse, contextlib, datetime as dt, hashlib, io, json, os, pathlib, re, subprocess, sys, tempfile, unittest
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
@@ -381,7 +381,7 @@ class Quota(unittest.TestCase):
 
 class QuotaCommands(unittest.TestCase):
     """Which commands read the usage, against stand-ins for GitHub, git and claude."""
-    snap = {"issues": {1: ready(1, A)}, "prs": [], "outside": [], "claims": set(), "used": None, "due": None}
+    snap = {"issues": {1: ready(1, A)}, "prs": [], "outside": [], "claims": set(), "used": None, "due": None, "main_skill": None}
 
     def make(self, usage, check=True):
         args = argparse.Namespace(number=1, repo="o/r", preparing="")
@@ -667,6 +667,102 @@ class Skill(unittest.TestCase):
         header = (pathlib.Path(__file__).parents[1] / "SKILL.md").read_text().split("---")[1]
         self.assertNotIn("disable-model-invocation", header)
 
+    def test_its_version_changes_with_it(self):
+        text = lanes.SKILL.read_text(encoding="utf-8")
+        given = re.findall(r"--skill (\S+)", text)
+        self.assertEqual(len(given), 1, "SKILL.md gives its version once, in the plan command")
+        want = hashlib.sha256(text.replace(f"--skill {given[0]}", "--skill").encode()).hexdigest()[:8]
+        self.assertEqual(given[0], want, f"SKILL.md has changed, so its plan command needs a new version: --skill {want}")
+        self.assertEqual(lanes.skill_version(), want)
+
+
+class FollowedSkill(unittest.TestCase):
+    """The copy of SKILL.md a session follows, against the one on this PC."""
+
+    def notes(self, *argv, disk="lanes.py plan --json --skill 0badcafe --preparing <issues>"):
+        """The notes of a plan with nothing else to say. disk: what SKILL.md holds now."""
+        result = {"do": [], "held": [], "yours": [], "underway": [], "queue": [], "prepared": [], "to_prepare": 0, "notes": [], "left": [], "finished": False, "slot": NOW}
+        with tempfile.TemporaryDirectory() as folder:
+            skill = pathlib.Path(folder) / "SKILL.md"
+            skill.write_text(disk)
+            with mock.patch.object(sys, "argv", ["lanes.py", "plan", *argv]), mock.patch.object(lanes, "SKILL", skill), \
+                    mock.patch.object(lanes, "load_config", lambda: dict(lanes.DEFAULTS)), \
+                    mock.patch.object(lanes, "make_plan", lambda *_, **__: (result, NOW)), contextlib.redirect_stdout(io.StringIO()) as out:
+                lanes.main()
+            return out.getvalue(), str(skill)
+
+    def test_says_when_the_session_s_copy_is_old(self):
+        for name, argv, old in [
+            ("the same version", ["--json", "--skill", "0badcafe"], False),
+            ("the same version, by hand", ["--skill", "0badcafe"], False),
+            ("SKILL.md has changed", ["--json", "--skill", "11111111"], True),
+            ("SKILL.md has changed, by hand", ["--skill", "11111111"], True),
+            ("a loop that gives no version", ["--json"], True),
+            ("no version, by hand", [], False),
+        ]:
+            with self.subTest(name):
+                out, path = self.notes(*argv)
+                self.assertEqual("old copy" in out, old, out)
+                self.assertEqual(path in out, old, "it names the file to read")
+
+    def test_a_skill_without_a_version_stops_no_round(self):
+        self.assertIn("old copy", self.notes("--json", "--skill", "0badcafe", disk="# Lanes")[0])
+
+
+class MainSkill(unittest.TestCase):
+    """This PC's checkout against main's newest change to the skill, with real git and a stand-in for GitHub."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = pathlib.Path(folder.name)
+        self.here = self.root / ".claude/skills/lanes/scripts"
+        self.here.mkdir(parents=True)
+        self.git("init", "--quiet", "--initial-branch=main")
+        self.first, self.newest = self.commit("one"), self.commit("two")
+
+    def git(self, *args):
+        who = ["-c", "user.name=a", "-c", "user.email=a@example.com", "-c", "commit.gpgsign=false"]
+        return subprocess.run(["git", "-C", str(self.root), *who, *args], capture_output=True, text=True, check=True).stdout.strip()
+
+    def commit(self, text, name="SKILL.md"):
+        (self.here.parent / name).write_text(text)
+        self.git("add", ".")
+        self.git("commit", "--quiet", "-m", text)
+        return self.git("rev-parse", "HEAD")
+
+    def notes(self, *newest):
+        """The plan's notes when newest is main's last commit to the skill, on GitHub."""
+        with github(skill=newest), mock.patch.object(lanes, "HERE", self.here), mock.patch.object(lanes, "local_work", lambda *_: (set(), {}, [])):
+            result, _ = lanes.make_plan(argparse.Namespace(repo=f"{OWNER}/flarefs", preparing=""), CFG, quota=False)
+        return " ".join(result["notes"])
+
+    def assertBehind(self, notes):
+        self.assertIn("older than main's", notes)
+        self.assertIn(str(self.root), notes, "it says where to pull")
+
+    def test_level(self):
+        self.assertEqual(self.notes(self.newest), "")
+
+    def test_behind(self):
+        self.git("checkout", "--quiet", self.first)
+        self.assertBehind(self.notes(self.newest))
+
+    def test_behind_and_not_fetched(self):
+        self.assertBehind(self.notes("f" * 40))
+
+    def test_ahead_with_an_unmerged_change(self):
+        self.commit("three")
+        self.assertEqual(self.notes(self.newest), "")
+
+    def test_an_unmerged_change_without_main_s_newest(self):
+        self.git("checkout", "--quiet", "-b", "mine", self.first)
+        self.commit("mine")
+        self.assertBehind(self.notes(self.newest))
+
+    def test_main_without_the_skill(self):
+        self.assertEqual(self.notes(), "")
+
 
 # --- GitHub as read_github and brief read it
 
@@ -691,12 +787,13 @@ def raw_merged(number, author=OWNER, kind="User", fork=False, title=None):
             "author": {"login": author, "__typename": kind}, "comments": {"nodes": []}, "commits": {"nodes": []}}
 
 
-def github(issues=(), prs=(), claims=(), merged=()):
+def github(issues=(), prs=(), claims=(), merged=(), skill=()):
     """A stand-in for cr.gh that answers what read_github and brief ask."""
     def gh(*args):
         if args[0] == "graphql":
             if "pullRequests" in args[2]:
-                return {"data": {"repository": {"open": {"nodes": list(prs)}, "recent": {"nodes": list(merged)}}}}
+                return {"data": {"repository": {"open": {"nodes": list(prs)}, "recent": {"nodes": list(merged)},
+                                                "main": {"target": {"history": {"nodes": [{"oid": c} for c in skill]}}}}}}
             if "issue(number" in args[2]:
                 return {"data": {"repository": {"issue": next(i for i in issues if f"num={i['number']}" in args)}}}
             return {"data": {"repository": {"issues": {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": list(issues)}}}}
@@ -855,6 +952,9 @@ class Query(unittest.TestCase):
         self.assertIn('checkRuns(first:5,filterBy:{checkName:"CodeRabbit"', lanes.PULLS)
         # A finished review can be several commits back.
         self.assertIn("commits(last:20)", lanes.PULLS)
+
+    def test_asks_for_the_skill_on_main_in_the_same_query(self):
+        self.assertIn('history(first:1,path:".claude/skills/lanes")', lanes.PULLS)
 
 
 class Trust(unittest.TestCase):

@@ -18,7 +18,11 @@ GitHub holds all the state, so a round starts from nothing but the plan. You may
 
 ## A round
 
-1. **Plan.** Run `python3 <skill-dir>/scripts/lanes.py plan --json --preparing <issues>`, with the issues your running triage agents have. If the user is reading, run it without `--json` and show them that instead.
+1. **Plan.** Run `python3 <skill-dir>/scripts/lanes.py plan --json --skill fe4b2d6f --preparing <issues>`, with the issues your running triage agents have. If the user is reading, run it without `--json` and show them that instead.
+
+   `--skill` is the version of the copy you're following, so give it as you read it here, and never look it up in the file for this. Two of the plan's notes come from it and from `main`. Act on them on a dry run too, and carry on with the round:
+   - **This session follows an old copy of the lanes skill.** Read `SKILL.md` again now, follow it from this round on, with its version in your next plan, and tell the user that you did. Nobody has to restart the loop.
+   - **This PC's lanes skill is older than `main`'s.** Ask the user to pull `main` in the folder it names. Don't pull it yourself.
 
 2. **On a dry run (`dry_run` in the plan), stop here.** Show the plan, and what you would do about each thing in it. If its notes say this PC went back to a dry run, tell the user what it lacks first.
 
