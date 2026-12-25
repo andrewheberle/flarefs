@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -8,6 +9,7 @@ import (
 	"io"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -23,6 +25,8 @@ const (
 	padR    = 64
 	plotTop = 40
 	plotBot = 18
+	// noteH is the height of an explanation of a mark, under the panels.
+	noteH = 16
 )
 
 // line is one action's times, oldest first.
@@ -30,6 +34,17 @@ type line struct {
 	Action string
 	Values []float64
 	Dates  []int64
+	Marks  []mark
+}
+
+// mark is where a change to the test setup shows on a line.
+type mark struct {
+	// N is the change's number on the chart, from 1 for the oldest.
+	N      int
+	Change setupChange
+	// At is the first of the line's values from the change on, or how many
+	// it has when there are none since.
+	At int
 }
 
 // runChart writes an SVG of a platform's headline actions over time, from
@@ -75,7 +90,7 @@ panel per action. An action with no times recorded gets an empty panel.
 	if err != nil {
 		return err
 	}
-	svg := chart(platform, collect(h, platform, want))
+	svg := chart(platform, collect(h, platform, want, setupChanges))
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -90,8 +105,11 @@ panel per action. An action with no times recorded gets an empty panel.
 }
 
 // collect returns each wanted action's times on platform, in date order.
-// A run recorded twice for one commit counts once, its latest.
-func collect(h *history, platform string, want []string) []line {
+// A run recorded twice for one commit counts once, its latest. Each line
+// with times is marked with those of the changes that have a recorded run,
+// even where the action has no time in that run.
+func collect(h *history, platform string, want []string, changes []setupChange) []line {
+	marked := markedRuns(h.Entries[seriesName(platform)], changes)
 	all := make([]line, len(want))
 	for i, a := range want {
 		all[i].Action = a
@@ -118,16 +136,60 @@ func collect(h *history, platform string, want []string) []line {
 			all[i].Values = append(all[i].Values, p.v)
 			all[i].Dates = append(all[i].Dates, p.date)
 		}
+		if len(pts) == 0 {
+			continue
+		}
+		for n, r := range marked {
+			at, _ := slices.BinarySearch(all[i].Dates, r.date)
+			all[i].Marks = append(all[i].Marks, mark{N: n + 1, Change: r.change, At: at})
+		}
 	}
 	return all
 }
 
+// markedRun is the first recorded run with a change in it.
+type markedRun struct {
+	change setupChange
+	date   int64
+}
+
+// markedRuns returns the run of each change that has one in runs, oldest
+// first.
+func markedRuns(runs []entry, changes []setupChange) []markedRun {
+	var marked []markedRun
+	for _, c := range changes {
+		found := false
+		r := markedRun{change: c}
+		for _, e := range runs {
+			if c.madeBy(e.Commit.Message) && (!found || e.Date < r.date) {
+				found, r.date = true, e.Date
+			}
+		}
+		if found {
+			marked = append(marked, r)
+		}
+	}
+	slices.SortFunc(marked, func(x, y markedRun) int { return cmp.Compare(x.date, y.date) })
+	return marked
+}
+
 // chart draws the series as small multiples, each on its own scale from
 // zero, as their times differ a hundredfold. Its colours follow the
-// viewer's light or dark scheme.
+// viewer's light or dark scheme. Changes to the test setup are marked by
+// number in every panel, and explained once under them.
 func chart(platform string, all []line) string {
 	rows := (len(all) + cols - 1) / cols
 	w, ht := cols*panelW, headerH+rows*panelH+8
+	notesY := ht
+	// Every line with times has the same marks.
+	var marks []mark
+	for _, s := range all {
+		if len(s.Marks) > 0 {
+			marks = s.Marks
+			ht += len(marks)*noteH + 4
+			break
+		}
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, `<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d" role="img" aria-labelledby="t d">`+"\n", w, ht, w, ht)
 	title := map[string]string{"linux": "Linux", "windows": "Windows"}[platform]
@@ -139,13 +201,21 @@ svg{--surface:#ffffff;--text:#191919;--muted:#666666;--grid:#e5e5e5;--line:#257d
 text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;fill:var(--text)}
 .m{fill:var(--muted);font-size:11px}.h{font-size:15px;font-weight:600}.a{font-size:12px;font-weight:600}.v{font-size:12px}
 .g{stroke:var(--grid);stroke-width:1}.l{fill:none;stroke:var(--line);stroke-width:2;stroke-linejoin:round;stroke-linecap:round}.p{fill:var(--line);stroke:var(--surface);stroke-width:2}
-</style>
+`)
+	if len(marks) > 0 {
+		b.WriteString(`.k{stroke:var(--muted);stroke-width:1;stroke-dasharray:3 3}.n{fill:var(--muted);font-size:11px;text-anchor:middle}
+`)
+	}
+	b.WriteString(`</style>
 <rect width="100%" height="100%" rx="6" fill="var(--surface)"/>
 `)
 	fmt.Fprintf(&b, "<text class=\"h\" x=\"%d\" y=\"22\">Scenario times on %s</text>\n", padL, title)
 	fmt.Fprintf(&b, "<text class=\"m\" x=\"%d\" y=\"40\">%s</text>\n", padL, esc(caption(all)))
 	for i, s := range all {
 		panel(&b, padL/2+(i%cols)*panelW, headerH+(i/cols)*panelH, s)
+	}
+	for i, m := range marks {
+		fmt.Fprintf(&b, "<text class=\"m\" x=\"%d\" y=\"%d\">%s</text>\n", padL, notesY+i*noteH+8, esc(m.Change.explanation(m.N)))
 	}
 	b.WriteString("</svg>\n")
 	return b.String()
@@ -194,6 +264,23 @@ func panel(b *strings.Builder, x, y int, s line) {
 		return x0 + plotW*float64(i)/float64(len(s.Values)-1)
 	}
 	py := func(v float64) float64 { return base - plotH*v/top }
+	// A mark is halfway between the run before it and the marked one, or at
+	// the plot's edge when there's no run on one side.
+	at := make([]float64, len(s.Marks))
+	for i, m := range s.Marks {
+		switch m.At {
+		case 0:
+			at[i] = x0
+		case len(s.Values):
+			at[i] = x0 + plotW
+		default:
+			at[i] = (px(m.At-1) + px(m.At)) / 2
+		}
+		fmt.Fprintf(b, "<line class=\"k\" x1=\"%.1f\" y1=\"%.1f\" x2=\"%.1f\" y2=\"%.1f\"/>\n", at[i], y0, at[i], base)
+	}
+	for i, x := range spread(s.Marks, at, x0+plotW) {
+		fmt.Fprintf(b, "<text class=\"n\" x=\"%.1f\" y=\"%.1f\">%d</text>\n", x, y0-4, s.Marks[i].N)
+	}
 	var path strings.Builder
 	for i, v := range s.Values {
 		cmd := "L"
@@ -208,6 +295,27 @@ func panel(b *strings.Builder, x, y int, s line) {
 	fmt.Fprintf(b, "<text class=\"v\" x=\"%d\" y=\"16\" text-anchor=\"end\">%s</text>\n", panelW-padL, label(s.Values[n]))
 	fmt.Fprintf(b, "<text class=\"m\" x=\"%.1f\" y=\"%.1f\">%d runs</text>\n", x0, base+14, len(s.Values))
 	b.WriteString("</g>\n")
+}
+
+// spread returns where to centre the marks' numbers: over their lines, at,
+// or moved apart where they would overlap, and no further right than end.
+func spread(marks []mark, at []float64, end float64) []float64 {
+	// gap is the least distance between the centres of number i and the
+	// one before it, at 7 px a digit and 3 px between them.
+	gap := func(i int) float64 {
+		return 3 + 3.5*float64(len(strconv.Itoa(marks[i-1].N))+len(strconv.Itoa(marks[i].N)))
+	}
+	xs := slices.Clone(at)
+	for i := 1; i < len(xs); i++ {
+		xs[i] = max(xs[i], xs[i-1]+gap(i))
+	}
+	for i := len(xs) - 1; i >= 0; i-- {
+		xs[i] = min(xs[i], end)
+		if i < len(xs)-1 {
+			xs[i] = min(xs[i], xs[i+1]-gap(i+1))
+		}
+	}
+	return xs
 }
 
 // niceMax rounds v up to 1, 2 or 5 times a power of ten, for the top of a
