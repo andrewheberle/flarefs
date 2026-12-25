@@ -57,7 +57,7 @@ Agents post from that same account, as they use its `gh` login. So the check pro
 
 ## The board
 
-The board shows what waits on the user, each lane's progress, the review queue and what can start next. It's worked out from what GitHub says, by `lanes.py board`, so any PC, or a workflow, gets the same picture. It's a public page.
+The board shows what waits on the user, each lane's progress, the review queue and what can start next. It's worked out from what GitHub says, by `lanes.py board`, so any PC, or a workflow, gets the same picture. A workflow publishes it on a public page.
 
 The Lanes board workflow (`.github/workflows/lanes-board.yml`) runs `lanes.py board --public` and pushes the result, as `board.json`, to the branch `lanes-board`. That branch holds one commit, replaced each time. A static page, `.claude/skills/lanes/public-board/`, reads the file straight from GitHub in the browser, so an update needs no build of the site.
 

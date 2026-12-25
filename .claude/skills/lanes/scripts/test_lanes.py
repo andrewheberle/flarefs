@@ -947,7 +947,7 @@ class Public(unittest.TestCase):
         self.assertEqual(b["merged"], [{"pr": 8, "title": "", "at": ago(5).isoformat()}, {"pr": 7, "title": "pr 7", "at": ago(5).isoformat()}])
         self.assertIn("(opened by reporter)", json.dumps(b), "an issue's author shows, as it does without --public")
 
-    def test_the_private_board_still_names_them(self):
+    def test_without_public_it_still_names_them(self):
         with github(self.issues, self.prs, claims=[1], merged=self.merged):
             snap = lanes.read_github(OWNER, "flarefs", NOW)
         b = lanes.board(snap, CFG, NOW)

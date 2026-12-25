@@ -21,6 +21,7 @@ import cr  # noqa: E402  the review skill's reader of CodeRabbit
 
 DEFAULTS = {"dry_run": True, "lead": False, "builders": 0, "triage": 0, "max_waiting": 5, "max_prepared": 5,
             "max_session": 70, "max_week": 85}
+RETIRED = {"board"}  # settings a PC may still have saved, which config drops at its next change
 REVIEW_EVERY = dt.timedelta(minutes=60)
 CLAIM = "issue/"  # one branch name per issue, so only one PC can create it
 PLUGIN = "mattpocock-skills"  # BUILDER.md and TRIAGE.md use its skills
@@ -457,12 +458,12 @@ def config_path():
 
 
 def load_config():
-    """This PC's settings. One it no longer has, such as the slug of a board it used to write to a page, is left out."""
+    """This PC's settings, without the RETIRED ones."""
     try:
         saved = json.loads(config_path().read_text())
     except FileNotFoundError:
         return dict(DEFAULTS)
-    return DEFAULTS | {k: v for k, v in saved.items() if k in DEFAULTS}
+    return DEFAULTS | {k: v for k, v in saved.items() if k not in RETIRED}
 
 
 def merge_guard():
