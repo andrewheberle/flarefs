@@ -193,14 +193,14 @@ const syncFile = `sync\file`
 // refused, as only one Session at a time can write a file (ADR 0043), so a
 // test that catches up through both sides uses requireCaughtUp.
 //
-// That's exact, with no polling. The server handles each Session's
-// messages in order, so the open is answered after everything sent through
-// dir before it. It pushes another Session's change in the same handler
-// that replies to that Session, so the open is answered after the push, on
-// the same connection. And the client applies each push before it reads
-// the next message. If the server ever queued pushes or replies instead,
-// the steps after catchUp would fail rather than flake. On NTFS it's an
-// ordinary open.
+// The round trip is exact, with no polling. The server handles each
+// Session's messages in order, so the open is answered after everything
+// sent through dir before it. It pushes another Session's change in the
+// same handler that replies to that Session, so the open is answered after
+// the push, on the same connection. And the client applies each push
+// before it reads the next message. If the server ever queued pushes or
+// replies instead, the steps after catchUp would fail rather than flake.
+// On NTFS it's an ordinary open.
 func catchUp(dir string) string {
 	h, st := openFile(filepath.Join(dir, syncFile), open{access: bitWrite, share: shareAll, disposition: windows.FILE_OPEN})
 	if st == 0 {
