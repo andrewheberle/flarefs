@@ -62,11 +62,12 @@ jobs:
       - name: Make both clients
         run: |
           (cd server && npm ci)
-          # A is the client as it is; B skips the flush of the base.
-          git worktree add --detach ../B HEAD
+          # A is the client as it is; B is #752's, which flushes the base
+          # in the background.
+          git fetch --depth=1 origin tmp/ab-581-final
+          git worktree add --detach ../B FETCH_HEAD
           cp -r server/node_modules ../B/server/
-          sed -i 's|err = f.Sync() // AB_SYNC|err = nil // AB_SYNC skipped|' ../B/client/internal/work/sparse.go
-          grep -c 'AB_SYNC skipped' ../B/client/internal/work/sparse.go
+          grep -c saveBaseLater ../B/client/internal/work/sparse.go
       - name: Alternate them
         env:
           FLAREFS_BENCH_REPEAT: "5"
