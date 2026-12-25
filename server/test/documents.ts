@@ -139,6 +139,8 @@ export interface WordContent {
   readonly macros?: boolean;
   readonly title?: string;
   readonly author?: string;
+  /** The styles part's styles, as WordprocessingML. */
+  readonly styles?: string;
   /** Anything else to add to the archive. */
   readonly extra?: readonly ZipEntry[];
 }
@@ -178,8 +180,11 @@ export function docx(content: WordContent): Uint8Array<ArrayBuffer> {
     const comments = content.comments.map((c, i) => `<w:comment w:id="${String(i)}" w:author="${xmlText(c.author)}">${wordParagraph(c.text)}</w:comment>`).join("");
     entries.push({ name: "word/comments.xml", data: part("comments", comments) });
   }
+  if (content.styles !== undefined) {
+    entries.push({ name: "word/styles.xml", data: part("styles", content.styles) });
+  }
   const related = entries
-    .map((e) => /^word\/(header|footer|footnotes|endnotes|comments)\d*\.xml$/.exec(e.name))
+    .map((e) => /^word\/(header|footer|footnotes|endnotes|comments|styles)\d*\.xml$/.exec(e.name))
     .filter((m) => m !== null)
     .map((m, i) => ({ id: `rId${String(i + 1)}`, type: m[1] ?? "", target: m[0].slice("word/".length) }));
   entries.push({ name: "word/_rels/document.xml.rels", data: rels(related) });

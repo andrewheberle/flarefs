@@ -1,6 +1,6 @@
 import type { DocumentPart, PartKind } from "./extract";
 import { relationships } from "./package";
-import { part } from "./parts";
+import { part, trimBefore } from "./parts";
 import { isOn, scanXml } from "./xml";
 import type { ZipArchive } from "./zip";
 
@@ -11,15 +11,17 @@ import type { ZipArchive } from "./zip";
  * tracked deletions, are labelled where they are.
  */
 export function extractWord(archive: ZipArchive, main: string): DocumentPart[] {
-  const parts: DocumentPart[] = [part("body", wordText(archive.text(main) ?? ""))];
   const related = relationships(archive, main);
+  const stylesPath = related.find((r) => r.type === "styles")?.target;
+  const styles = stylesPath === undefined ? NO_STYLES : wordStyles(archive.required(stylesPath));
+  const parts: DocumentPart[] = [part("body", wordText(archive.required(main), styles))];
   const numbered = (type: "header" | "footer"): void => {
     related
       .filter((r) => r.type === type)
       .map((r) => r.target)
       .sort(byNumber)
       .forEach((target, i) => {
-        const text = wordText(archive.text(target) ?? "");
+        const text = wordText(archive.required(target), styles);
         if (text.trim() !== "") {
           parts.push(part(type, text, { number: i + 1 }));
         }
@@ -29,12 +31,123 @@ export function extractWord(archive: ZipArchive, main: string): DocumentPart[] {
   numbered("footer");
   for (const kind of ["footnotes", "endnotes", "comments"] as const satisfies readonly PartKind[]) {
     const target = related.find((r) => r.type === kind)?.target;
-    const text = target === undefined ? "" : wordText(archive.text(target) ?? "");
+    const text = target === undefined ? "" : wordText(archive.required(target), styles);
     if (text.trim() !== "") {
       parts.push(part(kind, text));
     }
   }
   return parts;
+}
+
+/** Whether the styles of a document hide the runs they're given to. */
+export interface WordStyles {
+  /** Whether the document's defaults hide text. */
+  readonly hidden: boolean;
+  /** Whether paragraph style `id`, or the default one for `null`, hides its text. */
+  paragraph(id: string | null): boolean;
+  /** Whether character style `id` hides its text. */
+  character(id: string): boolean;
+}
+
+/** A document without styles, which hide nothing. */
+export const NO_STYLES: WordStyles = { hidden: false, paragraph: () => false, character: () => false };
+
+/**
+ * The styles of a styles part, as far as they hide text. A style that
+ * doesn't say takes what the style it's based on says.
+ */
+export function wordStyles(xml: string): WordStyles {
+  const found = new Map<string, { basedOn: string | null; vanish: boolean | null }>();
+  let defaultParagraph: string | null = null;
+  let defaults = false;
+  let style: { key: string; basedOn: string | null; vanish: boolean | null } | null = null;
+  let inDefaults = false;
+  let runProperties = 0;
+  // Table styles' conditional formatting, which applies to parts of a table only.
+  let conditional = 0;
+  for (const event of scanXml(xml)) {
+    if (event.type === "open") {
+      switch (event.name) {
+        case "style": {
+          const type = event.attributes.get("type") ?? "paragraph";
+          const id = event.attributes.get("styleId") ?? "";
+          style = { key: `${type}:${id}`, basedOn: null, vanish: null };
+          if (type === "paragraph" && isOn(event.attributes.get("default") ?? "0")) {
+            defaultParagraph = id;
+          }
+          if (event.empty) {
+            found.set(style.key, style);
+            style = null;
+          }
+          break;
+        }
+        case "rPrDefault":
+          inDefaults = !event.empty;
+          break;
+        case "basedOn":
+          if (style !== null) {
+            style.basedOn = event.attributes.get("val") ?? null;
+          }
+          break;
+        case "tblStylePr":
+          conditional += event.empty ? 0 : 1;
+          break;
+        case "rPr":
+          runProperties += event.empty ? 0 : 1;
+          break;
+        case "vanish":
+          if (runProperties > 0 && conditional === 0) {
+            if (style !== null) {
+              style.vanish = isOn(event.attributes.get("val"));
+            } else if (inDefaults) {
+              defaults = isOn(event.attributes.get("val"));
+            }
+          }
+          break;
+      }
+    } else if (event.type === "close") {
+      switch (event.name) {
+        case "style":
+          if (style !== null) {
+            found.set(style.key, style);
+          }
+          style = null;
+          break;
+        case "rPrDefault":
+          inDefaults = false;
+          break;
+        case "tblStylePr":
+          conditional = Math.max(0, conditional - 1);
+          break;
+        case "rPr":
+          runProperties = Math.max(0, runProperties - 1);
+          break;
+      }
+    }
+  }
+  const resolve = (type: string, id: string): boolean => {
+    const seen = new Set<string>();
+    for (let at: string | null = id; at !== null && !seen.has(at); ) {
+      seen.add(at);
+      const s = found.get(`${type}:${at}`);
+      if (s === undefined) {
+        break;
+      }
+      if (s.vanish !== null) {
+        return s.vanish;
+      }
+      at = s.basedOn;
+    }
+    return false;
+  };
+  return {
+    hidden: defaults,
+    paragraph: (id) => {
+      const key = id ?? defaultParagraph;
+      return key === null ? false : resolve("paragraph", key);
+    },
+    character: (id) => resolve("character", id),
+  };
 }
 
 /** Orders part names by the number in them, so header10 comes after header2. */
@@ -49,8 +162,13 @@ type Mark = "plain" | "hidden" | "deleted";
 /** Footnotes and endnotes that only draw the line above the notes. */
 const SEPARATORS = new Set(["separator", "continuationSeparator", "continuationNotice"]);
 
-/** The text of a WordprocessingML part. */
-export function wordText(xml: string): string {
+/**
+ * The text of a WordprocessingML part. A run is hidden as Word shows it:
+ * by its own properties if they say, and otherwise by its paragraph's style
+ * and its character style, which toggle each other, as hidden on hidden
+ * shows the text.
+ */
+export function wordText(xml: string, styles: WordStyles = NO_STYLES): string {
   const out: { text: string; mark: Mark }[] = [];
   const add = (text: string, mark: Mark = "plain"): void => {
     const last = out.at(-1);
@@ -62,7 +180,12 @@ export function wordText(xml: string): string {
   };
   let run = 0;
   let paragraphProperties = 0;
-  let runHidden = false;
+  // The properties a tracked formatting change says a run or paragraph had before.
+  let earlier = 0;
+  // Each open paragraph's style's say, the innermost last, as a text box's paragraphs sit in another's.
+  const paragraphHidden: boolean[] = [];
+  let runDirect: boolean | null = null;
+  let runStyled = false;
   let deleted = 0;
   let inText = false;
   let skip = 0;
@@ -78,7 +201,8 @@ export function wordText(xml: string): string {
       }
       continue;
     }
-    const mark = (): Mark => (deleted > 0 ? "deleted" : runHidden ? "hidden" : "plain");
+    const hidden = (): boolean => runDirect ?? (styles.hidden !== (paragraphHidden.at(-1) ?? styles.paragraph(null)) !== runStyled);
+    const mark = (): Mark => (deleted > 0 ? "deleted" : hidden() ? "hidden" : "plain");
     switch (event.type) {
       case "open":
         switch (event.name) {
@@ -98,16 +222,36 @@ export function wordText(xml: string): string {
             add(author === undefined ? "Comment: " : `Comment by ${author}: `);
             break;
           }
+          case "p":
+            // An empty one's close, which follows, takes it off again.
+            paragraphHidden.push(styles.paragraph(null));
+            break;
           case "r":
             run++;
-            runHidden = false;
+            runDirect = null;
+            runStyled = false;
             break;
           case "pPr":
             paragraphProperties++;
             break;
+          case "rPrChange":
+          case "pPrChange":
+            earlier += event.empty ? 0 : 1;
+            break;
+          case "pStyle":
+            if (paragraphProperties > 0 && earlier === 0 && paragraphHidden.length > 0) {
+              paragraphHidden[paragraphHidden.length - 1] = styles.paragraph(event.attributes.get("val") ?? null);
+            }
+            break;
+          case "rStyle":
+            if (run > 0 && paragraphProperties === 0 && earlier === 0) {
+              runStyled = styles.character(event.attributes.get("val") ?? "");
+            }
+            break;
           case "vanish":
-            if (run > 0 && paragraphProperties === 0 && isOn(event.attributes.get("val"))) {
-              runHidden = true;
+            // Not the paragraph mark's, which hides no text.
+            if (run > 0 && paragraphProperties === 0 && earlier === 0) {
+              runDirect = isOn(event.attributes.get("val"));
             }
             break;
           case "del":
@@ -141,10 +285,15 @@ export function wordText(xml: string): string {
         switch (event.name) {
           case "r":
             run = Math.max(0, run - 1);
-            runHidden = false;
+            runDirect = null;
+            runStyled = false;
             break;
           case "pPr":
             paragraphProperties = Math.max(0, paragraphProperties - 1);
+            break;
+          case "rPrChange":
+          case "pPrChange":
+            earlier = Math.max(0, earlier - 1);
             break;
           case "del":
           case "moveFrom":
@@ -155,6 +304,7 @@ export function wordText(xml: string): string {
             inText = false;
             break;
           case "p":
+            paragraphHidden.pop();
             add(cell > 0 ? " " : "\n");
             break;
           case "tc":
@@ -182,7 +332,7 @@ export function wordText(xml: string): string {
       }
     }
   }
-  return out
+  const text = out
     .map(({ text, mark }) => {
       switch (mark) {
         case "plain":
@@ -197,7 +347,6 @@ export function wordText(xml: string): string {
         }
       }
     })
-    .join("")
-    .replace(/ +\t/g, "\t")
-    .replace(/\t+\n/g, "\n");
+    .join("");
+  return trimBefore(trimBefore(text, "\t", " "), "\n", "\t");
 }

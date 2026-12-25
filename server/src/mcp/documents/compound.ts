@@ -26,7 +26,8 @@ export function compoundStreams(bytes: Uint8Array): string[] | null {
   }
   const sectorSize = 1 << shift;
   const sectorAt = (sector: number): number => (sector + 1) * sectorSize;
-  const sectors = Math.floor((bytes.length - sectorSize) / sectorSize) + 1;
+  // The whole sectors after the header, which takes the first sector's place.
+  const sectors = Math.floor(bytes.length / sectorSize) - 1;
   // The FAT's own sectors: the first 109 are listed in the header, and the
   // rest in a chain of DIFAT sectors.
   const fatSectors: number[] = [];
@@ -61,7 +62,7 @@ export function compoundStreams(bytes: Uint8Array): string[] | null {
       return null;
     }
     const at = sectorAt(sector);
-    for (let entry = at; entry + 128 <= at + sectorSize && entry + 128 <= bytes.length; entry += 128) {
+    for (let entry = at; entry + 128 <= at + sectorSize; entry += 128) {
       const length = view.getUint16(entry + 0x40, true);
       const type = bytes[entry + 0x42];
       if (type === 0 || length < 2 || length > 64) {

@@ -2,7 +2,7 @@ import type { DocumentPart } from "./extract";
 import { relationships } from "./package";
 import { part } from "./parts";
 import { isOn, scanXml } from "./xml";
-import type { ZipArchive } from "./zip";
+import { ZipError, type ZipArchive } from "./zip";
 
 /**
  * The text of a PowerPoint presentation: each slide in the presentation's
@@ -11,7 +11,7 @@ import type { ZipArchive } from "./zip";
 export function extractPowerPoint(archive: ZipArchive, main: string): DocumentPart[] {
   const related = relationships(archive, main);
   const order: string[] = [];
-  for (const event of scanXml(archive.text(main) ?? "")) {
+  for (const event of scanXml(archive.required(main))) {
     if (event.type === "open" && event.name === "sldId") {
       // The relationship is the prefixed id; the unprefixed one is the slide's own.
       const rel = [...event.attributes].find(([name]) => name.endsWith(":id"))?.[1];
@@ -23,15 +23,15 @@ export function extractPowerPoint(archive: ZipArchive, main: string): DocumentPa
   const parts: DocumentPart[] = [];
   order.forEach((rel, i) => {
     const path = related.find((r) => r.id === rel && r.type === "slide")?.target;
-    const xml = path === undefined ? "" : (archive.text(path) ?? "");
-    const slide = slideText(xml);
+    if (path === undefined) {
+      throw new ZipError("damaged");
+    }
+    const slide = slideText(archive.required(path));
     parts.push(part("slide", slide.text, { number: i + 1, hidden: slide.hidden }));
-    if (path !== undefined) {
-      const notes = relationships(archive, path).find((r) => r.type === "notesSlide")?.target;
-      const text = notes === undefined ? "" : slideText(archive.text(notes) ?? "").text;
-      if (text.trim() !== "") {
-        parts.push(part("notes", text, { number: i + 1 }));
-      }
+    const notes = relationships(archive, path).find((r) => r.type === "notesSlide")?.target;
+    const text = notes === undefined ? "" : slideText(archive.required(notes)).text;
+    if (text.trim() !== "") {
+      parts.push(part("notes", text, { number: i + 1 }));
     }
   });
   return parts;

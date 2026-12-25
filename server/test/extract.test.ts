@@ -3,7 +3,8 @@ import { formatNumber } from "../src/mcp/documents/excel";
 import sandbox from "../src/mcp/documents/sandbox";
 import { wordText } from "../src/mcp/documents/word";
 import { ZipArchive, ZipError } from "../src/mcp/documents/zip";
-import { EXTRACTION_VERSION, MAX_DOCUMENT_BYTES, MAX_UNZIPPED_BYTES, extractDocument, type Extraction } from "../src/mcp/documents/extract";
+import { EXTRACTION_VERSION, MAX_DOCUMENT_BYTES, MAX_EXTRACTED_CHARS, MAX_UNZIPPED_BYTES, extractDocument, type Extraction } from "../src/mcp/documents/extract";
+import { part } from "../src/mcp/documents/parts";
 import { compoundFile, docx, pdf, pptx, wordParagraph, xlsx, zip } from "./documents";
 
 /** The entries of the archive `bytes`, each read whole. */
@@ -171,6 +172,12 @@ describe("formatting a number as Excel shows it", () => {
     { value: 1.5, code: "[h]:mm:ss", want: "36:00:00" },
     { value: 7, code: '0 "days"', want: "7 days" },
     { value: 42, code: "[Red]0", want: "42" },
+    { value: 12, code: '0"%"', want: "12%" },
+    { value: 12, code: "0\\%", want: "12%" },
+    { value: 12, code: "00000", want: "00012" },
+    { value: 1234, code: "#,##0000", want: "1,234" },
+    { value: 0.5, code: "#.00", want: ".50" },
+    { value: 0.05, code: "00.0%", want: "05.0%" },
   ])("formats $value as $code", ({ value, code, want }) => {
     expect(formatNumber(value, code, false)).toBe(want);
   });
@@ -396,5 +403,174 @@ describe("taking the rest of a workbook's text out", () => {
     });
     const got = documentOf(await extractDocument(zip(entries)));
     expect(got.parts.at(-1)).toEqual({ kind: "sheet", number: 2, name: "Chart1", text: "", hidden: false, empty: "not-cells" });
+  });
+});
+
+/** `bytes` with each entry's text changed by `change`, given the entry's name. */
+function changed(bytes: Uint8Array, change: (name: string, text: string) => string | null): Uint8Array<ArrayBuffer> {
+  return zip(
+    entriesOf(bytes).flatMap(({ name, data }) => {
+      const text = change(name, new TextDecoder().decode(data));
+      return text === null ? [] : [{ name, data: text }];
+    }),
+  );
+}
+
+/** `text` as UTF-16 with a byte order mark, little-endian unless `big`. */
+function utf16(text: string, big = false): Uint8Array {
+  const out = new Uint8Array(2 + text.length * 2);
+  const view = new DataView(out.buffer);
+  view.setUint16(0, 0xfeff, !big);
+  for (let i = 0; i < text.length; i++) {
+    view.setUint16(2 + i * 2, text.charCodeAt(i), !big);
+  }
+  return out;
+}
+
+const WORD_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml";
+
+describe("reading Office packages as the Open Packaging Conventions allow", () => {
+  it("finds the main part through the package's relationships, by a default content type, wherever it is", async () => {
+    const bytes = zip([
+      {
+        name: "[Content_Types].xml",
+        data: `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="${WORD_TYPE}"/></Types>`,
+      },
+      {
+        name: "_rels/.rels",
+        data: '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="/document.xml"/></Relationships>',
+      },
+      { name: "document.xml", data: `<w:document xmlns:w="w"><w:body>${wordParagraph("At the root.")}</w:body></w:document>` },
+    ]);
+    expect(documentOf(await extractDocument(bytes)).parts[0]?.text).toBe("At the root.");
+  });
+
+  it.each([
+    { name: "UTF-16 little-endian", big: false },
+    { name: "UTF-16 big-endian", big: true },
+  ])("reads parts in $name, by their byte order mark", async ({ big }) => {
+    const bytes = docx({ body: wordParagraph("Café") });
+    const entries = entriesOf(bytes).map(({ name, data }) =>
+      name === "word/document.xml" || name === "[Content_Types].xml" ? { name, data: utf16(new TextDecoder().decode(data).replace('encoding="UTF-8"', 'encoding="UTF-16"'), big) } : { name, data },
+    );
+    expect(documentOf(await extractDocument(zip(entries))).parts[0]?.text).toBe("Café");
+  });
+
+  it.each([
+    { name: "a main part the content types name", file: "word/document.xml" },
+    { name: "a header its relationships name", file: "word/header1.xml" },
+    { name: "a sheet the workbook names", file: "xl/worksheets/sheet1.xml" },
+    { name: "a shared strings part", file: "xl/sharedStrings.xml" },
+    { name: "a slide the presentation names", file: "ppt/slides/slide1.xml" },
+  ])("refuses a document without $name as damaged", async ({ file }) => {
+    const source = file.startsWith("word/")
+      ? docx({ body: wordParagraph("x"), headers: ["Header"] })
+      : file.startsWith("xl/")
+        ? xlsx([{ name: "Data", cells: [{ ref: "A1", string: "a" }] }])
+        : pptx([{ paragraphs: ["Slide"] }]);
+    expect(await extractDocument(changed(source, (name, text) => (name === file ? null : text)))).toMatchObject({ kind: "refused", reason: "damaged" });
+  });
+
+  it("refuses a sheet whose relationship isn't there as damaged", async () => {
+    const source = xlsx([{ name: "Data", cells: [{ ref: "A1", string: "a" }] }]);
+    const bytes = changed(source, (name, text) => (name === "xl/workbook.xml" ? text.replace('r:id="rId1"', 'r:id="rId9"') : text));
+    expect(await extractDocument(bytes)).toMatchObject({ kind: "refused", reason: "damaged" });
+  });
+
+  it("still reads parts that are there but empty", async () => {
+    const got = documentOf(await extractDocument(docx({ body: "", headers: [""] })));
+    expect(got.parts).toEqual([{ kind: "body", number: null, name: null, text: "", hidden: false, empty: "no-text" }]);
+  });
+});
+
+describe("refusing XML that isn't whole", () => {
+  it.each([
+    { name: "ends with its elements open", xml: (body: string) => body.replace("</w:body></w:document>", "") },
+    { name: "closes an element it didn't open", xml: (body: string) => body.replace("</w:body>", "</w:tbl></w:body>") },
+  ])("refuses a part that $name as damaged", async ({ xml }) => {
+    const bytes = changed(docx({ body: wordParagraph("Complete paragraph.") }), (name, text) => (name === "word/document.xml" ? xml(text) : text));
+    expect(await extractDocument(bytes)).toMatchObject({ kind: "refused", reason: "damaged" });
+  });
+});
+
+describe("tidying a part's text", () => {
+  it("takes time in proportion to the text, however long its runs of spaces", () => {
+    const spaces = " ".repeat(200_000);
+    const began = performance.now();
+    expect(part("body", `X${spaces}Y \n\n\n\nZ \t\n`).text).toBe(`X${spaces}Y\n\nZ`);
+    expect(wordText(`<w:p><w:r><w:t xml:space="preserve">X${spaces}Y</w:t></w:r></w:p>`)).toBe(`X${spaces}Y\n`);
+    expect(performance.now() - began).toBeLessThan(500);
+  });
+});
+
+describe("reading a compound file's directory", () => {
+  it("refuses one that is only a header as damaged", async () => {
+    const header = compoundFile("WordDocument").slice(0, 512);
+    const view = new DataView(header.buffer);
+    view.setUint32(0x30, 0, true);
+    expect(await extractDocument(header)).toMatchObject({ kind: "refused", reason: "damaged" });
+  });
+});
+
+describe("taking hidden text out of Word as Word shows it", () => {
+  const style = (type: string, id: string, inner: string, basedOn?: string): string =>
+    `<w:style w:type="${type}" w:styleId="${id}">${basedOn === undefined ? "" : `<w:basedOn w:val="${basedOn}"/>`}${inner}</w:style>`;
+  const run = (text: string, properties = ""): string => `<w:r>${properties === "" ? "" : `<w:rPr>${properties}</w:rPr>`}<w:t>${text}</w:t></w:r>`;
+  const styles =
+    style("paragraph", "Secret", "<w:rPr><w:vanish/></w:rPr>") +
+    style("character", "Hid", "<w:rPr><w:vanish/></w:rPr>") +
+    style("character", "HidToo", '<w:rPr><w:b/></w:rPr>', "Hid") +
+    style("character", "Shown", '<w:rPr><w:vanish w:val="0"/></w:rPr>', "Hid");
+
+  it("labels text hidden by its character style or paragraph style, through the styles they're based on", async () => {
+    const body =
+      `<w:p>${run("Plain.")}${run("By style.", '<w:rStyle w:val="Hid"/>')}${run("Inherited.", '<w:rStyle w:val="HidToo"/>')}${run("Undone.", '<w:rStyle w:val="Shown"/>')}</w:p>` +
+      `<w:p><w:pPr><w:pStyle w:val="Secret"/></w:pPr>${run("Paragraph.")}${run("Shown again.", '<w:vanish w:val="0"/>')}</w:p>`;
+    const got = documentOf(await extractDocument(docx({ body, styles })));
+    expect(got.parts[0]?.text).toBe("Plain.[hidden text: By style.Inherited.]Undone.\n[hidden text: Paragraph.]Shown again.");
+  });
+
+  it("shows text whose paragraph style and character style both hide it, as the two toggle", async () => {
+    const body = `<w:p><w:pPr><w:pStyle w:val="Secret"/></w:pPr>${run("Toggled.", '<w:rStyle w:val="Hid"/>')}</w:p>`;
+    expect(documentOf(await extractDocument(docx({ body, styles }))).parts[0]?.text).toBe("Toggled.");
+  });
+
+  it("ignores the properties a tracked formatting change says the run had before", async () => {
+    const body =
+      `<w:p>${run("Visible now.", '<w:rPrChange w:id="1" w:author="Bob"><w:rPr><w:vanish/><w:rStyle w:val="Hid"/></w:rPr></w:rPrChange>')}</w:p>` +
+      `<w:p><w:pPr><w:pPrChange w:id="2" w:author="Bob"><w:pPr><w:pStyle w:val="Secret"/></w:pPr></w:pPrChange></w:pPr>${run("Also visible.")}</w:p>`;
+    expect(documentOf(await extractDocument(docx({ body, styles }))).parts[0]?.text).toBe("Visible now.\nAlso visible.");
+  });
+});
+
+describe("taking the rest of a workbook's values out", () => {
+  /** A workbook whose first sheet's data is `rows`, as SpreadsheetML. */
+  const workbook = (rows: string): Uint8Array<ArrayBuffer> =>
+    changed(xlsx([{ name: "Data", cells: [{ ref: "A1", string: "a" }] }]), (name, text) =>
+      name === "xl/worksheets/sheet1.xml" ? text.replace(/<sheetData>.*<\/sheetData>/, `<sheetData>${rows}</sheetData>`) : text,
+    );
+
+  it("gives a shared formula's copies, without saved values, their own references", async () => {
+    const rows =
+      '<row r="1"><c r="A1"><v>1</v></c><c r="B1"><f t="shared" si="0" ref="B1:C2">A1*2+$A$1+SUM(A1:A2)+LOG10(A1)+Other!A1+\'My Sheet\'!B$1&amp;"A1"+SUM(A:A)+SUM(1:1)</f></c><c r="C1"><f t="shared" si="0"/></c></row>' +
+      '<row r="2"><c r="B2"><f t="shared" si="0"/></c><c r="C2"><f t="shared" si="0"/></c></row>';
+    const got = documentOf(await extractDocument(workbook(rows)));
+    expect(got.parts[0]?.text.split("\n")).toEqual([
+      `1\t1\t=A1*2+$A$1+SUM(A1:A2)+LOG10(A1)+Other!A1+'My Sheet'!B$1&"A1"+SUM(A:A)+SUM(1:1)\t=B1*2+$A$1+SUM(B1:B2)+LOG10(B1)+Other!B1+'My Sheet'!C$1&"A1"+SUM(B:B)+SUM(1:1)`,
+      `2\t\t=A2*2+$A$1+SUM(A2:A3)+LOG10(A2)+Other!A2+'My Sheet'!B$1&"A1"+SUM(A:A)+SUM(2:2)\t=B2*2+$A$1+SUM(B2:B3)+LOG10(B2)+Other!B2+'My Sheet'!C$1&"A1"+SUM(B:B)+SUM(2:2)`,
+    ]);
+  });
+
+  it("leaves an inline string's phonetic guide out, as it does a shared string's", async () => {
+    const rows = '<row r="1"><c r="A1" t="inlineStr"><is><t>漢字</t><rPh sb="0" eb="2"><t>かんじ</t></rPh></is></c></row>';
+    expect(documentOf(await extractDocument(workbook(rows))).parts[0]?.text).toBe("1\t漢字");
+  });
+
+  it("refuses a workbook whose text, its shared strings repeated, is over the most that can be taken out", async () => {
+    const long = "x".repeat(10_000);
+    const cells = Array.from({ length: Math.ceil(MAX_EXTRACTED_CHARS / long.length) + 1 }, (_, i) => `<c r="A${String(i + 1)}" t="s"><v>0</v></c>`);
+    const rows = cells.map((c, i) => `<row r="${String(i + 1)}">${c}</row>`).join("");
+    const bytes = changed(workbook(rows), (name, text) => (name === "xl/sharedStrings.xml" ? text.replace(/<si>.*?<\/si>/, `<si><t>${long}</t></si>`) : text));
+    expect(await extractDocument(bytes)).toMatchObject({ kind: "refused", reason: "too-much-text" });
   });
 });

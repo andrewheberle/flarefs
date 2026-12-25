@@ -2,7 +2,7 @@ import type { DocumentPart } from "./extract";
 import { relationships } from "./package";
 import { part } from "./parts";
 import { isOn, scanXml } from "./xml";
-import type { ZipArchive } from "./zip";
+import { ZipError, type ZipArchive } from "./zip";
 
 /**
  * The text of an Excel workbook: each sheet, in the workbook's order, a row
@@ -12,20 +12,23 @@ import type { ZipArchive } from "./zip";
  * saved.
  */
 export function extractExcel(archive: ZipArchive, main: string): DocumentPart[] {
-  const workbook = readWorkbook(archive.text(main) ?? "");
+  const workbook = readWorkbook(archive.required(main));
   const related = relationships(archive, main);
   const sharedPath = related.find((r) => r.type === "sharedStrings")?.target;
   const stylesPath = related.find((r) => r.type === "styles")?.target;
-  const shared = sharedPath === undefined ? [] : sharedStrings(archive.text(sharedPath) ?? "");
-  const formats = stylesPath === undefined ? [] : cellFormats(archive.text(stylesPath) ?? "");
+  const shared = sharedPath === undefined ? [] : sharedStrings(archive.required(sharedPath));
+  const formats = stylesPath === undefined ? [] : cellFormats(archive.required(stylesPath));
   return workbook.sheets.map((sheet, i) => {
     const target = related.find((r) => r.id === sheet.rel);
+    if (target === undefined) {
+      throw new ZipError("damaged");
+    }
     const options = { number: i + 1, name: sheet.name, hidden: sheet.hidden };
-    if (target?.type !== "worksheet") {
+    if (target.type !== "worksheet") {
       // A chart sheet, or a dialog or macro sheet, which have no cells to read.
       return part("sheet", "", { ...options, empty: "not-cells" });
     }
-    const xml = archive.text(target.target) ?? "";
+    const xml = archive.required(target.target);
     return part("sheet", sheetText(xml, { shared, formats, date1904: workbook.date1904 }), options);
   });
 }
@@ -152,10 +155,22 @@ interface SheetContext {
 function sheetText(xml: string, context: SheetContext): string {
   const lines: string[] = [];
   let row: { number: number; hidden: boolean; cells: string[] } | null = null;
-  let cell: { column: number; type: string; style: number; value: string | null; formula: string | null; inline: string } | null = null;
+  let cell: {
+    row: number;
+    column: number;
+    type: string;
+    style: number;
+    value: string | null;
+    formula: string | null;
+    shared: string | null;
+    inline: string;
+  } | null = null;
   let field: "v" | "f" | "t" | null = null;
+  let phonetic = 0;
   let nextRow = 1;
   let nextColumn = 0;
+  // The shared formulas, by index, with the cell they're written in.
+  const masters = new Map<string, { formula: string; row: number; column: number }>();
   for (const event of scanXml(xml)) {
     if (event.type === "open") {
       switch (event.name) {
@@ -170,21 +185,49 @@ function sheetText(xml: string, context: SheetContext): string {
           const ref = event.attributes.get("r");
           const column = ref === undefined ? nextColumn : columnOf(ref);
           nextColumn = column + 1;
-          cell = { column, type: event.attributes.get("t") ?? "n", style: Number(event.attributes.get("s") ?? 0), value: null, formula: null, inline: "" };
+          cell = {
+            row: row?.number ?? nextRow,
+            column,
+            type: event.attributes.get("t") ?? "n",
+            style: Number(event.attributes.get("s") ?? 0),
+            value: null,
+            formula: null,
+            shared: null,
+            inline: "",
+          };
+          phonetic = 0;
           break;
         }
-        case "v":
         case "f":
+          if (cell !== null && event.attributes.get("t") === "shared") {
+            cell.shared = event.attributes.get("si") ?? null;
+          }
+          field = cell === null || event.empty ? null : "f";
+          break;
+        case "v":
         case "t":
-          field = cell === null || event.empty ? null : event.name;
+          field = cell === null || event.empty || phonetic > 0 ? null : event.name;
           break;
         case "rPh":
+          // A phonetic guide, left out as the shared strings' are.
+          phonetic += event.empty ? 0 : 1;
           field = null;
           break;
       }
     } else if (event.type === "close") {
       switch (event.name) {
+        case "rPh":
+          phonetic = Math.max(0, phonetic - 1);
+          break;
         case "c":
+          if (cell?.shared != null) {
+            const master = masters.get(cell.shared);
+            if (cell.formula !== null) {
+              masters.set(cell.shared, { formula: cell.formula, row: cell.row, column: cell.column });
+            } else if (master !== undefined) {
+              cell.formula = shiftFormula(master.formula, cell.row - master.row, cell.column - master.column);
+            }
+          }
           if (cell !== null && row !== null) {
             const shown = cellText(cell, context);
             if (shown !== "") {
@@ -232,6 +275,68 @@ function columnOf(ref: string): number {
     column = column * 26 + code - 64;
   }
   return Math.max(0, column - 1);
+}
+
+/** The most columns and rows a sheet has. */
+const MAX_COLUMNS = 16_384;
+const MAX_ROWS = 1_048_576;
+
+/**
+ * A cell reference, A1 or $A$1, or a whole-column or whole-row range, A:A
+ * or 1:1, not part of a name, a function such as LOG10 or a table's name.
+ */
+const REFERENCE =
+  /(?<![A-Za-z0-9_.$])(\$?)([A-Z]{1,3})(\$?)(\d+)(?![A-Za-z0-9_.([])|(?<![A-Za-z0-9_.$])(\$?)([A-Z]{1,3}):(\$?)([A-Z]{1,3})(?![A-Za-z0-9_.([])|(?<![A-Za-z0-9_.$:])(\$?)(\d+):(\$?)(\d+)(?![A-Za-z0-9_.([:])/g;
+
+/**
+ * A shared formula, as written in the cell it's shared from, as the cell
+ * `rows` down and `columns` across has it: its relative references moved,
+ * and those moved off the sheet made #REF!. Strings and quoted sheet names
+ * are left as they are.
+ */
+export function shiftFormula(formula: string, rows: number, columns: number): string {
+  const column = (fixed: string, letters: string): string | null => {
+    const moved = fixed === "$" ? columnOf(letters) + 1 : columnOf(letters) + 1 + columns;
+    return moved < 1 || moved > MAX_COLUMNS ? null : fixed + columnName(moved);
+  };
+  const row = (fixed: string, digits: string): string | null => {
+    const moved = fixed === "$" ? Number(digits) : Number(digits) + rows;
+    return moved < 1 || moved > MAX_ROWS ? null : fixed + String(moved);
+  };
+  const shift = (piece: string): string =>
+    piece.replace(REFERENCE, (whole, ...groups: (string | undefined)[]) => {
+      const [c1, letters, r1, digits, a1, from, a2, to, b1, top, b2, bottom] = groups;
+      if (letters !== undefined && digits !== undefined) {
+        if (columnOf(letters) + 1 > MAX_COLUMNS) {
+          return whole;
+        }
+        const c = column(c1 ?? "", letters);
+        const r = row(r1 ?? "", digits);
+        return c === null || r === null ? "#REF!" : c + r;
+      }
+      if (from !== undefined && to !== undefined) {
+        const start = column(a1 ?? "", from);
+        const end = column(a2 ?? "", to);
+        return start === null || end === null ? "#REF!" : `${start}:${end}`;
+      }
+      const start = row(b1 ?? "", top ?? "");
+      const end = row(b2 ?? "", bottom ?? "");
+      return start === null || end === null ? "#REF!" : `${start}:${end}`;
+    });
+  // Split at strings and quoted sheet names, which the odd pieces are.
+  return formula
+    .split(/("(?:[^"]|"")*"|'(?:[^']|'')*')/)
+    .map((piece, i) => (i % 2 === 1 ? piece : shift(piece)))
+    .join("");
+}
+
+/** A column's letters, from 1 for A. */
+function columnName(column: number): string {
+  let name = "";
+  for (let n = column; n > 0; n = Math.floor((n - 1) / 26)) {
+    name = String.fromCharCode(65 + ((n - 1) % 26)) + name;
+  }
+  return name;
 }
 
 /** What a cell shows. Tabs and line breaks in it become spaces, so a row stays a line. */
@@ -291,7 +396,9 @@ export function formatNumber(value: number, code: string, date1904: boolean): st
       .replace(/\[[^\]]*\]/g, "")
       .replace(/_./g, " ")
       .replace(/\*./g, "");
-  const placeholders = /[0#?][0#?,.]*(E[+-][0#?]+)?%?/i.exec(section.replace(/"[^"]*"|\[[^\]]*\]|\\./g, (m) => "\0".repeat(m.length)));
+  // The section with its quoted text, escaped characters and brackets blanked, so a % or 0 in them isn't taken for one that formats.
+  const masked = section.replace(/"[^"]*"|\[[^\]]*\]|\\./g, (m) => "\0".repeat(m.length));
+  const placeholders = /[0#?][0#?,.]*(E[+-][0#?]+)?%?/i.exec(masked);
   if (placeholders === null) {
     return general(value);
   }
@@ -303,12 +410,15 @@ export function formatNumber(value: number, code: string, date1904: boolean): st
     const power = Number(exponent);
     number = `${mantissa}E${power < 0 ? "-" : "+"}${String(Math.abs(power)).padStart(2, "0")}`;
   } else {
-    const scaled = section.includes("%") ? absolute * 100 : absolute;
-    number = scaled.toFixed(decimals);
+    const scaled = masked.includes("%") ? absolute * 100 : absolute;
+    const [digits = "", fraction] = scaled.toFixed(decimals).split(".");
+    // As many digits before the point as it has zeros there, which always show: none for #, so 0.5 in #.00 is .50.
+    const zeros = (spec.split(".")[0] ?? "").split("0").length - 1;
+    let whole = digits.replace(/^0+/, "").padStart(zeros, "0");
     if (/[0#?],[0#?]/.test(spec)) {
-      const [whole = "", fraction] = number.split(".");
-      number = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",") + (fraction === undefined ? "" : `.${fraction}`);
+      whole = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
     }
+    number = whole + (fraction === undefined ? "" : `.${fraction}`);
   }
   const start = placeholders.index;
   const before = literal(section.slice(0, start));

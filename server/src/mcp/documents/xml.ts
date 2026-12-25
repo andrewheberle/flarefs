@@ -47,14 +47,20 @@ function local(name: string): string {
 
 const ATTRIBUTE = /([^\s=/>]+)\s*=\s*("([^"]*)"|'([^']*)')/g;
 
-/** Scans `xml`, a part's text, giving what it holds in order. */
+/**
+ * Scans `xml`, a part's text, giving what it holds in order. A part whose
+ * elements aren't all closed, each by its own end tag, is refused, so a cut
+ * off part isn't read as a whole one.
+ */
 export function* scanXml(xml: string): Generator<XmlEvent> {
   let at = 0;
+  // The elements open, by full name, the innermost last.
+  const open: string[] = [];
   while (at < xml.length) {
     const lt = xml.indexOf("<", at);
     if (lt < 0) {
       yield* textEvent(xml.slice(at));
-      return;
+      break;
     }
     if (lt > at) {
       yield* textEvent(xml.slice(at, lt));
@@ -82,13 +88,21 @@ export function* scanXml(xml: string): Generator<XmlEvent> {
       const tag = xml.slice(lt + 1, gt);
       at = gt + 1;
       if (tag.startsWith("/")) {
-        yield { type: "close", name: local(tag.slice(1).trim()) };
+        const qualified = tag.slice(1).trim();
+        if (open.pop() !== qualified) {
+          throw new XmlError("an end tag that doesn't match the element open");
+        }
+        yield { type: "close", name: local(qualified) };
         continue;
       }
       const empty = tag.endsWith("/");
       const body = empty ? tag.slice(0, -1) : tag;
       const space = body.search(/\s/);
-      const name = local(space < 0 ? body : body.slice(0, space));
+      const qualifiedName = space < 0 ? body : body.slice(0, space);
+      const name = local(qualifiedName);
+      if (!empty) {
+        open.push(qualifiedName);
+      }
       const attributes = new Map<string, string>();
       const prefixed = new Set<string>();
       if (space >= 0) {
@@ -111,6 +125,9 @@ export function* scanXml(xml: string): Generator<XmlEvent> {
         yield { type: "close", name };
       }
     }
+  }
+  if (open.length > 0) {
+    throw new XmlError("elements left open at the end");
   }
 }
 

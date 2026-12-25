@@ -70,10 +70,11 @@ async function identifyZip(size: number, read: (start: number, end: number) => P
   }
   const names = new Set(entries.map((e) => e.name));
   if (names.has("[Content_Types].xml")) {
+    // Office keeps its parts in these folders, though the conventions its
+    // files follow don't require it: another package is left for the
+    // Dynamic Worker to tell by its content types.
     const office = OFFICE.find((o) => entries.some((e) => e.name.startsWith(o.folder)));
-    if (office !== undefined) {
-      return { kind: "document", label: office.label };
-    }
+    return { kind: "document", label: office?.label ?? "an Open Packaging Conventions package (application/zip)" };
   }
   // OpenDocument files and EPUBs name their type in a first entry, stored.
   const first = entries[0];

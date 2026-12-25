@@ -25,6 +25,48 @@ export const DOCUMENT_CPU_MS = 5000;
  */
 const COMPATIBILITY_DATE = "2026-11-29";
 
+/**
+ * The most of the Dynamic Worker's answer read, in bytes: 32 MiB, enough
+ * for the most characters it gives, `MAX_EXTRACTED_CHARS` in `extract.ts`, as JSON in
+ * UTF-8. More isn't decoded, as it would be in the Worker that serves
+ * everything else.
+ */
+export const MAX_ANSWER_BYTES = 32 * 1024 * 1024;
+
+/** The body of `response` as UTF-8 text, or `null` if it's over `limit` bytes, when the rest isn't read. */
+async function readAtMost(response: Response, limit: number): Promise<string | null> {
+  if (response.body === null) {
+    return "";
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const chunk: unknown = (await reader.read()).value;
+    if (chunk === undefined) {
+      break;
+    }
+    // The body is bytes, though the binding types it loosely.
+    if (!(chunk instanceof Uint8Array)) {
+      await reader.cancel();
+      return null;
+    }
+    total += chunk.byteLength;
+    if (total > limit) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(chunk);
+  }
+  const all = new Uint8Array(total);
+  let at = 0;
+  for (const piece of chunks) {
+    all.set(piece, at);
+    at += piece.byteLength;
+  }
+  return new TextDecoder().decode(all);
+}
+
 /** What taking a document's text out gives, or that it ran out of CPU or memory, or failed. */
 export type ReaderOutcome = Extraction | { readonly kind: "exhausted" };
 
@@ -96,7 +138,11 @@ export function loaderReader(loader: WorkerLoader): DocumentReader {
         if (!response.ok) {
           return { kind: "exhausted" };
         }
-        answer = await response.json();
+        const text = await readAtMost(response, MAX_ANSWER_BYTES);
+        if (text === null) {
+          return { kind: "exhausted" };
+        }
+        answer = JSON.parse(text);
       } catch {
         // The Dynamic Worker ran out of CPU or memory, or failed: its error
         // can't say which, and may quote the document, so it's dropped.

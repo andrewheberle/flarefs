@@ -1,6 +1,6 @@
 import { compoundStreams } from "./compound";
 import { extractExcel } from "./excel";
-import { contentTypes } from "./package";
+import { mainCandidates } from "./package";
 import { extractPdf } from "./pdf";
 import { extractPowerPoint } from "./powerpoint";
 import { extractWord } from "./word";
@@ -27,6 +27,14 @@ export const MAX_DOCUMENT_BYTES = 5 * 1024 * 1024;
 
 /** The most an Office document's parts that are read may total once unzipped: 16 MiB. */
 export const MAX_UNZIPPED_BYTES = 16 * 1024 * 1024;
+
+/**
+ * The most characters an Office document's text may come to, all its parts
+ * together: 8 million. A workbook can repeat one long shared string in many
+ * cells, so its text can be far more than its parts, and the Worker that
+ * reads it is the one serving everything else.
+ */
+export const MAX_EXTRACTED_CHARS = 8_000_000;
 
 /** The formats text is taken out of, by their usual extension. */
 export const DOCUMENT_FORMATS = ["pdf", "docx", "docm", "xlsx", "xlsm", "pptx", "pptm"] as const;
@@ -61,7 +69,7 @@ export const EMPTY_REASONS = ["no-text", "not-cells"] as const;
 export type EmptyReason = (typeof EMPTY_REASONS)[number];
 
 /** Why a file's text can't be taken out. */
-export const REFUSAL_REASONS = ["encrypted", "damaged", "too-large", "too-large-unzipped", "older-format", "not-a-document"] as const;
+export const REFUSAL_REASONS = ["encrypted", "damaged", "too-large", "too-large-unzipped", "too-much-text", "older-format", "not-a-document"] as const;
 
 /** Why a file's text can't be taken out: one of {@link REFUSAL_REASONS}. */
 export type RefusalReason = (typeof REFUSAL_REASONS)[number];
@@ -138,7 +146,7 @@ function extractOffice(bytes: Uint8Array): Extraction {
   try {
     const archive = new ZipArchive(bytes, MAX_UNZIPPED_BYTES);
     let main: { path: string; format: DocumentFormat } | null = null;
-    for (const [path, type] of contentTypes(archive)) {
+    for (const { path, type } of mainCandidates(archive)) {
       const office = OFFICE.find((o) => o.type === type);
       if (office !== undefined) {
         main = { path, format: office.format };
@@ -149,6 +157,9 @@ function extractOffice(bytes: Uint8Array): Extraction {
       return refused("not-a-document", "a ZIP archive (application/zip)");
     }
     const parts = officeParts(archive, main);
+    if (parts.reduce((total, p) => total + p.text.length, 0) > MAX_EXTRACTED_CHARS) {
+      return refused("too-much-text");
+    }
     const counted = parts.filter((p) => p.kind === "slide" || p.kind === "sheet").length;
     return { kind: "document", version: EXTRACTION_VERSION, format: main.format, parts, count: counted };
   } catch (err) {

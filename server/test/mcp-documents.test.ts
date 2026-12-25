@@ -283,6 +283,23 @@ describe("reading documents' text", () => {
     expect(documentOf(await readFile("blank.pptx")).text).toBe("--- Slide 1: no text ---\n");
   });
 
+  it("reads a Word document whose parts aren't in Office's folders, as the conventions it follows allow", async () => {
+    const main = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml";
+    await writeFile(
+      "rootless.docx",
+      zip([
+        { name: "[Content_Types].xml", data: `<Types><Default Extension="xml" ContentType="${main}"/></Types>` },
+        {
+          name: "_rels/.rels",
+          data: '<Relationships><Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="document.xml"/></Relationships>',
+        },
+        { name: "document.xml", data: `<w:document xmlns:w="w"><w:body>${wordParagraph("Outside word/.")}</w:body></w:document>` },
+      ]),
+    );
+    const read = documentOf(await readFile("rootless.docx"));
+    expect(read.text).toBe("--- Document ---\nOutside word/.\n");
+  });
+
   it("refuses an offset past a document's text", async () => {
     await writeFile("short.docx", docx({ body: wordParagraph("Short.") }));
     const read = await readFile("short.docx", { offset: 1000 });
@@ -328,6 +345,24 @@ describe("refusing documents", () => {
       bytes: (): Uint8Array<ArrayBuffer> => docx({ body: wordParagraph("a".repeat(1000)).repeat(17 * 1024) }),
       result: "too-large-unzipped",
       message: "whose text is over the 16.0 MiB unzipped that can be read of a document.",
+    },
+    {
+      what: "a document whose text, its shared strings repeated, is over 8 million characters",
+      name: "repeated.xlsx",
+      bytes: (): Uint8Array<ArrayBuffer> => xlsx([{ name: "Data", cells: Array.from({ length: 801 }, (_, i) => ({ ref: `A${String(i + 1)}`, string: "x".repeat(10_000) })) }]),
+      result: "too-much-text",
+      message: "whose text is over the 8,000,000 characters that can be taken out of a document.",
+    },
+    {
+      what: "a package that isn't an Office document, by what the Dynamic Worker finds",
+      name: "package.nupkg",
+      bytes: (): Uint8Array<ArrayBuffer> =>
+        zip([
+          { name: "[Content_Types].xml", data: '<Types><Default Extension="nuspec" ContentType="application/octet"/></Types>' },
+          { name: "package.nuspec", data: "<package/>" },
+        ]),
+      result: "refused-type",
+      message: "The file is a ZIP archive (application/zip), ",
     },
     {
       what: "a damaged document",
@@ -447,6 +482,19 @@ describe("the Dynamic Worker documents are parsed in", () => {
       modules: { "documents.js": { js: "export default { async fetch() { try { await fetch('https://example.com/'); return new Response('reached'); } catch { return new Response('refused'); } } }" } },
     });
     expect(await (await worker.getEntrypoint().fetch("https://documents.flarefs.invalid/")).text()).toBe("refused");
+  });
+
+  it("answers as having failed when its answer is over 32 MiB, without reading the rest", async () => {
+    let pulled = 0;
+    const endless = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled++;
+        controller.enqueue(new Uint8Array(1024 * 1024).fill(0x20));
+      },
+    });
+    const flooding = fakeLoader(() => Promise.resolve(new Response(endless)));
+    expect(await loaderReader(flooding).extract(new Uint8Array([1]), {})).toEqual({ kind: "exhausted" });
+    expect(pulled).toBeLessThan(40);
   });
 
   it("answers anything it can't vouch for as having failed", async () => {

@@ -3,7 +3,7 @@ import { nameKey } from "../volume/names";
 import { Refusal } from "../volume/refusal";
 import { MAX_IMAGE_BYTES, MAX_TEXT_BYTES, decodeText, formatSize, sniff, type TextEncoding } from "./content";
 import { diffLines, hunks, splitLines } from "./diff";
-import { MAX_DOCUMENT_BYTES, MAX_UNZIPPED_BYTES, type Extraction } from "./documents/extract";
+import { MAX_DOCUMENT_BYTES, MAX_EXTRACTED_CHARS, MAX_UNZIPPED_BYTES, type Extraction } from "./documents/extract";
 import { DOCUMENT_TYPES, identify } from "./documents/identify";
 import type { DocumentReader } from "./documents/reader";
 import { MAX_DOCUMENT_CHARS, renderDocument } from "./documents/render";
@@ -959,6 +959,11 @@ function documentRefusal(refusal: Extract<Extraction, { kind: "refused" }>, what
       return new ToolError(
         `The file is ${format}, ${formatSize(size)}, whose text is over the ${formatSize(MAX_UNZIPPED_BYTES)} unzipped that can be read of a document.`,
         "too-large-unzipped",
+      );
+    case "too-much-text":
+      return new ToolError(
+        `The file is ${format}, ${formatSize(size)}, whose text is over the ${MAX_EXTRACTED_CHARS.toLocaleString("en")} characters that can be taken out of a document.`,
+        "too-much-text",
       );
     case "older-format":
       return new ToolError(

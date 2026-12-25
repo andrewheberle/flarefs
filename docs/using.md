@@ -327,11 +327,11 @@ Documents come back as their text, without layout or pictures:
 | Format | Read | Pages by |
 |---|---|---|
 | PDF | Each page's text, labelled. A page with no text, such as a scanned one, is listed as such: FlareFS doesn't recognise text in images. | `page` |
-| Word (`.docx`, `.docm`) | The body, a paragraph a line and a table row a line of cells, then the headers, footers, footnotes, endnotes and comments. Text the file marks hidden, and tracked deletions, are labelled. | `offset`, in characters |
+| Word (`.docx`, `.docm`) | The body, a paragraph a line and a table row a line of cells, then the headers, footers, footnotes, endnotes and comments. Text the file marks hidden, directly or by its style, and tracked deletions, are labelled. | `offset`, in characters |
 | Excel (`.xlsx`, `.xlsm`) | Each sheet, a row a line, starting with the row's number, with tabs between its cells. Values as a person would see them, dates included, and the formula where no value was saved. Hidden sheets and rows are labelled. | `offset`, in characters |
 | PowerPoint (`.pptx`, `.pptm`) | Each slide, then its notes. Hidden slides are labelled. | `page`, by slide |
 
-- A document can be at most 5 MiB, and the parts of it that are read at most 16 MiB unzipped. Parts that aren't read, such as pictures, don't count.
+- A document can be at most 5 MiB, and the parts of it that are read at most 16 MiB unzipped. Parts that aren't read, such as pictures, don't count. A Word, Excel or PowerPoint file's text can come to at most 8 million characters in all, which only a workbook repeating long text in many cells is likely to pass.
 - A call returns at most 100,000 characters, and a note after them says how to read on, or that it's the end.
 - The format is worked out from the file's content, not its name. Macros are never opened or run.
 - The text is taken out again on each call, and never stored.

@@ -129,13 +129,23 @@ export class ZipArchive {
   }
 
   /**
-   * Reads entry `name` as UTF-8 text, counting it against the budget.
+   * Reads entry `name` as text, counting it against the budget: UTF-16 if
+   * it starts with that's byte order mark, as XML allows, and otherwise UTF-8.
    *
    * @returns its text, or `null` if there's no such entry.
    */
   text(name: string): string | null {
     const bytes = this.read(name);
-    return bytes === null ? null : new TextDecoder().decode(bytes);
+    return bytes === null ? null : decodeXml(bytes);
+  }
+
+  /** Reads entry `name` as {@link text} does, refusing the archive as damaged if it isn't there. */
+  required(name: string): string {
+    const text = this.text(name);
+    if (text === null) {
+      throw new ZipError("damaged");
+    }
+    return text;
   }
 
   /** Reads entry `name`, counting it against the budget, or `null` if there's no such entry. */
@@ -178,6 +188,23 @@ export class ZipArchive {
     this.#budget -= out.length;
     return out;
   }
+}
+
+/** XML's bytes as text, by the byte order mark it starts with, UTF-8 without one. */
+function decodeXml(bytes: Uint8Array): string {
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) {
+    return new TextDecoder("utf-16le").decode(bytes);
+  }
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) {
+    // Swapped to little-endian, so as not to rely on a decoder for big-endian.
+    const swapped = new Uint8Array(bytes.length - (bytes.length % 2));
+    for (let i = 0; i + 1 < bytes.length; i += 2) {
+      swapped[i] = bytes[i + 1] ?? 0;
+      swapped[i + 1] = bytes[i] ?? 0;
+    }
+    return new TextDecoder("utf-16le").decode(swapped);
+  }
+  return new TextDecoder().decode(bytes);
 }
 
 /** Inflates `data` to at most `limit` bytes, refusing more. */

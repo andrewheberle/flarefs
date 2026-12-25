@@ -15,23 +15,62 @@ export interface Relationship {
   readonly target: string;
 }
 
-/** The parts `[Content_Types].xml` names, by path without the leading "/", with their content types. */
-export function contentTypes(archive: ZipArchive): Map<string, string> {
-  const types = new Map<string, string>();
+/** The content types `[Content_Types].xml` gives the parts of a package. */
+export interface ContentTypes {
+  /** The parts it names one for, by path without the leading "/", with their types. */
+  readonly overrides: ReadonlyMap<string, string>;
+  /** The type of the part at `path`: its own, or else its extension's. */
+  of(path: string): string | undefined;
+}
+
+/** The content types of the parts of `archive`, from its `[Content_Types].xml`. */
+export function contentTypes(archive: ZipArchive): ContentTypes {
+  const overrides = new Map<string, string>();
+  const defaults = new Map<string, string>();
   const xml = archive.text("[Content_Types].xml");
-  if (xml === null) {
-    return types;
-  }
-  for (const event of scanXml(xml)) {
-    if (event.type === "open" && event.name === "Override") {
-      const part = event.attributes.get("PartName");
-      const type = event.attributes.get("ContentType");
-      if (part !== undefined && type !== undefined) {
-        types.set(part.replace(/^\//, ""), type);
-      }
+  for (const event of xml === null ? [] : scanXml(xml)) {
+    if (event.type !== "open") {
+      continue;
+    }
+    const type = event.attributes.get("ContentType");
+    if (type === undefined) {
+      continue;
+    }
+    const part = event.attributes.get("PartName");
+    const extension = event.attributes.get("Extension");
+    if (event.name === "Override" && part !== undefined) {
+      overrides.set(part.replace(/^\//, ""), type);
+    } else if (event.name === "Default" && extension !== undefined) {
+      // Extensions match whatever their case, as the conventions say.
+      defaults.set(extension.toLowerCase(), type);
     }
   }
-  return types;
+  return {
+    overrides,
+    of: (path) => {
+      const dot = path.lastIndexOf(".");
+      return overrides.get(path) ?? (dot < 0 || dot < path.lastIndexOf("/") ? undefined : defaults.get(path.slice(dot + 1).toLowerCase()));
+    },
+  };
+}
+
+/**
+ * The parts that may be a package's main part, with their types: first the
+ * one its own relationships name as the office document, then those
+ * `[Content_Types].xml` names a type for.
+ */
+export function mainCandidates(archive: ZipArchive): { path: string; type: string }[] {
+  const types = contentTypes(archive);
+  const candidates: { path: string; type: string }[] = [];
+  const named = relationships(archive, "").find((r) => r.type === "officeDocument")?.target;
+  const namedType = named === undefined ? undefined : types.of(named);
+  if (named !== undefined && namedType !== undefined) {
+    candidates.push({ path: named, type: namedType });
+  }
+  for (const [path, type] of types.overrides) {
+    candidates.push({ path, type });
+  }
+  return candidates;
 }
 
 /** The relationships of the part at `path`, from its `_rels` part, in order. */
