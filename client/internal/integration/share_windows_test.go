@@ -188,15 +188,19 @@ const syncFile = `sync\file`
 //     without waiting for the reply.
 //
 // It opens syncFile through dir for writing, which the client can't answer
-// from its cache, sharing everything so parallel callers don't block each
-// other, and closes it. That's exact, with no polling. The server handles
-// each Session's messages in order, so the open is answered after
-// everything sent through dir before it. It pushes another Session's
-// change in the same handler that replies to that Session, so the open is
-// answered after the push, on the same connection. And the client applies
-// each push before it reads the next message. If the server ever queued
-// pushes or replies instead, the steps after catchUp would fail rather
-// than flake. On NTFS it's an ordinary open.
+// from its cache, and closes it. It shares everything, so parallel callers
+// in one Session don't block each other. Another Session's can still be
+// refused, as only one Session at a time can write a file (ADR 0043), so a
+// test that catches up through both sides uses requireCaughtUp.
+//
+// That's exact, with no polling. The server handles each Session's
+// messages in order, so the open is answered after everything sent through
+// dir before it. It pushes another Session's change in the same handler
+// that replies to that Session, so the open is answered after the push, on
+// the same connection. And the client applies each push before it reads
+// the next message. If the server ever queued pushes or replies instead,
+// the steps after catchUp would fail rather than flake. On NTFS it's an
+// ordinary open.
 func catchUp(dir string) string {
 	h, st := openFile(filepath.Join(dir, syncFile), open{access: bitWrite, share: shareAll, disposition: windows.FILE_OPEN})
 	if st == 0 {
@@ -516,7 +520,7 @@ func TestRenameAndDeleteMatchNTFS(t *testing.T) {
 
 	kinds := []struct {
 		name string
-		run  func(s sides, i int, first open) string
+		run  func(t *testing.T, s sides, i int, first open) string
 		// refused is, where the first open is of a folder, NTFS's result
 		// when the rename is refused.
 		refused string
@@ -534,8 +538,8 @@ func TestRenameAndDeleteMatchNTFS(t *testing.T) {
 			names := make([]string, len(firsts))
 			for i, first := range firsts {
 				names[i] = "first " + first.String()
-				ntfsResults[i] = k.run(ntfs, i, first)
-				volResults[i] = k.run(vol, i, first)
+				ntfsResults[i] = k.run(t, ntfs, i, first)
+				volResults[i] = k.run(t, vol, i, first)
 			}
 			requireConnected(t, vol)
 			compare(t, names, ntfsResults, volResults, func(i int) bool {
@@ -560,7 +564,7 @@ func TestRenameAndDeleteMatchNTFS(t *testing.T) {
 
 // renameOver holds target-i open with first, and renames source-i onto it
 // from the other side.
-func renameOver(s sides, i int, first open) string {
+func renameOver(_ *testing.T, s sides, i int, first open) string {
 	ta, tb := s.paths(fmt.Sprintf(`over\target-%d`, i))
 	_, sb := s.paths(fmt.Sprintf(`over\source-%d`, i))
 	h1, s1 := openFile(ta, first)
@@ -578,7 +582,7 @@ func renameOver(s sides, i int, first open) string {
 
 // renameFolder holds dir-i\inner open with first, and renames dir-i from
 // the other side.
-func renameFolder(s sides, i int, first open) string {
+func renameFolder(_ *testing.T, s sides, i int, first open) string {
 	ia, _ := s.paths(fmt.Sprintf(`folder\dir-%d\inner`, i))
 	_, db := s.paths(fmt.Sprintf(`folder\dir-%d`, i))
 	h1, s1 := openFile(ia, first)
@@ -596,14 +600,14 @@ func renameFolder(s sides, i int, first open) string {
 
 // renameHeldFolder holds dir-i open with first, as a folder, and renames
 // it from the other side.
-func renameHeldFolder(s sides, i int, first open) string {
+func renameHeldFolder(_ *testing.T, s sides, i int, first open) string {
 	dir := fmt.Sprintf(`held\dir-%d`, i)
 	return holdAndRenameFolder(s, dir, dir, first)
 }
 
 // renameAboveHeldFolder holds dir-i\sub open with first, as a folder, and
 // renames dir-i from the other side.
-func renameAboveHeldFolder(s sides, i int, first open) string {
+func renameAboveHeldFolder(_ *testing.T, s sides, i int, first open) string {
 	dir := fmt.Sprintf(`above\dir-%d`, i)
 	return holdAndRenameFolder(s, dir+`\sub`, dir, first)
 }
@@ -631,7 +635,8 @@ func holdAndRenameFolder(s sides, held, renamed string, first open) string {
 // the marking handle closes, and once the first closes too. The first side
 // catches up with the mark before its probes, and the other side catches
 // up after the marking handle closes.
-func deletePending(s sides, i int, first open) string {
+func deletePending(t *testing.T, s sides, i int, first open) string {
+	t.Helper()
 	pa, pb := s.paths(fmt.Sprintf(`delete\file-%d`, i))
 	h1, s1 := openFile(pa, first)
 	if s1 != 0 {
@@ -649,16 +654,12 @@ func deletePending(s sides, i int, first open) string {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "mark %s", status(markDelete(h)))
-	if c := catchUp(s.a); c != "ok" {
-		fmt.Fprintf(&b, ", catch up %s", c)
-	}
+	requireCaughtUp(t, s.a)
 	fmt.Fprintf(&b, ", probe a %s, probe b %s", probe(pa), probe(pb))
 	_ = windows.CloseHandle(h)
 	// The first side's close is the last release only once the server has
 	// had the mark's.
-	if c := catchUp(s.b); c != "ok" {
-		fmt.Fprintf(&b, ", catch up %s", c)
-	}
+	requireCaughtUp(t, s.b)
 	fmt.Fprintf(&b, ", after the mark closes: probe a %s", probe(pa))
 	_ = windows.CloseHandle(h1)
 	firstOpen = false
