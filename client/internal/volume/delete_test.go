@@ -433,9 +433,7 @@ func TestListingKeptAfterADelete(t *testing.T) {
 				d := newDeletes(t)
 				ctx := t.Context()
 				if tt.heldElsewhere {
-					d.s.mu.Lock()
-					d.s.heldElsewhere = map[uint64]bool{3: true}
-					d.s.mu.Unlock()
+					d.s.holdElsewhere(3)
 				}
 				a := d.openDeleter(winRead, way.options)
 				// Looked up before the Release is answered, as Word does.
@@ -464,9 +462,17 @@ func TestListingKeptAfterADelete(t *testing.T) {
 	}
 }
 
-// TestDeletesAlone checks when this Session counts on being the only one
+// soleHolderOf reports whether fsys counts on holding every Handle on the
+// file id.
+func (f *FS) soleHolderOf(id uint64) bool {
+	f.hmu.Lock()
+	defer f.hmu.Unlock()
+	return f.soleHolder[id]
+}
+
+// TestSoleHolder checks when this Session counts on being the only one
 // with a Handle on a file it marked Delete pending (#509).
-func TestDeletesAlone(t *testing.T) {
+func TestSoleHolder(t *testing.T) {
 	tests := []struct {
 		name          string
 		heldElsewhere bool
@@ -487,15 +493,44 @@ func TestDeletesAlone(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			d := newDeletes(t)
 			if tt.heldElsewhere {
-				d.s.mu.Lock()
-				d.s.heldElsewhere = map[uint64]bool{3: true}
-				d.s.mu.Unlock()
+				d.s.holdElsewhere(3)
 			}
 			fc := d.openDeleter(winRead, 0)
 			tt.after(d, fc)
-			if got := d.fsys.deletesAlone(3); got != tt.want {
-				t.Errorf("deletesAlone = %t, want %t", got, tt.want)
+			if got := d.fsys.soleHolderOf(3); got != tt.want {
+				t.Errorf("soleHolderOf = %t, want %t", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestRemovedAtTheLastRelease checks that a file this Session alone holds,
+// deleted through one open here, stays in the cache, Delete pending, while
+// another open here still has it: the server keeps it until that goes.
+func TestRemovedAtTheLastRelease(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	ctx := t.Context()
+	deleter := vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen, Access: vfs.Access{Read: true, Delete: true}, Share: vfs.ShareAll}
+	_, first := mustOpen(t, fsys, deleter)
+	_, second := mustOpen(t, fsys, deleter)
+	if _, err := first.SetDelete(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Cleanup(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if e, err := fsys.Resolve(ctx, aPath); err != nil || !e.DeletePending {
+		t.Errorf("Resolve with an open left = %+v, %v: want it there, Delete pending", e, err)
+	}
+	if err := second.Cleanup(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	before := len(s.callKinds())
+	if _, err := fsys.Resolve(ctx, aPath); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("Resolve after the last release = %v, want not found", err)
+	}
+	if got := s.callKinds()[before:]; len(got) != 0 {
+		t.Errorf("calls %q, want none", got)
 	}
 }

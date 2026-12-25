@@ -130,7 +130,7 @@ func (f *FS) Reconnected(resumed bool) {
 	if !resumed {
 		// The old Session's Handles stay for its grace (ADR 0040), and to
 		// the new one they're another Session's.
-		clear(f.alone)
+		clear(f.soleHolder)
 	}
 	f.hmu.Unlock()
 

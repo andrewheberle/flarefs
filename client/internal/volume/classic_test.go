@@ -558,9 +558,7 @@ func TestClassicDelete(t *testing.T) {
 		s := newServer()
 		fsys := newWriteFS(t, s, t.TempDir())
 		ctx := t.Context()
-		s.mu.Lock()
-		s.heldElsewhere = map[uint64]bool{3: true}
-		s.mu.Unlock()
+		s.holdElsewhere(3)
 		_, h := mustOpen(t, fsys, deleter)
 		if _, err := h.SetDelete(ctx, true); err != nil {
 			t.Fatal(err)
