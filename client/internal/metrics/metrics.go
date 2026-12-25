@@ -196,11 +196,11 @@ func (m *Metrics) Mount(volumeID string) {
 // WatchChunks reads the chunk cache's counts at each scrape.
 func (m *Metrics) WatchChunks(s *data.Store) {
 	m.reg.MustRegister(
-		counterFunc("chunk_cache_requests_total", "Reads of chunks, by whether the chunk was on disk or had to be downloaded.",
+		counterFunc("chunk_cache_requests_total", "Reads of chunks, by whether the chunk was on disk or in memory, or had to be downloaded.",
 			prometheus.Labels{"result": "hit"}, func() uint64 { return s.Stats().Hits }),
-		counterFunc("chunk_cache_requests_total", "Reads of chunks, by whether the chunk was on disk or had to be downloaded.",
+		counterFunc("chunk_cache_requests_total", "Reads of chunks, by whether the chunk was on disk or in memory, or had to be downloaded.",
 			prometheus.Labels{"result": "miss"}, func() uint64 { return s.Stats().Misses }),
-		counterFunc("chunk_cache_evictions_total", "Chunks dropped from the cache to keep it within its size.",
+		counterFunc("chunk_cache_evictions_total", "Chunks dropped from the cache to keep it within its size, or to make room on a full disk.",
 			nil, func() uint64 { return s.Stats().Evictions }),
 		counterFunc("chunk_cache_dropped_total", "Cached chunks dropped because something other than the client damaged or removed their files.",
 			prometheus.Labels{"reason": "damaged"}, func() uint64 { return s.Stats().Damaged }),
