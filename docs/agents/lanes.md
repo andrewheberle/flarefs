@@ -104,3 +104,16 @@ After a change to the page, publish it again to the same artifact. Its data stay
 3. In `~/.claude/settings.json`, keep merging for the user: `"permissions": {"deny": ["Bash(gh pr merge *)"]}`. It stops the usual command and not every way to merge, so it's a guardrail rather than a lock.
 4. Say what the PC does, for example `python3 ~/.claude/skills/lanes/scripts/lanes.py config --builders 2`. A new PC does nothing, on a dry run. One PC should be the lead: `--lead yes`.
 5. Run `/lanes` to see the plan. When it looks right, `config --dry-run no`, and `/loop /lanes`. A PC can't go live without steps 2 and 3, and goes back to a dry run if either stops being true.
+
+## Winding a PC down
+
+Do this before switching the PC to another account, for example, or handing it back. Leave its loop running, as only the loop gives its open PRs their review loop, fixes and `main`.
+
+1. If it's the lead, make another PC the lead first (`--lead yes` there), or no reviews are requested.
+2. On this PC, run `lanes.py config --builders 0 --triage 0 --lead no`, or ask its session to. If it keeps the private board, add `--board ''`.
+3. Merge or close its PRs as they become ready. The plan says that the PC is finishing up, and lists what it has left. If you close one without merging it, delete its branch too, as the branch is what claims the issue.
+4. The loop ends by itself once the PC has no claim, open PR or running agent left, and says so.
+
+With 0 builders but another role, the PC finishes its PRs in the same way, and its loop carries on for that role. Stopping the loop instead stops everything at once, and leaves its PRs where they are until the loop runs there again.
+
+To start again, set its number of builders and any role it had, such as `lanes.py config --builders 1`, and run `/loop /lanes`.

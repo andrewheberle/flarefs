@@ -265,6 +265,9 @@ def plan(snap, cfg, now, here=(), preparing=(), unpushed=None):
 
     here: issues with a worktree on this PC. preparing: issues its triage agents have.
     unpushed: files changed in worktrees that have no PR, by branch.
+
+    In the result, left is what a PC with 0 builders still has to finish, and finished says that
+    nothing more will come up for this PC as it's set. Only the session knows whether an agent is running.
     """
     issues, prs = snap["issues"], snap["prs"]
     people = [p for p in prs if not p["bot"]]
@@ -277,14 +280,16 @@ def plan(snap, cfg, now, here=(), preparing=(), unpushed=None):
     def ref(pr):
         return {"pr": pr["number"], "title": pr["title"]}
 
-    # Finish before starting: PRs with work left come first.
-    if cfg["builders"]:
-        verbs = {"loop": "review-loop", "fix": "fix-checks", "update": "take-in-main", "building": "build"}
-        for n, p in sorted(mine.items()):
-            if p is None:
-                out["do"].append({"action": "build", "issue": n, "title": issues.get(n, {}).get("title", "")})
-            elif p["stage"] in verbs:
-                out["do"].append({"action": verbs[p["stage"]], "issue": n, **ref(p)})
+    # Finish before starting: PRs with work left come first, even with no builders for new issues.
+    verbs = {"loop": "review-loop", "fix": "fix-checks", "update": "take-in-main", "building": "build"}
+    work = {n: {"issue": n, **(ref(p) if p else {"title": issues.get(n, {}).get("title", "")})} for n, p in sorted(mine.items())}
+    for n in work:
+        at = mine[n]["stage"] if mine[n] else "building"
+        if at in verbs:
+            out["do"].append({"action": verbs[at], **work[n]})
+    # A PR that waits on others is still left, as another merge can leave it needing main.
+    out["left"] = [] if cfg["builders"] else list(work.values())
+    out["finished"] = not (work or cfg["builders"] or cfg["triage"] or cfg["lead"] or cfg["board"] or cfg["dry_run"])
     busy = sum(p is None or p["stage"] in ACTIVE for p in mine.values())
 
     waiting = [p for p in people if p["stage"] in ("merge", "decision")]
@@ -318,7 +323,7 @@ def plan(snap, cfg, now, here=(), preparing=(), unpushed=None):
             elif len(waiting) >= cfg["max_waiting"]:
                 why = f"{len(waiting)} PRs are waiting on you"
             elif free <= 0:
-                why = "no builder is free" if cfg["builders"] else "this PC doesn't build"
+                why = "no builder is free" if cfg["builders"] else "this PC is set to start nothing new"
         if why:
             out["held"].append({"issue": n, "title": i["title"], "why": why})
         else:
@@ -503,6 +508,9 @@ def show(p, cfg, now):
         extra = f" (with {', '.join(f'#{n}' for n in a['with'])})" if a.get("with") else ""
         return f"{what} {'PR ' if 'pr' in a else ''}#{a.get('pr', a.get('issue'))} {a['title']}{extra}"
 
+    section("Finishing up, and starting nothing new. Left:", [f"PR #{w['pr']} {w['title']}" if "pr" in w else f"#{w['issue']} {w['title']}, which has no PR yet" for w in p["left"]])
+    if p["finished"]:
+        lines.extend(["", "This PC has nothing left to do, so its loop can end once none of its agents is running."])
     section("Would do now:" if cfg["dry_run"] else "Do now:", [did(a) for a in p["do"]] or ["nothing"])
     why = {"merge": "ready to merge", "decision": "needs your decision", "bot": "dependency update, ready to merge"}
     section("Waiting on you:", [f"PR #{y['pr']} {y['title']}: {why[y['stage']]}" for y in p["yours"]]
