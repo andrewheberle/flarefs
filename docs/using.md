@@ -257,6 +257,20 @@ FlareFS is built for documents. Some large files that applications rewrite in pl
 
 - **Disk images** (VM disks and the like): here be dragons. A busy virtual machine writes all over its disk, and each **Commit** of an image tens of GiB in size sends a list of tens of thousands of chunks. Keep them off a **Volume**.
 - **Databases used in place**, such as SQLite, Access, or MYOB and QuickBooks company files in single-user mode: they work from one machine, and a busy one commits often. Only one machine at a time can open one for writing (ADR 0043). On the second, Access says the file is in use, and SQLite opens it read-only, so its first write fails with "attempt to write a readonly database". Close it on one machine before opening it on another. A database kept open on the second machine keeps showing it as it was when it was opened, so quit and reopen it there to see the first machine's changes. Even a fresh read of a database another machine has open for writing isn't reliable: it can fail, or show it as it was at an earlier save. For a read you can rely on, close it on the other machine first.
+
+  **For SQLite, use [WAL mode](https://www.sqlite.org/wal.html)** if the application lets you choose. It saved two to three times as fast as SQLite's default mode when we measured it: a small transaction took about 170 ms rather than 560 ms with 60 ms of delay to the server, both with `synchronous` at `FULL`. That was measured on Linux, and not on Windows.
+
+  To turn it on, close the application, then run this once with SQLite's command-line tool. It prints `wal` if it worked, and the database stays in that mode unless the application sets another:
+
+  ```sh
+  sqlite3 path/to/file.db "PRAGMA journal_mode=WAL;"
+  ```
+
+  `PRAGMA journal_mode=DELETE;` goes back to the default.
+
+  - Still use the database from one machine at a time, as above. SQLite says WAL mode doesn't work over a network file system, because every program using the database has to share memory. Programs on one machine can do that on a mount, but programs on two machines can't.
+  - While the database is open, recent changes are in a `-wal` file beside it. Close the application before you copy, move or restore the database. If a `-wal` file is still there after a crash, keep the two together: without it, changes can be lost or the database left corrupt.
+  - Leave `synchronous` at `FULL`, SQLite's usual default, unless you can afford to lose recent work. With `NORMAL`, often suggested alongside WAL mode, a transaction takes under 1 ms because it isn't sent to the server. It stays on this machine alone until SQLite next copies the `-wal` file into the database, by default once that file reaches 1,000 pages (about 4 MB), or when the application closes the database. If the machine is lost before then, so are those transactions.
 - **Large PST files**: they work. Outlook's OST cache belongs on the local disk, not on a **Volume**.
 
 **Volume** names follow Windows rules on every machine (ADR 0011). So on Linux, `chmod` only sets or clears the Windows read-only attribute, from the owner's write bit. `chown` to another user, hard links (ADR 0042), symlinks, device nodes, FIFOs and extended attributes are refused.
