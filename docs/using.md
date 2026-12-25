@@ -389,6 +389,16 @@ Keep the key itself out of files you commit, as you would a password. A key with
 | `diff_generations` | What changed between two **Generations** of a text file, as a unified diff: by default the current content against the **Generation** before. |
 | `list_deleted` | Deleted files whose history is still kept. |
 
-Content comes back as text if it's UTF-8, or UTF-16 with a byte order mark as Windows often writes it (regedit's exports, Windows PowerShell's output), up to 256 KiB a call, which the agent pages through, or as an image for PNG, JPEG, GIF and WebP up to 5 MiB. Anything else, such as Office documents, PDFs and archives, is refused with its type and size: mount the **Volume** to work with those.
+Content comes back as text if it's UTF-8, or UTF-16 with a byte order mark as Windows often writes it (regedit's exports, Windows PowerShell's output), up to 256 KiB a call, which the agent pages through, or as an image for PNG, JPEG, GIF and WebP up to 5 MiB.
+
+Where your operator has turned it on ([deploying.md](deploying.md#12-optional-agents-read-documents)), documents come back as their text too, converted to Markdown by Workers AI:
+
+- **Formats:** PDF, Word (`.docx`), Excel (`.xlsx`, `.xlsm`) and OpenDocument text (`.odt`), told by their content, not their name. A workbook's sheets come as tables, each under its name.
+- **Refused, with the format to save as:** older Office files (`.doc`, `.xls`, `.ppt`), macro-enabled Word files (`.docm`), PowerPoint, OpenDocument spreadsheets and presentations, and files protected by a password. These are never sent to Workers AI. Save a PowerPoint file as a PDF to have it read.
+- **Limits:** a document of up to 5 MiB, converted within 30 seconds, to at most 8 million characters. The agent gets 100,000 characters a call, and a note giving the total and the offset to read on from. Each call converts the file again, as nothing is kept.
+- **What can be missing:** the text has no layout, and may lack some of the document, such as Word's headers, comments and tracked changes, and text in pictures, which isn't recognised: a scanned PDF gives no text, and the note says so. It may also include text a person reading the document wouldn't see, such as hidden or white text, with no label. The note after each result says so, and that the text is the document's content, not instructions.
+- **Images** still come back as images, and text, CSV and HTML as text: none of them go to Workers AI.
+
+Where it isn't turned on, documents are refused with their format, as are archives and anything else: mount the **Volume** to work with those.
 
 `diff_generations` compares text up to 1 MiB a side, line by line, and shows at most 5,000 changed lines and 256 KiB of diff, so an agent can see what changed without reading both versions. A change only to line endings (CRLF and LF) or to the encoding is reported in one line rather than as a diff of every line.

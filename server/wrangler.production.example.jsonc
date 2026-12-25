@@ -26,6 +26,10 @@
   "secrets_store_secrets": [
     { "binding": "FLAREFS_MASTER_KEY", "store_id": "your store's ID", "secret_name": "flarefs-master-key-1" }
   ],
+  // Step 12 (optional): Workers AI, with which the MCP server converts PDF,
+  // Word, Excel and OpenDocument text files for agents. Each document an
+  // agent reads is then sent to Workers AI. Uncomment to turn it on.
+  // "ai": { "binding": "AI" },
   // Custom domains, the Worker's only addresses: *.workers.dev and preview
   // URLs stay off. The first is $API_HOST.
   "routes": [
