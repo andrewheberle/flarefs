@@ -11,6 +11,7 @@ import (
 	"strconv"
 
 	"github.com/andrewheberle/flarefs/client/internal/logattr"
+	"github.com/andrewheberle/flarefs/client/internal/tracing"
 )
 
 // Source reads the content a sparse Working copy was filled from, or last
@@ -118,31 +119,34 @@ func sealBase(k *keys, st State, b *base) []byte {
 
 // saveBase writes b, the base of c's content with State st, sealed,
 // through a temporary file of its own, forced to disk first if synced. It
-// waits for that, and stops any save begun in the background before it from
-// replacing it. c.mu is held.
+// waits for that, and a save begun in the background before it never
+// replaces it. c.mu is held.
 func (c *Copy) saveBase(ctx context.Context, k *keys, st State, b *base, synced bool) error {
 	n := c.dir.saves.Add(1)
-	c.lastSave.Store(n)
 	return c.dir.writeBase(ctx, c, st, sealBase(k, st, b), n, synced)
 }
 
 // saveBaseLater saves b, the base of c's content with State st, as
 // saveBase does, forced to disk, but in the background: the first write to
-// a file and the close after a Commit wait for no flush (#581). A later
-// save, or the copy's removal, stops it from replacing the base, and Close
-// waits for it. Until it ends, the base it replaces, if any, stays, and a
-// failure is logged as failed says, with the base's Generation (ADR 0038).
-// c.mu is held.
+// a file and the close after a Commit wait for no flush (#581). It never
+// replaces a base saved after it began, nor lands once the copy is removed,
+// and Close waits for it. Until it lands, the base it replaces, if any,
+// stays, and a failure is logged as failed says, with the base's Generation
+// (ADR 0038). c.mu is held.
 func (c *Copy) saveBaseLater(ctx context.Context, k *keys, st State, b *base, failed string) {
 	d := c.dir
 	n := d.saves.Add(1)
-	c.lastSave.Store(n)
 	sealed := sealBase(k, st, b)
 	ctx = context.WithoutCancel(ctx)
 	d.flushes.Add(1)
 	go func() {
 		defer d.flushes.Done()
-		if err := d.writeBase(ctx, c, st, sealed, n, true); err != nil {
+		ctx, span := tracing.Start(ctx, "working copy base save")
+		defer span.End()
+		tracing.SetID(span, c.id)
+		err := d.writeBase(ctx, c, st, sealed, n, true)
+		tracing.Record(span, err)
+		if err != nil {
 			_, log := d.sources()
 			log.WarnContext(ctx, failed, slog.Uint64("generation", b.generation), logattr.Local("err", err))
 		}
@@ -152,8 +156,9 @@ func (c *Copy) saveBaseLater(ctx context.Context, k *keys, st State, b *base, fa
 // writeBase writes sealed, the base sealBase sealed for the Working copy
 // st is of, held by c, through a temporary file named for n, the save's
 // number, forced to disk first if synced. It renames it into place only if
-// n is still c's last save: a later save, or the copy's removal, has
-// replaced it.
+// no later save has landed, nor the copy been removed, meanwhile: so a save
+// that's overtaken while forcing its base to disk still lands if the save
+// that overtook it fails, and the last good base stays.
 func (d *Dir) writeBase(ctx context.Context, c *Copy, st State, sealed []byte, n uint64, synced bool) error {
 	path := d.basePath(st.Name())
 	tmp := path + "-" + strconv.FormatUint(n, 10) + tmpSuffix
@@ -166,11 +171,13 @@ func (d *Dir) writeBase(ctx context.Context, c *Copy, st State, sealed []byte, n
 		err = ctx.Err()
 	}
 	if err == nil {
-		// Under c.saving, so a removal can't come between the check and
-		// the rename.
+		// Under c.saving, so a removal, or another save, can't come between
+		// the check and the rename.
 		c.saving.Lock()
-		if c.lastSave.Load() == n {
-			err = os.Rename(tmp, path)
+		if n > c.landed {
+			if err = os.Rename(tmp, path); err == nil {
+				c.landed = n
+			}
 		}
 		c.saving.Unlock()
 	}

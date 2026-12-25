@@ -731,9 +731,9 @@ func (d *Dir) setAside(id uint64) error {
 // remove deletes c's files, named name, and stops a save of its base
 // under way in the background from leaving one behind.
 func (d *Dir) remove(c *Copy, name string) {
-	c.lastSave.Store(d.saves.Add(1))
 	c.saving.Lock()
 	defer c.saving.Unlock()
+	c.landed = d.saves.Add(1)
 	_ = os.Remove(d.contentPath(name))
 	_ = os.Remove(d.statePath(name))
 	_ = os.Remove(d.basePath(name))
@@ -1040,13 +1040,13 @@ type Copy struct {
 	// unsaved says its horizon was lowered but couldn't be saved yet.
 	based   *base
 	unsaved bool
-	// lastSave is the number of the last save of the base begun, or of
-	// the copy's removal, and saving is held while a save renames its base
-	// into place or the copy's files are removed, so a save that's been
-	// replaced meanwhile never lands (saveBaseLater).
-	lastSave atomic.Uint64
-	saving   sync.Mutex
-	state    State
+	// landed is the number of the last save of the base to land, or of
+	// the copy's removal, and saving guards it, held while a save renames
+	// its base into place or the copy's files are removed, so an older save
+	// never replaces a newer one, nor lands after a removal (saveBaseLater).
+	saving sync.Mutex
+	landed uint64
+	state  State
 	// late is set if the changes are all late writes (WriteLateAt), and early
 	// counts the writes and truncations that weren't, so that a Commit can
 	// tell which came during it.

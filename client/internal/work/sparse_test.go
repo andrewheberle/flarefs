@@ -875,6 +875,42 @@ func TestSparseRebaseSavesALoweredHorizon(t *testing.T) {
 	checkLeftover(t, root, m.store, m.b, 0)
 }
 
+// TestSparseOvertakenSaveStillLands checks a Commit's base, overtaken by
+// the next Commit's while it was forced to disk, still lands if the next
+// one's save fails: the last good base stays, not the one before it.
+func TestSparseOvertakenSaveStillLands(t *testing.T) {
+	const size = 8 << 20
+	root := t.TempDir()
+	m := sparseModelIn(t, root, randomBytes(size, 1))
+	m.c.dir.flushes.Wait()
+	// The first flush waits until let go, and the second fails.
+	entered, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	hook := func(f *os.File) error {
+		if calls.Add(1) == 1 {
+			close(entered)
+			<-release
+			return f.Sync()
+		}
+		return errors.New("blocked")
+	}
+	m.c.dir.syncHook.Store(&hook)
+	m.write(randomBytes(10, 2), 3<<20)
+	m.commit()
+	<-entered
+	m.write(randomBytes(10, 3), 5<<20)
+	m.commit()
+	close(release)
+	m.c.dir.flushes.Wait()
+	m.c.dir.syncHook.Store(nil)
+	if b := savedBase(t, m.c.dir); b.generation != 4 {
+		t.Errorf("the saved base is Generation %d, want the first Commit's, 4", b.generation)
+	}
+	m.write(randomBytes(10, 4), 6<<20)
+	m.c.dir.Close()
+	checkLeftover(t, root, m.store, m.b, 0)
+}
+
 // TestSparseCommitNeedsLostChunk checks a Commit that must read a chunk
 // gone from the Volume fails, and leaves the Copy dirty.
 func TestSparseCommitNeedsLostChunk(t *testing.T) {
