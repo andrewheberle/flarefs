@@ -27,6 +27,14 @@ Add it to `FLAREFS_VOLUMES` in `wrangler.production.jsonc`, with its `id`, `labe
 
 Who may use a **Volume** is its `users` list: emails, or `"*"` for everyone who signs in. Change the list and deploy.
 
+A change to the list applies to new **Sessions**, and to every chunk and web request, as soon as the Worker runs the new config. For a **Session** that's already open, it applies when the **Volume**'s object next wakes with the new config, or when the **Session** renews its sign-in, about hourly while in use. By Cloudflare's documentation, an object can take some minutes after a deploy to run the new config. An idle **Volume**'s object wakes for the next call, and applies the list before answering it. A **Service account**'s **Session** doesn't renew, so for one the change applies when the object wakes.
+
+The **Session**'s connection is then closed, and its client reconnects through the Worker. The mount of someone no longer on the list ends, and any locks it held are freed within 90 seconds. The mount of someone who's on it carries on with the files it has open. The web app reconnects too, but an upload under way there may have to be tried again.
+
+To end someone's **Sessions** at once, revoke their **Grants** (below), or the **Service account** or its key, once the deploy has finished. That closes their open connections and frees those **Sessions**' locks at once. If a connection has already closed, as above or because it dropped, its locks are still freed within 90 seconds. Someone still on another **Volume**'s list then signs in again for it.
+
+If the object can't read `FLAREFS_VOLUMES`, it logs an error and closes no **Session** over the list, but native clients' **Sessions** can't renew until a deploy corrects it.
+
 Signing in gives each client a **Grant**. Access tokens last an hour and refresh tokens 30 days, renewed while in use. Each renewal asks the identity provider again, so a user the provider has disabled or removed loses access within the hour. A provider that gives no refresh token isn't asked again, and its users keep access until their **Grants** expire unused, 30 days after their last renewal.
 
 A mount renews its **Session**'s sign-in in place as its token is renewed (ADR 0041), so it keeps the files it has open, and their locks, through each hour. A **Session** whose token has expired can do nothing until it renews, but a **Device** left on, connected and idle, with a document open, keeps that document **Locked** after its user is disabled at the provider: until it sleeps or disconnects, or, once 30 days have passed since its token expired, until the **Volume** next pushes a change to its **Sessions**, which ends that one. Revoking by the user's email or the **Device**'s ID (step 3 below) frees those locks at once, even after the **Grant** has expired unused, 30 days after its last renewal.

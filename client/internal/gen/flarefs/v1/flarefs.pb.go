@@ -160,7 +160,9 @@ const (
 	Code_CODE_NO_SPACE Code = 21
 	// The token that signed the Session in has expired (ADR 0041), and the
 	// call wasn't applied. Sent only to a Session whose Hello set
-	// renews_sign_in: the client sends Renew, then the call again.
+	// renews_sign_in: the client sends Renew, then the call again. In reply to
+	// a Renew, it means the server couldn't check the Volume's users list, and
+	// the Session wasn't renewed: its token's expiry stays as it was.
 	Code_CODE_SIGN_IN_EXPIRED Code = 22
 )
 
@@ -4504,7 +4506,9 @@ func (x *ListHoldersResult) GetHolders() []*Holder {
 // was expired. Answered even when the Session has expired. A credential
 // that isn't valid, or is for another Principal, Grant, account or Device,
 // gets no Reply: the server closes the WebSocket with 4401 and ends the
-// Session, releasing its Handles.
+// Session, releasing its Handles. If the server's list of the Volume's users
+// doesn't have the Principal, it closes the WebSocket with 1012, and the
+// client reconnects, resuming the Session if it's still let in.
 type Renew struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Credential    string                 `protobuf:"bytes,1,opt,name=credential,proto3" json:"credential,omitempty"`
