@@ -338,7 +338,7 @@ flarefs restore --master-key-file "$SECRETS_DIR/master-key-1" /mnt/backups/<volu
 - **If the Volume is rolled back while it runs,** it stops with `the Volume was rolled back while this ran, so files it restored may be gone`, and exits with 1. First check that the files are still wanted, as the **Rollback** may have been made to undo this very restore. Then run it again:
   - For a restore of `/`, add `--into-existing`, and `--snapshot` with the ID of the same snapshot, which the first line it printed gives.
   - With `--beside`, delete or rename the new file or folder first, if it's still there.
-  - A file it was restoring at that moment can be left empty. Running it again fills it in, except with `--beside`, which starts afresh.
+  - Files it was restoring at the moment the **Volume** went back to can be left empty, up to as many as it restores at once. Running it again fills them in, except with `--beside`, which starts afresh. Read-only files it had just restored by then can be left writable, and running it again doesn't change that.
 
   A dry run stops in the same way, and says that what it found may be out of date. A **Rollback** in the last moments of a restore can go unnoticed, so after making one, check what a restore that was running at the time brought back.
 - **Only chunks the Volume lacks are uploaded.** For content the **Volume** still has, such as in its history, that's none.
