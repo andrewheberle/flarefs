@@ -33,7 +33,9 @@ async function chosenFile() {
 
 async function open() {
   current = await chosenFile();
-  const which = $("editor").value;
+  // Only the harness's own editors, whatever the URL asks for.
+  const which = { euro: "euro", superdoc: "superdoc" }[$("editor").value];
+  if (!which) return status("no such editor");
   window.s8 = { ...window.s8, state: "loading", editor: which, name: current.name, started: performance.now() };
   status(`loading ${which}`);
   $("save").disabled = true;

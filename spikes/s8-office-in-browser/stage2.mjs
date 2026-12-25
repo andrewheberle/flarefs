@@ -77,6 +77,8 @@ const EDITORS = {
     async edit(p) {
       // A click can land on a picture or a chart, which takes the focus
       // away from the text; focus the text itself.
+      // It also lays the document out after it says it's ready.
+      await p.waitForTimeout(1000);
       const sd = p.frames().find((f) => f.url().includes("/superdoc.html"));
       await sd.evaluate(() => document.querySelector(".ProseMirror[contenteditable=true], .ProseMirror")?.focus());
       await p.keyboard.press("Control+Home");
@@ -158,8 +160,12 @@ for (const [editor, ed] of Object.entries(EDITORS)) {
         const n = after.text.split(MARKER).length - 1;
         row.edit = n === 1 ? "yes" : `marker found ${n} times`;
         after.text = after.text.replace(MARKER, "").replace(/\s+/g, " ").trim();
-        // Typed at the start, it can land inside a tracked change too.
-        after["tracked changes"] = after["tracked changes"].map((t) => t.replace(`${MARKER} `, "").replace(MARKER, ""));
+        // Typed at the start, it can land inside a tracked change too. In a
+        // file with Track Changes on, the edit is rightly a tracked change of
+        // the harness's own user, Tester, which the original didn't have.
+        after["tracked changes"] = after["tracked changes"].map((t) =>
+          t.replace(`${MARKER} `, "").replace(MARKER, "").replace(/^(authors: .*?)\bTester(, )?/, "$1").replace(/, $/, ""),
+        );
       } else {
         const n = after.text.filter((t) => t.endsWith(`=${MARKER}`)).length;
         row.edit = n === 1 ? "yes" : `marker found ${n} times`;
