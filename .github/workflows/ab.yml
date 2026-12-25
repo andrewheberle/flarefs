@@ -1,0 +1,91 @@
+name: AB test (temporary)
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  ab:
+    name: ab ${{ matrix.n }}
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4, 5, 6, 7, 8]
+    runs-on: windows-latest
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: server/.node-version
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: client/go.mod
+          cache-dependency-path: client/go.sum
+      - name: Install WinFsp
+        shell: pwsh
+        run: |
+          winget install --id=WinFsp.WinFsp --source=winget --exact --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
+          if (-not (Test-Path 'C:\Program Files (x86)\WinFsp\bin\winfsp-x64.dll')) { choco install winfsp -y --no-progress }
+          if (-not (Test-Path 'C:\Program Files (x86)\WinFsp\bin\winfsp-x64.dll')) { throw 'WinFsp is not installed' }
+      - name: Make a Dev Drive
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          (Get-CimInstance Win32_Processor | Select-Object -First 1).Name | Out-File -Encoding utf8 out/cpu.txt
+          Get-Content out/cpu.txt
+          $vhd = Join-Path $env:RUNNER_TEMP 'devdrive.vhdx'
+          $script = Join-Path $env:RUNNER_TEMP 'devdrive.txt'
+          @("create vdisk file=`"$vhd`" maximum=65536 type=expandable", "select vdisk file=`"$vhd`"", 'attach vdisk', 'convert gpt', 'create partition primary', 'assign letter=R') | Set-Content -Encoding ascii $script
+          diskpart /s $script
+          if ($LASTEXITCODE -ne 0) { throw "diskpart exited with $LASTEXITCODE" }
+          Format-Volume -DriveLetter R -DevDrive -FileSystem ReFS -Confirm:$false -Force -ErrorAction Stop | Out-Null
+          New-Item -ItemType Directory -Path 'R:\tmp', 'R:\cache' | Out-Null
+          New-Item -ItemType Directory -Force -Path (Join-Path $env:RUNNER_TEMP 'ntfscache') | Out-Null
+          "FLAREFS_INTEGRATION_TMP=R:\tmp" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          Get-Volume | Where-Object DriveLetter | Format-Table DriveLetter, FileSystem, Size, SizeRemaining
+          exit 0
+      - name: Keep Defender off the mounts
+        shell: pwsh
+        run: |
+          try {
+            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+            Add-MpPreference -ExclusionPath 'W:\', 'X:\', 'Y:\', 'Z:\' -ErrorAction Stop
+          } catch { Write-Host "Couldn't change Defender's settings: $_" }
+          exit 0
+      - name: Make both clients
+        run: |
+          (cd server && npm ci)
+          # A is the client as it is; B skips the flush of the base.
+          git worktree add --detach ../B HEAD
+          cp -r server/node_modules ../B/server/
+          sed -i 's|err = f.Sync() // AB_SYNC|err = nil // AB_SYNC skipped|' ../B/client/internal/work/sparse.go
+          grep -c 'AB_SYNC skipped' ../B/client/internal/work/sparse.go
+          ln -s "$PWD" ../A
+      - name: Alternate them
+        env:
+          FLAREFS_BENCH_REPEAT: "5"
+        run: |
+          out=$(cygpath -m "$PWD/out")
+          dev='R:\cache'
+          ntfs=$(cygpath -w "$RUNNER_TEMP/ntfscache")
+          i=0
+          for combo in A-dev B-dev A-ntfs B-ntfs B-ntfs A-ntfs B-dev A-dev; do
+            i=$((i + 1))
+            v=${combo%-*}; d=${combo#*-}
+            if [ "$d" = dev ]; then cache=$dev; else cache=$ntfs; fi
+            (cd "../$v/client" && AB_CACHE_TMP="$cache" AB_TRACE="$out/$i-$combo.trace" FLAREFS_BENCH_RESULTS="$out/$i-$combo.json" \
+              go test -tags integration,bench -count=1 -v -timeout 12m -run 'TestScenarios/write-large-file-warm$' ./internal/integration/) > "out/$i-$combo.log" 2>&1 || echo "$i-$combo failed"
+            grep -A3 'write-large-file-warm (' "out/$i-$combo.log" || tail -30 "out/$i-$combo.log"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: ${{ !cancelled() }}
+        with:
+          name: ab-${{ matrix.n }}
+          path: out
