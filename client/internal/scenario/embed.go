@@ -118,8 +118,12 @@ func formatCounts(c Counts) string {
 type Results struct {
 	// Platform is the GOOS the suite ran on, and Target what it ran
 	// against, such as the integration harness.
-	Platform  string    `json:"platform"`
-	Target    string    `json:"target"`
+	Platform string `json:"platform"`
+	Target   string `json:"target"`
+	// CPU names the machine's processor, as CPU gives it, or is empty if
+	// it's unknown, as in results from before #581. A CI runner's CPU
+	// decides some actions' times.
+	CPU       string    `json:"cpu,omitempty"`
 	Started   time.Time `json:"started"`
 	Scenarios []*Result `json:"scenarios"`
 }
