@@ -1256,6 +1256,13 @@ func (f *FS) settleDoubts(ctx context.Context, id, gen uint64, c *work.Copy) (bo
 	// Counted once, now the server's Used space has it.
 	f.savedCopy(id, uint64(d.Size), c)
 	f.advanced(id, got, false, c)
+	// Times held since its snapshot, with nothing written since, which no
+	// Commit will carry now, as a Commit's are (FS.commit).
+	if times, ok := c.TakeTimes(); ok {
+		if _, err := f.setInfoCall(ctx, id, vfs.Info{Created: timeOf(times.Created), Written: timeOf(times.Written), Changed: timeOf(times.Changed)}); err != nil {
+			f.log.WarnContext(ctx, "can't set the times held for a save whose reply was lost", slog.Uint64("id", id), slog.Any("err", err))
+		}
+	}
 	return true, nil
 }
 
@@ -1718,7 +1725,12 @@ func (f *FS) recoverCrashed(ctx context.Context, d *work.Dir) error {
 // so. If the file differs or is gone, or that can't be read, it reports
 // false.
 func (f *FS) holdsLeftover(ctx context.Context, d *work.Dir, st work.State) bool {
-	if !st.Dirty {
+	if !st.Dirty || len(st.Path) == 0 {
+		return false
+	}
+	// The file at the leftover's path must be the one with its ID: after a
+	// Rollback, the ID can name another file (ADR 0027).
+	if e, err := f.Cache.Resolve(ctx, st.Path); err != nil || e.ID != st.ID {
 		return false
 	}
 	content, err := d.OpenLeftover(ctx, st)

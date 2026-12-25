@@ -3424,6 +3424,15 @@ func TestCopyAtAPathTaken(t *testing.T) {
 			s.files[50] = &sfile{parent: 2, name: at, gen: 1}
 			s.put(50, []byte(tt.there))
 			fsys := newWriteFS(t, s, root)
+			// Whether what's at a copy's path is looked up, rather than the
+			// file's own, which recovery compares the changes with first.
+			var checked atomic.Bool
+			fsys.call = &interceptor{s, func(_ context.Context, m *flarefsv1.ClientMessage) (bool, error) {
+				if p := m.GetLookup().GetPath(); len(p) > 0 && p[len(p)-1] != "a.txt" {
+					checked.Store(true)
+				}
+				return false, nil
+			}}
 			if err := fsys.Recover(t.Context()); err != nil {
 				t.Fatal(err)
 			}
@@ -3437,7 +3446,7 @@ func TestCopyAtAPathTaken(t *testing.T) {
 			if !maps.Equal(got, tt.want) {
 				t.Errorf("copies %q, want %q", got, tt.want)
 			}
-			if checked := slices.Contains(s.callKinds(), "lookup"); checked != tt.checked {
+			if checked := checked.Load(); checked != tt.checked {
 				t.Errorf("what's there checked %v, want %v", checked, tt.checked)
 			}
 		})
@@ -3854,6 +3863,8 @@ func TestRecoveryComparesWithTheFile(t *testing.T) {
 		{"the file holds the same", []byte("unsaved"), false},
 		{"the file differs", []byte("original"), true},
 		{"the file is gone", nil, true},
+		// After a Rollback, as its ID can name another file (ADR 0027).
+		{"the file holds the same, at another path", []byte("unsaved"), true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -3867,6 +3878,13 @@ func TestRecoveryComparesWithTheFile(t *testing.T) {
 				s.mu.Unlock()
 			} else {
 				s.commitElsewhere(3, tt.file)
+			}
+			if strings.HasSuffix(tt.name, "at another path") {
+				s.mu.Lock()
+				s.files[3].name = "b.txt"
+				s.mu.Unlock()
+				fsys.Stale(3)
+				fsys.StaleFolder([]string{"Docs"})
 			}
 			if err := fsys.Recover(t.Context()); err != nil {
 				t.Fatal(err)
@@ -3882,4 +3900,36 @@ func TestRecoveryComparesWithTheFile(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestSettledOnOpenSendsTheTimesHeld holds times on a Working copy after a
+// save whose reply was lost, with nothing written since, and opens the file
+// for writing: the open finds the save landed, and sends the times, which no
+// Commit will carry now.
+func TestSettledOnOpenSendsTheTimesHeld(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	losing(fsys, s, lose{"commit", true, session.ErrNoReply})
+	h, err := fsys.OpenWrite(t.Context(), 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, h, "mine", 0)
+	if err := h.Flush(t.Context()); err == nil {
+		t.Fatal("the save succeeded, though its reply was lost")
+	}
+	written := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	if _, err := fsys.SetInfo(t.Context(), 3, vfs.Info{Written: &written}); err != nil {
+		t.Fatal(err)
+	}
+	_ = h.Close()
+	again, err := fsys.OpenWrite(t.Context(), 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = again.Close() }()
+	if _, got, _ := s.timesOf(3); got != written.UnixNano() {
+		t.Errorf("the file was written at %v, want %v", time.Unix(0, got).UTC(), written)
+	}
+	wantSavedInTheFile(t, s, "mineinal")
 }

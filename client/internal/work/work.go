@@ -96,8 +96,9 @@ type Doubt struct {
 	Base   uint64
 	Size   int64
 	Pieces []Piece
-	// writes, holds and replaced are the Copy's counts at its snapshot.
-	writes, holds, replaced uint64
+	// writes, early, holds and replaced are the Copy's counts at its
+	// snapshot.
+	writes, early, holds, replaced uint64
 }
 
 // InDoubtError is the error a Commit's function returns, wrapping its
@@ -1165,6 +1166,9 @@ func (c *Copy) Settle(ctx context.Context, gen uint64, d Doubt) bool {
 			c.state.Times = Times{}
 		}
 	}
+	// As a Commit that succeeds has it: what's left unsaved is all late
+	// writes unless another write came since the snapshot.
+	c.late = c.early == d.early
 	c.rebaseLocked(ctx, gen, d.Size, d.Pieces)
 	if err := c.saveLocked(); err != nil {
 		_, log := c.dir.sources()
@@ -1665,7 +1669,7 @@ func (c *Copy) Commit(ctx context.Context, obs Observer, commit func(content io.
 	case errors.As(err, &doubt):
 		c.setDoubtsLocked(append(slices.Clone(c.state.Doubts), Doubt{
 			Base: doubt.Base, Size: snap.size, Pieces: pieces,
-			writes: snap.writes, holds: snap.holds, replaced: snap.replaced,
+			writes: snap.writes, early: snap.early, holds: snap.holds, replaced: snap.replaced,
 		}))
 		return err
 	case errors.Is(err, ErrSavedElsewhere):

@@ -900,3 +900,34 @@ func TestCommitsInDoubt(t *testing.T) {
 		})
 	}
 }
+
+// TestSettleKeepsLateWritesLate checks that a Copy settled on a Commit in
+// doubt says what's left unsaved is all late writes, as a Commit that
+// succeeds would, unless an ordinary write came after its snapshot.
+func TestSettleKeepsLateWritesLate(t *testing.T) {
+	for _, ordinary := range []bool{false, true} {
+		t.Run(fmt.Sprintf("an ordinary write since: %v", ordinary), func(t *testing.T) {
+			_, c := filledCopy(t, "mine")
+			lost := errors.New("the reply was lost")
+			if err := c.Commit(t.Context(), nil, func(io.ReaderAt, int64, []Piece, State) (uint64, error) {
+				return 0, &InDoubtError{Base: 3, Err: lost}
+			}); !errors.Is(err, lost) {
+				t.Fatal(err)
+			}
+			if _, err := c.WriteLateAt(t.Context(), []byte("!"), 4, c.Overwrites()); err != nil {
+				t.Fatal(err)
+			}
+			if ordinary {
+				if _, err := c.WriteAt(t.Context(), []byte("?"), 5); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !c.Settle(t.Context(), 8, c.State().Doubts[0]) {
+				t.Fatal("not settled")
+			}
+			if v, _ := c.View(); !v.Dirty || v.Late == ordinary {
+				t.Errorf("view %+v, want dirty, and late: %v", v, !ordinary)
+			}
+		})
+	}
+}
