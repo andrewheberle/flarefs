@@ -673,7 +673,7 @@ func (s *Snapshot) Chunk(ctx context.Context, x Extent) (_ []byte, err error) {
 		return nil, fmt.Errorf("reading a chunk: %w", err)
 	}
 	dir, name := chunkPath(s.cipher.chunkName(x.SHA256))
-	file, err := s.files.Open(path.Join(chunksDir, dir, name))
+	file, err := within(ctx, s.files).Open(path.Join(chunksDir, dir, name))
 	if err != nil {
 		return nil, fmt.Errorf("opening a chunk: %w", err)
 	}
@@ -700,7 +700,7 @@ func (s *Snapshot) hasChunk(ctx context.Context, x Extent) error {
 		return fmt.Errorf("looking for a chunk: %w", err)
 	}
 	dir, name := chunkPath(s.cipher.chunkName(x.SHA256))
-	info, err := fs.Stat(s.files, path.Join(chunksDir, dir, name))
+	info, err := fs.Stat(within(ctx, s.files), path.Join(chunksDir, dir, name))
 	if err != nil {
 		return fmt.Errorf("looking for a chunk: %w", err)
 	}

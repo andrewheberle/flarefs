@@ -78,6 +78,17 @@ type storeFS struct {
 	store store
 }
 
+// within returns files, reading a bucket only until ctx ends, which can be
+// before the command's does: a restore is stopped by itself, and a bucket that
+// doesn't answer is asked again for minutes.
+func within(ctx context.Context, files fs.FS) fs.FS {
+	if s, ok := files.(storeFS); ok {
+		s.ctx = ctx
+		return s
+	}
+	return files
+}
+
 func (s storeFS) Open(name string) (fs.File, error) {
 	body, err := s.store.get(s.ctx, name, 0, -1)
 	if err != nil {
