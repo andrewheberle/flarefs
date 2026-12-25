@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.10.0](https://github.com/andrewheberle/flarefs/compare/v0.9.0...v0.10.0) (2026-12-25)
+
+
+### Features
+
+* **client:** print flarefs history as JSON lines with --json ([#722](https://github.com/andrewheberle/flarefs/issues/722)) ([2afc7a2](https://github.com/andrewheberle/flarefs/commit/2afc7a2be3386c61acb41c253131e8c7a7bfa537))
+* **server:** log each restore of a Generation or a deleted file ([#686](https://github.com/andrewheberle/flarefs/issues/686)) ([023f501](https://github.com/andrewheberle/flarefs/commit/023f501b99433733675db29a9e9519878a26e6ac))
+* **server:** recover deleted empty files, and attributes and dates, from Generation history ([#706](https://github.com/andrewheberle/flarefs/issues/706)) ([1042892](https://github.com/andrewheberle/flarefs/commit/104289246912733f449d0accf56fd154edbb509a))
+
+
+### Bug Fixes
+
+* **client:** drop unsaved changes of a file replaced here on Windows ([#718](https://github.com/andrewheberle/flarefs/issues/718)) ([4c14089](https://github.com/andrewheberle/flarefs/commit/4c14089640332de59b1cc11c32791ad63bda0e40))
+* **client:** find out whether a save whose reply was lost landed ([#732](https://github.com/andrewheberle/flarefs/issues/732)) ([bb4ab31](https://github.com/andrewheberle/flarefs/commit/bb4ab31bed21f0dfa18bb2312a4044d16a7acb95))
+* **client:** keep a connection whose ping is late while replies arrive ([#720](https://github.com/andrewheberle/flarefs/issues/720)) ([7e3b15c](https://github.com/andrewheberle/flarefs/commit/7e3b15cd0ecf3463ee8e5006383bcb231a051449))
+* **client:** report a full local disk as disk full on Windows, and log it ([#719](https://github.com/andrewheberle/flarefs/issues/719)) ([bbec0c1](https://github.com/andrewheberle/flarefs/commit/bbec0c14b581215cfb7318fecb749cfe593e336e))
+* **client:** resend an upload whose reused connection was closed ([#700](https://github.com/andrewheberle/flarefs/issues/700)) ([397389e](https://github.com/andrewheberle/flarefs/commit/397389e95f05e1f88e1d05946d213a0edbc78493))
+* **client:** save Conflicted and Recovered copies in one CreateFile ([#688](https://github.com/andrewheberle/flarefs/issues/688)) ([77860a4](https://github.com/andrewheberle/flarefs/commit/77860a49f1a6cef0cae6022711a3bcdc62aa6318))
+* **client:** stop restore --to-volume if the Volume is rolled back while it runs ([#743](https://github.com/andrewheberle/flarefs/issues/743)) ([ce542d2](https://github.com/andrewheberle/flarefs/commit/ce542d2338717ff6cdeecaa96958f98da0fe12a3))
+* **server:** apply a changed users list when a Session renews ([#746](https://github.com/andrewheberle/flarefs/issues/746)) ([6ea4d92](https://github.com/andrewheberle/flarefs/commit/6ea4d92c5b84aab4f4ae25c65e5af6f4cd7b4e9b))
+
 ## [0.9.0](https://github.com/andrewheberle/flarefs/compare/v0.8.1...v0.9.0) (2026-12-24)
 
 
