@@ -411,6 +411,8 @@ func TestSparseCopyRebases(t *testing.T) {
 		}
 	}
 	m.check()
+	// The new base is saved in the background (#581).
+	m.c.dir.flushes.Wait()
 	k, err := m.c.dir.key()
 	if err != nil {
 		t.Fatal(err)
@@ -783,20 +785,13 @@ func TestSparseFailedTruncate(t *testing.T) {
 	checkLeftover(t, root, m.store, m.b, 0)
 }
 
-// blockBaseSaves makes saving Working copy 1's base fail, by putting a
-// folder where its temporary file goes, until the returned func is called.
+// blockBaseSaves makes forcing d's bases to disk fail, and so the saves
+// that do, until the returned func is called.
 func blockBaseSaves(t *testing.T, d *Dir) func() {
 	t.Helper()
-	tmp := d.basePath("1") + tmpSuffix
-	// Not empty, so the failed save's clean-up can't remove it.
-	if err := os.MkdirAll(filepath.Join(tmp, "x"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	return func() {
-		if err := os.RemoveAll(tmp); err != nil {
-			t.Fatal(err)
-		}
-	}
+	fail := func(*os.File) error { return errors.New("blocked") }
+	d.syncHook.Store(&fail)
+	return func() { d.syncHook.Store(nil) }
 }
 
 // TestSparseShrinkSavedBeforeGrowth checks a sparse Copy shrunk below its
@@ -823,7 +818,8 @@ func TestSparseShrinkSavedBeforeGrowth(t *testing.T) {
 }
 
 // TestSparseRebaseFails checks a sparse Copy whose new base can't be saved
-// after a Commit keeps reading from the old one, as saved.
+// after a Commit keeps the old one saved, which its leftover reads the same
+// with.
 func TestSparseRebaseFails(t *testing.T) {
 	const size = 8 << 20
 	root := t.TempDir()
@@ -831,6 +827,7 @@ func TestSparseRebaseFails(t *testing.T) {
 	m.write(randomBytes(10, 2), 3<<20)
 	unblock := blockBaseSaves(t, m.c.dir)
 	m.commit()
+	m.c.dir.flushes.Wait()
 	unblock()
 	m.check()
 	k, err := m.c.dir.key()
@@ -841,6 +838,75 @@ func TestSparseRebaseFails(t *testing.T) {
 		t.Errorf("the saved base is %+v, %v: want the fill's, Generation 3", saved, err)
 	}
 	m.write(randomBytes(10, 3), 5<<20)
+	m.c.dir.Close()
+	checkLeftover(t, root, m.store, m.b, 0)
+}
+
+// TestSparseRebaseSavesALoweredHorizon checks a Commit after a lowered
+// horizon couldn't be saved saves the new base before it returns, rather
+// than in the background, so the horizon is on disk before the Copy grows.
+func TestSparseRebaseSavesALoweredHorizon(t *testing.T) {
+	const size = 8 << 20
+	root := t.TempDir()
+	m := sparseModelIn(t, root, randomBytes(size, 1))
+	unblock := blockBaseSaves(t, m.c.dir)
+	m.truncate(4 << 20)
+	unblock()
+	h := holdFlushes(t, m.c.dir)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.commit()
+	}()
+	h.waitEntered(t)
+	select {
+	case <-done:
+		t.Fatal("the Commit didn't wait for its base, with a lowered horizon not yet saved")
+	case <-time.After(50 * time.Millisecond):
+	}
+	h.let()
+	<-done
+	if b := savedBase(t, m.c.dir); b.generation != 4 || b.horizon != 4<<20 {
+		t.Errorf("the saved base is Generation %d up to %d, want the Commit's up to %d", b.generation, b.horizon, 4<<20)
+	}
+	m.write([]byte("x"), 6<<20)
+	m.check()
+	m.c.dir.Close()
+	checkLeftover(t, root, m.store, m.b, 0)
+}
+
+// TestSparseOvertakenSaveStillLands checks a Commit's base, overtaken by
+// the next Commit's while it was forced to disk, still lands if the next
+// one's save fails: the last good base stays, not the one before it.
+func TestSparseOvertakenSaveStillLands(t *testing.T) {
+	const size = 8 << 20
+	root := t.TempDir()
+	m := sparseModelIn(t, root, randomBytes(size, 1))
+	m.c.dir.flushes.Wait()
+	// The first flush waits until let go, and the second fails.
+	entered, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	hook := func(f *os.File) error {
+		if calls.Add(1) == 1 {
+			close(entered)
+			<-release
+			return f.Sync()
+		}
+		return errors.New("blocked")
+	}
+	m.c.dir.syncHook.Store(&hook)
+	m.write(randomBytes(10, 2), 3<<20)
+	m.commit()
+	<-entered
+	m.write(randomBytes(10, 3), 5<<20)
+	m.commit()
+	close(release)
+	m.c.dir.flushes.Wait()
+	m.c.dir.syncHook.Store(nil)
+	if b := savedBase(t, m.c.dir); b.generation != 4 {
+		t.Errorf("the saved base is Generation %d, want the first Commit's, 4", b.generation)
+	}
+	m.write(randomBytes(10, 4), 6<<20)
 	m.c.dir.Close()
 	checkLeftover(t, root, m.store, m.b, 0)
 }
@@ -885,21 +951,254 @@ func TestSparseLeftoverNeedsItsBase(t *testing.T) {
 			t.Error("opened a sparse leftover with nothing to read its base from")
 		}
 	})
-	t.Run("damaged base", func(t *testing.T) {
-		root := t.TempDir()
-		m := sparseModelIn(t, root, randomBytes(1<<20, 1))
-		m.write(randomBytes(10, 2), 5000)
-		m.c.dir.Close()
-		if err := os.WriteFile(m.c.dir.basePath("1"), nil, 0o600); err != nil {
+	// A power cut before a base was flushed can leave it empty or cut
+	// short (#581).
+	for _, damage := range []struct {
+		name string
+		cut  func(b []byte) []byte
+	}{
+		{"empty base", func([]byte) []byte { return nil }},
+		{"base cut short", func(b []byte) []byte { return b[:len(b)/2] }},
+	} {
+		t.Run(damage.name, func(t *testing.T) {
+			root := t.TempDir()
+			m := sparseModelIn(t, root, randomBytes(1<<20, 1))
+			m.write(randomBytes(10, 2), 5000)
+			m.c.dir.Close()
+			path := m.c.dir.basePath("1")
+			b, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, damage.cut(b), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			d := sparseDir(t, root, m.store)
+			states, unreadable, err := d.Leftovers(t.Context())
+			if err != nil || len(states) != 0 || unreadable != 1 {
+				t.Errorf("Leftovers = %d, %d unreadable, %v: want it unreadable", len(states), unreadable, err)
+			}
+			if _, err := os.Stat(d.contentPath("1")); err != nil {
+				t.Errorf("the leftover isn't kept: %v", err)
+			}
+		})
+	}
+}
+
+// flushHold holds back d's flushes of files to disk, for TestSparseFlush.
+type flushHold struct {
+	// entered is told of each flush begun, and release lets them all go.
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+// holdFlushes holds back d's flushes until let is called, or the test
+// ends.
+func holdFlushes(t *testing.T, d *Dir) *flushHold {
+	t.Helper()
+	h := &flushHold{entered: make(chan struct{}, 64), release: make(chan struct{})}
+	held := func(f *os.File) error {
+		h.entered <- struct{}{}
+		<-h.release
+		return f.Sync()
+	}
+	d.syncHook.Store(&held)
+	// Before the Dir's Close, which waits for them.
+	t.Cleanup(h.let)
+	return h
+}
+
+func (h *flushHold) let() { h.once.Do(func() { close(h.release) }) }
+
+// whileHeld fails the test if f doesn't return while the flushes are held
+// back, which they are until the test lets them go: so f doesn't wait for
+// one. The limit is generous, for slow runners.
+func whileHeld(t *testing.T, what string, f func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f()
+	}()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatalf("%s waited for a flush held back", what)
+	}
+}
+
+// waitEntered waits for a flush to begin.
+func (h *flushHold) waitEntered(t *testing.T) {
+	t.Helper()
+	select {
+	case <-h.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no flush began")
+	}
+}
+
+// heldModel is sparseModelIn, with d's flushes held back from the fill on.
+func heldModel(t *testing.T, root string, b []byte) (*model, *flushHold) {
+	t.Helper()
+	store := newChunkStore()
+	pieces := chunkOf(t, b)
+	store.putAll(b, pieces)
+	d := sparseDir(t, root, store)
+	h := holdFlushes(t, d)
+	c := d.Acquire(1)
+	whileHeld(t, "the fill", func() {
+		if err := c.FillSparse(t.Context(), State{Generation: 3}, pieces, int64(len(b))); err != nil {
+			t.Error(err)
+		}
+	})
+	return &model{t: t, c: c, b: slices.Clone(b), pieces: pieces, store: store}, h
+}
+
+// crashed copies the files in root to a new folder, as a crash would leave
+// them, for checkLeftover to read while root's Dir carries on.
+func crashed(t *testing.T, root string) string {
+	t.Helper()
+	to := t.TempDir()
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		b, err := os.ReadFile(filepath.Join(root, e.Name()))
+		if err != nil {
 			t.Fatal(err)
 		}
-		d := sparseDir(t, root, m.store)
-		states, unreadable, err := d.Leftovers(t.Context())
-		if err != nil || len(states) != 0 || unreadable != 1 {
-			t.Errorf("Leftovers = %d, %d unreadable, %v: want it unreadable", len(states), unreadable, err)
+		if err := os.WriteFile(filepath.Join(to, e.Name()), b, 0o600); err != nil {
+			t.Fatal(err)
 		}
-		if _, err := os.Stat(d.contentPath("1")); err != nil {
-			t.Errorf("the leftover isn't kept: %v", err)
+	}
+	return to
+}
+
+// savedBase returns Working copy 1's base as saved in d.
+func savedBase(t *testing.T, d *Dir) *base {
+	t.Helper()
+	k, err := d.key()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := d.loadBase(t.Context(), k, State{ID: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// TestSparseFlush checks the first write to a sparse Copy, and the Commit
+// after it, wait for no flush of its base to disk (#581), and what a crash
+// leaves at each point while one is under way reads as the Copy did.
+func TestSparseFlush(t *testing.T) {
+	const size = 8 << 20
+	t.Run("the first write", func(t *testing.T) {
+		root := t.TempDir()
+		m, h := heldModel(t, root, randomBytes(size, 1))
+		whileHeld(t, "the first write", func() { m.write(randomBytes(10, 2), 3<<20) })
+		h.waitEntered(t)
+		// A crash before the flush: the base is there, if not yet on
+		// disk.
+		checkLeftover(t, crashed(t, root), m.store, m.b, 0)
+	})
+	t.Run("the Commit", func(t *testing.T) {
+		root := t.TempDir()
+		m, h := heldModel(t, root, randomBytes(size, 1))
+		h.waitEntered(t)
+		h.let()
+		m.c.dir.flushes.Wait()
+		h = holdFlushes(t, m.c.dir)
+		m.write(randomBytes(64<<10, 2), 3<<20)
+		whileHeld(t, "the Commit", func() { m.commit() })
+		h.waitEntered(t)
+		// A crash after the Commit, with only the old base on disk: it
+		// reads the same as the new one.
+		if b := savedBase(t, m.c.dir); b.generation != 3 {
+			t.Errorf("the saved base is Generation %d, want the fill's, 3, until the new one is flushed", b.generation)
 		}
+		m.write(randomBytes(10, 3), 5<<20)
+		m.check()
+		checkLeftover(t, crashed(t, root), m.store, m.b, 0)
+		h.let()
+		m.c.dir.flushes.Wait()
+		if b := savedBase(t, m.c.dir); b.generation != 4 {
+			t.Errorf("the saved base is Generation %d, want the Commit's, 4, once flushed", b.generation)
+		}
+		m.c.dir.Close()
+		checkLeftover(t, root, m.store, m.b, 0)
+	})
+	t.Run("a horizon lowered meanwhile", func(t *testing.T) {
+		root := t.TempDir()
+		m, h := heldModel(t, root, randomBytes(size, 1))
+		h.waitEntered(t)
+		h.let()
+		m.c.dir.flushes.Wait()
+		h = holdFlushes(t, m.c.dir)
+		m.write(randomBytes(10, 2), 3<<20)
+		m.commit()
+		h.waitEntered(t)
+		// The lowered horizon waits for its own flush, and the Commit's
+		// older base, flushed meanwhile, never replaces it.
+		truncated := make(chan struct{})
+		go func() {
+			defer close(truncated)
+			if err := m.c.Truncate(t.Context(), 4<<20); err != nil {
+				t.Error(err)
+			}
+		}()
+		h.waitEntered(t)
+		select {
+		case <-truncated:
+			t.Fatal("the truncation didn't wait for its base to be flushed")
+		case <-time.After(50 * time.Millisecond):
+		}
+		h.let()
+		<-truncated
+		m.b = m.b[:4<<20]
+		m.c.dir.flushes.Wait()
+		if b := savedBase(t, m.c.dir); b.horizon != 4<<20 || b.generation != 4 {
+			t.Errorf("the saved base is Generation %d up to %d, want the Commit's up to the lowered horizon, %d", b.generation, b.horizon, 4<<20)
+		}
+		m.write(randomBytes(10, 3), 6<<20)
+		m.c.dir.Close()
+		checkLeftover(t, root, m.store, m.b, 0)
+	})
+	t.Run("a discard", func(t *testing.T) {
+		root := t.TempDir()
+		m, h := heldModel(t, root, randomBytes(size, 1))
+		m.write(randomBytes(10, 2), 3<<20)
+		h.waitEntered(t)
+		whileHeld(t, "the discard", m.c.Discard)
+		h.let()
+		m.c.dir.flushes.Wait()
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			t.Errorf("%s is left behind", e.Name())
+		}
+	})
+	t.Run("an unmount", func(t *testing.T) {
+		root := t.TempDir()
+		m, h := heldModel(t, root, randomBytes(size, 1))
+		m.write(randomBytes(10, 2), 3<<20)
+		h.waitEntered(t)
+		closed := make(chan struct{})
+		go func() {
+			defer close(closed)
+			m.c.dir.Close()
+		}()
+		select {
+		case <-closed:
+			t.Fatal("Close didn't wait for the flush under way")
+		case <-time.After(50 * time.Millisecond):
+		}
+		h.let()
+		<-closed
+		checkLeftover(t, root, m.store, m.b, 0)
 	})
 }

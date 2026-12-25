@@ -29,7 +29,7 @@ Each action is judged against its last 10 runs on `main`: a change is a time mor
 </details>
 
 <details>
-<summary>Every Windows action, against `main` up to jjjjjjj</summary>
+<summary>Every Windows action, on AMD EPYC 9V74 80-Core Processor, against `main` up to jjjjjjj</summary>
 
 | Action | `main` last (ms) | `main` range (ms) | Now (ms) | Ratio |
 |-|-|-|-|-|

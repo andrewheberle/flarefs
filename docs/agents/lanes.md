@@ -57,15 +57,13 @@ Agents post from that same account, as they use its `gh` login. So the check pro
 
 ## The board
 
-The board shows what waits on the user, each lane's progress, the review queue and what can start next. It's worked out from what GitHub says, by `lanes.py board`, so any PC, or a workflow, gets the same picture.
-
-### The public board
+The board shows what waits on the user, each lane's progress, the review queue and what can start next. It's worked out from what GitHub says, by `lanes.py board`, so any PC, or a workflow, gets the same picture. A workflow publishes it on a public page.
 
 The Lanes board workflow (`.github/workflows/lanes-board.yml`) runs `lanes.py board --public` and pushes the result, as `board.json`, to the branch `lanes-board`. That branch holds one commit, replaced each time. A static page, `.claude/skills/lanes/public-board/`, reads the file straight from GitHub in the browser, so an update needs no build of the site.
 
 - **When it runs:** when an issue is opened, closed, reopened or labelled, on a comment by the owner or CodeRabbit, when a CI workflow finishes, on a pull request's labels, closing or readiness (through the Lanes PR events workflow, which has no permissions), every 15 minutes, and by hand. Updates are about 5 minutes apart, and GitHub's file server caches for 5 minutes, so a change shows within about 10, or 25 if only the timer catches it.
 - **What it costs GitHub:** a run uses about 34 of the 1,000 GraphQL points an hour that `GITHUB_TOKEN` has for the whole repo, and 2 REST requests, plus one for each PR ready to merge.
-- **What's public:** everything the private board shows, but an outside PR is only its number, in the file as on the page. It holds no PC's name, path or setting, as it's the same whoever writes it. The page asks search engines not to index it.
+- **What's public:** the whole picture, but an outside PR is only its number, in the file as on the page. It holds no PC's name, path or setting, as it's the same whoever writes it. The page asks search engines not to index it.
 - **When it's old:** after 45 minutes it says the workflow hasn't updated it. Look at the workflow's runs: a failed one leaves the last data in place.
 
 The maintainer sets it up once, after it reaches `main`:
@@ -73,18 +71,6 @@ The maintainer sets it up once, after it reaches `main`:
 1. In Cloudflare, under **Workers & Pages**, create an application from this repo with Workers Builds. Set its root directory to `.claude/skills/lanes/public-board`, its deploy command to `npx wrangler deploy`, and its production branch to `main`. Its config, `wrangler.jsonc`, names the Worker `flarefs-lanes` and serves only `public/`.
 2. In its build settings, limit the build watch paths to `.claude/skills/lanes/public-board/*`, and turn off builds for branches other than `main`. Without those two settings, every merge and every update of the data can start a build, and builds are limited to 3,000 minutes a month on the Free plan.
 3. If GitHub turns the workflow's timer off after 60 days without activity in the repo, turn it back on under **Actions**, **Lanes board**.
-
-### The private board
-
-Until #710 retires it, a private claude.ai page shows the same, written by one PC at the end of each round. That can be any PC whose loop is running. The page is `.claude/skills/lanes/board/index.html`.
-
-To set it up, on a PC signed in to the account that will own it:
-
-1. Publish that file as an artifact, and declare `{"db": {"rules": [{"path": "", "read": "view", "write": "admin"}]}}`, so that only the owner and Editors can write to it.
-2. Run `lanes.py config --board SLUG` there, with the artifact's slug. Use the owner's PC, even if it isn't the lead: `db_write_files`, which sends the data from a file, is refused on a page that another organization's account owns.
-3. To open the board from another account, invite that account as a **Viewer** from the page's Share menu.
-
-After a change to the page, publish it again to the same artifact. Its data stays.
 
 ## Setting up a PC
 
@@ -104,6 +90,18 @@ After a change to the page, publish it again to the same artifact. Its data stay
 3. In `~/.claude/settings.json`, keep merging for the user: `"permissions": {"deny": ["Bash(gh pr merge *)"]}`. It stops the usual command and not every way to merge, so it's a guardrail rather than a lock.
 4. Say what the PC does, for example `python3 ~/.claude/skills/lanes/scripts/lanes.py config --builders 2`. A new PC does nothing, on a dry run. One PC should be the lead: `--lead yes`.
 5. Run `/lanes` to see the plan. When it looks right, `config --dry-run no`, and `/loop /lanes`. A PC can't go live without steps 2 and 3, and goes back to a dry run if either stops being true.
+
+## When the skill changes
+
+A merged change to the skill reaches a PC when the user pulls `main` there, and nothing pulls by itself. Until then, that PC's plan says each round that its lanes skill is older than `main`'s on GitHub. A checkout with changes of its own is fine, as long as it has `main`'s newest change to `.claude/skills/lanes/`. Only that folder counts, so a change to `cr.py`, which `lanes.py` also uses, gives no note.
+
+After the pull, a running loop needs no restart:
+
+- `lanes.py` runs from disk each time, so it's new at once.
+- `BUILDER.md` and `TRIAGE.md` are read by each agent as it starts. An agent already running keeps the copy it read.
+- `SKILL.md` is read when `/lanes` starts, and the loop goes on following that copy. It passes the copy's version to `lanes.py plan` each round, and when the file has another version, the plan tells the loop to read it again and to tell the user. A loop that started before the skill had versions passes none, and counts as old.
+
+The version is a short hash of the rest of `SKILL.md`, and is in its plan command. After any change to the file, run the script's tests: they fail until the version is new, and give the one to write. Two branches that change the file conflict on that line, so take either side and run the tests again.
 
 ## The account's quota
 
@@ -125,7 +123,7 @@ If the usage can't be read, because `claude` is missing, times out or prints som
 Do this before switching the PC to another account, for example, or handing it back. Leave its loop running, as only the loop gives its open PRs their review loop, fixes and `main`.
 
 1. If it's the lead, make another PC the lead first (`--lead yes` there), or no reviews are requested.
-2. On this PC, run `lanes.py config --builders 0 --triage 0 --lead no`, or ask its session to. If it keeps the private board, add `--board ''`.
+2. On this PC, run `lanes.py config --builders 0 --triage 0 --lead no`, or ask its session to.
 3. Merge or close its PRs as they become ready. The plan says that the PC is finishing up, and lists what it has left. If you close one without merging it, delete its branch too, as the branch is what claims the issue.
 4. The loop ends by itself once the PC has no claim, open PR or running agent left, and says so.
 

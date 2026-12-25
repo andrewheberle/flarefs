@@ -344,7 +344,7 @@ func within(t *testing.T, what string, f func()) {
 	select {
 	case <-done:
 	case <-time.After(time.Second):
-		t.Fatalf("%s waited for the Commit", what)
+		t.Fatalf("%s didn't return within a second", what)
 	}
 }
 

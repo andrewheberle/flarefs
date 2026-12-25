@@ -1,5 +1,5 @@
 """Run with: python3 -m unittest discover .claude/skills/lanes/scripts"""
-import argparse, contextlib, datetime as dt, io, json, os, pathlib, subprocess, sys, tempfile, unittest
+import argparse, contextlib, datetime as dt, hashlib, io, json, os, pathlib, re, subprocess, sys, tempfile, unittest
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
@@ -220,7 +220,7 @@ class Finishing(unittest.TestCase):
         self.assertNotIn("Finishing up", lanes.show(r, CFG, NOW))
 
     def test_finished_only_when_nothing_is_left_to_do(self):
-        idle = {"builders": 0, "triage": 0, "lead": False, "board": "", "dry_run": False}
+        idle = {"builders": 0, "triage": 0, "lead": False, "dry_run": False}
         for want, more in [
             (True, {}),
             (True, {"prs": [pr(9, "issue/1")], "claims": [1]}),  # another PC's
@@ -228,7 +228,6 @@ class Finishing(unittest.TestCase):
             (False, {"builders": 1}),
             (False, {"triage": 1}),
             (False, {"lead": True}),
-            (False, {"board": "a-slug"}),
             (False, {"dry_run": True}),
             (False, {"claims": [1], "here": [1]}),
             (False, {"prs": [pr(9, "issue/1", review="done", labels=[lanes.MERGE])], "claims": [1], "here": [1]}),
@@ -381,7 +380,7 @@ class Quota(unittest.TestCase):
 
 class QuotaCommands(unittest.TestCase):
     """Which commands read the usage, against stand-ins for GitHub, git and claude."""
-    snap = {"issues": {1: ready(1, A)}, "prs": [], "outside": [], "claims": set(), "used": None, "due": None}
+    snap = {"issues": {1: ready(1, A)}, "prs": [], "outside": [], "claims": set(), "used": None, "due": None, "main_skill": None}
 
     def make(self, usage, check=True):
         args = argparse.Namespace(number=1, repo="o/r", preparing="")
@@ -589,6 +588,11 @@ class Writing(unittest.TestCase):
         self.assertEqual([c[-1] for c in calls], ["labels[]=review-ready", "body=@coderabbitai review"])
 
 
+def nothing():
+    """A plan with nothing in it."""
+    return {"do": [], "held": [], "yours": [], "underway": [], "queue": [], "prepared": [], "to_prepare": 0, "notes": [], "left": [], "finished": False, "slot": NOW}
+
+
 class Ready(unittest.TestCase):
     """A PC goes live only with the merge guard and the plugin."""
 
@@ -601,7 +605,7 @@ class Ready(unittest.TestCase):
         self.addCleanup(env.stop)
 
     def run_main(self, *argv, lacks=()):
-        empty = {"do": [], "held": [], "yours": [], "underway": [], "queue": [], "prepared": [], "to_prepare": 0, "notes": [], "left": [], "finished": False, "slot": NOW}
+        empty = nothing()
         with mock.patch.object(sys, "argv", ["lanes.py", *argv]), mock.patch.object(lanes, "missing", lambda: list(lacks)), \
                 mock.patch.object(lanes, "make_plan", lambda *_, **__: (empty, NOW)), contextlib.redirect_stdout(io.StringIO()) as out:
             try:
@@ -627,6 +631,26 @@ class Ready(unittest.TestCase):
         self.assertTrue(result["dry_run"])
         self.assertIn("no plugin", result["notes"][0])
         self.assertIn("DRY RUN", self.run_main("plan", lacks=["no plugin"]))
+
+    def test_old_settings_with_a_board_still_load(self):
+        # A PC that used to write the board to a page of its own still has the page's slug saved.
+        self.config.write_text('{"dry_run": false, "builders": 1, "board": "a-slug"}')
+        self.assertEqual(json.loads(self.run_main("config")), lanes.DEFAULTS | {"dry_run": False, "builders": 1})
+        self.assertFalse(json.loads(self.run_main("plan", "--json"))["dry_run"])
+        self.run_main("config", "--builders", "0")
+        self.assertEqual(json.loads(self.config.read_text()), lanes.DEFAULTS | {"dry_run": False}, "the next change leaves it out")
+
+    def test_an_old_board_keeps_no_loop_going(self):
+        self.config.write_text('{"dry_run": false, "board": "a-slug"}')
+        r = lanes.plan({"issues": {}, "prs": [], "outside": [], "claims": set(), "used": None, "due": None}, lanes.load_config(), NOW)
+        self.assertTrue(r["finished"])
+
+    def test_there_is_no_board_to_set(self):
+        for command in ("config", "plan"):
+            with self.subTest(command), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(self.run_main(command, "--board", "a-slug"), "2")
+                self.assertIn("unrecognized arguments: --board", err.getvalue())
+        self.assertFalse(self.config.exists())
 
     def test_the_limits_are_settings(self):
         self.assertEqual({k: json.loads(self.run_main("config"))[k] for k in ("max_session", "max_week")}, {"max_session": 70, "max_week": 85})
@@ -667,6 +691,105 @@ class Skill(unittest.TestCase):
         header = (pathlib.Path(__file__).parents[1] / "SKILL.md").read_text().split("---")[1]
         self.assertNotIn("disable-model-invocation", header)
 
+    def test_its_version_changes_with_it(self):
+        text = lanes.SKILL.read_text(encoding="utf-8")
+        given = re.findall(r"--skill (\S+)", text)
+        self.assertEqual(len(given), 1, "SKILL.md gives its version once, in the plan command")
+        want = hashlib.sha256(text.replace(f"--skill {given[0]}", "--skill").encode()).hexdigest()[:8]
+        self.assertEqual(given[0], want, f"SKILL.md has changed, so its plan command needs a new version: --skill {want}")
+        self.assertEqual(lanes.skill_version(), want)
+
+
+class FollowedSkill(unittest.TestCase):
+    """The copy of SKILL.md a session follows, against the one on this PC."""
+
+    def notes(self, *argv, disk="lanes.py plan --json --skill 0badcafe --preparing <issues>"):
+        """What a plan with nothing else to say prints, and the path of its SKILL.md. disk: what that file holds now."""
+        with tempfile.TemporaryDirectory() as folder:
+            skill = pathlib.Path(folder) / "SKILL.md"
+            skill.write_text(disk)
+            with mock.patch.object(sys, "argv", ["lanes.py", "plan", *argv]), mock.patch.object(lanes, "SKILL", skill), \
+                    mock.patch.object(lanes, "load_config", lambda: dict(lanes.DEFAULTS)), \
+                    mock.patch.object(lanes, "make_plan", lambda *_, **__: (nothing(), NOW)), contextlib.redirect_stdout(io.StringIO()) as out:
+                lanes.main()
+            return out.getvalue(), str(skill)
+
+    def test_says_when_the_session_s_copy_is_old(self):
+        for name, argv, old in [
+            ("the same version", ["--json", "--skill", "0badcafe"], False),
+            ("the same version, by hand", ["--skill", "0badcafe"], False),
+            ("SKILL.md has changed", ["--json", "--skill", "11111111"], True),
+            ("SKILL.md has changed, by hand", ["--skill", "11111111"], True),
+            ("a loop that gives no version", ["--json"], True),
+            ("no version, by hand", [], False),
+        ]:
+            with self.subTest(name):
+                out, path = self.notes(*argv)
+                self.assertEqual("old copy" in out, old, out)
+                self.assertEqual(path in out, old, "it names the file to read")
+
+    def test_a_skill_without_a_version_stops_no_round(self):
+        self.assertIn("old copy", self.notes("--json", "--skill", "0badcafe", disk="# Lanes")[0])
+
+
+class MainSkill(unittest.TestCase):
+    """This PC's checkout against main's newest change to the skill, with real git and a stand-in for GitHub."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = pathlib.Path(folder.name)
+        self.here = self.root / ".claude/skills/lanes/scripts"
+        self.here.mkdir(parents=True)
+        self.git("init", "--quiet", "--initial-branch=main")
+        self.first, self.newest = self.commit("one"), self.commit("two")
+
+    def git(self, *args):
+        who = ["-c", "user.name=a", "-c", "user.email=a@example.com", "-c", "commit.gpgsign=false"]
+        return subprocess.run(["git", "-C", str(self.root), *who, *args], capture_output=True, text=True, check=True).stdout.strip()
+
+    def commit(self, text, name="SKILL.md"):
+        (self.here.parent / name).write_text(text)
+        self.git("add", ".")
+        self.git("commit", "--quiet", "-m", text)
+        return self.git("rev-parse", "HEAD")
+
+    def notes(self, newest, tree="another"):
+        """The plan's notes, joined, when GitHub gives newest as main's last commit to the skill, and tree as what's in its folder."""
+        with github(skill=newest and (newest, tree)), mock.patch.object(lanes, "HERE", self.here), mock.patch.object(lanes, "local_work", lambda *_: (set(), {}, [])):
+            result, _ = lanes.make_plan(argparse.Namespace(repo=f"{OWNER}/flarefs", preparing=""), CFG, quota=False)
+        return " ".join(result["notes"])
+
+    def assertBehind(self, notes):
+        self.assertIn("older than main's", notes)
+        self.assertIn(str(self.root), notes, "it says where to pull")
+
+    def test_level(self):
+        self.assertEqual(self.notes(self.newest), "")
+
+    def test_behind(self):
+        self.git("checkout", "--quiet", self.first)
+        self.assertBehind(self.notes(self.newest))
+
+    def test_behind_and_not_fetched(self):
+        self.assertBehind(self.notes("f" * 40))
+
+    def test_ahead_with_an_unmerged_change(self):
+        self.commit("three")
+        self.assertEqual(self.notes(self.newest), "")
+
+    def test_an_unmerged_change_without_main_s_newest(self):
+        self.git("checkout", "--quiet", "-b", "mine", self.first)
+        self.commit("mine")
+        self.assertBehind(self.notes(self.newest))
+
+    def test_main_without_the_skill(self):
+        self.assertEqual(self.notes(None), "")
+
+    def test_the_same_files_without_the_commit(self):
+        # A shallow clone doesn't have an old commit, and a branch that was squash merged has it under another ID
+        self.assertEqual(self.notes("f" * 40, self.git("rev-parse", "HEAD:.claude/skills/lanes")), "")
+
 
 # --- GitHub as read_github and brief read it
 
@@ -691,12 +814,13 @@ def raw_merged(number, author=OWNER, kind="User", fork=False, title=None):
             "author": {"login": author, "__typename": kind}, "comments": {"nodes": []}, "commits": {"nodes": []}}
 
 
-def github(issues=(), prs=(), claims=(), merged=()):
+def github(issues=(), prs=(), claims=(), merged=(), skill=None):
     """A stand-in for cr.gh that answers what read_github and brief ask."""
     def gh(*args):
         if args[0] == "graphql":
             if "pullRequests" in args[2]:
-                return {"data": {"repository": {"open": {"nodes": list(prs)}, "recent": {"nodes": list(merged)}}}}
+                return {"data": {"repository": {"open": {"nodes": list(prs)}, "recent": {"nodes": list(merged)},
+                                                "main": {"target": {"file": skill and {"oid": skill[1]}, "history": {"nodes": [{"oid": skill[0]}] if skill else []}}}}}}
             if "issue(number" in args[2]:
                 return {"data": {"repository": {"issue": next(i for i in issues if f"num={i['number']}" in args)}}}
             return {"data": {"repository": {"issues": {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": list(issues)}}}}
@@ -821,9 +945,9 @@ class Public(unittest.TestCase):
         self.assertIn("PR #10 comes from outside", " ".join(b["notes"]))
         self.assertIn("PR #11 comes from outside", " ".join(b["notes"]))
         self.assertEqual(b["merged"], [{"pr": 8, "title": "", "at": ago(5).isoformat()}, {"pr": 7, "title": "pr 7", "at": ago(5).isoformat()}])
-        self.assertIn("(opened by reporter)", json.dumps(b), "an issue's author shows, as on the private board")
+        self.assertIn("(opened by reporter)", json.dumps(b), "an issue's author shows, as it does without --public")
 
-    def test_the_private_board_still_names_them(self):
+    def test_without_public_it_still_names_them(self):
         with github(self.issues, self.prs, claims=[1], merged=self.merged):
             snap = lanes.read_github(OWNER, "flarefs", NOW)
         b = lanes.board(snap, CFG, NOW)
@@ -831,10 +955,10 @@ class Public(unittest.TestCase):
         self.assertEqual(b["merged"][0]["title"], "(opened by stranger)")
 
     def test_holds_nothing_of_the_pc(self):
-        pc = CFG | {"builders": 0, "lead": False, "max_waiting": 1, "board": "a-slug-of-this-pc"}
+        pc = CFG | {"builders": 0, "lead": False, "max_waiting": 1}
         self.assertEqual(self.read(pc), self.read(lanes.DEFAULTS), "no setting of the PC changes it")
         text = json.dumps(self.read(pc))
-        for local in ("a-slug-of-this-pc", str(pathlib.Path.home()), "worktree"):
+        for local in (str(pathlib.Path.home()), "worktree"):
             self.assertNotIn(local, text)
 
     def test_the_command_writes_the_named_file(self):
@@ -855,6 +979,9 @@ class Query(unittest.TestCase):
         self.assertIn('checkRuns(first:5,filterBy:{checkName:"CodeRabbit"', lanes.PULLS)
         # A finished review can be several commits back.
         self.assertIn("commits(last:20)", lanes.PULLS)
+
+    def test_asks_for_the_skill_on_main_in_the_same_query(self):
+        self.assertIn('history(first:1,path:".claude/skills/lanes")', lanes.PULLS)
 
 
 class Trust(unittest.TestCase):
