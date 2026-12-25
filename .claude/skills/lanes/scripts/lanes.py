@@ -152,7 +152,8 @@ def rabbit(pr, now, owner):
         m = cr.is_bot(c) and re.search(r"review available in\s+(?:(\d+)\s*hours?)?(?:\s*(?:and)?\s*(\d+)\s*min)?", c["body"])
         if m and (m[1] or m[2]):
             due = when(c["updatedAt"]) + dt.timedelta(hours=int(m[1] or 0), minutes=int(m[2] or 0))
-    if any(r["status"] != "COMPLETED" for r in runs):
+    finished = [r["startedAt"] or "" for r in real if r["status"] == "COMPLETED"]
+    if any(cr.under_way(r["startedAt"], r["status"] == "COMPLETED", finished) for r in runs):
         status = "running"
     elif asked and asked > now - dt.timedelta(minutes=10) and (not used or used < asked):
         status = "requested"  # its check run appears some seconds later, or never if it was refused
