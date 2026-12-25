@@ -1103,6 +1103,10 @@ func replaceHeld(t *testing.T, s sides, dir string, first open, mapping heldMapp
 	return r
 }
 
+// proofRefused counts the refusals requireCaughtUp accepted. Temporary
+// (#729).
+var proofRefused atomic.Int64
+
 // requireCaughtUp makes catchUp's round trip through each of dirs in turn.
 // Taking turns, one Session's open can reach the server before the other's
 // Release, and be refused as a second writer (ADR 0043). The server has
@@ -1110,8 +1114,12 @@ func replaceHeld(t *testing.T, s sides, dir string, first open, mapping heldMapp
 func requireCaughtUp(t *testing.T, dirs ...string) {
 	t.Helper()
 	for _, dir := range dirs {
-		if c := catchUp(dir); c != "ok" && c != status(uint32(windows.STATUS_SHARING_VIOLATION)) {
+		c := catchUp(dir)
+		if c != "ok" && c != status(uint32(windows.STATUS_SHARING_VIOLATION)) {
 			t.Fatalf("catching up through %s: %s", dir, c)
+		}
+		if c != "ok" {
+			proofRefused.Add(1)
 		}
 	}
 }
