@@ -842,6 +842,39 @@ func TestSparseRebaseFails(t *testing.T) {
 	checkLeftover(t, root, m.store, m.b, 0)
 }
 
+// TestSparseRebaseSavesALoweredHorizon checks a Commit after a lowered
+// horizon couldn't be saved saves the new base before it returns, rather
+// than in the background, so the horizon is on disk before the Copy grows.
+func TestSparseRebaseSavesALoweredHorizon(t *testing.T) {
+	const size = 8 << 20
+	root := t.TempDir()
+	m := sparseModelIn(t, root, randomBytes(size, 1))
+	unblock := blockBaseSaves(t, m.c.dir)
+	m.truncate(4 << 20)
+	unblock()
+	h := holdFlushes(t, m.c.dir)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.commit()
+	}()
+	h.waitEntered(t)
+	select {
+	case <-done:
+		t.Fatal("the Commit didn't wait for its base, with a lowered horizon not yet saved")
+	case <-time.After(50 * time.Millisecond):
+	}
+	h.let()
+	<-done
+	if b := savedBase(t, m.c.dir); b.generation != 4 || b.horizon != 4<<20 {
+		t.Errorf("the saved base is Generation %d up to %d, want the Commit's up to %d", b.generation, b.horizon, 4<<20)
+	}
+	m.write([]byte("x"), 6<<20)
+	m.check()
+	m.c.dir.Close()
+	checkLeftover(t, root, m.store, m.b, 0)
+}
+
 // TestSparseCommitNeedsLostChunk checks a Commit that must read a chunk
 // gone from the Volume fails, and leaves the Copy dirty.
 func TestSparseCommitNeedsLostChunk(t *testing.T) {

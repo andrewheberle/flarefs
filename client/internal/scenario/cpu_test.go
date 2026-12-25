@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -52,4 +53,17 @@ func TestResultsCPU(t *testing.T) {
 			t.Errorf("got %+v", r)
 		}
 	})
+}
+
+// TestCPU checks the machine's CPU is named where the platform always
+// names it: Windows's registry, and /proc/cpuinfo on x86 Linux.
+func TestCPU(t *testing.T) {
+	cpu := CPU()
+	t.Logf("CPU: %q", cpu)
+	switch {
+	case runtime.GOOS == "windows", runtime.GOOS == "linux" && runtime.GOARCH == "amd64":
+		if cpu == "" || strings.TrimSpace(cpu) != cpu {
+			t.Errorf("CPU = %q, want a name", cpu)
+		}
+	}
 }
