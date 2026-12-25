@@ -25,6 +25,10 @@ export default defineConfig({
       // object, which reads its own env, can check a Renew's token (ADR 0041).
       miniflare: {
         bindings: {
+          // The Volume's object checks its own copy of the list for the
+          // Sessions it has open (ADR 0041), so it names everyone the tests
+          // open Sessions as and keep them open.
+          FLAREFS_VOLUMES: [{ id: "dev", label: "FlareFS dev", users: ["*", "svc:dev"] }],
           FLAREFS_TOKEN: RETIRED_TOKEN,
           FLAREFS_ADMIN_TOKEN: TEST_ADMIN_TOKEN,
           FLAREFS_OIDC: { origin: "https://flarefs.test", provider: { issuer: "https://idp.test", clientId: "flarefs-worker" } },

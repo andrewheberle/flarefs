@@ -56,6 +56,24 @@ export function toVolume(id = "dev", label = "FlareFS dev", size?: number, devic
   };
 }
 
+/** The tests' own FLAREFS_VOLUMES, for {@link setObjectVolumes} to put back. */
+const testVolumes: unknown = env.FLAREFS_VOLUMES;
+
+/**
+ * Gives the Volumes' objects `setting` as their FLAREFS_VOLUMES, until
+ * {@link restoreObjectVolumes}. An object's env reads through to the tests'
+ * `env`, while a Worker's env that overrides FLAREFS_VOLUMES, such as
+ * `oauthEnv`'s, is a copy, which this doesn't change.
+ */
+export function setObjectVolumes(setting: unknown): void {
+  Reflect.set(env, "FLAREFS_VOLUMES", setting);
+}
+
+/** Undoes {@link setObjectVolumes}. */
+export function restoreObjectVolumes(): void {
+  Reflect.set(env, "FLAREFS_VOLUMES", testVolumes);
+}
+
 /**
  * Opens a WebSocket to the dev Volume. `headers` are added to the upgrade
  * request, which `send` sends: by default, straight to the dev Volume's

@@ -8,8 +8,10 @@
 # fstat needs --fstat-dir, naming a folder on the mount with a few files in
 # it, as it uses /dev otherwise.
 #
-# verify is off for fpunch. FlareFS has no fallocate, so stress-ng zeroes a
-# range with a seek and a write, at a file position its 4 processes share.
+# verify is off for fpunch. It zeroes ranges by punching holes or with
+# FALLOC_FL_ZERO_RANGE, modes of fallocate that FlareFS refuses (it supports
+# only plain fallocate and FALLOC_FL_KEEP_SIZE). So stress-ng zeroes a range
+# with a seek and a write instead, at a file position its processes share.
 # Some zeros land elsewhere, and its check for them fails. fstat's checks are
 # always on.
 

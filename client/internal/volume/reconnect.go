@@ -252,7 +252,10 @@ func (f *FS) registerOne(ctx context.Context, round uint64, h *handle) error {
 		if closed {
 			h.reg.handle = 0 // released below
 		}
-		if gen := meta.EntryOf(r.GetEntry()).Generation; h.writable && !unsaved && gen > h.gen {
+		// A Working copy already at gen is there by this Session's own
+		// change, such as a save whose reply was lost, found to have landed
+		// by another open (settleDoubts) before it moved this one on.
+		if gen := meta.EntryOf(r.GetEntry()).Generation; h.writable && !unsaved && gen > h.gen && (wc == nil || wc.Generation() < gen) {
 			// Recorded either way, so an overwrite under way doesn't clear
 			// the mark.
 			h.foreign = max(h.foreign, gen)

@@ -91,10 +91,19 @@ def body_findings(body):
     return "\n\n".join(kept)
 
 
+def under_way(start, done, finished):
+    """Whether a check run is still going, from when it started and when the finished reviews did.
+
+    CodeRabbit can start a review again in a new check run, and leave the first in progress for good.
+    """
+    return not done and not any(f > (start or "") for f in finished)
+
+
 def review_status(comments, runs, reviews, owner):
     """none, requested, in_progress or done."""
     # The marker also covers a push made during a review, when the check is on the old commit.
-    if any(r["status"] != "completed" for r in runs) or any(
+    finished = [r["started_at"] or "" for r in runs if r["conclusion"] == "success" and "limit" not in (r["title"] or "").lower()]
+    if any(under_way(r["started_at"], r["status"] == "completed", finished) for r in runs) or any(
         is_bot(c) and "review in progress by coderabbit.ai" in c["body"] for c in comments
     ):
         return "in_progress"

@@ -16,6 +16,12 @@ on:
 
 permissions: {}
 
+# A push to a pull request cancels this workflow's run for its older commit.
+# Each push to main has a group of its own, so its run always finishes.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 env:
   # renovate: datasource=github-releases depName=golangci/golangci-lint
   GOLANGCI_LINT_VERSION: v2.16.0

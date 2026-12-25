@@ -98,5 +98,20 @@ class Strangers(unittest.TestCase):
         self.assertFalse(cr.by_owner(note(None, "x", 1), "owner"))
 
 
+class Status(unittest.TestCase):
+    def test_a_check_run_left_behind_is_not_a_review(self):
+        def run(status, conclusion, title, minutes_ago):
+            return {"status": status, "conclusion": conclusion, "output": {"title": title}, "started_at": at(minutes_ago), "app": {"slug": "coderabbitai"}}
+        left, finished = run("in_progress", None, "Review in progress", 76), run("completed", "success", "Finished", 60)
+        for name, runs, want in [
+            ("started again, and finished", [left, finished], "done"),
+            ("one under way after a finished one", [finished, run("in_progress", None, "Review in progress", 5)], "in_progress"),
+            ("only skipped since", [left, run("completed", "skipped", "Review skipped", 60)], "in_progress"),
+            ("only rate limited since", [left, run("completed", "success", "Review rate limited", 60)], "in_progress"),
+        ]:
+            with self.subTest(name):
+                self.assertEqual(read(runs=runs)["review"], want)
+
+
 if __name__ == "__main__":
     unittest.main()

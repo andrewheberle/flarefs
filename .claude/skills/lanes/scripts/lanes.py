@@ -10,7 +10,8 @@
   lanes.py request-review PR  spend a CodeRabbit review on a PR
 
 plan, brief, config and board only read GitHub. claim and request-review write to it, only
-when this PC isn't on a dry run, and only if the plan agrees.
+when this PC isn't on a dry run, and only if the plan agrees. plan and claim also read this PC's
+account's usage, with claude -p "/usage", and start nothing new past the limits in config.
 """
 import argparse, datetime as dt, json, os, pathlib, re, subprocess, sys
 
@@ -18,7 +19,8 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "coderabbit-loop" / "scripts"))
 import cr  # noqa: E402  the review skill's reader of CodeRabbit
 
-DEFAULTS = {"dry_run": True, "lead": False, "builders": 0, "triage": 0, "max_waiting": 5, "max_prepared": 5, "board": ""}
+DEFAULTS = {"dry_run": True, "lead": False, "builders": 0, "triage": 0, "max_waiting": 5, "max_prepared": 5, "board": "",
+            "max_session": 70, "max_week": 85}
 REVIEW_EVERY = dt.timedelta(minutes=60)
 CLAIM = "issue/"  # one branch name per issue, so only one PC can create it
 PLUGIN = "mattpocock-skills"  # BUILDER.md and TRIAGE.md use its skills
@@ -28,6 +30,11 @@ NEXT, GRILL, MERGE, DECIDE, REVIEW = "next", "ready-to-grill", "ready-to-merge",
 
 # Stages of a PR that keep a builder busy. In the others it waits for CI, CodeRabbit or the user.
 ACTIVE = {"building", "fix", "loop", "update"}
+
+# The account's limits a PC watches, by the kind of row /usage gives: a name, and the setting past which it starts
+# nothing new. Rows for one model are left out, as they could hold a PC back for a model it doesn't use.
+LIMITS = {"session": ("5-hour", "max_session"), "weekly_all": ("weekly", "max_week")}
+STOP = 95  # past this share of either, a PC starts no agent at all, so the loop itself has room to carry on
 
 
 # --- What a path means
@@ -145,7 +152,8 @@ def rabbit(pr, now, owner):
         m = cr.is_bot(c) and re.search(r"review available in\s+(?:(\d+)\s*hours?)?(?:\s*(?:and)?\s*(\d+)\s*min)?", c["body"])
         if m and (m[1] or m[2]):
             due = when(c["updatedAt"]) + dt.timedelta(hours=int(m[1] or 0), minutes=int(m[2] or 0))
-    if any(r["status"] != "COMPLETED" for r in runs):
+    finished = [r["startedAt"] or "" for r in real if r["status"] == "COMPLETED"]
+    if any(cr.under_way(r["startedAt"], r["status"] == "COMPLETED", finished) for r in runs):
         status = "running"
     elif asked and asked > now - dt.timedelta(minutes=10) and (not used or used < asked):
         status = "requested"  # its check run appears some seconds later, or never if it was refused
@@ -260,11 +268,34 @@ def rank(issue, issues, family=()):
     return (NEXT not in issue["labels"], -unblocks, "bug" not in issue["labels"], issue["number"])
 
 
-def plan(snap, cfg, now, here=(), preparing=(), unpushed=None):
+def clock(time, now):
+    """A time for people, with its day if it isn't soon."""
+    return time.astimezone().strftime("%a %H:%M %Z" if time - now > dt.timedelta(hours=20) else "%H:%M %Z")
+
+
+def over(usage, cfg, now):
+    """The limit this PC is holding back for, or None. Past STOP it's the one that stops it altogether."""
+    passed = [(kind, r) for kind, r in (usage or {}).items() if r and r["percent"] > min(cfg[LIMITS[kind][1]], STOP)]
+    stop = [(kind, r) for kind, r in passed if r["percent"] > STOP]
+    if not passed:
+        return None
+    # It carries on once every limit it's past has reset, so the one that resets last is the one to wait for.
+    kind, r = max(stop or passed, key=lambda p: p[1]["resets"] or dt.datetime.max.replace(tzinfo=dt.timezone.utc))
+    name, until = LIMITS[kind][0], f" until {clock(r['resets'], now)}" if r["resets"] else ""
+    return {"limit": name, "percent": r["percent"], "max": STOP if stop else cfg[LIMITS[kind][1]], "resets": r["resets"], "stop": bool(stop),
+            "why": f"starting {'no agent' if stop else 'nothing new'}{until}, as the {name} limit is at {r['percent']}%"}
+
+
+def plan(snap, cfg, now, here=(), preparing=(), unpushed=None, usage=None):
     """What to do next.
 
     here: issues with a worktree on this PC. preparing: issues its triage agents have.
     unpushed: files changed in worktrees that have no PR, by branch.
+    usage: the account's limits, as read_usage gives them, or None to leave them out, as the board does.
+
+    In the result, left is what a PC with 0 builders still has to finish, and finished says that
+    nothing more will come up for this PC as it's set. Only the session knows whether an agent is running.
+    quota says which limit of the account it's holding back for, if any. Holding back doesn't finish a PC.
     """
     issues, prs = snap["issues"], snap["prs"]
     people = [p for p in prs if not p["bot"]]
@@ -277,14 +308,16 @@ def plan(snap, cfg, now, here=(), preparing=(), unpushed=None):
     def ref(pr):
         return {"pr": pr["number"], "title": pr["title"]}
 
-    # Finish before starting: PRs with work left come first.
-    if cfg["builders"]:
-        verbs = {"loop": "review-loop", "fix": "fix-checks", "update": "take-in-main", "building": "build"}
-        for n, p in sorted(mine.items()):
-            if p is None:
-                out["do"].append({"action": "build", "issue": n, "title": issues.get(n, {}).get("title", "")})
-            elif p["stage"] in verbs:
-                out["do"].append({"action": verbs[p["stage"]], "issue": n, **ref(p)})
+    # Finish before starting: PRs with work left come first, even with no builders for new issues.
+    verbs = {"loop": "review-loop", "fix": "fix-checks", "update": "take-in-main", "building": "build"}
+    work = {n: {"issue": n, **(ref(p) if p else {"title": issues.get(n, {}).get("title", "")})} for n, p in sorted(mine.items())}
+    for n in work:
+        at = mine[n]["stage"] if mine[n] else "building"
+        if at in verbs:
+            out["do"].append({"action": verbs[at], **work[n]})
+    # A PR that waits on others is still left, as another merge can leave it needing main.
+    out["left"] = [] if cfg["builders"] else list(work.values())
+    out["finished"] = not (work or cfg["builders"] or cfg["triage"] or cfg["lead"] or cfg["board"] or cfg["dry_run"])
     busy = sum(p is None or p["stage"] in ACTIVE for p in mine.values())
 
     waiting = [p for p in people if p["stage"] in ("merge", "decision")]
@@ -318,7 +351,7 @@ def plan(snap, cfg, now, here=(), preparing=(), unpushed=None):
             elif len(waiting) >= cfg["max_waiting"]:
                 why = f"{len(waiting)} PRs are waiting on you"
             elif free <= 0:
-                why = "no builder is free" if cfg["builders"] else "this PC doesn't build"
+                why = "no builder is free" if cfg["builders"] else "this PC is set to start nothing new"
         if why:
             out["held"].append({"issue": n, "title": i["title"], "why": why})
         else:
@@ -371,6 +404,17 @@ def plan(snap, cfg, now, here=(), preparing=(), unpushed=None):
             out["notes"].append(f"#{i['number']} says it's blocked by {', '.join(f'#{b}' for b in others)}, but only a link on GitHub counts. To add it: gh issue edit {i['number']} --add-blocked-by {','.join(map(str, others))}")
         if not i["bot"] and not i["labels"] & {"needs-triage", "needs-info", "ready-for-agent", "ready-for-human", "wontfix"} and not i["had_subs"]:
             out["notes"].append(f"#{i['number']} has no triage label: {i['title']}")
+
+    # The account's quota: past a limit, only the work this PC has gets finished, and past STOP only reviews are asked for.
+    out["quota"] = quota = over(usage, cfg, now)
+    if quota:
+        keep = {"request-review"} if quota["stop"] else {"request-review", *verbs.values()}
+        out["held"] += [{"issue": a["issue"], "title": a["title"], "why": quota["why"]} for a in out["do"] if a["action"] == "start"]
+        out["do"] = [a for a in out["do"] if a["action"] in keep]
+    unread = [LIMITS[kind][0] for kind in LIMITS if usage is not None and not usage.get(kind)]
+    if unread:
+        which = f"{' and '.join(unread)} limit{'s' if len(unread) > 1 else ''}"
+        out["notes"].insert(0, f"The {which} couldn't be read, so nothing guards this PC's quota there. It works with its set number of builders.")
     return out
 
 
@@ -479,11 +523,55 @@ def local_work(prs, repo):
     return here, unpushed, finished
 
 
-def make_plan(args, cfg):
+# The account's usage, as Claude Code reports it. The Agent SDK calls this SDKUsageReport, and experimental.
+USAGE = ["claude", "-p", "/usage", "--output-format", "stream-json", "--verbose", "--no-session-persistence"]
+
+
+def parse_usage(stream, now):
+    """The 5-hour and weekly rows of a /usage report: {"percent", "resets"} each, or None where it can't be read.
+
+    A row whose reset has passed is out of date, so it counts as unread.
+    """
+    found = {kind: None for kind in LIMITS}
+    for line in stream.splitlines():
+        try:
+            report = json.loads(line)
+        except ValueError:
+            continue
+        report = report.get("usage_report") if isinstance(report, dict) else None
+        limits = (report.get("rate_limits") or {}).get("limits") if isinstance(report, dict) else None
+        for r in limits if isinstance(limits, list) else []:
+            if not isinstance(r, dict) or r.get("kind") not in LIMITS:
+                continue
+            percent, resets = r.get("percent"), r.get("resets_at")
+            if not isinstance(percent, (int, float)) or isinstance(percent, bool):
+                continue
+            try:
+                resets = dt.datetime.fromisoformat(resets.replace("Z", "+00:00")) if resets is not None else None
+            except (AttributeError, ValueError):
+                continue
+            if resets and (resets.tzinfo is None or resets <= now):
+                continue
+            found[r["kind"]] = {"percent": percent, "resets": resets}
+    return found
+
+
+def read_usage(now):
+    """This PC's account's usage. It takes some seconds, and the request behind it has a rate limit, so once a round."""
+    try:
+        out = subprocess.run(USAGE, capture_output=True, text=True, check=True, timeout=60, stdin=subprocess.DEVNULL).stdout
+    except (OSError, subprocess.SubprocessError):
+        out = ""
+    return parse_usage(out, now)
+
+
+def make_plan(args, cfg, quota=True):
+    """This PC's plan. quota: whether to read the account's usage, which only asking for a review can do without."""
     now = dt.datetime.now(dt.timezone.utc)
     snap = read_github(*args.repo.split("/"), now)
     here, unpushed, finished = local_work(snap["prs"], args.repo)
-    result = plan(snap, cfg, now, here, {int(n) for n in re.findall(r"\d+", args.preparing)}, unpushed)
+    usage = read_usage(now) if quota else None
+    result = plan(snap, cfg, now, here, {int(n) for n in re.findall(r"\d+", args.preparing)}, unpushed, usage)
     result["notes"] += [f"The worktree {path} is finished with, as its PR has merged." for path in finished]
     return result, now
 
@@ -503,6 +591,12 @@ def show(p, cfg, now):
         extra = f" (with {', '.join(f'#{n}' for n in a['with'])})" if a.get("with") else ""
         return f"{what} {'PR ' if 'pr' in a else ''}#{a.get('pr', a.get('issue'))} {a['title']}{extra}"
 
+    if q := p.get("quota"):
+        past = f"{STOP}%" if q["stop"] else f"this PC's {q['max']}%"
+        lines.extend(["", f"{q['why'][0].upper()}{q['why'][1:]}, past {past}."])
+    section("Finishing up, and starting nothing new. Left:", [f"PR #{w['pr']} {w['title']}" if "pr" in w else f"#{w['issue']} {w['title']}, which has no PR yet" for w in p["left"]])
+    if p["finished"]:
+        lines.extend(["", "This PC has nothing left to do, so its loop can end once none of its agents is running."])
     section("Would do now:" if cfg["dry_run"] else "Do now:", [did(a) for a in p["do"]] or ["nothing"])
     why = {"merge": "ready to merge", "decision": "needs your decision", "bot": "dependency update, ready to merge"}
     section("Waiting on you:", [f"PR #{y['pr']} {y['title']}: {why[y['stage']]}" for y in p["yours"]]
@@ -549,7 +643,7 @@ def claim(args, cfg):
 
 def request_review(args, cfg):
     writable(cfg)
-    result, _ = make_plan(args, cfg)
+    result, _ = make_plan(args, cfg, quota=False)  # the lead asks for reviews whatever the quota
     if not any(a["action"] == "request-review" and a["pr"] == args.number for a in result["do"]):
         sys.exit(f"Not asking for a review of #{args.number}: it isn't first in the queue with a slot free, or this PC isn't the lead")
     # The label makes the PR eligible, so it has to be there before the request.
@@ -581,6 +675,12 @@ def brief(args, _cfg):
         print(f"\n---\n\n({left} by other people left out)")
 
 
+def percent(text):
+    if not re.fullmatch(r"\d+", text) or int(text) > 100:
+        raise argparse.ArgumentTypeError(f"{text!r} isn't a whole percentage, from 0 to 100")
+    return int(text)
+
+
 def main():
     yes = {"yes": True, "no": False}
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -593,6 +693,8 @@ def main():
         s.add_argument("--board", help="the slug of the claude.ai page this PC keeps up to date")
         for number in ("builders", "triage", "max-waiting", "max-prepared"):
             s.add_argument("--" + number, type=int)
+        s.add_argument("--max-session", type=percent, help="past this share of the account's 5-hour limit, start nothing new")
+        s.add_argument("--max-week", type=percent, help="past this share of the account's weekly limit, start nothing new")
         if name == "plan":
             s.add_argument("--json", action="store_true")
     for name in ("brief", "claim", "request-review"):

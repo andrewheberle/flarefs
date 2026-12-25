@@ -1,10 +1,11 @@
 import { create, fromBinary, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
 import { env } from "cloudflare:workers";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { KeyRevocationReport } from "../src/admin";
 import { ClientMessageSchema, Code, ServerMessageSchema, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
 import { EXPIRED_CLOSE } from "../src/volume/object";
 import { serviceAccounts, type AccountView, type IssuedKey } from "../src/service";
+import { restoreObjectVolumes, setObjectVolumes } from "./client";
 import { RETIRED_TOKEN, TEST_ADMIN_TOKEN } from "./token";
 import { send } from "./web";
 
@@ -35,7 +36,12 @@ interface Issued {
   readonly key: IssuedKey;
 }
 
+beforeEach(() => {
+  setObjectVolumes(VOLUMES);
+});
+
 afterEach(() => {
+  restoreObjectVolumes();
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
