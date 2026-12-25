@@ -2,6 +2,7 @@ import { Client, StreamableHTTPClientTransport, type CallToolResult } from "@mod
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { Disposition, Want, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
 import { convert, converterOf, MAX_CONVERTED_CHARS, type ConverterFile } from "../src/mcp/documents/convert";
+import { identify } from "../src/mcp/documents/identify";
 import { hasNoText, MAX_DOCUMENT_CHARS, tidyTables } from "../src/mcp/documents/render";
 import { connect, hello, type TestClient } from "./client";
 import { compoundFile, docx, openDocument, pdf, pptx, wordParagraph, xlsx, zip } from "./documents";
@@ -632,5 +633,107 @@ describe("the AI binding", () => {
     expect(converterOf(undefined)).toBeNull();
     expect(converterOf({ run: () => undefined })).toBeNull();
     expect(converterOf({ toMarkdown: () => Promise.resolve(null) })).not.toBeNull();
+  });
+});
+
+describe("telling documents apart", () => {
+  /** What `identify` says of `bytes`, of the type `sniff` gave. */
+  function identified(type: string, bytes: Uint8Array): ReturnType<typeof identify> {
+    return identify(type, bytes.length, (start, end) => Promise.resolve(bytes.slice(start, end)));
+  }
+
+  /** `bytes` with the 32-bit little-endian `value` at `at`. */
+  function patched(bytes: Uint8Array<ArrayBuffer>, at: number, value: number, width: 2 | 4 = 4): Uint8Array<ArrayBuffer> {
+    const copy = bytes.slice();
+    const view = new DataView(copy.buffer);
+    if (width === 2) {
+      view.setUint16(at, value, true);
+    } else {
+      view.setUint32(at, value, true);
+    }
+    return copy;
+  }
+
+  /** Where `archive`'s central directory starts, from its end record. */
+  function directoryOf(archive: Uint8Array<ArrayBuffer>): number {
+    return new DataView(archive.buffer).getUint32(archive.length - 6, true);
+  }
+
+  const types = { name: "[Content_Types].xml", data: '<Types><Override ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>' };
+
+  it.each([
+    { name: "a stored content types entry", archive: (): Uint8Array<ArrayBuffer> => zip([{ ...types, stored: true }]), want: { kind: "document", format: "docx" } },
+    { name: "an encrypted content types entry", archive: (): Uint8Array<ArrayBuffer> => zip([{ ...types, encrypted: true }]), want: { kind: "other", type: "application/zip" } },
+    {
+      name: "a content types entry of an unknown method",
+      archive: (): Uint8Array<ArrayBuffer> => patched(zip([types]), directoryOf(zip([types])) + 10, 12, 2),
+      want: { kind: "other", type: "application/zip" },
+    },
+    {
+      name: "a content types entry whose local header is missing",
+      archive: (): Uint8Array<ArrayBuffer> => patched(zip([types]), 0, 0),
+      want: { kind: "other", type: "application/zip" },
+    },
+    {
+      name: "a content types entry that runs past the end",
+      archive: (): Uint8Array<ArrayBuffer> => patched(zip([types]), directoryOf(zip([types])) + 20, 1_000_000),
+      want: { kind: "other", type: "application/zip" },
+    },
+    {
+      name: "a content types entry that doesn't inflate",
+      archive: (): Uint8Array<ArrayBuffer> => {
+        const archive = zip([types]);
+        archive.fill(0xff, 30 + types.name.length, 40 + types.name.length);
+        return archive;
+      },
+      want: { kind: "other", type: "application/zip" },
+    },
+    { name: "an unknown package", archive: (): Uint8Array<ArrayBuffer> => zip([{ name: "[Content_Types].xml", data: "<Types/>" }]), want: { kind: "other", type: "application/zip" } },
+    {
+      name: "a damaged directory",
+      archive: (): Uint8Array<ArrayBuffer> => patched(zip([types]), directoryOf(zip([types])), 0),
+      want: { kind: "other", type: "application/zip" },
+    },
+    {
+      name: "a directory past the end",
+      archive: (): Uint8Array<ArrayBuffer> => patched(zip([types]), zip([types]).length - 6, 1_000_000),
+      want: { kind: "other", type: "application/zip" },
+    },
+    {
+      name: "a mimetype that isn't a type",
+      archive: (): Uint8Array<ArrayBuffer> => zip([{ name: "mimetype", data: "not a type!", stored: true }]),
+      want: { kind: "other", type: "application/zip" },
+    },
+    {
+      name: "a mimetype that's encrypted",
+      archive: (): Uint8Array<ArrayBuffer> => zip([{ name: "mimetype", data: "application/vnd.oasis.opendocument.text", stored: true, encrypted: true }]),
+      want: { kind: "other", type: "application/zip" },
+    },
+  ])("tells $name", async ({ archive, want }) => {
+    expect(await identified("application/zip", archive())).toEqual(want);
+  });
+
+  it.each([
+    { name: "too short", bytes: (): Uint8Array<ArrayBuffer> => compoundFile("WordDocument").slice(0, 300) },
+    { name: "of an unknown sector size", bytes: (): Uint8Array<ArrayBuffer> => patched(compoundFile("WordDocument"), 0x1e, 7, 2) },
+    { name: "whose directory is past the end", bytes: (): Uint8Array<ArrayBuffer> => patched(compoundFile("WordDocument"), 0x30, 1000) },
+    { name: "whose FAT is past the end", bytes: (): Uint8Array<ArrayBuffer> => patched(compoundFile("WordDocument"), 0x4c, 1000) },
+    { name: "whose DIFAT is past the end", bytes: (): Uint8Array<ArrayBuffer> => patched(patched(compoundFile("WordDocument"), 0x2c, 110), 0x44, 1000) },
+  ])("names a compound file $name as a compound file", async ({ bytes }) => {
+    expect(await identified("application/x-ole-storage", bytes())).toEqual({
+      kind: "unread",
+      what: "a compound file (application/x-ole-storage), such as an older Office document",
+      saveAs: null,
+    });
+  });
+
+  it("follows a compound file's DIFAT for the FAT sectors past the header's 109", async () => {
+    // 110 FAT sectors, the last listed in a DIFAT sector: sector 2, whose zeros name sector 0.
+    const file = patched(patched(compoundFile("Workbook"), 0x2c, 110), 0x44, 2);
+    expect(await identified("application/x-ole-storage", file)).toMatchObject({ kind: "unread", what: "an older Excel workbook (.xls)" });
+  });
+
+  it("leaves other types as they are", async () => {
+    expect(await identified("application/gzip", new Uint8Array(4))).toEqual({ kind: "other", type: "application/gzip" });
   });
 });
