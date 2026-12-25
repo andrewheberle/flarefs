@@ -105,6 +105,18 @@ After a change to the page, publish it again to the same artifact. Its data stay
 4. Say what the PC does, for example `python3 ~/.claude/skills/lanes/scripts/lanes.py config --builders 2`. A new PC does nothing, on a dry run. One PC should be the lead: `--lead yes`.
 5. Run `/lanes` to see the plan. When it looks right, `config --dry-run no`, and `/loop /lanes`. A PC can't go live without steps 2 and 3, and goes back to a dry run if either stops being true.
 
+## When the skill changes
+
+A merged change to the skill reaches a PC when the user pulls `main` there, and nothing pulls by itself. Until then, that PC's plan says each round that its lanes skill is older than `main`'s on GitHub. A checkout with changes of its own is fine, as long as it has `main`'s newest change to `.claude/skills/lanes/`. Only that folder counts, so a change to `cr.py`, which `lanes.py` also uses, gives no note.
+
+After the pull, a running loop needs no restart:
+
+- `lanes.py` runs from disk each time, so it's new at once.
+- `BUILDER.md` and `TRIAGE.md` are read by each agent as it starts. An agent already running keeps the copy it read.
+- `SKILL.md` is read when `/lanes` starts, and the loop goes on following that copy. It passes the copy's version to `lanes.py plan` each round, and when the file has another version, the plan tells the loop to read it again and to tell the user. A loop that started before the skill had versions passes none, and counts as old.
+
+The version is a short hash of the rest of `SKILL.md`, and is in its plan command. After any change to the file, run the script's tests: they fail until the version is new, and give the one to write. Two branches that change the file conflict on that line, so take either side and run the tests again.
+
 ## The account's quota
 
 Each PC reads its own account's usage once a round, with `claude -p "/usage"`, and holds back before the account runs out partway through an issue. Two settings, shown and changed with `lanes.py config`, say how far it goes:
