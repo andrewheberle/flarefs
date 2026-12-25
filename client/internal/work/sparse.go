@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"os"
 	"strconv"
+
+	"github.com/andrewheberle/flarefs/client/internal/tracing"
 )
 
 // Source reads the content a sparse Working copy was filled from, or last
@@ -110,6 +112,8 @@ func (d *Dir) saveBase(ctx context.Context, k *keys, st State, b *base) error {
 		plain = binary.BigEndian.AppendUint32(plain, p.Length)
 	}
 	tmp := path + tmpSuffix
+	ctx, sp := tracing.Start(ctx, "ab save base")
+	defer sp.End()
 	if err := writeSynced(ctx, tmp, k.seal(baseMagic, k.base, plain, baseAAD(id))); err != nil {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("saving Working copy %d's base: %w", id, err)
@@ -242,7 +246,9 @@ func writeSynced(ctx context.Context, path string, b []byte) error {
 		err = ctx.Err()
 	}
 	if err == nil {
-		err = f.Sync()
+		_, sp := tracing.Start(ctx, "ab sync")
+		err = f.Sync() // AB_SYNC
+		sp.End()
 	}
 	if cerr := f.Close(); err == nil {
 		err = cerr

@@ -1216,6 +1216,7 @@ func (c *Copy) FillSparse(ctx context.Context, st State, pieces []Piece, size in
 	}
 	st.ID, st.name = c.id, name
 	b := &base{generation: st.Generation, size: size, horizon: size, pieces: pieces}
+	_, csp := tracing.Start(ctx, "ab create")
 	f, err := os.OpenFile(c.dir.contentPath(name), os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		c.dir.unclaim(c)
@@ -1227,6 +1228,7 @@ func (c *Copy) FillSparse(ctx context.Context, st State, pieces []Piece, size in
 		if err = ctx.Err(); err == nil {
 			err = f.Truncate(storedSize(size))
 		}
+		csp.End()
 		if err == nil {
 			err = c.dir.saveBase(ctx, k, st, b)
 		}
@@ -2124,6 +2126,8 @@ func (c *Copy) saveLocked() error {
 	}
 	st := c.state
 	st.Dirty = st.Dirty && !c.Abandoned()
+	_, sp := tracing.Start(context.Background(), "ab save state")
+	defer sp.End()
 	if err := c.dir.saveState(k, st); err != nil {
 		return fmt.Errorf("saving Working copy %d's state: %w", c.id, err)
 	}

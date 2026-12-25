@@ -4,6 +4,7 @@ package integration
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -478,7 +479,7 @@ func mountVolumeOn(t *testing.T, vol, addr, cache, dir, point string, extra, env
 	env.proxy.startTest(t.Name())
 	if cache == "" {
 		var err error
-		if cache, err = os.MkdirTemp(env.tmp, "cache-"); err != nil {
+		if cache, err = os.MkdirTemp(cmp.Or(os.Getenv("AB_CACHE_TMP"), env.tmp), "cache-"); err != nil {
 			t.Fatal(err)
 		}
 		// Registered before m.stop, so it runs after it.

@@ -346,7 +346,7 @@ func newMountsTarget(t *testing.T, sc *scenario.Scenario) *mountsTarget {
 	t.Helper()
 	m := &mountsTarget{t: t, folder: "bench-" + sc.Name, mounts: map[string]*mount{}, addrs: map[string]string{}}
 	for _, s := range sc.Sessions {
-		m.mount(s, startMount(t, "", "--metrics-addr", "127.0.0.1:0"))
+		m.mount(s, startMount(t, "", "--metrics-addr", "127.0.0.1:0", "--trace-file", os.Getenv("AB_TRACE"), "--trace-min-duration", "0"))
 	}
 	if err := os.Mkdir(m.mounts["a"].path(m.folder), 0o755); err != nil {
 		t.Fatal(err)
