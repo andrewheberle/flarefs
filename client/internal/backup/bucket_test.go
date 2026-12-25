@@ -383,6 +383,43 @@ func TestBucketErrors(t *testing.T) {
 	}
 }
 
+// TestBucketHidesWhatIsMissing has a bucket that answers 403 for an object
+// that isn't there, as B2 and S3 do for a key that may not list buckets or the
+// bucket. That can't be told from a bucket that refuses, so it stops a run, and
+// the error says what the key may lack.
+func TestBucketHidesWhatIsMissing(t *testing.T) {
+	server, b := newS3Server(t, func(w http.ResponseWriter, r *http.Request, _ int) {
+		if r.Method == http.MethodGet && r.URL.Query().Has("list-type") {
+			_, _ = io.WriteString(w, "<ListBucketResult></ListBucketResult>")
+			return
+		}
+		s3Error(w, http.StatusForbidden, "AccessDenied", "Cannot access bucket")
+	})
+	f := newFixture(t)
+	f.cfg.Folder, f.cfg.Bucket = "", &b
+	s := openS3(t, b)
+	_, getErr := s.get(t.Context(), "a", 0, -1)
+	_, sizeErr := s.size(t.Context(), "a")
+	for name, err := range map[string]error{"a run": Run(t.Context(), f.cfg), "get": getErr, "size": sizeErr} {
+		if !errors.Is(err, errStore) || errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s: %v, want the bucket's refusal", name, err)
+			continue
+		}
+		for _, permission := range []string{"listBuckets", "s3:ListBucket"} {
+			if !strings.Contains(err.Error(), permission) {
+				t.Errorf("%s: %q doesn't name %s", name, err, permission)
+			}
+		}
+	}
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	for _, r := range server.requests {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			t.Errorf("a %s request, though the bucket refused the reads", r.Method)
+		}
+	}
+}
+
 func TestBucketTriesAgain(t *testing.T) {
 	server, b := newS3Server(t, func(w http.ResponseWriter, _ *http.Request, n int) {
 		if n == 1 {

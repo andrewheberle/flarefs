@@ -218,7 +218,7 @@ type bucketReader struct {
 const maxLost = 5
 
 func (r *bucketReader) open() error {
-	return r.bucket.retry(r.ctx, "reading a file", func() error {
+	return hintMissing(r.bucket.retry(r.ctx, "reading a file", func() error {
 		opts := minio.GetObjectOptions{}
 		var err error
 		switch {
@@ -248,7 +248,7 @@ func (r *bucketReader) open() error {
 			r.left = info.Size
 		}
 		return nil
-	})
+	}))
 }
 
 func (r *bucketReader) Read(p []byte) (int, error) {
@@ -306,7 +306,7 @@ func (b *bucket) size(ctx context.Context, name string) (size int64, err error) 
 		size = info.Size
 		return err //nolint:wrapcheck // retry describes it.
 	})
-	return size, err
+	return size, hintMissing(err)
 }
 
 func (b *bucket) delete(ctx context.Context, name string) (err error) {
@@ -415,6 +415,16 @@ func (b *bucket) redact(text string) string {
 		}
 	}
 	return text
+}
+
+// hintMissing adds to a bucket's refusal to read a file what may be behind it.
+// S3 and B2 answer 403 for a file that isn't there if the key may not learn
+// that. It's still a refusal, as nothing tells the two apart.
+func hintMissing(err error) error {
+	if e, ok := errors.AsType[*bucketError](err); ok && e.status == http.StatusForbidden {
+		return fmt.Errorf("%w (if the file isn't there, the key may lack the permission to see that: listBuckets on Backblaze B2, or s3:ListBucket on Amazon S3)", err)
+	}
+	return err
 }
 
 func (e *bucketError) Error() string { return errStore.Error() + ": " + e.text }

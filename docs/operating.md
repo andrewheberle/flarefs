@@ -361,7 +361,7 @@ To restore a whole **Volume**, see below.
 
 ### Backups in a bucket
 
-`<folder>` can also be `s3://<bucket>/<prefix>` in `flarefs backup run`, `list` and `verify`, `flarefs restore` and `flarefs repair`. The bucket then holds the same files as a folder would. File names and content can't be read without the master key, but anyone who can read the bucket sees each snapshot's manifest, with the server, the **Volume**, times and counts, and the rest of the **Volume**'s shape that ADR 0028 lists. FlareFS has been tested with [versitygw](https://github.com/versity/versitygw), a small S3-compatible server, but **not yet with a real bucket of Amazon S3, Backblaze B2 or Cloudflare R2**. The steps for those come from their documentation.
+`<folder>` can also be `s3://<bucket>/<prefix>` in `flarefs backup run`, `list` and `verify`, `flarefs restore` and `flarefs repair`. The bucket then holds the same files as a folder would. File names and content can't be read without the master key, but anyone who can read the bucket sees each snapshot's manifest, with the server, the **Volume**, times and counts, and the rest of the **Volume**'s shape that ADR 0028 lists. **Backups** in buckets have been tried on real Cloudflare R2 and Backblaze B2 buckets (December 2026), but **not yet on Amazon S3**, whose steps below come from its documentation. The automated tests use [versitygw](https://github.com/versity/versitygw), a small S3-compatible server.
 
 ```sh
 export AWS_ENDPOINT_URL_S3=https://s3.us-west-004.backblazeb2.com AWS_REGION=us-west-004
@@ -380,11 +380,26 @@ FlareFS never locks an object or changes a lock: the bucket does it, by a rule y
 | | Amazon S3 | Backblaze B2 | Cloudflare R2 |
 | --- | --- | --- | --- |
 | Endpoint | None: give only the region | `https://s3.<region>.backblazeb2.com` | `https://<account ID>.r2.cloudflarestorage.com`, region `auto` |
-| Protection | Object Lock with a default retention, which turns versioning on | Object Lock with a default retention, set when the bucket is made | A bucket lock rule: `npx wrangler r2 bucket lock add <bucket>` |
+| Protection | Object Lock with a default retention, which turns versioning on | Object Lock, turned on when the bucket is made, with a default retention | A bucket lock rule |
 | Lifecycle | Delete noncurrent versions after a set time, such as 180 days, and incomplete multipart uploads after 7 | Keep prior versions for a set time, such as 180 days, and cancel unfinished large files after 7 | None needed |
-| What the key may do | `s3:ListBucket` on the bucket; `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` on its objects | `listFiles`, `readFiles`, `writeFiles` | A token with **Object Read & Write** for the bucket |
+| What the key may do | `s3:ListBucket` on the bucket; `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` on its objects | `listBuckets`, `listFiles`, `readFiles`, `writeFiles` | A token with **Object Read & Write** for the bucket |
 | What it must not have | `s3:DeleteObjectVersion`, `s3:PutObjectRetention`, `s3:BypassGovernanceRetention`, or any permission that changes the bucket | `deleteFiles`, `bypassGovernance`, `writeFileRetentions`, `writeBuckets` or `writeBucketRetentions` | An **Admin** permission |
 
+On B2, with its `b2` command line tool:
+
+```sh
+b2 bucket create --file-lock-enabled <bucket> allPrivate
+b2 bucket update --default-retention-mode governance --default-retention-period "<n> days" <bucket>
+b2 key create --bucket <bucket> <name> listBuckets,listFiles,readFiles,writeFiles
+```
+
+On R2, the empty `""` has the rule cover every object:
+
+```sh
+npx wrangler r2 bucket lock add <bucket> <rule name> "" --retention-days <n>
+```
+
+- **The key has to be able to tell that a file isn't there.** Without `listBuckets`, B2 answers `403 AccessDenied: Cannot access bucket` for one, so the first run fails. By its documentation, S3 does the same without `s3:ListBucket`. FlareFS doesn't take a 403 for a missing file, as a bucket that refuses to be read looks the same.
 - **On S3 and B2, a stolen key can hide chunks but not destroy them.** Its deletes and overwrites leave the earlier version, which the lifecycle rule keeps for its set time. You have to notice within that time, and bring the versions back:
   - A weekly `flarefs backup verify` notices a chunk that was hidden, but not one that was overwritten. Only `--read` does, so run it well within the set time: every 3 months, if versions are kept for 180 days. On S3 each costs about $120 for 1 TiB of files.
   - It can't notice a snapshot whose manifest was hidden, as nothing else names it. So compare `flarefs backup list` with your schedule too: there should be a snapshot for each day.
