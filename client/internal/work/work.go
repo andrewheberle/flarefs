@@ -1158,6 +1158,15 @@ func (c *Copy) HasContent() bool { return c.hasContent() }
 // (State.Doubts). It never waits.
 func (c *Copy) InDoubt() bool { return c.doubted.Load() }
 
+// Unsettled says whether a Commit in doubt may be what made the file's
+// Generation gen: the content is still based on an earlier one. The opens
+// that share the Copy can have gone on to gen already (Advance), if the
+// Commit's answer came as it gave up waiting. Like InDoubt, it never waits.
+func (c *Copy) Unsettled(gen uint64) bool {
+	v, ok := c.View()
+	return ok && c.InDoubt() && v.Generation < gen
+}
+
 // setDoubtsLocked replaces State.Doubts. c.mu is held, for writing.
 func (c *Copy) setDoubtsLocked(doubts []Doubt) {
 	c.state.Doubts = doubts
@@ -1169,7 +1178,7 @@ func (c *Copy) setDoubtsLocked(doubts []Doubt) {
 // based on gen from then on, and clean unless it was written since d's
 // snapshot, and no Commit is in doubt. It reports false, changing nothing,
 // if d is no longer in doubt, or the content was replaced since. The caller
-// moves the opens that share the Copy on to gen (Advance).
+// moves the opens that share the Copy on to gen (Advance), before or after.
 func (c *Copy) Settle(ctx context.Context, gen uint64, d Doubt) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()

@@ -2,11 +2,13 @@ package volume
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/andrewheberle/flarefs/client/internal/session"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
 	"github.com/andrewheberle/flarefs/client/internal/winfsp"
+	"github.com/andrewheberle/flarefs/client/internal/work"
 )
 
 const (
@@ -666,6 +669,196 @@ func TestLateWriteDuringASaveHere(t *testing.T) {
 	if v.fsys.work.Current(3) != c {
 		t.Error("the view's version was taken for an older one")
 	}
+}
+
+// heldSave is the server, holding a save here between its answer being
+// recorded and the call returning, which is before the Working copy is saved
+// as clean. How its first Commit ends is answer's to say.
+type heldSave struct {
+	*server
+	answer saveAnswer
+	// held is closed once the save is held, until release is.
+	held, release chan struct{}
+
+	mu sync.Mutex
+	// kind is the call to hold next, or empty.
+	kind string
+}
+
+// saveAnswer is how the answer to a Commit that landed arrives.
+type saveAnswer int
+
+const (
+	answered saveAnswer = iota
+	// recordedThenLost: the connection fails once the answer is recorded.
+	recordedThenLost
+	// lostThenFound: the answer is lost, and the client asks whether the
+	// Commit landed. That's what's held then.
+	lostThenFound
+)
+
+func newHeldSave(s *server, answer saveAnswer) *heldSave {
+	return &heldSave{server: s, answer: answer, held: make(chan struct{}), release: make(chan struct{}), kind: "commit"}
+}
+
+func (h *heldSave) Call(ctx context.Context, m *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
+	h.mu.Lock()
+	kind := session.CallKind(m)
+	mine := kind == h.kind
+	lose := mine && kind == "commit" && h.answer == lostThenFound
+	switch {
+	case lose:
+		h.kind = "get_extents"
+	case mine:
+		h.kind = ""
+	}
+	h.mu.Unlock()
+	if lose {
+		if _, err := h.server.Call(session.WithRecord(ctx, nil), m); err != nil {
+			return nil, err
+		}
+		return nil, session.ErrConnectionLost
+	}
+	reply, err := h.server.Call(ctx, m)
+	if !mine {
+		return reply, err
+	}
+	close(h.held)
+	<-h.release
+	if h.answer == recordedThenLost {
+		return nil, session.ErrConnectionLost
+	}
+	return reply, err
+}
+
+// saveThroughAnotherView gives the file a second view, and has a program
+// save what it wrote through the first, held as the server's answer is
+// recorded. v's view is the second from then on, which shows the change too.
+// saved lets the save go, and waits for it.
+func (v *viewed) saveThroughAnotherView(answer saveAnswer) (saved func()) {
+	v.t.Helper()
+	other := v.open(ntRead | ntWrite)
+	_ = v.read(other)
+	v.w.Cleanup(other, viewPath, 0)
+	v.late(0)
+	call := newHeldSave(v.s, answer)
+	v.fsys.call = call
+	saver := v.fc
+	v.fc = other
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		v.w.Close(saver)
+	}()
+	release := sync.OnceFunc(func() { close(call.release) })
+	v.t.Cleanup(release)
+	select {
+	case <-call.held:
+	case <-done:
+		v.t.Fatal("the save wasn't held")
+	}
+	return func() {
+		release()
+		<-done
+	}
+}
+
+// toldOf is a vfs.Invalidator that notes the Working copy's Generation each
+// time the cache has been told of a change to its file.
+type toldOf struct {
+	copy *work.Copy
+	at   []uint64
+}
+
+func (o *toldOf) note()                        { o.at = append(o.at, o.copy.Generation()) }
+func (o *toldOf) InvalidateInode(uint64)       { o.note() }
+func (o *toldOf) InvalidateAttributes(uint64)  { o.note() }
+func (*toldOf) InvalidateEntry(uint64, string) {}
+
+// TestOpenDuringASaveOfAViewHere has a program here open the file as a save
+// of what was written through one view of it lands, while another view lasts.
+// The save's Generation is known before the save returns. The open joins the
+// Working copy the views share, without waiting for the save, so it can read
+// the file, and the other view still saves to it (#685).
+func TestOpenDuringASaveOfAViewHere(t *testing.T) {
+	for _, answer := range []struct {
+		name string
+		saveAnswer
+	}{{"answered", answered}, {"connection lost once it's recorded", recordedThenLost}, {"answer lost, then found landed", lostThenFound}} {
+		for _, by := range []struct {
+			name   string
+			access uint32
+		}{{"the cache", ntRead}, {"the server", ntRead | ntWrite}} {
+			t.Run(answer.name+", opened by "+by.name, func(t *testing.T) {
+				v := newViewed(t, false)
+				// So that the cache can answer an open.
+				if _, err := v.fsys.Resolve(t.Context(), aPath); err != nil {
+					t.Fatal(err)
+				}
+				told := &toldOf{copy: v.fsys.work.Current(3)}
+				v.fsys.SetInvalidator(told)
+				saved := v.saveThroughAnotherView(answer.saveAnswer)
+				if len(told.at) == 0 || told.at[0] != 2 {
+					t.Errorf("the Working copy was on Generations %v as the cache was told of the save, want 2", told.at)
+				}
+				type opened struct {
+					fc  uintptr
+					err error
+				}
+				got := make(chan opened, 1)
+				calls := len(v.s.callKinds())
+				go func() {
+					fc, _, err := v.w.Open(viewPath, ntOpen, by.access, ntShareAll)
+					got <- opened{fc, err}
+				}()
+				var o opened
+				select {
+				case o = <-got:
+				case <-time.After(5 * time.Second):
+					t.Fatal("the open waited for the save")
+				}
+				if o.err != nil {
+					t.Fatalf("opening the file during the save: %v", o.err)
+				}
+				// A lost answer leaves nothing cached to answer from.
+				if n := len(v.s.callKinds()) - calls; answer.saveAnswer != lostThenFound && (n == 0) != (by.access == ntRead) {
+					t.Errorf("the open made the calls %v", v.s.callKinds()[calls:])
+				}
+				if got := v.read(o.fc); got != string(v.shows) {
+					t.Errorf("the open reads %s, want what was saved, %s", brief(got), brief(string(v.shows)))
+				}
+				if n := v.fsys.work.Len(); n != 1 {
+					t.Errorf("%d Working copies, want the one they all share", n)
+				}
+				saved()
+				v.w.Cleanup(o.fc, viewPath, 0)
+				v.w.Close(o.fc)
+				v.late(1)
+				v.w.Close(v.fc)
+				v.only("a.txt", string(v.shows))
+				if got := v.w.Stats(); got != (winfsp.Stats{}) {
+					t.Errorf("counted %+v, want no refusals", got)
+				}
+			})
+		}
+	}
+}
+
+// TestAnotherSessionsChangeDuringASaveOfAViewHere has another Session save
+// the file right after a save of a view here has landed. That's still another
+// version: the file can't be opened to read it until the other view goes, and
+// that view's changes go to a Conflicted copy.
+func TestAnotherSessionsChangeDuringASaveOfAViewHere(t *testing.T) {
+	v := newViewed(t, false)
+	saved := v.saveThroughAnotherView(answered)
+	v.changed("ttt")
+	v.refused()
+	saved()
+	v.refused()
+	v.late(1)
+	v.w.Close(v.fc)
+	v.wantConflicted()
+	v.readAndSaved("ttt")
 }
 
 // TestLateWriteAfterAnOverwriteHere has a program here overwrite the file
