@@ -344,7 +344,7 @@ To restore a whole **Volume**, see below.
 
 ### Backups in a bucket
 
-`<folder>` can also be `s3://<bucket>/<prefix>` in `flarefs backup run`, `list` and `verify`, `flarefs restore` and `flarefs repair`. The bucket then holds the same files as a folder would, and nothing in it is readable without the master key. FlareFS has been tested with [versitygw](https://github.com/versity/versitygw), a small S3-compatible server, but **not yet with a real bucket of Amazon S3, Backblaze B2 or Cloudflare R2**. The steps for those come from their documentation.
+`<folder>` can also be `s3://<bucket>/<prefix>` in `flarefs backup run`, `list` and `verify`, `flarefs restore` and `flarefs repair`. The bucket then holds the same files as a folder would. File names and content can't be read without the master key, but anyone who can read the bucket sees each snapshot's manifest, with the server, the **Volume**, times and counts, and the rest of the **Volume**'s shape that ADR 0028 lists. FlareFS has been tested with [versitygw](https://github.com/versity/versitygw), a small S3-compatible server, but **not yet with a real bucket of Amazon S3, Backblaze B2 or Cloudflare R2**. The steps for those come from their documentation.
 
 ```sh
 export AWS_ENDPOINT_URL_S3=https://s3.us-west-004.backblazeb2.com AWS_REGION=us-west-004
@@ -364,14 +364,17 @@ FlareFS never locks an object or changes a lock: the bucket does it, by a rule y
 | --- | --- | --- | --- |
 | Endpoint | None: give only the region | `https://s3.<region>.backblazeb2.com` | `https://<account ID>.r2.cloudflarestorage.com`, region `auto` |
 | Protection | Object Lock with a default retention, which turns versioning on | Object Lock with a default retention, set when the bucket is made | A bucket lock rule: `npx wrangler r2 bucket lock add <bucket>` |
-| Lifecycle | Delete noncurrent versions after a set time, such as 90 days, and incomplete multipart uploads after 7 | Keep prior versions for a set time, such as 90 days, and cancel unfinished large files after 7 | None needed |
+| Lifecycle | Delete noncurrent versions after a set time, such as 180 days, and incomplete multipart uploads after 7 | Keep prior versions for a set time, such as 180 days, and cancel unfinished large files after 7 | None needed |
 | What the key may do | `s3:ListBucket` on the bucket; `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` on its objects | `listFiles`, `readFiles`, `writeFiles` | A token with **Object Read & Write** for the bucket |
 | What it must not have | `s3:DeleteObjectVersion`, `s3:PutObjectRetention`, `s3:BypassGovernanceRetention`, or any permission that changes the bucket | `deleteFiles`, `bypassGovernance`, `writeFileRetentions`, `writeBuckets` or `writeBucketRetentions` | An **Admin** permission |
 
-- **On S3 and B2, a stolen key can hide chunks but not destroy them.** Its deletes and overwrites leave the earlier version, which the lifecycle rule keeps for its set time. Notice within that time, with a weekly `flarefs backup verify`, and bring the versions back.
+- **On S3 and B2, a stolen key can hide chunks but not destroy them.** Its deletes and overwrites leave the earlier version, which the lifecycle rule keeps for its set time. You have to notice within that time, and bring the versions back:
+  - A weekly `flarefs backup verify` notices a chunk that was hidden, but not one that was overwritten. Only `--read` does, so run it well within the set time: every 3 months, if versions are kept for 180 days. On S3 each costs about $120 for 1 TiB of files.
+  - It can't notice a snapshot whose manifest was hidden, as nothing else names it. So compare `flarefs backup list` with your schedule too: there should be a snapshot for each day.
 - **On R2, a stolen key can destroy every chunk older than the lock.** R2 keeps no versions, so once a chunk's lock ends, only the key protects it. A lock that never ends (`Indefinite`) closes that gap, but then nothing in the bucket can ever be pruned. Use a Cloudflare account other than the one FlareFS runs in: a **Backup** in the same one is lost with it.
 - **A default lock ends while snapshots still need the chunk.** Each chunk is uploaded once and may be needed for years, but its lock counts from the upload. A longer lock covers more, and keeps what you may want to delete for as long.
 - **A locked bucket keeps a few small files a run would remove,** in `locks/` and `snapshots/`. They do no harm. Runs remove the ones in `locks/` once they can.
+- **A damaged chunk in a locked bucket** that refuses changes, as R2 does, can't be deleted for a run to download again until its lock ends, or ever if the lock doesn't end. Restore what needs it from another copy, or start a new **Backup** under another prefix. The same goes for a chunk with no checksum and a size no chunk can have, such as an empty one, copied there from a damaged folder: a run that needs it fails until the lock ends.
 
 #### Running it on a schedule
 
@@ -428,8 +431,8 @@ flarefs backup verify --read --master-key-file "$SECRETS_DIR/master-key-1" /mnt/
 - **It exits** with 0 if it found no problems, 65 if it found any, and 1 if it couldn't check, such as with the wrong master key. Alert on anything but 0.
 - **An incomplete snapshot counts as a problem** for as long as its chunks are missing, as it can't be restored whole. Such a chunk is marked `as it was when the snapshot was taken`. If that's expected, check a complete snapshot with `--snapshot`.
 - **It takes no lock and changes nothing,** so it works on a read-only copy, and during a **Backup**. It leaves out a snapshot that isn't finished.
-- **If a chunk is damaged,** delete it, and the next run downloads it again if the **Volume** still needs it. Otherwise restore what you need from a snapshot that doesn't need that chunk, or from another copy of the folder.
-- It can't tell if someone who can write to the folder removed a snapshot, or swapped in an older one's records.
+- **If a chunk is damaged,** delete it, and the next run downloads it again if the **Volume** still needs it. A locked bucket may refuse that (Setting up the bucket, above). Otherwise restore what you need from a snapshot that doesn't need that chunk, or from another copy of the folder.
+- It can't tell if someone who can write to the folder or bucket removed a snapshot, or swapped in an older one's records.
 
 ### Pruning old snapshots
 

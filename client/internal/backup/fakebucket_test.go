@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -28,6 +29,10 @@ type fakeBucket struct {
 	ahead time.Duration
 	// fail, if set, may fail a call, which is "<method> <name>".
 	fail func(call string) error
+	// breaks, if set, is the name of an object whose content can't be read
+	// past its first breaksAt bytes.
+	breaks   string
+	breaksAt int
 	// calls are those made.
 	calls []string
 }
@@ -97,6 +102,9 @@ func (b *fakeBucket) get(ctx context.Context, name string, at, n int64) (io.Read
 	rest := o.b[min(at, int64(len(o.b))):]
 	if n >= 0 {
 		rest = rest[:min(n, int64(len(rest)))]
+	}
+	if name == b.breaks {
+		return io.NopCloser(io.MultiReader(bytes.NewReader(rest[:b.breaksAt]), iotest.ErrReader(errGone))), nil
 	}
 	return io.NopCloser(bytes.NewReader(rest)), nil
 }

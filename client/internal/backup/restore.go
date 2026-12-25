@@ -495,7 +495,11 @@ func (w *walk) unread(ctx context.Context, err error) error {
 	if !errors.Is(err, fs.ErrNotExist) {
 		return skipError{err}
 	}
-	if _, statErr := fs.Stat(w.s.files, path.Join(snapshotsDir, w.s.ID+manifestSuffix)); errors.Is(statErr, fs.ErrNotExist) {
+	_, statErr := fs.Stat(w.s.files, path.Join(snapshotsDir, w.s.ID+manifestSuffix))
+	if errors.Is(statErr, errStore) {
+		return fmt.Errorf("looking for the snapshot %s: %w", w.s.ID, statErr)
+	}
+	if errors.Is(statErr, fs.ErrNotExist) {
 		return fmt.Errorf("the snapshot %s was removed from the Backup during the restore: %w", w.s.ID, err)
 	}
 	return skipError{fmt.Errorf("the Backup lacks one of its chunks: %w", err)}

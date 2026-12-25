@@ -340,6 +340,9 @@ func (b *bucket) list(ctx context.Context, dir string) (files []stored, err erro
 func (b *bucket) retry(ctx context.Context, doing string, do func() error) error {
 	wait, started := b.backoff, time.Now()
 	for {
+		if err := checkLock(ctx); err != nil {
+			return err
+		}
 		err := do()
 		if ctx.Err() != nil {
 			return context.Cause(ctx) //nolint:wrapcheck // the caller says what was interrupted.

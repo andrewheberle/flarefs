@@ -343,16 +343,30 @@ type lockedStore struct {
 	lock *bucketLock
 }
 
+// checkKey is the context's key for the lock's check, which a store makes
+// again before each try. A machine that slept in between may have lost the
+// lock, and what cancels the run then may not have woken yet.
+type checkKey struct{}
+
+// checkLock returns an error if ctx is of a change that needs a lock that's
+// lost.
+func checkLock(ctx context.Context) error {
+	if check, ok := ctx.Value(checkKey{}).(func() error); ok {
+		return check()
+	}
+	return nil
+}
+
 func (s lockedStore) put(ctx context.Context, name string, body io.ReadSeeker, size int64) error {
 	if err := s.lock.check(); err != nil {
 		return err
 	}
-	return s.store.put(ctx, name, body, size) //nolint:wrapcheck // the store says what failed.
+	return s.store.put(context.WithValue(ctx, checkKey{}, s.lock.check), name, body, size) //nolint:wrapcheck // the store says what failed.
 }
 
 func (s lockedStore) delete(ctx context.Context, name string) error {
 	if err := s.lock.check(); err != nil {
 		return err
 	}
-	return s.store.delete(ctx, name) //nolint:wrapcheck // the store says what failed.
+	return s.store.delete(context.WithValue(ctx, checkKey{}, s.lock.check), name) //nolint:wrapcheck // the store says what failed.
 }

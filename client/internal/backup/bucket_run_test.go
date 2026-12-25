@@ -3,6 +3,7 @@ package backup
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"path"
@@ -365,6 +366,39 @@ func TestBucketThatCantBeRead(t *testing.T) {
 	failing("get " + chunksDir)
 	if done, _, err := f.restoreTo(s, t.TempDir(), false); !errors.Is(err, errStore) || done.Skipped != 0 {
 		t.Errorf("a restore: %v, with %d files skipped", err, done.Skipped)
+	}
+}
+
+// TestBucketFailsPartway checks a bucket that fails once something else has
+// gone wrong, or partway through a snapshot's records.
+func TestBucketFailsPartway(t *testing.T) {
+	f := newBucketFixture(t, false)
+	f.file(2, rootID, 1, "a", false, "one", "two")
+	m := f.mustBackUp()
+	r := f.bucketReader()
+	check := func(what string) {
+		t.Helper()
+		if problems, _, err := verify(t, r, VerifyConfig{Read: true}); !errors.Is(err, errStore) || len(problems) != 0 {
+			t.Errorf("a check, %s: %v, with the problems %q", what, err, problems)
+		}
+	}
+	f.bucket.breaks = path.Join(snapshotsDir, m.ID+recordsSuffix)
+	for _, at := range []int{0, len(recordsMagic), len(recordsMagic) + 1} {
+		f.bucket.breaksAt = at
+		check(fmt.Sprintf("when the records can't be read past byte %d", at))
+	}
+	f.bucket.breaks = ""
+
+	s, err := r.Snapshot(t.Context(), "", f.master)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	delete(f.bucket.objects, f.object("one"))
+	f.bucket.setFail(func(call string) error { return failAt(call, "size "+snapshotsDir) })
+	check("when it can't tell whether the snapshot is still there")
+	if done, _, err := f.restoreTo(s, t.TempDir(), false); !errors.Is(err, errStore) || done.Skipped != 0 {
+		t.Errorf("a restore that can't tell: %v, with %d files skipped", err, done.Skipped)
 	}
 }
 

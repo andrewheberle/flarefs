@@ -546,7 +546,11 @@ func (v *verification) report(id string, problems ...string) error {
 		return nil
 	}
 	if id != "" {
-		if _, err := fs.Stat(v.reader.files, path.Join(snapshotsDir, id+manifestSuffix)); errors.Is(err, fs.ErrNotExist) {
+		_, err := fs.Stat(v.reader.files, path.Join(snapshotsDir, id+manifestSuffix))
+		if errors.Is(err, errStore) {
+			return fmt.Errorf("looking for the snapshot %s: %w", id, err)
+		}
+		if errors.Is(err, fs.ErrNotExist) {
 			v.gone[id] = true
 			problems = []string{"it was removed while the Backup was being checked, as a prune does: check again"}
 		}
