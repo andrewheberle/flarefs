@@ -2,6 +2,7 @@ package data
 
 import (
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -44,8 +45,11 @@ type fileReads struct {
 
 // place is a readahead place asked for.
 type place struct {
-	file     fileKey
-	givesWay bool
+	file fileKey
+	// large says whether the file is large now, and so gives way: it may
+	// become so while the place is queued. It's nil for no file, which always
+	// gives way.
+	large *atomic.Bool
 	// ready is closed once the place is given.
 	ready chan struct{}
 	given bool
@@ -56,12 +60,12 @@ func newReadaheadGate() *readaheadGate {
 }
 
 // ask queues for a place, for a chunk of file, and never waits: the place's
-// ready says when it's given. givesWay says whether it gives way to reads of
-// other files. Hand it back with leave, given or not.
-func (g *readaheadGate) ask(file fileKey, givesWay bool) *place {
+// ready says when it's given. It gives way to reads of other files while large
+// is set, or always if large is nil. Hand it back with leave, given or not.
+func (g *readaheadGate) ask(file fileKey, large *atomic.Bool) *place {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	p := &place{file: file, givesWay: givesWay, ready: make(chan struct{})}
+	p := &place{file: file, large: large, ready: make(chan struct{})}
 	g.queue = append(g.queue, p)
 	g.give()
 	return p
@@ -137,18 +141,21 @@ func (g *readaheadGate) give() {
 		g.recheck = nil
 	}
 	if len(g.queue) > 0 && !next.IsZero() {
-		g.recheck = time.AfterFunc(next.Sub(now), func() {
-			g.mu.Lock()
-			defer g.mu.Unlock()
-			g.give()
-		})
+		g.recheck = time.AfterFunc(next.Sub(now), g.recheckQueue)
 	}
+}
+
+// recheckQueue gives out any place a queued chunk may now have.
+func (g *readaheadGate) recheckQueue() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.give()
 }
 
 // limit is how many places may be in use once p is given. The caller holds
 // g.mu, and give has dropped the files whose YieldFor is up.
 func (g *readaheadGate) limit(p *place) int {
-	if !p.givesWay {
+	if p.large != nil && !p.large.Load() {
 		return ReadaheadTransfers
 	}
 	for file := range g.reads {

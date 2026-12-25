@@ -31,7 +31,7 @@ type Extent struct {
 // Content is a file's content at one Generation.
 type Content struct {
 	// ID is the file's ID, or 0 if whoever made the Content didn't know it.
-	// An ExtentCache sets it on every one it gives.
+	// An ExtentCache sets it on those it holds.
 	ID         uint64
 	Generation uint64
 	Size       int64

@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"sync"
+	"sync/atomic"
 )
 
 // Readahead is how many bytes past what it has read a sequential reader
@@ -73,8 +74,9 @@ type File struct {
 	// read is the offset just past the furthest byte a sequential run of
 	// reads has reached, 0 before any read.
 	read int64
-	// from is where that run of reads began.
-	from int64
+	// from is where that run's bytes are counted from: 0, or the end of the
+	// read that broke the last run. run is how many its reads have covered.
+	from, run int64
 	// window is how many bytes past read the next sequential read fetches
 	// ahead.
 	window int64
@@ -83,6 +85,10 @@ type File struct {
 	fetched int64
 	// exact is set for a File that fetches nothing ahead of its reads.
 	exact bool
+	// large is set while LargeRun bytes have been read in a row, so
+	// readahead gives way to reads of other files. It's written with mu
+	// held, and the store reads it without.
+	large atomic.Bool
 }
 
 // NewFile returns a File reading content from the store.
@@ -154,11 +160,6 @@ func (f *File) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
 	return n, nil
 }
 
-// large says whether LargeRun bytes have been read in a row. It goes by how
-// far the run has got, rather than adding its reads up, so reading the same
-// bytes again doesn't make a file large. The caller holds f.mu.
-func (f *File) large() bool { return f.read-f.from >= LargeRun }
-
 // readahead prefetches the chunks holding the window's bytes past a
 // sequential read, and widens the window for the next.
 //
@@ -183,10 +184,17 @@ func (f *File) readahead(ctx context.Context, ss []span) {
 	sequential := readFrom >= f.read-f.window && readFrom <= max(f.fetched, f.read+f.window)
 	if !sequential {
 		f.read, f.from, f.window, f.fetched = readTo, readTo, Readahead, chunksTo
+		f.run = 0
+		if f.large.Swap(false) {
+			f.store.ahead.recheckQueue() // Its chunks may have the higher limit now.
+		}
 		f.mu.Unlock()
 		return
 	}
 	f.read = max(f.read, readTo)
+	// Neither count is enough alone: a run may skip bytes, or read some again.
+	f.run += readTo - readFrom
+	f.large.Store(min(f.run, f.read-f.from) >= LargeRun)
 	f.fetched = max(f.fetched, chunksTo)
 	// The chunks holding the window's bytes that aren't fetched yet, up to
 	// MaxReadaheadChunks past the one holding the furthest byte read. It
@@ -195,10 +203,9 @@ func (f *File) readahead(ctx context.Context, ss []span) {
 	if horizon := min(f.read+f.window, f.content.Size); horizon > f.fetched {
 		from := f.content.locate(f.fetched)
 		to := min(f.content.locate(horizon-1), f.content.locate(f.read-1)+MaxReadaheadChunks)
-		large := f.large()
 		for i := from; i <= to; i++ {
 			e := f.content.Extents[i]
-			if !f.store.prefetch(ctx, f.key(), large, e) {
+			if !f.store.prefetch(ctx, f.key(), &f.large, e) {
 				break
 			}
 			f.fetched = e.Offset + int64(e.Length)

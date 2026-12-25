@@ -777,20 +777,21 @@ func (s *Store) Put(hash [32]byte, b []byte) error {
 
 // Prefetch fetches the extent's chunk in the background, if it isn't cached,
 // once one of the ReadaheadTransfers places is free. As no reader is known to
-// want it, it gives way to any read waiting on a download: it then starts only
-// with fewer than YieldingTransfers places taken. The fetch carries on after
-// ctx ends, until Close, but is traced as part of its span.
+// want it, it gives way to any read waiting on a download, and for YieldFor
+// after: it then starts only with fewer than YieldingTransfers places taken.
+// The fetch carries on after ctx ends, until Close, but is traced as part of
+// its span.
 //
 // It reports whether the chunk is cached or on its way. It refuses, without
 // waiting, a chunk past the ReadaheadQueue already waiting or downloading,
 // and once the Store is closed.
 func (s *Store) Prefetch(ctx context.Context, e Extent) bool {
-	return s.prefetch(ctx, fileKey{}, true, e)
+	return s.prefetch(ctx, fileKey{}, nil, e)
 }
 
-// prefetch is Prefetch for file's readahead. givesWay says whether it gives
-// way to reads of other files.
-func (s *Store) prefetch(ctx context.Context, file fileKey, givesWay bool, e Extent) bool {
+// prefetch is Prefetch for file's readahead, which gives way to reads of other
+// files while large is set.
+func (s *Store) prefetch(ctx context.Context, file fileKey, large *atomic.Bool, e Extent) bool {
 	k, err := s.key()
 	if err != nil {
 		return false
@@ -808,15 +809,15 @@ func (s *Store) prefetch(ctx context.Context, file fileKey, givesWay bool, e Ext
 	}
 	// Asked for here rather than in the background, so chunks are fetched in
 	// the order they're asked for.
-	place := s.ahead.ask(file, givesWay)
+	p := s.ahead.ask(file, large)
 	ok := s.goBackground(ctx, func(ctx context.Context) {
 		defer func() { <-s.queued }()
-		defer s.ahead.leave(place)
+		defer s.ahead.leave(p)
 		if s.cached(name) {
 			return
 		}
 		select {
-		case <-place.ready:
+		case <-p.ready:
 		case <-ctx.Done():
 			return
 		}
@@ -825,7 +826,7 @@ func (s *Store) prefetch(ctx context.Context, file fileKey, givesWay bool, e Ext
 		}
 	})
 	if !ok {
-		s.ahead.leave(place)
+		s.ahead.leave(p)
 		<-s.queued
 	}
 	return ok
