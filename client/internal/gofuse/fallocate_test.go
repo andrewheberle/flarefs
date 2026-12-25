@@ -53,6 +53,23 @@ func TestFallocatePastTheEndExtendsTheFile(t *testing.T) {
 	}
 }
 
+// TestFallocateAfterAFlushIsCommittedAtRelease extends the file after the
+// open's last flush has begun, as when a dup of its descriptor closes while
+// the call runs: the Release commits it.
+func TestFallocateAfterAFlushIsCommittedAtRelease(t *testing.T) {
+	k := newKernel(t)
+	node := k.lookup()
+	fh := k.openWrite(node)
+	k.flush(node, fh)
+	if st := k.fallocate(node, fh, 0, 20, 0); st != fuse.OK {
+		t.Fatalf("Fallocate = %v", st)
+	}
+	k.close(node, fh)
+	if got := len(k.fsys.contents[3]); got != 20 {
+		t.Errorf("after the Release, the file has %d bytes committed, want 20", got)
+	}
+}
+
 // TestFallocateInsideTheFileDoesNothing reserves a range the file already
 // has: nothing is written, and no Commit is made at the close (#459).
 func TestFallocateInsideTheFileDoesNothing(t *testing.T) {

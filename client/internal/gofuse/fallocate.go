@@ -43,6 +43,12 @@ type allocation struct {
 //     file until its last close on this machine (ADR 0037), without
 //     changing it or sending anything to the server.
 //
+// Neither a range inside the file nor FALLOC_FL_KEEP_SIZE calls the server,
+// but for one exception: the file's attributes have left the metadata
+// cache, as after a reconnect that couldn't catch up. Reading its size then
+// lists its folder. If that fails, so does the call, having changed nothing,
+// so it can be tried again.
+//
 // Every other mode, such as punching a hole, is refused with EOPNOTSUPP.
 // Never ENOSYS: the kernel would then send no mode again.
 func (r *rawFS) Fallocate(cancel <-chan struct{}, in *fuse.FallocateIn) fuse.Status {
@@ -76,7 +82,13 @@ func (r *rawFS) Fallocate(cancel <-chan struct{}, in *fuse.FallocateIn) fuse.Sta
 	// the kernel holds the node's lock for a plain fallocate, as for a
 	// write, and the opens that share the open's Working copy are all on
 	// its node (nodes.go). A write through a mapping doesn't change the size.
-	return o.fail(f.Truncate(ctx, int64(end)))
+	err = f.Truncate(ctx, int64(end))
+	// Set after the Truncate, as Write does: a flush beginning in between,
+	// as at the close of a dup of the descriptor, would clear it without
+	// committing the change. Set even if it failed, as it may have changed
+	// the Working copy, and a flush with nothing to commit sends nothing.
+	f.unflushed.Store(true)
+	return o.fail(err)
 }
 
 // allocate allocates size bytes to the open file id, until its last close
