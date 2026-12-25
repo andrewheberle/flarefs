@@ -86,12 +86,14 @@ const EDITORS = {
       await p.keyboard.press("Control+Home");
       await p.keyboard.type(`${MARKER} `, { delay: 30 });
       await p.waitForTimeout(800);
-      // On some machines the keys don't reach the text of some files (on
-      // GitHub's runner, testComment.docx). Then make the same edit through
-      // SuperDoc's own editor, so every run edits the file.
-      const landed = await sd.evaluate((m) => window.s8superdoc?.activeEditor?.state.doc.textContent.includes(m), MARKER);
+      // On some machines the keys don't reach the document's text (on
+      // GitHub's runner, testComment.docx, where they go to a comment). Then
+      // make the same edit through the document's own editor, so every run
+      // edits the file.
+      const main = () => window.s8superdoc.superdocStore.documents[0].getEditor();
+      const landed = await sd.evaluate(`(${main})().state.doc.textContent.includes(${JSON.stringify(MARKER)})`);
       if (!landed) {
-        await sd.evaluate((m) => window.s8superdoc.activeEditor.commands.insertContentAt(1, `${m} `), MARKER);
+        await sd.evaluate(`(${main})().doc.insert({ value: ${JSON.stringify(`${MARKER} `)} })`);
         await p.waitForTimeout(500);
       }
     },
