@@ -3804,47 +3804,110 @@ func TestSaveWhoseConnectionFailsOnceRecorded(t *testing.T) {
 	}
 }
 
-// TestSaveRecordedOnceItGaveUp records a Commit's answer only once its call
-// has failed for want of one, as when the two race. The Working copy has gone
-// on to the new Generation by the next save, which still finds out that the
-// Commit landed.
-func TestSaveRecordedOnceItGaveUp(t *testing.T) {
+// TestDoubtOnceTheGenerationIsKnown leaves a save in doubt, though the Working
+// copy has gone on to its Generation: its answer is recorded only once its call
+// has failed for want of one, as when the two race. The file is then opened to
+// write, or written through a view, which finds out that the save landed. So
+// the next save goes on from it, and another Session's save meanwhile doesn't
+// make a Conflicted copy of what the file already had.
+func TestDoubtOnceTheGenerationIsKnown(t *testing.T) {
+	for _, view := range []bool{false, true} {
+		for _, changed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("through a view=%t, changed elsewhere=%t", view, changed), func(t *testing.T) {
+				s := newServer()
+				fsys := newWriteFS(t, s, t.TempDir())
+				var record func()
+				fsys.call = &interceptor{s, func(ctx context.Context, m *flarefsv1.ClientMessage) (bool, error) {
+					if m.GetCommit() == nil || record != nil {
+						return false, nil
+					}
+					reply, err := s.Call(session.WithRecord(ctx, nil), m)
+					if err != nil {
+						return true, err
+					}
+					record = func() { session.Record(ctx, reply) }
+					return true, session.ErrNoReply
+				}}
+				_, first := mustOpen(t, fsys, classicWrite)
+				mustWrite(t, first, "mine", 0)
+				if err := first.Cleanup(t.Context(), false); err == nil {
+					t.Fatal("the save succeeded, though it had no answer")
+				}
+				record()
+				h := first
+				if view {
+					first.(*handle).leaveIfMovedOn(t.Context())
+				} else {
+					_, h = mustOpen(t, fsys, classicWrite)
+				}
+				if v, _ := h.(*handle).copy.View(); v.Dirty {
+					t.Error("not found out that the save landed")
+				}
+				if changed {
+					theirs(s, fsys)
+				} else {
+					mustWrite(t, h, "more", 8)
+				}
+				if err := h.Flush(t.Context()); err != nil {
+					t.Fatalf("the next save = %v", err)
+				}
+				want := "mineinalmore"
+				if changed {
+					want = "theirs!!"
+				}
+				wantSavedInTheFile(t, s, want)
+				if err := first.Close(); err != nil {
+					t.Error(err)
+				}
+				if h != first {
+					if err := h.Close(); err != nil {
+						t.Error(err)
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestLandedSaveCheckedTwice loses a Commit's answer, and then the connection
+// just as the check that it landed is answered. Another Session saves the file
+// before the check is sent again, which then finds that one's content. The
+// Commit had landed all the same.
+func TestLandedSaveCheckedTwice(t *testing.T) {
 	s := newServer()
 	fsys := newWriteFS(t, s, t.TempDir())
-	var record func()
+	commits, checks := 0, 0
 	fsys.call = &interceptor{s, func(ctx context.Context, m *flarefsv1.ClientMessage) (bool, error) {
-		if m.GetCommit() == nil || record != nil {
-			return false, nil
+		switch {
+		case m.GetCommit() != nil && commits == 0:
+			commits++
+			if _, err := s.Call(session.WithRecord(ctx, nil), m); err != nil {
+				return true, err
+			}
+			return true, session.ErrConnectionLost
+		case m.GetGetExtents() != nil && commits == 1 && checks == 0:
+			// As Session.Call does, which sends a call that only reads again.
+			checks++
+			if _, err := s.Call(ctx, m); err != nil {
+				return true, err
+			}
+			s.commitElsewhere(3, []byte("theirs"))
 		}
-		reply, err := s.Call(session.WithRecord(ctx, nil), m)
-		if err != nil {
-			return true, err
-		}
-		record = func() { session.Record(ctx, reply) }
-		return true, session.ErrNoReply
+		return false, nil
 	}}
 	h, err := fsys.OpenWrite(t.Context(), 3, true)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer func() { _ = h.Close() }()
 	mustWrite(t, h, "mine", 0)
-	if err := h.Flush(t.Context()); err == nil {
-		t.Fatal("the save succeeded, though it had no answer")
+	if err := h.Flush(t.Context()); err != nil {
+		t.Fatalf("the save = %v, though it landed", err)
 	}
-	record()
-	if err := h.Close(); err != nil {
-		t.Fatal(err)
+	if checks != 1 {
+		t.Errorf("%d checks, want 1", checks)
 	}
-	again, err := fsys.OpenWrite(t.Context(), 3, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = again.Close() }()
-	mustWrite(t, again, "more", 8)
-	if err := again.Flush(t.Context()); err != nil {
-		t.Fatalf("the next save = %v", err)
-	}
-	wantSavedInTheFile(t, s, "mineinalmore")
+	wantSavedInTheFile(t, s, "theirs")
 }
 
 // newerCopies gives the files a CreateFile makes a high Generation, so that

@@ -255,11 +255,12 @@ func (h *handle) Rename(ctx context.Context, to []string, replace bool) (vfs.Ent
 // Handle for the second, without waiting for the reply.
 //
 // The caches have the new Generation before the Working copy goes on to it
-// here, which a save no longer allows (commitCall). An open made in between
-// would get a Working copy of its own, and what was written through it would
-// then be dropped, with no error. Only WinFsp prevents that: it holds a lock
-// during an overwrite that keeps every other open on the mount out. So don't
-// let opens run during an overwrite without fixing this first (#685).
+// here, where a save has them the other way round (commitCall). An open made
+// in between could get a Working copy of its own, and what was written through
+// it would then be dropped, with no error. Only WinFsp prevents that: it holds
+// a lock during an overwrite that keeps every other open on the mount out
+// (src/dll/fsop.c). So don't let opens run during an overwrite without closing
+// that gap first (#685).
 func (h *handle) Overwrite(ctx context.Context, supersede bool, attributes uint32) (vfs.Entry, error) {
 	if h.folder {
 		return vfs.Entry{}, vfs.ErrIsFolder

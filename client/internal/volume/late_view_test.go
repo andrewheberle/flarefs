@@ -17,6 +17,7 @@ import (
 	"github.com/andrewheberle/flarefs/client/internal/session"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
 	"github.com/andrewheberle/flarefs/client/internal/winfsp"
+	"github.com/andrewheberle/flarefs/client/internal/work"
 )
 
 const (
@@ -762,6 +763,18 @@ func (v *viewed) saveThroughAnotherView(answer saveAnswer) (saved func()) {
 	}
 }
 
+// toldOf is a vfs.Invalidator that notes the Working copy's Generation each
+// time the cache has been told of a change to its file.
+type toldOf struct {
+	copy *work.Copy
+	at   []uint64
+}
+
+func (o *toldOf) note()                        { o.at = append(o.at, o.copy.Generation()) }
+func (o *toldOf) InvalidateInode(uint64)       { o.note() }
+func (o *toldOf) InvalidateAttributes(uint64)  { o.note() }
+func (*toldOf) InvalidateEntry(uint64, string) {}
+
 // TestOpenDuringASaveOfAViewHere has a program here open the file as a save
 // of what was written through one view of it lands, while another view lasts.
 // The save's Generation is known before the save returns. The open joins the
@@ -782,7 +795,12 @@ func TestOpenDuringASaveOfAViewHere(t *testing.T) {
 				if _, err := v.fsys.Resolve(t.Context(), aPath); err != nil {
 					t.Fatal(err)
 				}
+				told := &toldOf{copy: v.fsys.work.Current(3)}
+				v.fsys.SetInvalidator(told)
 				saved := v.saveThroughAnotherView(answer.saveAnswer)
+				if len(told.at) == 0 || told.at[0] != 2 {
+					t.Errorf("the Working copy was on Generations %v as the cache was told of the save, want 2", told.at)
+				}
 				type opened struct {
 					fc  uintptr
 					err error

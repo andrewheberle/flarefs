@@ -101,7 +101,7 @@ func (f *FS) newHandle(ctx context.Context, e vfs.Entry, h uint64, empty bool, o
 	fh := f.handleOn(e, h, empty, o, kept)
 	if !e.Folder {
 		c, behind := f.acquire(e.ID, e.Generation)
-		if behind && fh.writable && !empty && c.InDoubt() {
+		if fh.writable && !empty && c.Unsettled(e.Generation) {
 			// Settled here, or by another open meanwhile. If that can't be
 			// found out now, the open's next save does.
 			_, err := f.settleDoubts(ctx, e.ID, e.Generation, c)
@@ -147,8 +147,8 @@ func (f *FS) addOpen(h *handle, e vfs.Entry, opened uint64) {
 // its own writes, so it's stale if it can write; they go to a Conflicted
 // copy when their open saves. While this Session commits the file, that
 // decision waits for the Commit's outcome: the Commit moves the copy on
-// before anything here learns of its Generation, unless the connection dropped
-// after it landed and before its answer arrived.
+// before anything here learns of its Generation, unless its answer didn't
+// arrive, as when the connection drops once it has landed.
 func (f *FS) acquire(id, gen uint64) (c *work.Copy, behind bool) {
 	c, behind = f.work.AcquireAt(id, gen)
 	if behind && f.committing(id) {
@@ -376,9 +376,9 @@ func (h *handle) Superseded(gen uint64) bool {
 	if h.folder || !h.fs.work.Behind(h.copy, gen) {
 		return false
 	}
-	// It may be this Session's own Commit, if the connection dropped after it
-	// landed: a reconnect can learn of its Generation before the Working copy
-	// goes on to it.
+	// It may be this Session's own Commit, whose answer hasn't arrived, as
+	// when the connection drops once it has landed: a reconnect can learn of
+	// its Generation before the Working copy goes on to it.
 	h.fs.waitCommits(h.id)
 	return h.fs.work.Behind(h.copy, gen)
 }
@@ -538,16 +538,16 @@ func (h *handle) leaveIfMovedOn(ctx context.Context) {
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 			return math.MaxUint64
-		case err != nil || e.Generation <= h.copy.Generation():
+		case err != nil || e.Generation <= h.copy.Generation() && !h.copy.Unsettled(e.Generation):
 			return 0 // if that isn't known, the save finds out
 		}
 		return e.Generation
 	}
 	gen := moved()
 	if gen > 0 && h.fs.committing(h.id) {
-		// It may be this Session's own Commit's Generation, if the
-		// connection dropped after it landed, which the Working copy hasn't
-		// gone on to yet.
+		// It may be this Session's own Commit's Generation, which the
+		// Working copy hasn't gone on to yet, as when the connection drops
+		// once it has landed.
 		h.fs.waitCommits(h.id)
 		gen = moved()
 	}
@@ -1175,7 +1175,9 @@ func (f *FS) afterLostReply(ctx context.Context, c *work.Copy, id, handle, base 
 // file's Generation is this Session's own. It returns the file's
 // Generation, and the Commit that landed, which goes in the caches as
 // callRecording's does. c, the Working copy the Commits are of, goes on to
-// that Generation first, as in commitCall.
+// that Generation first, as in commitCall. An answer that says one landed
+// counts even if the connection failed as it came: asked again, the file may
+// have another Session's content by then.
 func (f *FS) landed(ctx context.Context, c *work.Copy, id uint64, sent []work.Doubt) (gen uint64, which work.Doubt, landed bool, err error) {
 	match := func(r *flarefsv1.GetExtentsResult) (work.Doubt, bool) {
 		for _, d := range sent {
@@ -1185,6 +1187,11 @@ func (f *FS) landed(ctx context.Context, c *work.Copy, id uint64, sent []work.Do
 		}
 		return work.Doubt{}, false
 	}
+	type found struct {
+		gen uint64
+		d   work.Doubt
+	}
+	var recorded atomic.Pointer[found] // as in commitCall
 	reply, err := f.callRecording(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_GetExtents{GetExtents: &flarefsv1.GetExtents{Id: id}}}, func(reply *flarefsv1.Reply) {
 		r := reply.GetGetExtents()
 		if r == nil {
@@ -1196,8 +1203,12 @@ func (f *FS) landed(ctx context.Context, c *work.Copy, id uint64, sent []work.Do
 			// cached one.
 			f.Apply([]*flarefsv1.Change{{Id: id, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}})
 			f.extents.Put(id, data.Content{Generation: r.GetGeneration(), Size: d.Size, Extents: cachedExtents(d.Pieces)})
+			recorded.Store(&found{r.GetGeneration(), d})
 		}
 	})
+	if l := recorded.Load(); l != nil {
+		return l.gen, l.d, true, nil
+	}
 	if err != nil {
 		return 0, work.Doubt{}, false, fmt.Errorf("checking whether the Commit of %d landed: %w", id, err)
 	}
@@ -1205,8 +1216,7 @@ func (f *FS) landed(ctx context.Context, c *work.Copy, id uint64, sent []work.Do
 	if r == nil {
 		return 0, work.Doubt{}, false, errors.New("the server answered GetExtents with something else")
 	}
-	which, landed = match(r)
-	return r.GetGeneration(), which, landed, nil
+	return r.GetGeneration(), work.Doubt{}, false, nil
 }
 
 // commitOnOwn is commitPieces again, for a Commit on top of base that was
@@ -1245,7 +1255,9 @@ func (f *FS) commitOnOwn(ctx context.Context, c *work.Copy, id, handle, base uin
 // what one of them sent. If it does, that Generation is this Session's own:
 // c goes on to it, with the opens that share it, and settleDoubts reports
 // true. A check that fails is logged and returned, and settles nothing: the
-// next save finds out.
+// next save finds out. So it does if the file has moved on from gen, or c was
+// changed by something else meanwhile, though c can be on the Generation the
+// Commit made by then (landed).
 func (f *FS) settleDoubts(ctx context.Context, id, gen uint64, c *work.Copy) (bool, error) {
 	doubts := c.State().Doubts
 	if len(doubts) == 0 {
@@ -1357,6 +1369,7 @@ func (f *FS) commitCall(ctx context.Context, c *work.Copy, id, handle, base uint
 	}
 	if err != nil {
 		if e := recorded.Load(); e != nil {
+			f.log.DebugContext(ctx, "a save's connection failed as its answer came: it landed", slog.Uint64("id", id), slog.Any("err", err))
 			return *e, nil
 		}
 		return vfs.Entry{}, fmt.Errorf("committing %d: %w", id, err)
