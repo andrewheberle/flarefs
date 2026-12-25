@@ -19,7 +19,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "coderabbit-loop" / "scripts"))
 import cr  # noqa: E402  the review skill's reader of CodeRabbit
 
-DEFAULTS = {"dry_run": True, "lead": False, "builders": 0, "triage": 0, "max_waiting": 5, "max_prepared": 5, "board": "",
+DEFAULTS = {"dry_run": True, "lead": False, "builders": 0, "triage": 0, "max_waiting": 5, "max_prepared": 5,
             "max_session": 70, "max_week": 85}
 REVIEW_EVERY = dt.timedelta(minutes=60)
 CLAIM = "issue/"  # one branch name per issue, so only one PC can create it
@@ -321,7 +321,7 @@ def plan(snap, cfg, now, here=(), preparing=(), unpushed=None, usage=None):
             out["do"].append({"action": verbs[at], **work[n]})
     # A PR that waits on others is still left, as another merge can leave it needing main.
     out["left"] = [] if cfg["builders"] else list(work.values())
-    out["finished"] = not (work or cfg["builders"] or cfg["triage"] or cfg["lead"] or cfg["board"] or cfg["dry_run"])
+    out["finished"] = not (work or cfg["builders"] or cfg["triage"] or cfg["lead"] or cfg["dry_run"])
     busy = sum(p is None or p["stage"] in ACTIVE for p in mine.values())
 
     waiting = [p for p in people if p["stage"] in ("merge", "decision")]
@@ -457,10 +457,12 @@ def config_path():
 
 
 def load_config():
+    """This PC's settings. One it no longer has, such as the slug of a board it used to write to a page, is left out."""
     try:
-        return DEFAULTS | json.loads(config_path().read_text())
+        saved = json.loads(config_path().read_text())
     except FileNotFoundError:
         return dict(DEFAULTS)
+    return DEFAULTS | {k: v for k, v in saved.items() if k in DEFAULTS}
 
 
 def merge_guard():
@@ -725,7 +727,6 @@ def main():
         s = sub.add_parser(name)
         s.add_argument("--dry-run", choices=yes, help="yes: only list what would be done")
         s.add_argument("--lead", choices=yes, help="whether this PC asks for the reviews")
-        s.add_argument("--board", help="the slug of the claude.ai page this PC keeps up to date")
         for number in ("builders", "triage", "max-waiting", "max-prepared"):
             s.add_argument("--" + number, type=int)
         s.add_argument("--max-session", type=percent, help="past this share of the account's 5-hour limit, start nothing new")
