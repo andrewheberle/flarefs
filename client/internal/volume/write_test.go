@@ -1482,6 +1482,58 @@ func TestSeenChunksAreSkipped(t *testing.T) {
 	}
 }
 
+// TestSaveWithoutAChunkCache checks that a small change to a file saves when
+// the chunks around it, which the save reads, can't be cached (#682), and
+// that they're downloaded once each.
+func TestSaveWithoutAChunkCache(t *testing.T) {
+	s := newServer()
+	want := randomBytes(1, 8<<20)
+	id := saveNew(t, newWriteFS(t, s, t.TempDir()), "big.bin", want)
+
+	dir := t.TempDir()
+	store, err := data.OpenStore(t.Context(), dir, 64<<20, s, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Close stops the prefetches a push starts, before the folder goes.
+	t.Cleanup(store.Close)
+	if err := store.SetKey(make([]byte, data.KeyLength)); err != nil {
+		t.Fatal(err)
+	}
+	// A file where the cache's folder for temporary files goes.
+	tmp := filepath.Join(dir, "sealed", "tmp")
+	if err := os.Remove(tmp); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tmp, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fsys := newWriteFS(t, s, t.TempDir(), func(o *Options) { o.Chunks = store })
+	h, err := fsys.OpenWrite(t.Context(), id, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, h, "an edit", 4<<20)
+	if err := h.Flush(t.Context()); err != nil {
+		t.Fatalf("saving = %v", err)
+	}
+	if err := h.Close(); err != nil {
+		t.Errorf("closing = %v", err)
+	}
+	copy(want[4<<20:], "an edit")
+	if got, _ := s.content(id); got != string(want) {
+		t.Error("the server's content differs")
+	}
+	if used := store.Stats().Used; used != 0 {
+		t.Errorf("%d bytes were cached, so the save didn't need the chunks from memory", used)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if distinct := len(s.chunks); s.fetches == 0 || s.fetches > distinct {
+		t.Errorf("%d downloads, want at least 1 and at most the %d chunks there are", s.fetches, distinct)
+	}
+}
+
 // TestMissingChunkIsUploadedAndRetried checks that a Commit refused for a
 // missing chunk asks about every chunk, uploads what's missing and commits
 // again: whether the chunk was seen in the Volume and has gone from it, or

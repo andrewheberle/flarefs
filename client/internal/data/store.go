@@ -3,6 +3,7 @@ package data
 import (
 	"container/list"
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -18,6 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/andrewheberle/flarefs/client/internal/diskfull"
 	"github.com/andrewheberle/flarefs/client/internal/logattr"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
 )
@@ -68,9 +70,30 @@ const openedLimit = MaxTransfers << 20
 // startup, so they need only be roughly right.
 const touchEvery = time.Hour
 
+// writeTries is how many times a chunk is written on a full disk, with room
+// made for it before each try but the first (#682).
+const writeTries = 3
+
+// roomBeyond is how much more room than a chunk's file needs is made for it
+// on a full disk, for its folder and what the file system adds.
+const roomBeyond = 8 << 10
+
+// roomFloor is the size the cache isn't taken below to make room on a full
+// disk: the smallest --cache-size.
+const roomFloor = 64 << 20
+
+// uncachedMessage is the warning docs/using.md tells users to look for.
+const uncachedMessage = "file content can't be cached on this machine, so it may be downloaded each time it's read: check the disk that holds the cache folder"
+
+// uncachedWarningInterval is the least time between a Store's warnings that
+// it can't cache chunks, as it tries to with every one.
+const uncachedWarningInterval = 10 * time.Minute
+
 // Store keeps chunks on disk, under dir/sealed/<first two hex digits>/<hex>,
 // and fetches the ones it doesn't have. It holds at most its limit in bytes,
-// dropping the least recently read chunks to stay under it.
+// dropping the least recently read chunks to stay under it. On a full disk it
+// drops them to make room, and a chunk it still can't write is kept only in
+// memory (#682).
 //
 // Each chunk is sealed with a key derived from the Device's cache key, and
 // its file is named by an HMAC of its SHA-256 (ADR 0024), so a Device
@@ -110,10 +133,13 @@ type Store struct {
 	used    int64
 	flights map[[32]byte]*flight
 	// opened holds chunks opened lately, most recently read first, up to
-	// openedLimit bytes.
+	// openedLimit bytes. One that isn't in byName is only in memory, as it
+	// couldn't be written to disk.
 	opened       *list.List // of *openedChunk
 	openedByName map[[32]byte]*list.Element
 	openedUsed   int
+	// warned is when the log last said chunks can't be cached.
+	warned time.Time
 	// closed is set by Close: nothing more starts in the background.
 	closed bool
 }
@@ -141,6 +167,9 @@ type openedChunk struct {
 type flight struct {
 	done chan struct{}
 	err  error
+	// b is the chunk if it couldn't be cached, for the readers waiting on
+	// it: it may leave memory before they read it.
+	b []byte
 	// downloaded is set if the chunk had to be downloaded.
 	downloaded bool
 	// readahead is set if readahead started it.
@@ -149,10 +178,11 @@ type flight struct {
 
 // StoreStats counts what a Store has done since it was opened.
 type StoreStats struct {
-	// Hits counts reads of chunks found on disk, and Misses those that
-	// waited for a download.
+	// Hits counts reads of chunks found on disk or in memory, and Misses
+	// those that waited for a download.
 	Hits, Misses uint64
-	// Evictions counts chunks dropped to stay within the limit.
+	// Evictions counts chunks dropped to stay within the limit, or to make
+	// room on a full disk.
 	Evictions uint64
 	// Damaged counts cached chunks dropped because their file didn't open
 	// or held the wrong bytes, and Missing those whose file had gone, though
@@ -299,6 +329,9 @@ func removeDir(ctx context.Context, dir string) (int64, error) {
 // readFile reads a cached chunk's file; tests count its calls.
 var readFile = readSealed
 
+// writeFile writes a chunk's temporary file; tests make it fail.
+var writeFile = os.WriteFile
+
 // maxSealed is the largest file that can hold a sealed chunk.
 const maxSealed = MaxChunkLength + sealOverhead
 
@@ -350,10 +383,24 @@ var ErrNoKey = errors.New("the chunk cache has no key yet")
 
 // SetKey gives the Store the Device's cache key for the Volume, which the
 // Volume releases at each Hello (ADR 0024). The key is held only in memory.
+// Another key than before drops the chunks held only in memory, which were
+// named with the old one.
 func (s *Store) SetKey(cacheKey []byte) error {
 	k, err := newSealer(cacheKey)
 	if err != nil {
 		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if old := s.keys.Load(); old != nil {
+		if hmac.Equal(old.names, k.names) {
+			return nil
+		}
+		for name := range s.openedByName {
+			if _, ok := s.uncached(name); ok {
+				s.forgetOpened(name)
+			}
+		}
 	}
 	s.keys.Store(k)
 	return nil
@@ -438,12 +485,15 @@ func (s *Store) ReadAt(ctx context.Context, e Extent, p []byte, off int64) (int,
 	// gone or no longer opens, is fetched again.
 	var unsealed bool
 	for range 2 {
-		downloaded, err := s.ensure(ctx, k, name, e, false)
+		b, downloaded, err := s.ensure(ctx, k, name, e, false)
 		waited = waited || downloaded
 		if err != nil {
 			return 0, err
 		}
-		b, el, err := s.load(ctx, k, name)
+		var el *list.Element
+		if b == nil {
+			b, el, err = s.load(ctx, k, name)
+		}
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, errUnsealed) {
 			s.drop(el, err)
 			unsealed = unsealed || errors.Is(err, errUnsealed)
@@ -483,7 +533,8 @@ func (s *Store) load(ctx context.Context, k *sealer, name [32]byte) ([]byte, *li
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// Keep it only while its file is in the cache, so a chunk dropped
-	// meanwhile isn't kept in memory past its file.
+	// meanwhile isn't kept in memory past its file. Only download keeps one
+	// without a file.
 	if _, ok := s.byName[name]; ok {
 		s.keepOpened(name, b)
 	}
@@ -516,6 +567,29 @@ func (s *Store) forgetOpened(name [32]byte) {
 	s.opened.Remove(el)
 	delete(s.openedByName, name)
 	s.openedUsed -= cap(el.Value.(*openedChunk).b)
+}
+
+// uncached returns the chunk named name if it's only in memory, as it couldn't
+// be cached. The caller holds s.mu.
+func (s *Store) uncached(name [32]byte) ([]byte, bool) {
+	if _, ok := s.byName[name]; ok {
+		return nil, false
+	}
+	el, ok := s.openedByName[name]
+	if !ok {
+		return nil, false
+	}
+	return el.Value.(*openedChunk).b, true
+}
+
+// ready says whether the chunk named name can be read without a fetch or a
+// check: it's on disk and checked, or only in memory. The caller holds s.mu.
+func (s *Store) ready(name [32]byte) bool {
+	if el, ok := s.byName[name]; ok {
+		return el.Value.(*chunk).verified
+	}
+	_, ok := s.uncached(name)
+	return ok
 }
 
 // drop removes a cached chunk whose file couldn't be used, for the reason
@@ -648,7 +722,7 @@ func (s *Store) Put(hash [32]byte, b []byte) error {
 	if ok {
 		return nil
 	}
-	size, err := s.write(k, name, hash, b)
+	size, err := s.write(context.Background(), k, name, hash, b)
 	if err != nil {
 		return err
 	}
@@ -679,7 +753,7 @@ func (s *Store) Prefetch(ctx context.Context, e Extent) bool {
 	name := k.name(e.Hash)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if el, ok := s.byName[name]; ok && el.Value.(*chunk).verified {
+	if s.ready(name) {
 		return true
 	}
 	select {
@@ -698,7 +772,7 @@ func (s *Store) Prefetch(ctx context.Context, e Extent) bool {
 			return
 		}
 		defer func() { <-s.ahead }()
-		if _, err := s.ensure(ctx, k, name, e, true); err != nil {
+		if _, _, err := s.ensure(ctx, k, name, e, true); err != nil {
 			s.log.DebugContext(ctx, "prefetching a chunk", logattr.Local("chunk", hex.EncodeToString(e.Hash[:])), logattr.Local("err", err))
 		}
 	})
@@ -726,25 +800,26 @@ func (s *Store) Want(ctx context.Context, e Extent) {
 		if s.cached(name) {
 			return
 		}
-		if _, err := s.ensure(ctx, k, name, e, false); err != nil {
+		if _, _, err := s.ensure(ctx, k, name, e, false); err != nil {
 			s.log.DebugContext(ctx, "fetching a wanted chunk", logattr.Local("chunk", hex.EncodeToString(e.Hash[:])), logattr.Local("err", err))
 		}
 	})
 }
 
-// cached says whether the chunk named name is on disk and checked.
+// cached is ready, for a caller that doesn't hold s.mu.
 func (s *Store) cached(name [32]byte) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	el, ok := s.byName[name]
-	return ok && el.Value.(*chunk).verified
+	return s.ready(name)
 }
 
 // ensure returns once the chunk, named name, is on disk and checked, and whether it had
-// to be downloaded, by this call or one it waited for. Readers of the same
+// to be downloaded, by this call or one it waited for. A chunk that couldn't
+// be cached isn't on disk, so ensure returns its bytes, b, which nothing may
+// change, and otherwise nil. Readers of the same
 // chunk share one fetch, which carries on if they give up. readahead says
 // readahead is asking, which a fetch it starts records.
-func (s *Store) ensure(ctx context.Context, k *sealer, name [32]byte, e Extent, readahead bool) (downloaded bool, err error) {
+func (s *Store) ensure(ctx context.Context, k *sealer, name [32]byte, e Extent, readahead bool) (b []byte, downloaded bool, err error) {
 	s.mu.Lock()
 	if el, ok := s.byName[name]; ok {
 		c := el.Value.(*chunk)
@@ -758,25 +833,30 @@ func (s *Store) ensure(ctx context.Context, k *sealer, name [32]byte, e Extent, 
 			if stale {
 				_ = os.Chtimes(s.path(name), time.Time{}, c.touched)
 			}
-			return false, nil
+			return nil, false, nil
 		}
+	}
+	if b, ok := s.uncached(name); ok {
+		s.opened.MoveToFront(s.openedByName[name])
+		s.mu.Unlock()
+		return b, false, nil
 	}
 	fl, ok := s.flights[name]
 	if !ok {
 		fl = &flight{done: make(chan struct{}), readahead: readahead}
 		if !s.goBackground(ctx, func(ctx context.Context) { s.run(ctx, k, name, e, fl) }) {
 			s.mu.Unlock()
-			return false, ErrClosed
+			return nil, false, ErrClosed
 		}
 		s.flights[name] = fl
 	}
 	s.mu.Unlock()
 	select {
 	case <-fl.done:
-		return fl.downloaded, fl.err
+		return fl.b, fl.downloaded, fl.err
 	case <-ctx.Done():
 		// Waiting on the network, so counted as downloaded.
-		return true, fmt.Errorf("waiting for chunk %x: %w", e.Hash, ctx.Err())
+		return nil, true, fmt.Errorf("waiting for chunk %x: %w", e.Hash, ctx.Err())
 	}
 }
 
@@ -785,7 +865,7 @@ func (s *Store) run(ctx context.Context, k *sealer, name [32]byte, e Extent, fl 
 	err := s.check(ctx, k, name, e)
 	if err != nil {
 		fl.downloaded = true
-		err = s.download(ctx, k, name, e)
+		fl.b, err = s.download(ctx, k, name, e)
 		if err == nil && fl.readahead {
 			s.readaheads.Add(1)
 		}
@@ -829,8 +909,9 @@ func (s *Store) check(ctx context.Context, k *sealer, name [32]byte, e Extent) e
 	return err
 }
 
-// download fetches a chunk, checks it and adds it to the cache.
-func (s *Store) download(ctx context.Context, k *sealer, name [32]byte, e Extent) (err error) {
+// download fetches a chunk, checks it and adds it to the cache. If it can't be
+// cached, download keeps it in memory instead, and returns it.
+func (s *Store) download(ctx context.Context, k *sealer, name [32]byte, e Extent) (uncached []byte, err error) {
 	// Covers the wait for a transfer slot, which the fetch's own span
 	// doesn't.
 	ctx, span := tracing.Start(ctx, "chunk download")
@@ -838,7 +919,7 @@ func (s *Store) download(ctx context.Context, k *sealer, name [32]byte, e Extent
 	select {
 	case s.slots <- struct{}{}:
 	case <-ctx.Done():
-		return fmt.Errorf("waiting to fetch chunk %x: %w", e.Hash, ctx.Err())
+		return nil, fmt.Errorf("waiting to fetch chunk %x: %w", e.Hash, ctx.Err())
 	}
 	b, err := s.fetch.Fetch(ctx, e.Hash)
 	<-s.slots
@@ -848,17 +929,23 @@ func (s *Store) download(ctx context.Context, k *sealer, name [32]byte, e Extent
 		s.log.ErrorContext(ctx, "the server's copy of a chunk failed its integrity check")
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if int64(len(b)) != int64(e.Length) || sha256.Sum256(b) != e.Hash {
-		return fmt.Errorf("chunk %x, %d bytes: %w", e.Hash, len(b), ErrChunkMismatch)
+		return nil, fmt.Errorf("chunk %x, %d bytes: %w", e.Hash, len(b), ErrChunkMismatch)
 	}
-	size, err := s.write(k, name, e.Hash, b)
-	if err != nil {
-		return err
-	}
+	size, werr := s.write(ctx, k, name, e.Hash, b)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if werr != nil {
+		// write has logged it, and the reads waiting for the chunk don't need
+		// it on disk. Under a key replaced meanwhile, nothing would read it
+		// from memory again.
+		if s.keys.Load() == k {
+			s.keepOpened(name, b)
+		}
+		return b, nil
+	}
 	if el, ok := s.byName[name]; ok {
 		// An entry whose file was replaced from outside: forget it, but
 		// keep the file just written.
@@ -873,35 +960,91 @@ func (s *Store) download(ctx context.Context, k *sealer, name [32]byte, e Extent
 	if _, ok := s.byName[name]; ok {
 		s.keepOpened(name, b)
 	}
-	return nil
+	return nil, nil
 }
 
 // write seals a chunk, whose hash is hash, into the file named name, and
-// returns the file's size. It writes through a temporary file, so a crash
-// never leaves a partial chunk under its final name.
-func (s *Store) write(k *sealer, name, hash [32]byte, b []byte) (int64, error) {
+// returns the file's size. On a full disk it makes room and tries again. It
+// logs a warning if it fails, though not every time.
+func (s *Store) write(ctx context.Context, k *sealer, name, hash [32]byte, b []byte) (int64, error) {
+	sealed := k.seal(name, b)
+	for try := 1; ; try++ {
+		err := s.writeSealed(name, sealed)
+		if err == nil {
+			return int64(len(sealed)), nil
+		}
+		if try == writeTries || !diskfull.Is(err) || !s.makeRoom(int64(len(sealed))+roomBeyond) {
+			err = fmt.Errorf("caching chunk %x: %w", hash, err)
+			s.warnUncached(ctx, err)
+			return 0, err
+		}
+	}
+}
+
+// makeRoom drops the least recently read chunks until at least need bytes are
+// freed, or dropping another would take the cache below roomFloor. It reports
+// whether it dropped any.
+func (s *Store) makeRoom(need int64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var freed int64
+	for freed < need {
+		el := s.lru.Back()
+		if el == nil {
+			break
+		}
+		size := el.Value.(*chunk).size
+		if s.used-size < roomFloor {
+			break
+		}
+		s.remove(el)
+		s.evictions.Add(1)
+		freed += size
+	}
+	return freed > 0
+}
+
+// warnUncached logs that a chunk couldn't be cached, for the reason err gives,
+// unless it did within uncachedWarningInterval.
+func (s *Store) warnUncached(ctx context.Context, err error) {
+	s.mu.Lock()
+	now := time.Now()
+	due := s.warned.IsZero() || now.Sub(s.warned) >= uncachedWarningInterval
+	if due {
+		s.warned = now
+	}
+	s.mu.Unlock()
+	if due {
+		// The error holds the cache's path and the chunk's hash.
+		s.log.WarnContext(ctx, uncachedMessage, logattr.Local("cache_dir", s.dir), logattr.Local("err", err))
+	}
+}
+
+// writeSealed writes a sealed chunk to the file named name. It writes through
+// a temporary file, so a crash never leaves a partial chunk under its final
+// name.
+func (s *Store) writeSealed(name [32]byte, sealed []byte) error {
 	final := s.path(name)
 	if err := os.MkdirAll(filepath.Dir(final), 0o700); err != nil {
-		return 0, fmt.Errorf("creating the chunk's folder: %w", err)
+		return fmt.Errorf("creating the chunk's folder: %w", err)
 	}
 	// The folder for temporary files goes too if the whole cache is cleared
 	// while mounted.
 	if err := os.MkdirAll(s.tmpDir(), 0o700); err != nil {
-		return 0, fmt.Errorf("creating the chunk cache's temporary folder: %w", err)
+		return fmt.Errorf("creating the chunk cache's temporary folder: %w", err)
 	}
-	sealed := k.seal(name, b)
 	var r [8]byte
 	_, _ = rand.Read(r[:])
 	tmp := filepath.Join(s.tmpDir(), hex.EncodeToString(r[:]))
-	if err := os.WriteFile(tmp, sealed, 0o600); err != nil {
+	if err := writeFile(tmp, sealed, 0o600); err != nil {
 		_ = os.Remove(tmp)
-		return 0, fmt.Errorf("caching chunk %x: %w", hash, err)
+		return err
 	}
 	if err := os.Rename(tmp, final); err != nil {
 		_ = os.Remove(tmp)
-		return 0, fmt.Errorf("caching chunk %x: %w", hash, err)
+		return err
 	}
-	return int64(len(sealed)), nil
+	return nil
 }
 
 // evict drops the least recently read chunks until the cache fits its
