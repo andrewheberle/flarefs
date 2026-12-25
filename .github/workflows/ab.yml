@@ -67,7 +67,6 @@ jobs:
           cp -r server/node_modules ../B/server/
           sed -i 's|err = f.Sync() // AB_SYNC|err = nil // AB_SYNC skipped|' ../B/client/internal/work/sparse.go
           grep -c 'AB_SYNC skipped' ../B/client/internal/work/sparse.go
-          ln -s "$PWD" ../A
       - name: Alternate them
         env:
           FLAREFS_BENCH_REPEAT: "5"
@@ -80,7 +79,8 @@ jobs:
             i=$((i + 1))
             v=${combo%-*}; d=${combo#*-}
             if [ "$d" = dev ]; then cache=$dev; else cache=$ntfs; fi
-            (cd "../$v/client" && AB_CACHE_TMP="$cache" AB_TRACE="$out/$i-$combo.trace" FLAREFS_BENCH_RESULTS="$out/$i-$combo.json" \
+            if [ "$v" = A ]; then src=$PWD; else src=../B; fi
+            (cd "$src/client" && AB_CACHE_TMP="$cache" AB_TRACE="$out/$i-$combo.trace" FLAREFS_BENCH_RESULTS="$out/$i-$combo.json" \
               go test -tags integration,bench -count=1 -v -timeout 12m -run 'TestScenarios/write-large-file-warm$' ./internal/integration/) > "out/$i-$combo.log" 2>&1 || echo "$i-$combo failed"
             grep -A3 'write-large-file-warm (' "out/$i-$combo.log" || tail -30 "out/$i-$combo.log"
           done
