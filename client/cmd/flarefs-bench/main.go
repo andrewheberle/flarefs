@@ -216,7 +216,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		}
 	}()
 
-	results := &scenario.Results{Platform: runtime.GOOS, Target: cfg.target, Started: time.Now().UTC()}
+	results := &scenario.Results{Platform: runtime.GOOS, Target: cfg.target, CPU: scenario.CPU(), Started: time.Now().UTC()}
 	var failed []string
 	for _, sc := range todo {
 		r, err := runOne(ctx, sc, cfg, client, stderr)

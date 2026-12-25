@@ -90,6 +90,7 @@ Each scenario's counts are checked against the budget committed beside it. On Li
 - `FLAREFS_BENCH_UPDATE=1` writes the budgets for the platform from the run, instead of checking them.
 - `FLAREFS_BENCH_REPEAT` changes how many times each scenario runs.
 - `FLAREFS_BENCH_RESULTS` names a file to write the results to as JSON. CI keeps it as an artifact.
+- The results name the machine's CPU, and the job summary gives it beside each platform's table. GitHub's runners differ, and on some of them a few actions are slower (#581). Nothing is compared or charted by it, and results from before it still read.
 - `-run TestScenarios/NAME` runs one scenario.
 
 #### Times over time

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"html"
 	"io"
 	"io/fs"
 	"math"
@@ -176,13 +177,16 @@ type report struct {
 	// last is the latest commit of main's that each platform was judged
 	// against.
 	last map[string]string
+	// cpu names the processor each platform's results ran on, if they
+	// say (#581). Nothing is judged by it.
+	cpu map[string]string
 }
 
 // compare judges each platform's results, nil for one with none, against
 // main's history, leaving out the commit skip. all are the scenarios, for
 // those a partial run left out.
 func compare(h *history, results map[string]*scenario.Results, all []*scenario.Scenario, r rule, skip string) *report {
-	rep := &report{rule: r, last: map[string]string{}}
+	rep := &report{rule: r, last: map[string]string{}, cpu: map[string]string{}}
 	for _, platform := range platforms {
 		res := results[platform]
 		if res == nil {
@@ -192,6 +196,7 @@ func compare(h *history, results map[string]*scenario.Results, all []*scenario.S
 		if gone := missing(res, all); len(gone) > 0 {
 			rep.notes = append(rep.notes, fmt.Sprintf("**Partial %s results:** no times for %s, as a scenario that fails leaves none.", title(platform), strings.Join(gone, ", ")))
 		}
+		rep.cpu[platform] = res.CPU
 		past, last := pastTimes(h, platform, skip)
 		rep.last[platform] = last
 		for _, p := range series(res) {
@@ -279,6 +284,9 @@ func (rep *report) summary() string {
 		against := "with no runs on `main`"
 		if last := rep.last[platform]; last != "" {
 			against = "against `main` up to " + short(last)
+		}
+		if cpu := rep.cpu[platform]; cpu != "" {
+			against = "on " + html.EscapeString(cpu) + ", " + against
 		}
 		fmt.Fprintf(&b, "<details>\n<summary>Every %s action, %s</summary>\n\n", title(platform), against)
 		writeTable(&b, rows, rep.rule.runs, false)
