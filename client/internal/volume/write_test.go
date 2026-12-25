@@ -798,7 +798,7 @@ func (s *server) told(id uint64) uint64 {
 // while a Handle refers to it. s.mu is held.
 func (s *server) loseName(id uint64) {
 	s.files[id].parent, s.files[id].name = 0, ""
-	if !slices.Contains(slices.Collect(maps.Values(s.handles)), id) {
+	if !slices.Contains(slices.Collect(maps.Values(s.handles)), id) && !s.heldElsewhere[id] {
 		delete(s.files, id)
 	}
 }

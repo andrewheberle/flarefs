@@ -576,16 +576,6 @@ func (f *FS) forgetSoleHolder(id uint64) {
 	delete(f.soleHolder, id)
 }
 
-// removesAtRelease reports whether releasing h's Handle removes its file:
-// this Session marked it Delete pending while it held every Handle on it,
-// and h is the last handle to it here.
-func (f *FS) removesAtRelease(h *handle) bool {
-	f.hmu.Lock()
-	defer f.hmu.Unlock()
-	hs := f.handles[h.id]
-	return f.soleHolder[h.id] && len(hs) == 1 && hs[0] == h
-}
-
 // beginOpen notes an Open under way whose handle isn't added yet, from
 // before its call is sent, and returns the reconnect round it began in;
 // endOpen ends it, once the handle is added or the Open failed.
@@ -624,14 +614,21 @@ func (f *FS) committing(id uint64) bool {
 	return f.commits[id] > 0
 }
 
-func (f *FS) dropHandle(h *handle) {
+// dropHandle forgets h, and reports whether releasing its Handle removes its
+// file: this Session marked the file Delete pending while it held every
+// Handle on it, h is the last handle to it here, and no Open under way could
+// add another (#509). It's decided as h is dropped, so that of two handles
+// dropped at once, one is the last.
+func (f *FS) dropHandle(h *handle) (removes bool) {
 	f.hmu.Lock()
 	defer f.hmu.Unlock()
 	hs := slices.DeleteFunc(f.handles[h.id], func(x *handle) bool { return x == h })
 	if len(hs) == 0 {
+		removes = f.soleHolder[h.id] && f.opening == 0
 		delete(f.handles, h.id)
 		delete(f.soleHolder, h.id)
 	} else {
 		f.handles[h.id] = hs
 	}
+	return removes
 }

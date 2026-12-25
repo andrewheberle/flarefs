@@ -530,7 +530,61 @@ func TestRemovedAtTheLastRelease(t *testing.T) {
 	if _, err := fsys.Resolve(ctx, aPath); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("Resolve after the last release = %v, want not found", err)
 	}
-	if got := s.callKinds()[before:]; len(got) != 0 {
-		t.Errorf("calls %q, want none", got)
+	// The root's entry may be fetched again, if the first Release's reply
+	// came while it was fetched before, but not the folder's listing.
+	if got := s.callKinds()[before:]; slices.Contains(got, "read_dir") {
+		t.Errorf("calls %q, want no ReadDir", got)
+	}
+}
+
+// TestDeletedFileListedAgain checks the cases where a file this Session
+// alone held isn't dropped from the cache at its last release, or is asked
+// for again after all: an Open under way could still add a Handle, or the
+// Release's reply didn't come, so it may not have reached the server, or a
+// new Session may have taken over from this one (#509).
+func TestDeletedFileListedAgain(t *testing.T) {
+	tests := []struct {
+		name string
+		// before runs ahead of the Cleanup, and returns what's to run once
+		// the lookups made before the reply are checked.
+		before func(d *deletes) (after func())
+		// calls are those a lookup of another name in the folder makes
+		// before the reply.
+		calls []string
+	}{
+		{"an Open under way", func(d *deletes) func() {
+			d.fsys.beginOpen()
+			return d.fsys.endOpen
+		}, nil},
+		{"the reply lost", func(d *deletes) func() {
+			hold := make(chan struct{})
+			d.s.mu.Lock()
+			d.s.holdReplies, d.s.replyErr = hold, session.ErrConnectionLost
+			d.s.mu.Unlock()
+			return func() { close(hold) }
+		}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d := newDeletes(t)
+			ctx := t.Context()
+			a := d.openDeleter(winRead, 0)
+			after := tt.before(d)
+			d.w.Cleanup(a, winPathA, winCleanupDelete)
+			d.w.Close(a)
+			before := len(d.s.callKinds())
+			if _, err := d.fsys.Lookup(ctx, 2, "b.txt"); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("Lookup(b.txt) = %v, want not found", err)
+			}
+			if got := d.s.callKinds()[before:]; !slices.Equal(got, tt.calls) {
+				t.Errorf("calls %q looking up another name, want %q", got, tt.calls)
+			}
+			after()
+			waitFor(t, func() bool {
+				before := len(d.s.callKinds())
+				_, err := d.fsys.Lookup(ctx, 2, "a.txt")
+				return errors.Is(err, fs.ErrNotExist) && slices.Contains(d.s.callKinds()[before:], "read_dir")
+			}, "a lookup of the deleted name to ask the server")
+		})
 	}
 }

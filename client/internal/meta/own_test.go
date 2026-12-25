@@ -357,3 +357,29 @@ func TestStale(t *testing.T) {
 		})
 	}
 }
+
+// TestStaleListing checks that a listing Deleted took a file from is asked
+// for again after StaleListing, and finds the file if it's still there.
+func TestStaleListing(t *testing.T) {
+	v := newFakeVolume()
+	c := New(v)
+	ctx := context.Background()
+	if _, err := c.ReadDir(ctx, 2); err != nil {
+		t.Fatal(err)
+	}
+	folder, ok := c.Deleted(4)
+	if !ok || folder != 2 {
+		t.Fatalf("Deleted = %d, %t; want 2, true", folder, ok)
+	}
+	if _, ok := c.Deleted(4); ok {
+		t.Error("Deleted again removed something")
+	}
+	c.StaleListing(folder)
+	calls := v.callCount()
+	if e, err := c.Lookup(ctx, 2, "notes.txt"); err != nil || e.ID != 4 {
+		t.Errorf("Lookup = %+v, %v; want the file the server still has", e, err)
+	}
+	if n := v.callCount() - calls; n != 1 {
+		t.Errorf("%d calls, want 1", n)
+	}
+}

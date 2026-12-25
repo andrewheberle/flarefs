@@ -206,16 +206,19 @@ func (c *Cache) StaleIfDeletePending(id uint64) {
 // telling the Session that released it. It goes by ID, not by name, as
 // another file may have taken the name since. It's for one this Session
 // alone held, so it knows the release was the last (#509); otherwise Stale
-// asks the server.
-func (c *Cache) Deleted(id uint64) {
+// asks the server. It returns the folder the file was in, for StaleListing
+// if the release turns out not to have reached the server, and ok false if
+// the cache had nothing of it to remove.
+func (c *Cache) Deleted(id uint64) (folder uint64, ok bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	n := c.nodes[id]
 	if n == nil || n.parent == 0 {
-		return // removed already, or the root
+		return 0, false // removed already, or the root
 	}
 	c.epoch++
-	if l := c.dirs[n.parent]; l != nil {
+	folder = n.parent
+	if l := c.dirs[folder]; l != nil {
 		for key, x := range l.byKey {
 			if x == id {
 				delete(l.byKey, key)
@@ -225,6 +228,16 @@ func (c *Cache) Deleted(id uint64) {
 		}
 	}
 	c.forget(id)
+	return folder, true
+}
+
+// StaleListing drops the listing of the folder with the ID, so it's asked
+// for again: what Deleted took from it may still be there.
+func (c *Cache) StaleListing(folder uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.epoch++
+	delete(c.dirs, folder)
 }
 
 // StaleFolder drops the listing of the folder at path, and the attributes

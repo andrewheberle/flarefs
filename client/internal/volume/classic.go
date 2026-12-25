@@ -457,16 +457,8 @@ func (h *handle) cleanupDelete(ctx context.Context) {
 	// Nor is what was written to an earlier version saved.
 	h.fs.noteAbandoned(ctx, h.id, h.fs.work.AbandonOlder)
 	h.fs.dropped(h.id)
-	// The server says nothing to this Session when it removes the file. If
-	// no other Session has a Handle on it, nor can get one while it's
-	// marked, it goes with this machine's last release, so if this is that
-	// one it's dropped from the cache by its ID (#509). Otherwise its entry
-	// is asked for again.
-	if h.fs.removesAtRelease(h) {
-		h.releaseAtCleanup(ctx, func() { h.fs.Deleted(h.id) })
-		return
-	}
-	h.releaseAtCleanup(ctx, func() { h.fs.Stale(h.id) })
+	// The server says nothing to this Session when it removes the file.
+	h.releaseDeleted(ctx)
 }
 
 // releaseAtCleanup releases the Handle, so other Sessions can open the
@@ -477,6 +469,63 @@ func (h *handle) cleanupDelete(ctx context.Context) {
 // next lookup reaches the server after the Release, and again once it's
 // answered.
 func (h *handle) releaseAtCleanup(ctx context.Context, stale func()) {
+	reg, _ := h.letGo()
+	if reg.state == registered && reg.handle != 0 {
+		h.fs.releaseLater(ctx, h.id, reg.handle, stale)
+	}
+	stale()
+}
+
+// releaseDeleted is releaseAtCleanup for a file or folder that's Delete
+// pending. If no other Session has a Handle on it, nor can get one while
+// it's marked, and this is the last handle to it here, the server removes
+// it at this Release. It's then dropped from the cache by its ID as the
+// Release is sent, so a lookup of its name or another in its folder makes
+// no call (#509). If the reply doesn't come, the Release may not have
+// reached the server, or the reconnect may not have resumed the Session,
+// whose Handle then stays for its grace (ADR 0040), so the folder's listing
+// is asked for again. Otherwise only its entry is.
+func (h *handle) releaseDeleted(ctx context.Context) {
+	stale := func() { h.fs.Stale(h.id) }
+	reg, removes := h.letGo()
+	if reg.state != registered || reg.handle == 0 {
+		stale()
+		return
+	}
+	if !removes {
+		h.fs.releaseLater(ctx, h.id, reg.handle, stale)
+		stale()
+		return
+	}
+	ctx = context.WithoutCancel(ctx)
+	wait, err := h.fs.call.Send(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Release{Release: &flarefsv1.Release{Handle: reg.handle}}})
+	if err != nil {
+		h.fs.logRelease(ctx, h.id, reg.handle, err)
+		h.fs.releaseAfterReconnect(ctx, reg.handle, err, stale)
+		stale()
+		return
+	}
+	folder, deleted := h.fs.Deleted(h.id)
+	go func() {
+		_, err := wait(ctx)
+		if err == nil {
+			return
+		}
+		relist := func() {
+			if deleted {
+				h.fs.StaleListing(folder)
+			}
+		}
+		relist()
+		h.fs.logRelease(ctx, h.id, reg.handle, err)
+		h.fs.releaseAfterReconnect(ctx, reg.handle, err, relist)
+	}()
+}
+
+// letGo notes that h is cleaned up and forgets it, returning its
+// registration as it was, and whether releasing it removes its file
+// (FS.dropHandle).
+func (h *handle) letGo() (registration, bool) {
 	h.mu.Lock()
 	h.cleaned = true
 	reg := h.reg
@@ -484,9 +533,5 @@ func (h *handle) releaseAtCleanup(ctx context.Context, stale func()) {
 		h.reg.handle = 0
 	}
 	h.mu.Unlock()
-	h.fs.dropHandle(h)
-	if reg.state == registered && reg.handle != 0 {
-		h.fs.releaseLater(ctx, h.id, reg.handle, stale)
-	}
-	stale()
+	return reg, h.fs.dropHandle(h)
 }
