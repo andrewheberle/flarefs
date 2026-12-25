@@ -139,6 +139,13 @@ async function hold(client: TestClient): Promise<{ name: string; handle: bigint 
   return { name, handle: reply.result.value.handle };
 }
 
+/** Checks that a Session still holds `name` open for writing, as another's open of it is refused: a Release answers ok either way. */
+async function expectHeld(name: string): Promise<void> {
+  const b = await other();
+  expect(codeOf(await openForWriting(b, name))).toBe(Code.SHARING_VIOLATION);
+  b.close();
+}
+
 /** Whether Session `session` is there, and connected. */
 function connected(session: string): Promise<boolean | null> {
   return runInDurableObject(dev(), (_, state) => {
@@ -259,10 +266,11 @@ describe("a Session whose Principal is on the Volume's users list", () => {
     const who = await user();
     setObjectVolumes(listing(listed));
     const a = await mount(who, listed);
-    const { handle } = await hold(a.client);
+    const { name, handle } = await hold(a.client);
     setObjectVolumes(listing([...listed, "bob@example.com"]));
     await hibernate();
     expect((await a.client.call({ case: "renew", value: { credential: await who.renewed() } })).result.case).toBe("renew");
+    await expectHeld(name);
     expect(codeOf(await a.client.call({ case: "release", value: { handle } }))).toBe("ok");
     a.client.close();
   });
@@ -281,7 +289,7 @@ describe("a Session whose Principal is on the Volume's users list", () => {
     const again = await mount({ ...who, credential }, [ALICE], a, [handle]);
     expect(again.hello.resumed).toBe(true);
     expect(again.hello.session).toBe(a.hello.session);
-    expect(codeOf(await again.client.call({ case: "lookup", value: { path: [name] } }))).toBe("ok");
+    await expectHeld(name);
     expect(codeOf(await again.client.call({ case: "release", value: { handle } }))).toBe("ok");
     again.client.close();
   });
@@ -289,7 +297,7 @@ describe("a Session whose Principal is on the Volume's users list", () => {
   it("resumes with its Handles when it was just added, and the object wakes with the older list", async () => {
     const who = await alice();
     const a = await mount(who, [ALICE]);
-    const { handle } = await hold(a.client);
+    const { name, handle } = await hold(a.client);
     setObjectVolumes(listing([]));
     await hibernate();
     void a.client.call({ case: "lookup", value: { path: [] } });
@@ -297,6 +305,7 @@ describe("a Session whose Principal is on the Volume's users list", () => {
 
     const again = await mount(who, [ALICE], a, [handle]);
     expect(again.hello.resumed).toBe(true);
+    await expectHeld(name);
     expect(codeOf(await again.client.call({ case: "release", value: { handle } }))).toBe("ok");
     again.client.close();
   });
@@ -330,7 +339,7 @@ describe("an object whose FLAREFS_VOLUMES can't be read", () => {
     const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const who = await alice();
     const a = await mount(who, [ALICE]);
-    const { handle } = await hold(a.client);
+    const { name, handle } = await hold(a.client);
     setObjectVolumes(setting);
     await hibernate();
     expect(codeOf(await a.client.call({ case: "lookup", value: { path: [] } }))).toBe("ok");
@@ -345,6 +354,7 @@ describe("an object whose FLAREFS_VOLUMES can't be read", () => {
     setObjectVolumes(listing([ALICE]));
     await hibernate();
     expect((await a.client.call({ case: "renew", value: { credential } })).result.case).toBe("renew");
+    await expectHeld(name);
     expect(codeOf(await a.client.call({ case: "release", value: { handle } }))).toBe("ok");
     a.client.close();
   });

@@ -29,9 +29,9 @@ Who may use a **Volume** is its `users` list: emails, or `"*"` for everyone who 
 
 A change to the list applies to new **Sessions**, and to every chunk and web request, as soon as the Worker runs the new config. For a **Session** that's already open, it applies when the **Volume**'s object next wakes with the new config, or when the **Session** renews its sign-in, about hourly while in use. By Cloudflare's documentation, an object can take some minutes after a deploy to run the new config. An idle **Volume**'s object wakes for the next call, and applies the list before answering it. A **Service account**'s **Session** doesn't renew, so for one the change applies when the object wakes.
 
-The **Session**'s connection is then closed, and its client reconnects through the Worker. The mount of someone no longer on the list ends, and any locks it held are freed within 90 seconds. Someone who's on it carries on with the files they have open.
+The **Session**'s connection is then closed, and its client reconnects through the Worker. The mount of someone no longer on the list ends, and any locks it held are freed within 90 seconds. The mount of someone who's on it carries on with the files it has open. The web app reconnects too, but an upload under way there may have to be tried again.
 
-To end someone's **Sessions** at once, revoke their **Grants** (below), or the **Service account** or its key, once the deploy has finished. Someone still on another **Volume**'s list then signs in again for it.
+To end someone's **Sessions** at once, revoke their **Grants** (below), or the **Service account** or its key, once the deploy has finished. That closes their open connections and frees those **Sessions**' locks at once. If a connection has already closed, as above or because it dropped, its locks are still freed within 90 seconds. Someone still on another **Volume**'s list then signs in again for it.
 
 If the object can't read `FLAREFS_VOLUMES`, it logs an error and closes no **Session** over the list, but native clients' **Sessions** can't renew until a deploy corrects it.
 
