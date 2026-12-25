@@ -181,8 +181,62 @@ class Starting(unittest.TestCase):
         self.assertEqual(done(r, "start"), [])
         self.assertIn("5 PRs are waiting on you", held(r)[1])
 
-    def test_a_pc_without_builders_starts_nothing(self):
-        self.assertEqual(done(plan([ready(1, A)], builders=0), "start"), [])
+
+class Finishing(unittest.TestCase):
+    """At 0 builders a PC finishes the work it has, and starts nothing."""
+
+    def test_its_own_work_gets_the_same_actions_as_with_a_builder(self):
+        for want, p in [
+            ("review-loop", pr(9, "issue/1", review="done", threads=1)),
+            ("fix-checks", pr(9, "issue/1", checks="failing")),
+            ("take-in-main", pr(9, "issue/1", review="done", labels=[lanes.MERGE], behind=[A])),
+            ("build", pr(9, "issue/1", draft=True)),
+            ("build", None),  # claimed, with no PR yet
+            (None, pr(9, "issue/1", checks="pending")),
+            (None, pr(9, "issue/1", review="done", labels=[lanes.MERGE])),
+            (None, pr(9, "issue/1", review="done", labels=[lanes.DECIDE])),
+        ]:
+            for builders in (0, 1):
+                with self.subTest(want, pr=p and p["labels"], builders=builders):
+                    r = plan([ready(1, A), ready(2, B)], [p] if p else [], claims=[1], here=[1], builders=builders)
+                    self.assertEqual([a["action"] for a in r["do"] if a["action"] != "start"], [want] if want else [])
+                    if not builders:
+                        self.assertEqual(done(r, "start"), [])
+
+    def test_without_work_it_does_nothing(self):
+        r = plan([ready(1, A), ready(2, B)], [pr(9, "issue/2", files=[B], checks="failing")], claims=[2], builders=0)
+        self.assertEqual((r["do"], r["left"]), ([], []), "another PC has #2")
+        self.assertEqual(held(r)[1], "this PC is set to start nothing new")
+
+    def test_the_plan_lists_what_is_left(self):
+        prs = [pr(9, "issue/1", review="done", labels=[lanes.MERGE]), pr(10, "issue/3", files=[C], checks="failing")]
+        work = {"issues": [ready(n, f) for n, f in ((1, A), (2, B), (3, C))], "prs": prs, "claims": [1, 2, 3], "here": [1, 2]}
+        r = plan(**work, builders=0)
+        self.assertEqual(r["left"], [{"issue": 1, "pr": 9, "title": "pr 9"}, {"issue": 2, "title": "issue 2"}])
+        shown = lanes.show(r, CFG | {"builders": 0}, NOW)
+        self.assertIn("Finishing up, and starting nothing new. Left:\n  PR #9 pr 9\n  #2 issue 2, which has no PR yet\n", shown)
+        r = plan(**work, builders=1)
+        self.assertEqual(r["left"], [])
+        self.assertNotIn("Finishing up", lanes.show(r, CFG, NOW))
+
+    def test_finished_only_when_nothing_is_left_to_do(self):
+        idle = {"builders": 0, "triage": 0, "lead": False, "board": "", "dry_run": False}
+        for want, more in [
+            (True, {}),
+            (True, {"prs": [pr(9, "issue/1")], "claims": [1]}),  # another PC's
+            (True, {"here": [1]}),  # merged, so only its worktree is left
+            (False, {"builders": 1}),
+            (False, {"triage": 1}),
+            (False, {"lead": True}),
+            (False, {"board": "a-slug"}),
+            (False, {"dry_run": True}),
+            (False, {"claims": [1], "here": [1]}),
+            (False, {"prs": [pr(9, "issue/1", review="done", labels=[lanes.MERGE])], "claims": [1], "here": [1]}),
+        ]:
+            with self.subTest(want, **more):
+                r = plan([ready(1, A)], **idle | more)
+                self.assertIs(r["finished"], want)
+                self.assertEqual("nothing left to do" in lanes.show(r, idle | more, NOW), want)
 
 
 class Board(unittest.TestCase):
@@ -365,7 +419,7 @@ class Ready(unittest.TestCase):
         self.addCleanup(env.stop)
 
     def run_main(self, *argv, lacks=()):
-        empty = {"do": [], "held": [], "yours": [], "underway": [], "queue": [], "prepared": [], "to_prepare": 0, "notes": [], "slot": NOW}
+        empty = {"do": [], "held": [], "yours": [], "underway": [], "queue": [], "prepared": [], "to_prepare": 0, "notes": [], "left": [], "finished": False, "slot": NOW}
         with mock.patch.object(sys, "argv", ["lanes.py", *argv]), mock.patch.object(lanes, "missing", lambda: list(lacks)), \
                 mock.patch.object(lanes, "make_plan", lambda *_: (empty, NOW)), contextlib.redirect_stdout(io.StringIO()) as out:
             try:
