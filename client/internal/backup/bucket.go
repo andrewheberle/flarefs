@@ -91,7 +91,7 @@ func newBucket(b Bucket, conns int) (*bucket, error) {
 		Secure: b.Endpoint.Scheme == "https",
 		Region: b.Region,
 		// minio-go follows no redirects, which could take what's sent elsewhere.
-		Transport: transport,
+		Transport: checkedTransport{transport},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("setting up the bucket: %w", s.describe(err))
@@ -102,6 +102,20 @@ func newBucket(b Bucket, conns int) (*bucket, error) {
 
 // key is the object that holds the file name.
 func (b *bucket) key(name string) string { return path.Join(b.Prefix, name) }
+
+// checkedTransport checks the lock that a change needs before each request,
+// as minio-go tries some again itself.
+type checkedTransport struct{ http.RoundTripper }
+
+func (t checkedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if err := checkLock(req.Context()); err != nil {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, err
+	}
+	return t.RoundTripper.RoundTrip(req) //nolint:wrapcheck // retry describes it.
+}
 
 // stallingConn is a connection that fails once nothing has moved on it for a
 // while. Otherwise a service that went quiet would hold up a run for good,
@@ -340,9 +354,6 @@ func (b *bucket) list(ctx context.Context, dir string) (files []stored, err erro
 func (b *bucket) retry(ctx context.Context, doing string, do func() error) error {
 	wait, started := b.backoff, time.Now()
 	for {
-		if err := checkLock(ctx); err != nil {
-			return err
-		}
 		err := do()
 		if ctx.Err() != nil {
 			return context.Cause(ctx) //nolint:wrapcheck // the caller says what was interrupted.

@@ -343,10 +343,24 @@ type lockedStore struct {
 	lock *bucketLock
 }
 
-// checkKey is the context's key for the lock's check, which a store makes
-// again before each try. A machine that slept in between may have lost the
-// lock, and what cancels the run then may not have woken yet.
+// checkKey is the context's key for the lock's check, which a bucket makes
+// again before each request. A machine that slept in between may have lost
+// the lock, and what cancels the run then may not have woken yet.
 type checkKey struct{}
+
+// checked returns a context for one change, which ends once a check finds the
+// lock lost.
+func (s lockedStore) checked(ctx context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	check := func() error {
+		err := s.lock.check()
+		if err != nil {
+			cancel(err)
+		}
+		return err
+	}
+	return context.WithValue(ctx, checkKey{}, check), func() { cancel(nil) }
+}
 
 // checkLock returns an error if ctx is of a change that needs a lock that's
 // lost.
@@ -361,12 +375,16 @@ func (s lockedStore) put(ctx context.Context, name string, body io.ReadSeeker, s
 	if err := s.lock.check(); err != nil {
 		return err
 	}
-	return s.store.put(context.WithValue(ctx, checkKey{}, s.lock.check), name, body, size) //nolint:wrapcheck // the store says what failed.
+	ctx, done := s.checked(ctx)
+	defer done()
+	return s.store.put(ctx, name, body, size) //nolint:wrapcheck // the store says what failed.
 }
 
 func (s lockedStore) delete(ctx context.Context, name string) error {
 	if err := s.lock.check(); err != nil {
 		return err
 	}
-	return s.store.delete(context.WithValue(ctx, checkKey{}, s.lock.check), name) //nolint:wrapcheck // the store says what failed.
+	ctx, done := s.checked(ctx)
+	defer done()
+	return s.store.delete(ctx, name) //nolint:wrapcheck // the store says what failed.
 }

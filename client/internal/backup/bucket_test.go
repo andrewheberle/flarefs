@@ -395,24 +395,27 @@ func TestBucketTriesAgain(t *testing.T) {
 }
 
 // TestBucketStopsTryingWithoutTheLock checks that a change isn't tried again
-// once the lock is lost, even if nothing has stopped the run yet.
+// once the lock is lost, by minio-go or by us, even if nothing has stopped the
+// run yet.
 func TestBucketStopsTryingWithoutTheLock(t *testing.T) {
 	for method, change := range map[string]func(store) error{
 		"put":    func(s store) error { return s.put(t.Context(), "a", strings.NewReader("a"), 1) },
 		"delete": func(s store) error { return s.delete(t.Context(), "a") },
 	} {
-		lock := &bucketLock{times: bucketLockTimes, renewed: time.Now()}
-		server, b := newS3Server(t, func(w http.ResponseWriter, _ *http.Request, _ int) {
-			lock.mu.Lock()
-			lock.renewed = time.Now().Add(-lock.times.stop)
-			lock.mu.Unlock()
-			// minio-go itself doesn't try this one again.
-			s3Error(w, http.StatusInsufficientStorage, "XStorageFull", "no")
-		})
-		s := openS3(t, b)
-		s.retryFor = time.Minute
-		if err := change(lockedStore{store: s, lock: lock}); !errors.Is(err, errLockLost) || server.count() != 1 {
-			t.Errorf("%s: err = %v after %d requests, want the lock lost after 1", method, err, server.count())
+		// minio-go itself tries SlowDown again, and not XStorageFull.
+		for status, code := range map[int]string{http.StatusServiceUnavailable: "SlowDown", http.StatusInsufficientStorage: "XStorageFull"} {
+			lock := &bucketLock{times: bucketLockTimes, renewed: time.Now()}
+			server, b := newS3Server(t, func(w http.ResponseWriter, _ *http.Request, _ int) {
+				lock.mu.Lock()
+				lock.renewed = time.Now().Add(-lock.times.stop)
+				lock.mu.Unlock()
+				s3Error(w, status, code, "no")
+			})
+			s := openS3(t, b)
+			s.retryFor = time.Minute
+			if err := change(lockedStore{store: s, lock: lock}); !errors.Is(err, errLockLost) || server.count() != 1 {
+				t.Errorf("%s, answered %d: err = %v after %d requests, want the lock lost after 1", method, status, err, server.count())
+			}
 		}
 	}
 }
