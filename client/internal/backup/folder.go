@@ -42,7 +42,9 @@ const (
 	// runs lock different files.
 	lockFile = "lock"
 	// keysDir holds the Volume's key as each master key has wrapped it,
-	// each named by the master key's ID.
+	// each named by the master key's ID. In a bucket that refused to replace
+	// one, there can be more by the same master key, named by its ID, a dash
+	// and the SHA-256 of the wrapping. No ID is long enough to look like that.
 	keysDir = "keys"
 	// snapshotsDir holds each snapshot's records and manifest.
 	snapshotsDir = "snapshots"
@@ -54,6 +56,8 @@ const (
 	checksumsDir = "checksums"
 	// tmpDir holds files being written.
 	tmpDir = "tmp"
+
+	keySuffix = ".json"
 
 	manifestSuffix = ".json"
 	// partialSuffix ends the manifest of a snapshot whose chunks are still
@@ -435,26 +439,36 @@ func finishFile(file *os.File, to string, ok bool) (err error) {
 	return syncDir(filepath.Dir(to))
 }
 
-// keepKey keeps the wrapped key, unless the Backup has it.
+// keepKey keeps the wrapped key, unless the Backup has it. A bucket that won't
+// replace what's there, whether that's damaged or the same key wrapped another
+// time, gets it beside that, under a name that's the same each time.
 func (w *writer) keepKey(ctx context.Context, k wrappedKey) error {
-	name := path.Join(keysDir, k.MasterKeyID+".json")
-	var have wrappedKey
+	name := path.Join(keysDir, k.MasterKeyID+keySuffix)
+	if has, err := w.hasKey(ctx, name, k); has || err != nil {
+		return err
+	}
+	err := w.writeJSON(ctx, k, name)
+	if !errors.Is(err, errLocked) {
+		return err
+	}
+	sum := sha256.Sum256(k.Wrapped)
+	beside := path.Join(keysDir, k.MasterKeyID+"-"+hex.EncodeToString(sum[:])+keySuffix)
+	if has, err := w.hasKey(ctx, beside, k); has || err != nil {
+		return err
+	}
+	w.log.Warn("the bucket won't replace the Volume's wrapped key: keeping the server's beside it", slog.String("backup_file", name), slog.String("beside", beside))
+	return w.writeJSON(ctx, k, beside)
+}
+
+// hasKey reports whether the file name holds just the wrapped key k.
+func (w *writer) hasKey(ctx context.Context, name string, k wrappedKey) (bool, error) {
 	b, err := readAll(ctx, w.store, name, maxSmallFile)
 	if errors.Is(err, errStore) {
-		return fmt.Errorf("reading the Volume's wrapped key: %w", err)
+		return false, fmt.Errorf("reading the Volume's wrapped key: %w", err)
 	}
-	if err != nil || json.Unmarshal(b, &have) != nil {
-		have = wrappedKey{}
-	}
-	if have.KeyID == k.KeyID && slices.Equal(have.Wrapped, k.Wrapped) {
-		return nil
-	}
-	err = w.writeJSON(ctx, k, name)
-	if errors.Is(err, errLocked) && have.KeyID == k.KeyID && have.MasterKeyID == k.MasterKeyID && len(have.Wrapped) == len(k.Wrapped) {
-		// It's the same key under the same master key, wrapped another time.
-		return nil
-	}
-	return err
+	var have wrappedKey
+	return err == nil && json.Unmarshal(b, &have) == nil &&
+		have.KeyID == k.KeyID && have.MasterKeyID == k.MasterKeyID && bytes.Equal(have.Wrapped, k.Wrapped), nil
 }
 
 // write writes a file through fill, and puts it at elem once it's durable.

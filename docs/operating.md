@@ -375,6 +375,7 @@ FlareFS never locks an object or changes a lock: the bucket does it, by a rule y
 - **A default lock ends while snapshots still need the chunk.** Each chunk is uploaded once and may be needed for years, but its lock counts from the upload. A longer lock covers more, and keeps what you may want to delete for as long.
 - **A locked bucket keeps a few small files a run would remove,** in `locks/` and `snapshots/`. They do no harm. Runs remove the ones in `locks/` once they can.
 - **A damaged chunk in a locked bucket** that refuses changes, as R2 does, can't be deleted for a run to download again until its lock ends, or ever if the lock doesn't end. Restore what needs it from another copy, or start a new **Backup** under another prefix. The same goes for a chunk with no checksum and a size no chunk can have, such as an empty one, copied there from a damaged folder: a run that needs it fails until the lock ends.
+- **A damaged wrapped key in a locked bucket** that refuses changes can't be replaced either, so a run keeps the server's copy in a second file beside it, `keys/<master key ID>-<hash>.json`, and logs that once. Restoring and checking try each file for the master key, and log a warning naming any that's damaged. Copy all of `keys/` when you copy the **Backup**. An older client that reads such a copy tries only `keys/<master key ID>.json`: use a current one, or do a run into the copy, which mends that file.
 
 #### Running it on a schedule
 
@@ -451,7 +452,7 @@ flarefs backup prune /mnt/backups/<volume ID>
 - **If it can't read** a manifest, or the records of a snapshot it would keep, it deletes nothing, and says which file. Put that file back from another copy of the folder, or delete the snapshot's manifest to give it up.
 - **A file that can't be deleted,** such as one that's locked or open, is left, and the log names the first ten. If it's a snapshot's manifest, its chunks stay too. The next prune tries again.
 - **If it's interrupted,** run it again. What's left does no harm.
-- **A wrapped key of an older master key** goes with the last snapshot that was made under it. The newest one, which opens every snapshot, stays, and so does one that no snapshot names.
+- **A wrapped key of an older master key** goes with the last snapshot that was made under it. If a copy of a locked bucket has several files for it, they all go. The newest one, which opens every snapshot, stays, and so does one that no snapshot names.
 - **After a power cut on Windows,** a snapshot that was just deleted can show up again without its records or chunks. The next prune deletes it again.
 
 It exits with 0 if it deleted all it meant to, 65 if some files couldn't be deleted, and 1 for anything else.

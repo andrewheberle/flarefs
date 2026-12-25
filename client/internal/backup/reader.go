@@ -235,8 +235,7 @@ func (r *Reader) choose(ctx context.Context, id string) (manifest, error) {
 // wrapped it, it's the same key (ADR 0028), so any that the folder still
 // has the wrapping of will do. An error names the newest's.
 func (r *Reader) unwrap(ctx context.Context, master MasterKey) (*volumeCipher, error) {
-	name := path.Join(keysDir, master.ID()+".json")
-	b, err := fs.ReadFile(r.files, name)
+	c, err := r.openKey(master.ID(), &master)
 	if errors.Is(err, fs.ErrNotExist) {
 		found, findErr := r.find(ctx)
 		if findErr != nil {
@@ -252,18 +251,88 @@ func (r *Reader) unwrap(ctx context.Context, master MasterKey) (*volumeCipher, e
 		}
 		// It's the right one. A run may have added the file since, after a
 		// rotation, as it does so before it writes the manifest.
-		if b, err = fs.ReadFile(r.files, name); errors.Is(err, fs.ErrNotExist) {
-			return nil, fmt.Errorf("the master key is the right one, but the Backup lacks the Volume's key that it wraps: %s is missing", name)
+		if c, err = r.openKey(master.ID(), &master); errors.Is(err, fs.ErrNotExist) {
+			return nil, fmt.Errorf("the master key is the right one, but the Backup lacks the Volume's key that it wraps: %w", err)
 		}
 	}
 	if err != nil {
-		return nil, fmt.Errorf("reading the Volume's wrapped key: %w", err)
+		return nil, fmt.Errorf("opening the Volume's wrapped key: %w", err)
+	}
+	return c, nil
+}
+
+// openKey returns the cipher for the Volume's key from the first of the master
+// key id's wrappings that master opens. Without master, it returns nil once one
+// looks whole. One that's damaged is only logged if another opens. The error
+// wraps fs.ErrNotExist if there's none.
+func (r *Reader) openKey(id string, master *MasterKey) (*volumeCipher, error) {
+	files, err := fs.ReadDir(r.files, keysDir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("listing %s: %w", keysDir, err)
+	}
+	names := wrappings(files, id)
+	if len(names) == 0 {
+		return nil, fmt.Errorf("%s: %w", path.Join(keysDir, id+keySuffix), fs.ErrNotExist)
+	}
+	var damaged []error
+	for _, name := range names {
+		name = path.Join(keysDir, name)
+		c, err := r.openWrapping(name, master)
+		if errors.Is(err, errStore) {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		if err == nil {
+			for _, err := range damaged {
+				r.log.Warn("a copy of the Volume's wrapped key can't be used: using another", slog.Any("err", err))
+			}
+			return c, nil
+		}
+		damaged = append(damaged, fmt.Errorf("%s: %w", name, err))
+	}
+	err = damaged[0]
+	for _, more := range damaged[1:] {
+		err = fmt.Errorf("%w; %w", err, more)
+	}
+	return nil, err
+}
+
+// openWrapping opens one file of keysDir, or only checks it without a master
+// key.
+func (r *Reader) openWrapping(name string, master *MasterKey) (*volumeCipher, error) {
+	b, err := fs.ReadFile(r.files, name)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // the caller says which file it is.
 	}
 	w, err := r.parseWrappedKey(b)
-	if err != nil {
+	if err != nil || master == nil {
 		return nil, err
 	}
 	return master.unwrap(w)
+}
+
+// wrappings returns the names of the files that hold the Volume's key as the
+// master key id wraps it, out of those in keysDir. The one that has only the
+// ID in its name is first, as it's usually the only one.
+func wrappings(files []fs.DirEntry, id string) []string {
+	var names []string
+	for _, file := range files {
+		rest, ok := strings.CutPrefix(file.Name(), id)
+		if ok {
+			rest, ok = strings.CutSuffix(rest, keySuffix)
+		}
+		if !ok {
+			continue
+		}
+		if rest == "" {
+			names = slices.Insert(names, 0, file.Name())
+			continue
+		}
+		sum, ok := strings.CutPrefix(rest, "-")
+		if b, err := hex.DecodeString(sum); ok && err == nil && len(b) == sha256.Size {
+			names = append(names, file.Name())
+		}
+	}
+	return names
 }
 
 // parseWrappedKey reads a file of keysDir, and checks what it can without the

@@ -350,25 +350,28 @@ func (p *prune) keys(ctx context.Context, staying, going []manifest) error {
 			last, newest = m.ID, m.MasterKeyID
 		}
 	}
-	has := func(id string) bool {
-		_, err := fs.Stat(p.reader.files, path.Join(keysDir, id+".json"))
-		return plainID.MatchString(id) && err == nil
+	files, err := fs.ReadDir(p.reader.files, keysDir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("listing the wrapped keys: %w", err)
 	}
-	if !has(newest) {
+	if len(wrappings(files, newest)) == 0 {
 		return nil // The older ones may be all there is.
 	}
 	for _, m := range going {
 		id := m.MasterKeyID
-		if id == newest || !has(id) || p.oldKeys[id] || slices.ContainsFunc(staying, func(s manifest) bool { return s.MasterKeyID == id }) {
+		if id == newest || p.oldKeys[id] || slices.ContainsFunc(staying, func(s manifest) bool { return s.MasterKeyID == id }) {
 			continue
 		}
 		p.oldKeys[id] = true
-		gone, err := p.delete(ctx, keysDir, id+".json")
-		if err != nil {
-			return err
-		}
-		if gone {
-			p.done.Keys++
+		// A copy of a bucket can have several.
+		for _, name := range wrappings(files, id) {
+			gone, err := p.delete(ctx, keysDir, name)
+			if err != nil {
+				return err
+			}
+			if gone {
+				p.done.Keys++
+			}
 		}
 	}
 	return nil

@@ -1,7 +1,9 @@
 package backup
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -351,7 +353,7 @@ func TestBucketThatCantBeRead(t *testing.T) {
 	}
 	f.bucket.setFail(nil)
 	r := f.bucketReader()
-	for _, at := range []string{"list " + snapshotsDir, "get " + manifest, "get " + records, "get " + keysDir, "get " + checksumsDir, "list " + chunksDir, "get " + chunksDir} {
+	for _, at := range []string{"list " + snapshotsDir, "get " + manifest, "get " + records, "list " + keysDir, "get " + keysDir, "get " + checksumsDir, "list " + chunksDir, "get " + chunksDir} {
 		failing(at)
 		if problems, _, err := verify(t, r, VerifyConfig{Read: true, Master: &f.master}); !errors.Is(err, errStore) || len(problems) != 0 {
 			t.Errorf("a check, when it can't %s: %v, with the problems %q", at, err, problems)
@@ -448,10 +450,170 @@ func TestKeyWrappedAgain(t *testing.T) {
 	inEachKind(t, func(t *testing.T, f *bucketFixture) {
 		f.file(2, rootID, 1, "a", false, "one")
 		f.mustBackUp()
+		first := f.server.wrapped
 		f.wrapBy(f.master)
-		f.mustBackUp()
-		f.wantWhole(f.bucketReader())
+		second := f.server.wrapped
+		for i, wrapped := range [][]byte{second, second, first, second} {
+			f.server.wrapped = wrapped
+			f.mustBackUp()
+			want := 1
+			if f.bucket.locks {
+				want = 2
+			}
+			if keys := f.bucket.names(keysDir); len(keys) != want {
+				t.Errorf("after run %d the keys are %q, want %d", i+2, keys, want)
+			}
+			f.wantKept()
+		}
+		f.wantRestored("one")
 	})
+}
+
+// wantKept checks that a file has the Volume's key just as the server gave it.
+func (f *bucketFixture) wantKept() {
+	f.t.Helper()
+	for _, name := range f.bucket.names(keysDir) {
+		var k wrappedKey
+		if json.Unmarshal(f.bucket.objects[name].b, &k) == nil && k.KeyID == f.server.keyID && bytes.Equal(k.Wrapped, f.server.wrapped) {
+			return
+		}
+	}
+	f.t.Errorf("none of %q has the server's wrapped key", f.bucket.names(keysDir))
+}
+
+// wantRestored checks that the Backup has no problem, and that its file a has
+// this content, both in the bucket and in a folder it's copied to, which it
+// returns.
+func (f *bucketFixture) wantRestored(want string) string {
+	f.t.Helper()
+	dir := f.t.TempDir()
+	f.bucket.saveTo(f.t, dir)
+	copied, err := Open(f.t.Context(), dir, f.cfg.Logger)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	for _, r := range []*Reader{f.bucketReader(), copied} {
+		f.wantWhole(r)
+		if problems, _, err := verify(f.t, r, VerifyConfig{}); err != nil {
+			f.t.Errorf("verifying it without the master key: %v: %q", err, problems)
+		}
+		s, err := r.Snapshot(f.t.Context(), "", f.master)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		if got := content(f.t, s, "a"); got != want {
+			f.t.Errorf("a is %q, want %q", got, want)
+		}
+		_ = s.Close()
+	}
+	return dir
+}
+
+// damagedKeys are ways a file with the Volume's key can be damaged.
+var damagedKeys = map[string]func(k wrappedKey) any{
+	"changed":       func(k wrappedKey) any { k.Wrapped = slices.Clone(k.Wrapped); k.Wrapped[20] ^= 1; return k },
+	"cut short":     func(k wrappedKey) any { k.Wrapped = k.Wrapped[:8]; return k },
+	"another key's": func(k wrappedKey) any { k.KeyID = "other-key"; return k },
+	"not a key":     func(wrappedKey) any { return "nothing" },
+}
+
+// damageKey puts a damaged file in place of one with the Volume's key.
+func (f *bucketFixture) damageKey(name string, damage func(wrappedKey) any) {
+	f.t.Helper()
+	b, err := encode(damage(wrappedKey{KeyID: f.server.keyID, MasterKeyID: f.master.ID(), Wrapped: f.server.wrapped}))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.bucket.objects[name] = fakeObject{b: b, modified: f.bucket.now()}
+}
+
+// TestDamagedKeyInALockedBucket has the wrapped key damaged where a run can't
+// replace it.
+func TestDamagedKeyInALockedBucket(t *testing.T) {
+	for name, damage := range damagedKeys {
+		t.Run(name, func(t *testing.T) {
+			f := newBucketFixture(t, true)
+			f.file(2, rootID, 1, "a", false, "one")
+			f.mustBackUp()
+			first := path.Join(keysDir, f.master.ID()+keySuffix)
+			f.damageKey(first, damage)
+			for range 2 {
+				f.mustBackUp()
+				if keys := f.bucket.names(keysDir); len(keys) != 2 {
+					t.Fatalf("the keys are %q, want the damaged one and the server's", keys)
+				}
+				f.wantKept()
+			}
+			dir := f.wantRestored("one")
+			if log := f.log.String(); !strings.Contains(log, "can't be used: using another") || !strings.Contains(log, first) {
+				t.Errorf("the log doesn't name the damaged file:\n%s", log)
+			}
+
+			// The copy in a folder can be mended, and pruned.
+			folder := *f.sealedFixture
+			cfg := *f.fixture
+			folder.fixture = &cfg
+			folder.dir, folder.cfg.Folder, folder.cfg.Bucket, folder.cfg.store = dir, dir, nil, nil
+			folder.mustRun()
+			if _, err := folder.reader().openWrapping(first, &f.master); err != nil {
+				t.Errorf("a run left the folder's damaged file: %v", err)
+			}
+			if _, done, err := folder.prune(nil); err != nil || done.Keys != 0 || len(folder.files("keys/*")) != 2 {
+				t.Errorf("pruning: %+v, %v, and the keys are %q", done, err, folder.files("keys/*"))
+			}
+			old := folder.master
+			folder.master = newMaster(t)
+			folder.wrapBy(folder.master)
+			folder.mustRun()
+			if _, done, err := folder.prune(nil); err != nil || done.Keys != 2 || len(folder.files("keys/"+old.ID()+"*")) != 0 {
+				t.Errorf("pruning after a rotation: %+v, %v, and the keys are %q", done, err, folder.files("keys/*"))
+			}
+			folder.open("")
+
+			// Once the lock ends, a run mends the first, which is all an older
+			// client reads.
+			f.wrapBy(f.master)
+			f.bucket.locks = false
+			f.mustBackUp()
+			if _, err := f.bucketReader().openWrapping(first, &f.master); err != nil {
+				t.Errorf("a run left the damaged file after the lock ended: %v", err)
+			}
+		})
+	}
+}
+
+// TestDamagedKeyBesideAnother has the copy beside a whole one damaged, and
+// then both.
+func TestDamagedKeyBesideAnother(t *testing.T) {
+	f := newBucketFixture(t, true)
+	f.file(2, rootID, 1, "a", false, "one")
+	f.mustBackUp()
+	f.wrapBy(f.master)
+	f.mustBackUp()
+	keys := f.bucket.names(keysDir)
+	i := slices.IndexFunc(keys, func(name string) bool { return strings.Contains(name, "-") })
+	if len(keys) != 2 || i < 0 {
+		t.Fatalf("the keys are %q", keys)
+	}
+	f.damageKey(keys[i], damagedKeys["changed"])
+	f.wantRestored("one")
+	// The run says so, rather than counting on the other.
+	if err := f.run(); !errors.Is(err, errLocked) {
+		t.Errorf("a run that can't keep the server's wrapped key: %v", err)
+	}
+
+	f.damageKey(keys[1-i], damagedKeys["changed"])
+	problems, _, err := verify(t, f.bucketReader(), VerifyConfig{Master: &f.master})
+	if !errors.Is(err, ErrProblems) {
+		t.Errorf("verifying it with both damaged: %v", err)
+	}
+	wantProblems(t, problems, "no snapshot can be restored with ")
+	_, err = f.bucketReader().Snapshot(t.Context(), "", f.master)
+	for _, name := range keys {
+		if err == nil || !strings.Contains(err.Error(), name) || !strings.Contains(problems[0], name) {
+			t.Errorf("opening it: %v, and verifying it: %q, want both to name %s", err, problems, name)
+		}
+	}
 }
 
 // TestStoresPutAllOfIt checks that put starts from the start of what it's

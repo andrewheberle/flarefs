@@ -5,6 +5,7 @@ package integration
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io/fs"
 	"maps"
 	"net/http"
@@ -60,9 +61,11 @@ func TestBackupToBucket(t *testing.T) {
 			b := &bucketBackup{t: t, m: m, key: key, dir: "s3://" + bucketName + "/office/dev", temp: t.TempDir(), files: files, seen: seen}
 			b.eachCommand(kind.name, filepath.Join(objects, "office", "dev"))
 
-			// A Backup of a folder, copied by another tool.
+			// A Backup of a folder, copied by another tool, whose wrapped key was
+			// damaged before that.
 			folder := t.TempDir()
 			b.flarefs(0, "backup", "run", "http://"+env.proxy.addr(), bucketVolume, folder)
+			damageKey(t, folder)
 			copyToBucket(t, client, folder, "copied")
 			copied := newestSnapshot(t, folder)
 			b.dir = "s3://" + bucketName + "/copied"
@@ -72,7 +75,16 @@ func TestBackupToBucket(t *testing.T) {
 				t.Errorf("the snapshot after the copy's %+v is %+v, want only the new chunks added", copied, got)
 			}
 			b.see(backedUpChunks(t, filepath.Join(objects, "copied")))
-			b.verify(2)
+			b.run()
+			keys, err := filepath.Glob(filepath.Join(objects, "copied", "keys", "*"))
+			want := 1
+			if kind.locked && !kind.versions {
+				want = 2 // The damaged one, and the server's.
+			}
+			if err != nil || len(keys) != want {
+				t.Errorf("after two runs the wrapped keys are %q, %v, want %d", keys, err, want)
+			}
+			b.verify(3)
 			b.restore()
 
 			if left, err := os.ReadDir(b.temp); err != nil || len(left) != 0 {
@@ -256,6 +268,35 @@ func startBucket(t *testing.T, versitygw string, locked, versions bool) (string,
 	t.Setenv("AWS_SECRET_ACCESS_KEY", bucketSecret)
 	t.Setenv("AWS_SESSION_TOKEN", "")
 	return filepath.Join(root, bucketName), client
+}
+
+// damageKey changes the wrapped key in a Backup's folder, but not its length.
+func damageKey(t *testing.T, folder string) {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(folder, "keys", "*"))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("the wrapped keys are %q, %v", files, err)
+	}
+	var key map[string]any
+	b, err := os.ReadFile(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, &key); err != nil {
+		t.Fatal(err)
+	}
+	wrapped, _ := key["wrapped"].(string)
+	first := "A"
+	if strings.HasPrefix(wrapped, first) {
+		first = "B"
+	}
+	key["wrapped"] = first + wrapped[1:]
+	if b, err = json.Marshal(key); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(files[0], b, 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // copyToBucket copies the files in folder to the bucket, under prefix.

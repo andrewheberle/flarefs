@@ -188,7 +188,8 @@ func (v *verification) choose(ctx context.Context, found foundSnapshots) ([]mani
 
 // key checks the Volume's key as the newest master key wraps it, which is
 // the one that opens every snapshot (ADR 0028), and unwraps it if there's a
-// master key. Another master key than that is an error.
+// master key. One whole copy is enough. Another master key than that is an
+// error.
 func (v *verification) key(found foundSnapshots) error {
 	all := found.all()
 	if len(all) == 0 {
@@ -198,20 +199,15 @@ func (v *verification) key(found foundSnapshots) error {
 	if v.cfg.Master != nil && v.cfg.Master.ID() != newest.MasterKeyID {
 		return fmt.Errorf("the Backup needs the master key with the ID %s, and the one given has the ID %s", newest.MasterKeyID, v.cfg.Master.ID())
 	}
-	name := path.Join(keysDir, newest.MasterKeyID+".json")
-	b, err := fs.ReadFile(v.reader.files, name)
-	if errors.Is(err, errStore) {
+	var err error
+	v.cipher, err = v.reader.openKey(newest.MasterKeyID, v.cfg.Master)
+	switch {
+	case errors.Is(err, errStore):
 		return fmt.Errorf("reading the Volume's wrapped key: %w", err)
-	}
-	if err != nil {
+	case errors.Is(err, fs.ErrNotExist):
 		return v.report("", fmt.Sprintf("no snapshot can be restored, as the Volume's wrapped key can't be read: %v", err))
-	}
-	w, err := v.reader.parseWrappedKey(b)
-	if err == nil && v.cfg.Master != nil {
-		v.cipher, err = v.cfg.Master.unwrap(w)
-	}
-	if err != nil {
-		return v.report("", fmt.Sprintf("no snapshot can be restored with %s: %v", name, err))
+	case err != nil:
+		return v.report("", fmt.Sprintf("no snapshot can be restored with %v", err))
 	}
 	return nil
 }
