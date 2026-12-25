@@ -2,7 +2,7 @@
 
 Spike S8 (#602) asked whether Word and Excel files can be edited in the browser, with no editor server, and with which editor. It tried Euro-Office as CryptPad builds it, for Word and Excel, and SuperDoc, for Word.
 
-**Recommendation, pending the checks by hand (stage 3): route A, with Euro-Office for Word and Excel, for one person at a time first.** It ran in a frame on an origin of its own, with no server of its own, and opened, edited and saved every test file but one. What it saved kept every feature on the "must survive" list in all but two files, and both of those can be detected before a file is opened. Two browsers edited one document through a relay of a few dozen lines, so collaboration through a Durable Object looks feasible too. SuperDoc is out: it silently turns some charts into pictures, adds styles to text, and fails to save a file with a picture in a comment.
+**Recommendation, pending the checks by hand (stage 3): route A, with Euro-Office for Word and Excel, for one person at a time first.** It ran in a frame on an origin of its own, with no server of its own, and opened, edited and saved every test file but one. What it saved kept every feature on the "must survive" list in all but two files, and both of those can be detected before a file is opened. Two browsers edited one document through a relay of a few dozen lines, so collaboration through a Durable Object looks feasible too. SuperDoc is out: it silently turns some charts into pictures, adds styles to text, and loses the edit to a file with a picture in a comment.
 
 That rests on comparing each file's contents before and after, not yet on desktop Word and Excel or on real devices. Stage 3 is for those, and the recommendation stands or falls with it. Route B (WOPI) doesn't need a spike of its own unless stage 3 fails.
 
@@ -112,7 +112,7 @@ No editor failed stage 1 outright, so stage 2 tried both.
 | footnotes.docx | SuperDoc | yes | kept | kept | kept | - | - | - | - | - | kept | - |
 | headerFooter.docx | SuperDoc | yes | - | kept | kept | kept | - | - | - | - | - | - |
 | sample.docx | SuperDoc | yes | kept | kept | kept | kept | - | - | - | - | - | - |
-| testComment.docx | SuperDoc | failed: superdoc: Cannot read properties of undefined (reading 'push') | | | | | | | | | | |
+| testComment.docx | SuperDoc | marker found 0 times | kept | kept | kept | - | - | kept | - | - | - | - |
 
 <!-- s8:stage2-excel -->
 | File | Editor | Edit | cells in their rows | text | formulas | styles | headers and footers | comments | images | charts | named ranges | conditional formatting | data validation | pivot tables | macros |
@@ -137,7 +137,7 @@ What the differences are:
 - Euro-Office, `testComment.docx`: the run that holds the comment's mark loses its character style, `annotation reference`, and its theme fonts. That changes how the mark looks, not the comment.
 - Euro-Office, `VariousPictures.docx`: the editor shows an error, as in stage 1. Nothing is saved, so nothing is lost silently.
 - Euro-Office, `delins.docx`: the file has Track Changes on, so the edit itself became a tracked insertion by the harness's user. That's what Word does. SuperDoc ignores the setting and makes the edit untracked.
-- SuperDoc, as in stage 1: `chartex.docx` and `delins.docx` change, and `testComment.docx` fails to save, after the edit.
+- SuperDoc, as in stage 1: `chartex.docx` and `delins.docx` change. `testComment.docx` saves in the browser, unlike in Node, but **without the edit**: the marker is in the editor and not in the file it exports. The harness makes SuperDoc's edit through its API, as stage 1 does, because on GitHub's runner typed keys went to the file's comment instead.
 
 Two things the comparison doesn't see: how the formatting looks, and whether desktop Office would open the file without repairing it. Stage 3 covers both.
 

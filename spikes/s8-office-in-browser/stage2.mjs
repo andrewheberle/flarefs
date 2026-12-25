@@ -77,25 +77,17 @@ const EDITORS = {
     title: "SuperDoc",
     handles: (ext) => kind(ext) === "word",
     async edit(p) {
-      // A click can land on a picture or a chart, which takes the focus
-      // away from the text; focus the text itself.
-      // It also lays the document out after it says it's ready.
+      // Through SuperDoc's own editor for the document, as stage 1 does,
+      // not by keys: on GitHub's runner the keys reach a comment instead of
+      // the text in testComment.docx, though not on a PC. Typing by touch is
+      // in devices.mjs and stage 3.
       await p.waitForTimeout(1000);
       const sd = p.frames().find((f) => f.url().includes("/superdoc.html"));
-      await sd.evaluate(() => document.querySelector(".ProseMirror[contenteditable=true], .ProseMirror")?.focus());
-      await p.keyboard.press("Control+Home");
-      await p.keyboard.type(`${MARKER} `, { delay: 30 });
-      await p.waitForTimeout(800);
-      // On some machines the keys don't reach the document's text (on
-      // GitHub's runner, testComment.docx, where they go to a comment). Then
-      // make the same edit through the document's own editor, so every run
-      // edits the file.
-      const main = () => window.s8superdoc.superdocStore.documents[0].getEditor();
-      const landed = await sd.evaluate(`(${main})().state.doc.textContent.includes(${JSON.stringify(MARKER)})`);
-      if (!landed) {
-        await sd.evaluate(`(${main})().doc.insert({ value: ${JSON.stringify(`${MARKER} `)} })`);
-        await p.waitForTimeout(500);
-      }
+      await sd.evaluate(
+        (m) => window.s8superdoc.superdocStore.documents[0].getEditor().doc.insert({ value: m }),
+        `${MARKER} `,
+      );
+      await p.waitForTimeout(500);
     },
   },
 };
