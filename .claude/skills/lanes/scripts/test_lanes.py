@@ -220,7 +220,7 @@ class Finishing(unittest.TestCase):
         self.assertNotIn("Finishing up", lanes.show(r, CFG, NOW))
 
     def test_finished_only_when_nothing_is_left_to_do(self):
-        idle = {"builders": 0, "triage": 0, "lead": False, "board": "", "dry_run": False}
+        idle = {"builders": 0, "triage": 0, "lead": False, "dry_run": False}
         for want, more in [
             (True, {}),
             (True, {"prs": [pr(9, "issue/1")], "claims": [1]}),  # another PC's
@@ -228,7 +228,6 @@ class Finishing(unittest.TestCase):
             (False, {"builders": 1}),
             (False, {"triage": 1}),
             (False, {"lead": True}),
-            (False, {"board": "a-slug"}),
             (False, {"dry_run": True}),
             (False, {"claims": [1], "here": [1]}),
             (False, {"prs": [pr(9, "issue/1", review="done", labels=[lanes.MERGE])], "claims": [1], "here": [1]}),
@@ -633,6 +632,26 @@ class Ready(unittest.TestCase):
         self.assertIn("no plugin", result["notes"][0])
         self.assertIn("DRY RUN", self.run_main("plan", lacks=["no plugin"]))
 
+    def test_old_settings_with_a_board_still_load(self):
+        # A PC that used to write the board to a page of its own still has the page's slug saved.
+        self.config.write_text('{"dry_run": false, "builders": 1, "board": "a-slug"}')
+        self.assertEqual(json.loads(self.run_main("config")), lanes.DEFAULTS | {"dry_run": False, "builders": 1})
+        self.assertFalse(json.loads(self.run_main("plan", "--json"))["dry_run"])
+        self.run_main("config", "--builders", "0")
+        self.assertEqual(json.loads(self.config.read_text()), lanes.DEFAULTS | {"dry_run": False}, "the next change leaves it out")
+
+    def test_an_old_board_keeps_no_loop_going(self):
+        self.config.write_text('{"dry_run": false, "board": "a-slug"}')
+        r = lanes.plan({"issues": {}, "prs": [], "outside": [], "claims": set(), "used": None, "due": None}, lanes.load_config(), NOW)
+        self.assertTrue(r["finished"])
+
+    def test_there_is_no_board_to_set(self):
+        for command in ("config", "plan"):
+            with self.subTest(command), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(self.run_main(command, "--board", "a-slug"), "2")
+                self.assertIn("unrecognized arguments: --board", err.getvalue())
+        self.assertFalse(self.config.exists())
+
     def test_the_limits_are_settings(self):
         self.assertEqual({k: json.loads(self.run_main("config"))[k] for k in ("max_session", "max_week")}, {"max_session": 70, "max_week": 85})
         self.run_main("config", "--max-session", "50", "--max-week", "0")
@@ -926,9 +945,9 @@ class Public(unittest.TestCase):
         self.assertIn("PR #10 comes from outside", " ".join(b["notes"]))
         self.assertIn("PR #11 comes from outside", " ".join(b["notes"]))
         self.assertEqual(b["merged"], [{"pr": 8, "title": "", "at": ago(5).isoformat()}, {"pr": 7, "title": "pr 7", "at": ago(5).isoformat()}])
-        self.assertIn("(opened by reporter)", json.dumps(b), "an issue's author shows, as on the private board")
+        self.assertIn("(opened by reporter)", json.dumps(b), "an issue's author shows, as it does without --public")
 
-    def test_the_private_board_still_names_them(self):
+    def test_without_public_it_still_names_them(self):
         with github(self.issues, self.prs, claims=[1], merged=self.merged):
             snap = lanes.read_github(OWNER, "flarefs", NOW)
         b = lanes.board(snap, CFG, NOW)
@@ -936,10 +955,10 @@ class Public(unittest.TestCase):
         self.assertEqual(b["merged"][0]["title"], "(opened by stranger)")
 
     def test_holds_nothing_of_the_pc(self):
-        pc = CFG | {"builders": 0, "lead": False, "max_waiting": 1, "board": "a-slug-of-this-pc"}
+        pc = CFG | {"builders": 0, "lead": False, "max_waiting": 1}
         self.assertEqual(self.read(pc), self.read(lanes.DEFAULTS), "no setting of the PC changes it")
         text = json.dumps(self.read(pc))
-        for local in ("a-slug-of-this-pc", str(pathlib.Path.home()), "worktree"):
+        for local in (str(pathlib.Path.home()), "worktree"):
             self.assertNotIn(local, text)
 
     def test_the_command_writes_the_named_file(self):

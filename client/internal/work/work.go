@@ -164,6 +164,13 @@ type Dir struct {
 	// atomic, not under mu, as a Copy reads it holding its own lock, which
 	// Peek and Release must be free to take after mu.
 	sourcing atomic.Pointer[sourcing]
+	// saves numbers each save of a Working copy's base, and flushes are
+	// those under way in the background, which Close waits for.
+	saves   atomic.Uint64
+	flushes sync.WaitGroup
+	// syncHook, if set, forces a file to disk in place of its Sync: a
+	// test's way to hold a flush back.
+	syncHook atomic.Pointer[func(*os.File) error]
 }
 
 // ErrNoKey is a Working copy filled, or leftovers listed, before SetKey.
@@ -518,7 +525,8 @@ func (d *Dir) SaveLeftover(st State) error {
 // was rolled back, and lets no other be filled. It deletes nothing: a dirty
 // Copy stays on disk, and is a leftover from then on, to be recovered.
 // Windows can't delete a file that's open, so the files must be closed
-// before then. It waits for what's using each Copy.
+// before then. It waits for what's using each Copy, and for the saves of
+// their bases still forcing them to disk.
 func (d *Dir) Close() {
 	d.mu.Lock()
 	d.closed.Store(true)
@@ -532,6 +540,9 @@ func (d *Dir) Close() {
 		c.closeLocked()
 		c.mu.Unlock()
 	}
+	// Each was begun holding its Copy's lock, with content, and the Dir not
+	// closed: so none begins after.
+	d.flushes.Wait()
 }
 
 // subPrefix starts the name of a Dir's folder inside another: see NewSub.
@@ -693,7 +704,7 @@ func (d *Dir) unclaim(c *Copy) {
 	if name == "" {
 		return
 	}
-	d.remove(name)
+	d.remove(c, name)
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	c.name = ""
@@ -717,7 +728,12 @@ func (d *Dir) setAside(id uint64) error {
 	return nil
 }
 
-func (d *Dir) remove(name string) {
+// remove deletes c's files, named name, and stops a save of its base
+// under way in the background from leaving one behind.
+func (d *Dir) remove(c *Copy, name string) {
+	c.saving.Lock()
+	defer c.saving.Unlock()
+	c.landed = d.saves.Add(1)
 	_ = os.Remove(d.contentPath(name))
 	_ = os.Remove(d.statePath(name))
 	_ = os.Remove(d.basePath(name))
@@ -910,7 +926,7 @@ func (d *Dir) Release(c *Copy) {
 	c.closeLocked()
 	// A Copy never filled has no name: any files are a leftover's, kept.
 	if c.name != "" {
-		d.remove(c.name)
+		d.remove(c, c.name)
 		c.name = ""
 	}
 }
@@ -1024,7 +1040,13 @@ type Copy struct {
 	// unsaved says its horizon was lowered but couldn't be saved yet.
 	based   *base
 	unsaved bool
-	state   State
+	// landed is the number of the last save of the base to land, or of
+	// the copy's removal, and saving guards it, held while a save renames
+	// its base into place or the copy's files are removed, so an older save
+	// never replaces a newer one, nor lands after a removal (saveBaseLater).
+	saving sync.Mutex
+	landed uint64
+	state  State
 	// late is set if the changes are all late writes (WriteLateAt), and early
 	// counts the writes and truncations that weren't, so that a Commit can
 	// tell which came during it.
@@ -1236,8 +1258,14 @@ func (c *Copy) FillSparse(ctx context.Context, st State, pieces []Piece, size in
 		if err = ctx.Err(); err == nil {
 			err = f.Truncate(storedSize(size))
 		}
+		// On disk before the first write lands, so a crash of the client
+		// leaves a base to read the copy with, and forced to disk in the
+		// background, so the write doesn't wait for that (#581).
 		if err == nil {
-			err = c.dir.saveBase(ctx, k, st, b)
+			err = c.saveBase(ctx, k, st, b, false)
+		}
+		if err == nil {
+			c.saveBaseLater(ctx, k, st, b, "can't force a Working copy's base to disk: after a power cut, the changes not yet saved to the server may not be recoverable")
 		}
 	}
 	if err != nil {
@@ -1722,8 +1750,12 @@ func (c *Copy) Commit(ctx context.Context, obs Observer, commit func(content io.
 // it was filled from. Those blocks hold the same bytes in both, and the
 // new one's chunks are those the Volume keeps, while the old one's may be
 // deleted 31 days after a Commit replaced them (ADR 0022), long before a
-// mail client closes its mailbox. If the new base can't be saved, the old
-// one, still saved, stays. c.mu is held.
+// mail client closes its mailbox. The new base is saved in the background,
+// so the close after a Commit doesn't wait for the disk (#581): until it's
+// there, the old one stays, and reads the same, and if it can't be saved,
+// the old one stays for good. Only a lowered horizon not yet saved is saved
+// first, as growingLocked would. If that fails, the Copy keeps the old base.
+// c.mu is held.
 func (c *Copy) rebaseLocked(ctx context.Context, gen uint64, size int64, pieces []Piece) {
 	if c.based == nil || c.content == nil {
 		return
@@ -1735,7 +1767,11 @@ func (c *Copy) rebaseLocked(ctx context.Context, gen uint64, size int64, pieces 
 	b := &base{generation: gen, size: size, horizon: min(c.content.horizon, size), pieces: pieces}
 	k, err := c.dir.key()
 	if err == nil {
-		err = c.dir.saveBase(ctx, k, c.state, b)
+		if c.unsaved {
+			err = c.saveBase(ctx, k, c.state, b, true)
+		} else {
+			c.saveBaseLater(ctx, k, c.state, b, "can't save a Working copy's base after a Commit: a crash leaves it reading from the Generation before, whose chunks may go 31 days after this Commit")
+		}
 	}
 	if err != nil {
 		log.WarnContext(ctx, "can't move a Working copy's base to the Generation just committed: it reads from the one before, whose chunks may go 31 days after this Commit",
@@ -1751,7 +1787,7 @@ func (c *Copy) rebaseLocked(ctx context.Context, gen uint64, size int64, pieces 
 func (c *Copy) saveBaseLocked(ctx context.Context) error {
 	k, err := c.dir.key()
 	if err == nil {
-		err = c.dir.saveBase(ctx, k, c.state, c.based)
+		err = c.saveBase(ctx, k, c.state, c.based, true)
 	}
 	c.unsaved = err != nil
 	return err

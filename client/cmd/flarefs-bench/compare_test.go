@@ -169,6 +169,11 @@ func results(platform string, save, look, read float64, extra ...*scenario.Resul
 	return res
 }
 
+func withCPU(res *scenario.Results, cpu string) *scenario.Results {
+	res.CPU = cpu
+	return res
+}
+
 func TestCompare(t *testing.T) {
 	gone := &scenario.Result{Scenario: "gone", Cache: "warm", Runs: 9, Actions: []scenario.ActionResult{{Name: "gone", MedianMS: 50}}}
 	tests := []struct {
@@ -264,7 +269,8 @@ func TestReportMarkdown(t *testing.T) {
 		name    string
 		results map[string]*scenario.Results
 	}{
-		{"changes", map[string]*scenario.Results{"linux": results("linux", 120, 60, 3000, gone), "windows": results("windows", 280, 5, 1000)}},
+		// Windows names its CPU; Linux's results, from before #581, don't.
+		{"changes", map[string]*scenario.Results{"linux": results("linux", 120, 60, 3000, gone), "windows": withCPU(results("windows", 280, 5, 1000), "AMD EPYC 9V74 80-Core Processor")}},
 		{"no-change", map[string]*scenario.Results{"linux": results("linux", 105, 0.3, 4100, gone), "windows": results("windows", 305, 0.3, 4100)}},
 		{"partial", map[string]*scenario.Results{"linux": results("linux", 200, 5, 4000)}},
 	}

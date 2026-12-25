@@ -9,6 +9,9 @@ import (
 	"log/slog"
 	"os"
 	"strconv"
+
+	"github.com/andrewheberle/flarefs/client/internal/logattr"
+	"github.com/andrewheberle/flarefs/client/internal/tracing"
 )
 
 // Source reads the content a sparse Working copy was filled from, or last
@@ -78,6 +81,9 @@ func (d *Dir) sources() (Sources, *slog.Logger) {
 // the content of size bytes in pieces, as of Generation, up to horizon,
 // the smallest size the copy has been since. Past horizon they read as
 // zeros. It's saved beside the copy, as baseSuffix, for recovery.
+// A leftover's may be older than its State: a crash can come after a
+// Commit and before the base it moved to was saved. Its blocks never
+// written read the same from either.
 type base struct {
 	generation    uint64
 	size, horizon int64
@@ -96,10 +102,9 @@ func (d *Dir) basePath(name string) string { return d.contentPath(name) + baseSu
 // offset is the sum of the lengths before it.
 const pieceSize = 32 + 4
 
-// saveBase writes the base of the Working copy st is of, sealed, through a
-// temporary file.
-func (d *Dir) saveBase(ctx context.Context, k *keys, st State, b *base) error {
-	id, path := st.ID, d.basePath(st.Name())
+// sealBase returns the base of the Working copy st is of, sealed, as
+// saveBase writes it.
+func sealBase(k *keys, st State, b *base) []byte {
 	plain := make([]byte, 0, 32+len(b.pieces)*pieceSize)
 	plain = binary.BigEndian.AppendUint64(plain, b.generation)
 	plain = binary.BigEndian.AppendUint64(plain, uint64(b.size))
@@ -109,20 +114,87 @@ func (d *Dir) saveBase(ctx context.Context, k *keys, st State, b *base) error {
 		plain = append(plain, p.Hash[:]...)
 		plain = binary.BigEndian.AppendUint32(plain, p.Length)
 	}
-	tmp := path + tmpSuffix
-	if err := writeSynced(ctx, tmp, k.seal(baseMagic, k.base, plain, baseAAD(id))); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("saving Working copy %d's base: %w", id, err)
+	return k.seal(baseMagic, k.base, plain, baseAAD(st.ID))
+}
+
+// saveBase writes b, the base of c's content with State st, sealed,
+// through a temporary file of its own, forced to disk first if synced. It
+// waits for that, and a save begun in the background before it never
+// replaces it. c.mu is held.
+func (c *Copy) saveBase(ctx context.Context, k *keys, st State, b *base, synced bool) error {
+	n := c.dir.saves.Add(1)
+	return c.dir.writeBase(ctx, c, st, sealBase(k, st, b), n, synced)
+}
+
+// saveBaseLater saves b, the base of c's content with State st, as
+// saveBase does, forced to disk, but in the background: the first write to
+// a file and the close after a Commit wait for no flush (#581). It never
+// replaces a base saved after it began, nor lands once the copy is removed,
+// and Close waits for it. Until it lands, the base it replaces, if any,
+// stays, and a failure is logged as failed says, with the base's Generation
+// (ADR 0038). c.mu is held.
+func (c *Copy) saveBaseLater(ctx context.Context, k *keys, st State, b *base, failed string) {
+	d := c.dir
+	n := d.saves.Add(1)
+	sealed := sealBase(k, st, b)
+	ctx = context.WithoutCancel(ctx)
+	d.flushes.Add(1)
+	go func() {
+		defer d.flushes.Done()
+		ctx, span := tracing.Start(ctx, "working copy base save")
+		defer span.End()
+		tracing.SetID(span, c.id)
+		err := d.writeBase(ctx, c, st, sealed, n, true)
+		tracing.Record(span, err)
+		if err != nil {
+			_, log := d.sources()
+			log.WarnContext(ctx, failed, slog.Uint64("generation", b.generation), logattr.Local("err", err))
+		}
+	}()
+}
+
+// writeBase writes sealed, the base sealBase sealed for the Working copy
+// st is of, held by c, through a temporary file named for n, the save's
+// number, forced to disk first if synced. It renames it into place only if
+// no later save has landed, nor the copy been removed, meanwhile: so a save
+// that's overtaken while forcing its base to disk still lands if the save
+// that overtook it fails, and the last good base stays.
+func (d *Dir) writeBase(ctx context.Context, c *Copy, st State, sealed []byte, n uint64, synced bool) error {
+	path := d.basePath(st.Name())
+	tmp := path + "-" + strconv.FormatUint(n, 10) + tmpSuffix
+	sync := d.syncFile
+	if !synced {
+		sync = nil
 	}
-	err := ctx.Err()
+	err := writeFile(ctx, tmp, sealed, sync)
 	if err == nil {
-		err = os.Rename(tmp, path)
+		err = ctx.Err()
 	}
+	if err == nil {
+		// Under c.saving, so a removal, or another save, can't come between
+		// the check and the rename.
+		c.saving.Lock()
+		if n > c.landed {
+			if err = os.Rename(tmp, path); err == nil {
+				c.landed = n
+			}
+		}
+		c.saving.Unlock()
+	}
+	// Gone once renamed; left, if not.
+	_ = os.Remove(tmp)
 	if err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("saving Working copy %d's base: %w", id, err)
+		return fmt.Errorf("saving Working copy %d's base: %w", st.ID, err)
 	}
 	return nil
+}
+
+// syncFile forces f to disk, through the hook a test set, if any.
+func (d *Dir) syncFile(f *os.File) error {
+	if h := d.syncHook.Load(); h != nil {
+		return (*h)(f)
+	}
+	return f.Sync()
 }
 
 // loadBase reads the base of the Working copy st is of, or returns nil if it
@@ -226,10 +298,11 @@ func makeSparse(ctx context.Context, f *os.File, log *slog.Logger) {
 	}
 }
 
-// writeSynced writes b to a new file at path, synced to disk before it's
-// closed, so a rename over the old one never leaves an empty or partial
-// file after a power cut: a base the copy can't be read without.
-func writeSynced(ctx context.Context, path string, b []byte) error {
+// writeFile writes b to a new file at path, forced to disk by sync before
+// it's closed, unless sync is nil. A rename over the old one then never
+// leaves an empty or partial file after a power cut: a base the copy can't
+// be read without.
+func writeFile(ctx context.Context, path string, b []byte, sync func(*os.File) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -241,8 +314,8 @@ func writeSynced(ctx context.Context, path string, b []byte) error {
 	if err == nil {
 		err = ctx.Err()
 	}
-	if err == nil {
-		err = f.Sync()
+	if err == nil && sync != nil {
+		err = sync(f)
 	}
 	if cerr := f.Close(); err == nil {
 		err = cerr

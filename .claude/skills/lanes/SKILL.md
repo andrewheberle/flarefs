@@ -14,11 +14,11 @@ GitHub holds all the state, so a round starts from nothing but the plan. You may
 
 `python3 <skill-dir>/scripts/lanes.py config` shows this PC's settings, and changes them: `--builders 1`, `--triage 0`, `--lead yes`, `--dry-run no`, and the shares of the account's limits past which it starts nothing new, `--max-session 70` and `--max-week 85`. Turn the dry run off, or raise a number, only when the user asks. Lowering `--builders` lets the agents already running finish.
 
-`--builders 0` is how a PC finishes up. It claims no new issue, and its own claims and PRs keep getting their actions until each PR is merged, or closed and its branch deleted. The plan lists them in `left`. A PR closed without merging still holds its issue through the branch `issue/N`, so the plan says `build` for it: ask the user whether to delete the branch, rather than build it again. Keep the loop running for that, as nothing else picks them up. The other roles carry on: if the user wants the PC to stop altogether, tell them that its loop ends by itself only with `--triage 0` and `--lead no` too, and with no board to keep (`--board ''`), and that another PC then has to be the lead for reviews to be requested. To stop everything at once, the user stops the loop.
+`--builders 0` is how a PC finishes up. It claims no new issue, and its own claims and PRs keep getting their actions until each PR is merged, or closed and its branch deleted. The plan lists them in `left`. A PR closed without merging still holds its issue through the branch `issue/N`, so the plan says `build` for it: ask the user whether to delete the branch, rather than build it again. Keep the loop running for that, as nothing else picks them up. The other roles carry on: if the user wants the PC to stop altogether, tell them that its loop ends by itself only with `--triage 0` and `--lead no` too, and that another PC then has to be the lead for reviews to be requested. To stop everything at once, the user stops the loop.
 
 ## A round
 
-1. **Plan.** Run `python3 <skill-dir>/scripts/lanes.py plan --json --skill e1a64f55 --preparing <issues>`, with the issues your running triage agents have. If the user is reading, run it without `--json` and show them that instead.
+1. **Plan.** Run `python3 <skill-dir>/scripts/lanes.py plan --json --skill 4cf9f3df --preparing <issues>`, with the issues your running triage agents have. If the user is reading, run it without `--json` and show them that instead.
 
    `--skill` is the version of the copy you're following, so give it as you read it here, and never look it up in the file for this. Two of the plan's notes are about the skill's age. Act on them on a dry run too, then carry on with the plan you have:
    - **This session follows an old copy of the lanes skill.** Read the `SKILL.md` it names again now, follow it from this round on, and tell the user that you did. Your next plan gives the new version. Nobody has to restart the loop.
@@ -41,9 +41,7 @@ GitHub holds all the state, so a round starts from nothing but the plan. You may
 
 4. **Tidy.** For each worktree `.claude/worktrees/issue-N` whose PR has merged, check that it has no uncommitted or unpushed work, then remove it and its local branch.
 
-5. **Update the board**, if this PC's `config` has one, even when nothing changed: the page shows how old it is. Run `lanes.py board`, which prints the path of a file. Write that file to the document `board/now` of the artifact in `config`, with the artifact database's `db_write_files` tool: `set`, and `ifVersion` from your last write. If you don't have that version, or it's refused, get the current one with `db_get` and `as_file`. If it still fails, say so and carry on, as the board is only a view.
-
-6. **Tell the user what changed since the last round**, starting with what's waiting on them: PRs to merge, decisions, issues ready to grill. If nothing changed, say so in one line.
+5. **Tell the user what changed since the last round**, starting with what's waiting on them: PRs to merge, decisions, issues ready to grill. If nothing changed, say so in one line.
 
 Under `/loop`, an agent that finishes wakes you, so the timer is only for what happens elsewhere. If the queue isn't empty and this PC is the lead, wake when the next review slot opens. Otherwise wake in 20 minutes. When the plan has `quota` with a `resets` time that's sooner, wake a minute after it instead. With `quota.stop`, wake in an hour, or a minute after `resets` if that's sooner, so that the rounds don't use up what's left. A wakeup is at most an hour ahead, so a longer wait takes several.
 

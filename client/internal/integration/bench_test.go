@@ -55,7 +55,7 @@ func TestScenarios(t *testing.T) {
 		}
 	}
 	update := os.Getenv("FLAREFS_BENCH_UPDATE") == "1"
-	results := &scenario.Results{Platform: runtime.GOOS, Target: "integration harness, proxy profile " + env.profile.name, Started: time.Now().UTC()}
+	results := &scenario.Results{Platform: runtime.GOOS, Target: "integration harness, proxy profile " + env.profile.name, CPU: scenario.CPU(), Started: time.Now().UTC()}
 	var mu sync.Mutex
 	t.Cleanup(func() {
 		if path := os.Getenv("FLAREFS_BENCH_RESULTS"); path != "" {
