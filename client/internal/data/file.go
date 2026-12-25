@@ -73,6 +73,8 @@ type File struct {
 	// read is the offset just past the furthest byte a sequential run of
 	// reads has reached, 0 before any read.
 	read int64
+	// from is where that run of reads began.
+	from int64
 	// window is how many bytes past read the next sequential read fetches
 	// ahead.
 	window int64
@@ -96,6 +98,14 @@ func NewExactFile(store *Store, content Content) *File {
 	f := NewFile(store, content)
 	f.exact = true
 	return f
+}
+
+// key says which file this is, for the store to tell its reads from others'.
+func (f *File) key() fileKey {
+	if f.content.ID != 0 {
+		return fileKey{id: f.content.ID}
+	}
+	return fileKey{file: f}
 }
 
 // Content returns the content the File reads.
@@ -132,7 +142,7 @@ func (f *File) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
 		for ; wanted < len(ss) && wanted <= i+ReadFetchesAhead; wanted++ {
 			f.store.Want(ctx, f.content.Extents[ss[wanted].extent])
 		}
-		got, err := f.store.ReadAt(ctx, f.content.Extents[s.extent], p[n:n+int(s.to-s.from)], s.from)
+		got, err := f.store.readAt(ctx, f.key(), f.content.Extents[s.extent], p[n:n+int(s.to-s.from)], s.from)
 		n += got
 		if err != nil {
 			return n, err
@@ -143,6 +153,11 @@ func (f *File) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
 	}
 	return n, nil
 }
+
+// large says whether LargeRun bytes have been read in a row. It goes by how
+// far the run has got, rather than adding its reads up, so reading the same
+// bytes again doesn't make a file large. The caller holds f.mu.
+func (f *File) large() bool { return f.read-f.from >= LargeRun }
 
 // readahead prefetches the chunks holding the window's bytes past a
 // sequential read, and widens the window for the next.
@@ -167,7 +182,7 @@ func (f *File) readahead(ctx context.Context, ss []span) {
 	f.mu.Lock()
 	sequential := readFrom >= f.read-f.window && readFrom <= max(f.fetched, f.read+f.window)
 	if !sequential {
-		f.read, f.window, f.fetched = readTo, Readahead, chunksTo
+		f.read, f.from, f.window, f.fetched = readTo, readTo, Readahead, chunksTo
 		f.mu.Unlock()
 		return
 	}
@@ -180,9 +195,10 @@ func (f *File) readahead(ctx context.Context, ss []span) {
 	if horizon := min(f.read+f.window, f.content.Size); horizon > f.fetched {
 		from := f.content.locate(f.fetched)
 		to := min(f.content.locate(horizon-1), f.content.locate(f.read-1)+MaxReadaheadChunks)
+		large := f.large()
 		for i := from; i <= to; i++ {
 			e := f.content.Extents[i]
-			if !f.store.Prefetch(ctx, e) {
+			if !f.store.prefetch(ctx, f.key(), large, e) {
 				break
 			}
 			f.fetched = e.Offset + int64(e.Length)
