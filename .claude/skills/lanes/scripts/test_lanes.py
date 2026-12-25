@@ -29,9 +29,9 @@ def pr(number, branch="feat/by-hand", files=(A,), labels=(), draft=False, checks
             "rabbit": {"status": review, "used": None, "due": None}, "behind": set(behind)}
 
 
-def plan(issues=(), prs=(), claims=(), used=None, due=None, here=(), preparing=(), unpushed=None, **cfg):
+def plan(issues=(), prs=(), claims=(), used=None, due=None, here=(), preparing=(), unpushed=None, usage=None, **cfg):
     snap = {"issues": {i["number"]: i for i in issues}, "prs": list(prs), "outside": [], "claims": set(claims), "used": used, "due": due}
-    return lanes.plan(snap, lanes.DEFAULTS | {"lead": True, "builders": 2, "triage": 1} | cfg, NOW, here, preparing, unpushed)
+    return lanes.plan(snap, lanes.DEFAULTS | {"lead": True, "builders": 2, "triage": 1} | cfg, NOW, here, preparing, unpushed, usage)
 
 
 def done(result, action):
@@ -239,6 +239,185 @@ class Finishing(unittest.TestCase):
                 self.assertEqual("nothing left to do" in lanes.show(r, idle | more, NOW), want)
 
 
+def report(*rows, **more):
+    """A line of claude -p "/usage" in stream-json, with the given rows."""
+    return json.dumps({"type": "assistant", "usage_report": {"rate_limits": {"limits": list(rows)}}, **more})
+
+
+def row(kind, percent, resets=NOW + dt.timedelta(hours=2)):
+    return {"kind": kind, "group": kind, "percent": percent, "resets_at": resets and resets.isoformat(), "scope": None}
+
+
+class Usage(unittest.TestCase):
+    """What claude -p "/usage" says of the account's limits."""
+
+    def test_reads_the_5_hour_and_weekly_rows(self):
+        stream = "\n".join(['{"type": "system"}', "not JSON", report(row("session", 26), row("weekly_all", 29, NOW + dt.timedelta(days=3))), '{"type": "result"}'])
+        self.assertEqual(lanes.parse_usage(stream, NOW), {"session": {"percent": 26, "resets": NOW + dt.timedelta(hours=2)},
+                                                    "weekly_all": {"percent": 29, "resets": NOW + dt.timedelta(days=3)}})
+
+    def test_what_counts(self):
+        week = row("weekly_all", 10)
+        for name, rows, want in [
+            ("a null reset", [row("session", 50, None), week], {"percent": 50, "resets": None}),
+            ("a reset that has passed", [row("session", 90, ago(1)), week], None),
+            ("missing", [week], None),
+            ("no percent", [{"kind": "session", "resets_at": None}, week], None),
+            ("a percent that isn't a number", [row("session", "50"), week], None),
+            ("a reset that isn't a time", [row("session", 50) | {"resets_at": "soon"}, week], None),
+            ("a row for one model", [row("weekly_opus", 99), row("session", 5), week], {"percent": 5, "resets": NOW + dt.timedelta(hours=2)}),
+        ]:
+            with self.subTest(name):
+                read = lanes.parse_usage(report(*rows), NOW)
+                self.assertEqual(read["session"], want)
+                self.assertEqual(read["weekly_all"]["percent"], 10)
+                self.assertNotIn("weekly_opus", read)
+
+    def test_unreadable(self):
+        for stream in ["", "Current session: 26% used", '{"usage_report": {"rate_limits": null}}', '{"usage_report": []}', "[1, 2]"]:
+            with self.subTest(stream):
+                self.assertEqual(lanes.parse_usage(stream, NOW), {"session": None, "weekly_all": None})
+
+    def test_runs_claude_without_stdin_and_with_a_timeout(self):
+        calls = []
+
+        def run(cmd, **kw):
+            calls.append((cmd, kw))
+            return mock.Mock(stdout=report(row("session", 26), row("weekly_all", 29)))
+        with mock.patch.object(lanes.subprocess, "run", run):
+            self.assertEqual(lanes.read_usage(NOW)["session"]["percent"], 26)
+        cmd, kw = calls[0]
+        self.assertEqual(cmd[:3], ["claude", "-p", "/usage"])
+        self.assertIn("stream-json", cmd)
+        self.assertIs(kw["stdin"], subprocess.DEVNULL)
+        self.assertTrue(kw["timeout"])
+
+    def test_claude_missing_or_failing(self):
+        for err in [FileNotFoundError("claude"), subprocess.TimeoutExpired("claude", 60), subprocess.CalledProcessError(1, "claude")]:
+            with self.subTest(err=err), mock.patch.object(lanes.subprocess, "run", side_effect=[err]):
+                self.assertEqual(lanes.read_usage(NOW), {"session": None, "weekly_all": None})
+
+
+def read(session=None, week=None, resets=NOW + dt.timedelta(minutes=80)):
+    """Usage as read_usage gives it: a percentage, or None for a limit that couldn't be read."""
+    return {"session": session if session is None else {"percent": session, "resets": resets},
+            "weekly_all": week if week is None else {"percent": week, "resets": NOW + dt.timedelta(days=3)}}
+
+
+class Quota(unittest.TestCase):
+    """A PC starts nothing new past its share of the account's limits, and no agent at all past 95%."""
+    own = {"prs": [pr(9, "issue/1", review="done", threads=1), pr(8, "issue/2", files=[B])], "claims": [1, 2], "here": [1]}
+    issues = [ready(1, A), ready(2, B), ready(3, C), issue(4, "ready-for-agent"), issue(5, "needs-triage")]
+
+    def run_plan(self, usage, **cfg):
+        return plan(self.issues, **self.own, usage=usage, **cfg)
+
+    def actions(self, r):
+        return [a["action"] for a in r["do"]]
+
+    def test_below_or_at_a_limit_it_works_as_before(self):
+        before = self.run_plan(None)
+        self.assertEqual(self.actions(before), ["review-loop", "start", "request-review", "add-touches", "prepare"])
+        for usage in [read(70, 85), read(69, 84), read(0, 0)]:
+            with self.subTest(usage=usage):
+                r = self.run_plan(usage)
+                self.assertEqual(self.actions(r), self.actions(before))
+                self.assertIsNone(r["quota"])
+                self.assertEqual(r["notes"], before["notes"])
+
+    def test_past_a_limit_it_starts_nothing_new(self):
+        for name, usage, percent in [("5-hour", read(71, 10), 71), ("weekly", read(10, 86), 86)]:
+            with self.subTest(name):
+                r = self.run_plan(usage)
+                self.assertEqual(self.actions(r), ["review-loop", "request-review"])
+                self.assertEqual({k: r["quota"][k] for k in ("limit", "percent", "stop")}, {"limit": name, "percent": percent, "stop": False})
+                self.assertIn(f"as the {name} limit is at {percent}%", held(r)[3])
+                self.assertFalse(r["finished"])
+
+    def test_the_limits_are_settings(self):
+        self.assertIsNone(self.run_plan(read(71, 86), max_session=80, max_week=90)["quota"])
+        self.assertEqual(self.run_plan(read(51, 10), max_session=50)["quota"]["percent"], 51)
+
+    def test_says_when_it_starts_again(self):
+        r = self.run_plan(read(82))
+        self.assertEqual(r["quota"]["resets"], NOW + dt.timedelta(minutes=80))
+        self.assertIn("starting nothing new until ", held(r)[3])
+        self.assertIn("as the 5-hour limit is at 82%", held(r)[3])
+        r = self.run_plan(read(82, resets=None))
+        self.assertIsNone(r["quota"]["resets"])
+        self.assertEqual(held(r)[3], "starting nothing new, as the 5-hour limit is at 82%")
+
+    def test_past_both_it_waits_for_the_later_reset(self):
+        self.assertEqual(self.run_plan(read(82, 90))["quota"]["limit"], "weekly")
+
+    def test_past_95_only_reviews_are_asked_for(self):
+        for usage in [read(96, 10), read(10, 96)]:
+            with self.subTest(usage=usage):
+                r = self.run_plan(usage, max_session=100, max_week=100)
+                self.assertEqual(self.actions(r), ["request-review"])
+                self.assertTrue(r["quota"]["stop"])
+                self.assertFalse(r["finished"])
+        self.assertEqual(self.actions(self.run_plan(read(95, 95), max_session=100, max_week=100)), ["review-loop", "start", "request-review", "add-touches", "prepare"])
+
+    def test_unread_usage_changes_only_the_notes(self):
+        before = self.run_plan(None)
+        for usage, which in [(read(), "5-hour and weekly limits"), (read(10), "weekly limit"), (read(None, 10), "5-hour limit")]:
+            with self.subTest(which):
+                r = self.run_plan(usage)
+                self.assertEqual(r["do"], before["do"])
+                self.assertIsNone(r["quota"])
+                self.assertEqual(r["notes"][1:], before["notes"])
+                self.assertIn(f"The {which} couldn't be read", r["notes"][0])
+                self.assertIn("nothing guards", r["notes"][0])
+
+    def test_shown(self):
+        shown = lanes.show(self.run_plan(read(82)), CFG, NOW)
+        self.assertIn("Starting nothing new until ", shown)
+        self.assertIn(", as the 5-hour limit is at 82%, past this PC's 70%.", shown)
+        shown = lanes.show(self.run_plan(read(96)), CFG, NOW)
+        self.assertIn("Starting no agent until ", shown)
+        self.assertIn("is at 96%", shown)
+
+
+class QuotaCommands(unittest.TestCase):
+    """Which commands read the usage, against stand-ins for GitHub, git and claude."""
+    snap = {"issues": {1: ready(1, A)}, "prs": [], "outside": [], "claims": set(), "used": None, "due": None}
+
+    def make(self, usage, check=True):
+        args = argparse.Namespace(number=1, repo="o/r", preparing="")
+        with mock.patch.object(lanes, "read_github", lambda *_: self.snap), mock.patch.object(lanes, "local_work", lambda *_: (set(), {}, [])), \
+                mock.patch.object(lanes, "read_usage", mock.Mock(return_value=usage)) as reader:
+            result, _ = lanes.make_plan(args, CFG, quota=check)
+        return result, reader
+
+    def test_the_plan_reads_it(self):
+        result, reader = self.make(read(82))
+        reader.assert_called_once()
+        self.assertEqual(result["quota"]["percent"], 82)
+        self.assertEqual(done(result, "start"), [])
+
+    def test_a_review_request_does_not(self):
+        result, reader = self.make(read(82), check=False)
+        reader.assert_not_called()
+        self.assertEqual(done(result, "start"), [1])
+
+    def test_claim_refuses_and_says_why(self):
+        calls = []
+        with mock.patch.object(lanes, "read_github", lambda *_: self.snap), mock.patch.object(lanes, "local_work", lambda *_: (set(), {}, [])), \
+                mock.patch.object(lanes, "read_usage", lambda now: read(82)), mock.patch.object(lanes, "missing", lambda: []), \
+                mock.patch.object(lanes.cr, "gh", lambda *a: calls.append(a)), self.assertRaises(SystemExit) as err:
+            lanes.claim(argparse.Namespace(number=1, repo="o/r", preparing=""), CFG | {"dry_run": False})
+        self.assertIn("Not claiming #1: starting nothing new until ", str(err.exception))
+        self.assertIn("as the 5-hour limit is at 82%", str(err.exception))
+        self.assertEqual(calls, [])
+
+    def test_the_board_does_not(self):
+        b = lanes.board({**self.snap, "merged": []}, CFG, NOW)
+        self.assertNotIn("quota", b)
+        self.assertNotIn("usage", json.dumps(b))
+        self.assertNotIn("couldn't be read", json.dumps(b))
+
+
 class Board(unittest.TestCase):
     def read(self, issues=(), prs=(), claims=(), merged=()):
         snap = {"issues": {i["number"]: i for i in issues}, "prs": list(prs), "outside": [], "claims": set(claims), "used": None, "due": None, "merged": list(merged)}
@@ -368,7 +547,7 @@ class Writing(unittest.TestCase):
                 raise RuntimeError(fail)
             return {"object": {"sha": "abc"}, "html_url": "url"}
         args = argparse.Namespace(number=1, repo="o/r", preparing="")
-        with mock.patch.object(lanes.cr, "gh", gh), mock.patch.object(lanes, "make_plan", lambda *_: (result, NOW)), \
+        with mock.patch.object(lanes.cr, "gh", gh), mock.patch.object(lanes, "make_plan", lambda *_, **__: (result, NOW)), \
                 mock.patch.object(lanes, "missing", lambda: list(lacks)), mock.patch.object(lanes, "git"), \
                 mock.patch.object(lanes, "worktrees", lambda: [("/repo", "main")]), contextlib.redirect_stdout(io.StringIO()) as out:
             try:
@@ -421,7 +600,7 @@ class Ready(unittest.TestCase):
     def run_main(self, *argv, lacks=()):
         empty = {"do": [], "held": [], "yours": [], "underway": [], "queue": [], "prepared": [], "to_prepare": 0, "notes": [], "left": [], "finished": False, "slot": NOW}
         with mock.patch.object(sys, "argv", ["lanes.py", *argv]), mock.patch.object(lanes, "missing", lambda: list(lacks)), \
-                mock.patch.object(lanes, "make_plan", lambda *_: (empty, NOW)), contextlib.redirect_stdout(io.StringIO()) as out:
+                mock.patch.object(lanes, "make_plan", lambda *_, **__: (empty, NOW)), contextlib.redirect_stdout(io.StringIO()) as out:
             try:
                 lanes.main()
             except SystemExit as err:
@@ -445,6 +624,17 @@ class Ready(unittest.TestCase):
         self.assertTrue(result["dry_run"])
         self.assertIn("no plugin", result["notes"][0])
         self.assertIn("DRY RUN", self.run_main("plan", lacks=["no plugin"]))
+
+    def test_the_limits_are_settings(self):
+        self.assertEqual({k: json.loads(self.run_main("config"))[k] for k in ("max_session", "max_week")}, {"max_session": 70, "max_week": 85})
+        self.run_main("config", "--max-session", "50", "--max-week", "0")
+        self.assertEqual({k: json.loads(self.config.read_text())[k] for k in ("max_session", "max_week")}, {"max_session": 50, "max_week": 0})
+        for value in ("101", "-1", "half", "70%", "7.5"):
+            for flag in ("--max-session", "--max-week"):
+                with self.subTest(flag, value=value), contextlib.redirect_stderr(io.StringIO()) as err:
+                    self.assertEqual(self.run_main("config", flag, value), "2")
+                    self.assertIn("a whole percentage", err.getvalue())
+                    self.assertEqual(json.loads(self.config.read_text())["max_session"], 50)
 
     def test_has_plugin(self):
         def listed(*plugins):

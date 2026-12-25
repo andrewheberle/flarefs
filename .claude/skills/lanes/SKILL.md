@@ -12,7 +12,7 @@ GitHub holds all the state, so a round starts from nothing but the plan. You may
 
 ## If the user asked for a change
 
-`python3 <skill-dir>/scripts/lanes.py config` shows this PC's settings, and changes them: `--builders 1`, `--triage 0`, `--lead yes`, `--dry-run no`. Turn the dry run off, or raise a number, only when the user asks. Lowering `--builders` lets the agents already running finish.
+`python3 <skill-dir>/scripts/lanes.py config` shows this PC's settings, and changes them: `--builders 1`, `--triage 0`, `--lead yes`, `--dry-run no`, and the shares of the account's limits past which it starts nothing new, `--max-session 70` and `--max-week 85`. Turn the dry run off, or raise a number, only when the user asks. Lowering `--builders` lets the agents already running finish.
 
 `--builders 0` is how a PC finishes up. It claims no new issue, and its own claims and PRs keep getting their actions until each PR is merged, or closed and its branch deleted. The plan lists them in `left`. A PR closed without merging still holds its issue through the branch `issue/N`, so the plan says `build` for it: ask the user whether to delete the branch, rather than build it again. Keep the loop running for that, as nothing else picks them up. The other roles carry on: if the user wants the PC to stop altogether, tell them that its loop ends by itself only with `--triage 0` and `--lead no` too, and with no board to keep (`--board ''`), and that another PC then has to be the lead for reviews to be requested. To stop everything at once, the user stops the loop.
 
@@ -33,13 +33,15 @@ GitHub holds all the state, so a round starts from nothing but the plan. You may
 
    `claim` and `request-review` read GitHub again and refuse when the plan has moved on. That's normal with two PCs: note it and carry on.
 
+   **Holding back for the quota.** The plan reads this PC's account's usage. When `quota` is set, the plan has already left out what may not start, so act on `do` as usual, and tell the user its `why`, such as "starting nothing new until 01:20 UTC, as the 5-hour limit is at 82%". Past either of `max_session` and `max_week`, it starts no issue and prepares none, but its own PRs still get their actions. With `quota.stop`, past 95% of either, only `request-review` is left: start no agent at all, even for this PC's own PRs. In both, leave the agents that are running alone, as one that runs out can be resumed. Holding back isn't finishing: keep the loop running. If the notes say the usage couldn't be read, carry on with the plan, and pass the note on.
+
 4. **Tidy.** For each worktree `.claude/worktrees/issue-N` whose PR has merged, check that it has no uncommitted or unpushed work, then remove it and its local branch.
 
 5. **Update the board**, if this PC's `config` has one, even when nothing changed: the page shows how old it is. Run `lanes.py board`, which prints the path of a file. Write that file to the document `board/now` of the artifact in `config`, with the artifact database's `db_write_files` tool: `set`, and `ifVersion` from your last write. If you don't have that version, or it's refused, get the current one with `db_get` and `as_file`. If it still fails, say so and carry on, as the board is only a view.
 
 6. **Tell the user what changed since the last round**, starting with what's waiting on them: PRs to merge, decisions, issues ready to grill. If nothing changed, say so in one line.
 
-Under `/loop`, an agent that finishes wakes you, so the timer is only for what happens elsewhere. If the queue isn't empty and this PC is the lead, wake when the next review slot opens. Otherwise wake in 20 minutes.
+Under `/loop`, an agent that finishes wakes you, so the timer is only for what happens elsewhere. If the queue isn't empty and this PC is the lead, wake when the next review slot opens. Otherwise wake in 20 minutes. When the plan has `quota` with a `resets` time that's sooner, wake a minute after it instead. With `quota.stop`, wake in an hour, or a minute after `resets` if that's sooner, so that the rounds don't use up what's left. A wakeup is at most an hour ahead, so a longer wait takes several.
 
 **End the loop** when the plan says `finished` and none of your agents is running, after the round's **Tidy** step. Tell the user that this PC has finished, any worktree you left and why, and how to start again: `lanes.py config --builders 1`, with any other role it had, then `/loop /lanes`. Then set no more wakeups, and cancel any that's already set. If an agent is still running, wait for it: its end wakes you for another round. A PR that waits for the user to merge keeps the loop up, as another merge can leave it needing `main`.
 
