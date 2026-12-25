@@ -135,9 +135,12 @@ func (c cutShort) apply(m *model) ([]byte, error) {
 }
 
 // writeAndCommit checks that m's Copy, after a change that failed, can be
-// written, across its last block and past its end, and committed.
+// committed as it is, which copies the content file as the failure left
+// it, then written, across its last block and past its end, and committed
+// again.
 func writeAndCommit(m *model) {
 	m.t.Helper()
+	m.commit()
 	m.write(fill(6, 2*blockSize), max(int64(len(m.b))-100, 0))
 	m.check()
 	m.commit()
