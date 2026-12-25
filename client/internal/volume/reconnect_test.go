@@ -746,3 +746,40 @@ func TestClassicOpenAnsweredBeforeAResumeIsRegisteredAgain(t *testing.T) {
 		t.Errorf("the handle's Handle %d isn't the server's: it wasn't registered again", got)
 	}
 }
+
+// TestRegisteredAgainAfterAnotherOpenSettled registers again an open whose
+// Working copy another open has just settled on a save whose reply was lost,
+// before it moved this open on: the newer Generation is this machine's own,
+// so the open isn't stale (#605).
+func TestRegisteredAgainAfterAnotherOpenSettled(t *testing.T) {
+	ctx := t.Context()
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	losing(fsys, s, lose{"commit", true, session.ErrNoReply})
+	_, h := mustOpen(t, fsys, vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen,
+		Access: vfs.Access{Read: true, Write: true}, Share: vfs.ShareAll})
+	defer func() { _ = h.Close() }()
+	mustWrite(t, h, "mine", 0)
+	if err := h.Flush(ctx); err == nil {
+		t.Fatal("the save succeeded, though its reply was lost")
+	}
+	other, err := fsys.OpenWrite(ctx, 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = other.Close() }()
+	// As if the reconnect read the open before the settling open moved it
+	// on.
+	fh := h.(*handle)
+	fh.mu.Lock()
+	fh.gen = 1
+	fh.mu.Unlock()
+	s.dropSession()
+	fsys.Reconnected(false)
+	if _, err := fh.registered(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if fh.isStale() {
+		t.Error("registering the open again made it stale, though the newer Generation is its own save")
+	}
+}

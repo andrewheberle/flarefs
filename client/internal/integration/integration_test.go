@@ -761,3 +761,62 @@ func TestConflictedCopyWhoseReplyIsLost(t *testing.T) {
 		t.Errorf("the Conflicted copy %q doesn't hold a's changes", copies[0])
 	}
 }
+
+// TestSaveWhoseReplyIsLost saves a file back to content the Volume has, a
+// Commit with nothing to upload, and loses its reply, though it landed.
+// The client finds out that it did, so that save and the next are both in
+// the file, with no Conflicted copy (#605).
+func TestSaveWhoseReplyIsLost(t *testing.T) {
+	a := startMount(t, "")
+	b := startMountAt(t, env.server, "")
+	const name = "lost-save.txt"
+	first := []byte("the first version\n")
+	second := []byte("the second version\n")
+	for _, v := range [][]byte{first, second} {
+		if err := writeFile(a.path(name), v); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, 5*time.Second, "b reads the file", func() bool { return contentIs(b.path(name), v) })
+	}
+
+	f, err := os.OpenFile(a.path(name), os.O_RDWR|os.O_TRUNC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	if _, err := f.WriteAt(first, 0); err != nil {
+		t.Fatal(err)
+	}
+	dropped := strings.Count(a.logText(), `msg="connection lost"`)
+	// Held until b, which reaches the server directly, sees the first
+	// version again: the Commit has landed, and only then is its reply lost.
+	lost := env.proxy.loseReplies(func() bool { return contentIs(b.path(name), first) }, 30*time.Second)
+	if err := f.Sync(); err != nil {
+		t.Errorf("the save whose reply was lost = %v", err)
+	}
+	select {
+	case landed := <-lost:
+		if !landed {
+			t.Fatal("the save didn't land while its reply was held")
+		}
+	case <-time.After(45 * time.Second):
+		t.Fatal("the replies weren't lost")
+	}
+	if n := strings.Count(a.logText(), `msg="connection lost"`); n <= dropped {
+		t.Error("a's connection wasn't cut while it saved")
+	}
+
+	more := []byte("and more\n")
+	if _, err := f.WriteAt(more, int64(len(first))); err != nil {
+		t.Fatalf("a write after the save = %v", err)
+	}
+	if err := f.Sync(); err != nil {
+		t.Fatalf("the next save = %v", err)
+	}
+	want := append(slices.Clone(first), more...)
+	eventually(t, 10*time.Second, "b reads both saves", func() bool { return contentIs(b.path(name), want) })
+	time.Sleep(2 * time.Second) // for a Conflicted copy to show, if there were one
+	if c := conflictedCopyOf(b.dir, name); c != "" {
+		t.Errorf("a save went to the Conflicted copy %q", c)
+	}
+}
