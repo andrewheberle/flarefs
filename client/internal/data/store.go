@@ -908,9 +908,16 @@ func (s *Store) ensure(ctx context.Context, k *sealer, name [32]byte, e Extent, 
 		// the link.
 		select {
 		case <-fl.downloading:
-			defer s.ahead.reading(*reader)()
 		case <-fl.done:
 		case <-ctx.Done():
+		}
+		// Asked again, as with several ready the select above picks any of
+		// them: a read that has nothing to wait for doesn't count.
+		select {
+		case <-fl.done:
+		case <-ctx.Done():
+		default:
+			defer s.ahead.reading(*reader)()
 		}
 	}
 	select {

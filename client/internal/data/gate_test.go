@@ -317,6 +317,29 @@ func TestReadaheadGivesWayUntilTheLastReadEnds(t *testing.T) {
 	})
 }
 
+// TestReadaheadGivesWayToNoReadAlreadyCancelled checks that a read whose
+// context has ended doesn't hold readahead back, though its chunk is
+// downloading. It takes many such reads, as Go picks at random between a
+// download under way and a context that has ended.
+func TestReadaheadGivesWayToNoReadAlreadyCancelled(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, d := openDesk(t)
+		large := startLarge(t, s, d, 1).content
+		small := d.add(2, 1)
+		s.Want(t.Context(), small.Extents[0])
+		synctest.Wait()
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		for range 50 {
+			if err := <-startRead(ctx, s, small, 0); !errors.Is(err, context.Canceled) {
+				t.Fatalf("a cancelled read: %v", err)
+			}
+		}
+		d.finishFirst(t, large, 11)
+		wantRunning(t, d, large, 16, "after cancelled reads")
+	})
+}
+
 // TestLargeFileGivesWayAfter8MiBInARow checks when a file's readahead begins
 // to give way: once 8 MiB of it has been read in a row.
 func TestLargeFileGivesWayAfter8MiBInARow(t *testing.T) {
@@ -331,6 +354,9 @@ func TestLargeFileGivesWayAfter8MiBInARow(t *testing.T) {
 		{"8 MiB, out of order", slices.Concat([]int{1, 0, 3, 2}, chunksFrom(4, 31)), true},
 		{"the same 2 MiB, 5 times", slices.Repeat(chunksFrom(0, 7), 5), false},
 		{"a skip past most of 8 MiB, within the window", append(chunksFrom(0, 5), 36), false},
+		{"a skip made up for by reading bytes again", slices.Concat(chunksFrom(0, 15), []int{31}, chunksFrom(0, 14)), false},
+		{"a skip read later, but for a chunk", slices.Concat(chunksFrom(0, 15), []int{31}, chunksFrom(16, 29)), false},
+		{"a skip read later", slices.Concat(chunksFrom(0, 15), []int{31}, chunksFrom(20, 30), chunksFrom(16, 19)), true},
 		{"a jump after 8 MiB", slices.Concat(chunksFrom(0, 31), chunksFrom(200, 229)), false},
 		{"8 MiB after a jump", slices.Concat(chunksFrom(0, 31), chunksFrom(200, 232)), true},
 	}

@@ -74,9 +74,13 @@ type File struct {
 	// read is the offset just past the furthest byte a sequential run of
 	// reads has reached, 0 before any read.
 	read int64
-	// from is where that run's bytes are counted from: 0, or the end of the
-	// read that broke the last run. run is how many its reads have covered.
-	from, run int64
+	// run counts the bytes that run has read, each once, but for those of a
+	// read that wasn't sequential and began it. Once large is set, it stops.
+	run int64
+	// skipped holds the ranges before read that the run hasn't read, in no
+	// order: reads can arrive out of order, so one may still fill them. It
+	// holds at most maxSkipped.
+	skipped []byteRange
 	// window is how many bytes past read the next sequential read fetches
 	// ahead.
 	window int64
@@ -160,6 +164,49 @@ func (f *File) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
 	return n, nil
 }
 
+// byteRange is the bytes from from to to, exclusive.
+type byteRange struct{ from, to int64 }
+
+// maxSkipped is the most skipped ranges a File remembers. Past it, it forgets
+// the oldest, whose bytes then never count as read: a reader that skips so
+// often may go on being taken for one of a smaller file.
+const maxSkipped = 128
+
+// countRun adds the bytes of a sequential read r to run, but for those the run
+// has read already, and sets large once they come to LargeRun. The caller
+// holds f.mu, and hasn't yet moved f.read.
+func (f *File) countRun(r byteRange) {
+	if f.large.Load() {
+		return
+	}
+	// The skipped bytes it fills, leaving what's either side of it.
+	var left []byteRange
+	for _, s := range f.skipped {
+		from, to := max(s.from, r.from), min(s.to, r.to)
+		if from >= to {
+			left = append(left, s)
+			continue
+		}
+		f.run += to - from
+		if s.from < from {
+			left = append(left, byteRange{s.from, from})
+		}
+		if to < s.to {
+			left = append(left, byteRange{to, s.to})
+		}
+	}
+	// The bytes past the furthest read so far.
+	if r.from > f.read {
+		left = append(left, byteRange{f.read, r.from})
+	}
+	f.run += max(0, r.to-max(r.from, f.read))
+	f.skipped = left[max(0, len(left)-maxSkipped):]
+	if f.run >= LargeRun {
+		f.large.Store(true)
+		f.skipped = nil
+	}
+}
+
 // readahead prefetches the chunks holding the window's bytes past a
 // sequential read, and widens the window for the next.
 //
@@ -183,18 +230,16 @@ func (f *File) readahead(ctx context.Context, ss []span) {
 	f.mu.Lock()
 	sequential := readFrom >= f.read-f.window && readFrom <= max(f.fetched, f.read+f.window)
 	if !sequential {
-		f.read, f.from, f.window, f.fetched = readTo, readTo, Readahead, chunksTo
-		f.run = 0
+		f.read, f.window, f.fetched = readTo, Readahead, chunksTo
+		f.run, f.skipped = 0, nil
 		if f.large.Swap(false) {
 			f.store.ahead.recheckQueue() // Its chunks may have the higher limit now.
 		}
 		f.mu.Unlock()
 		return
 	}
+	f.countRun(byteRange{readFrom, readTo})
 	f.read = max(f.read, readTo)
-	// Neither count is enough alone: a run may skip bytes, or read some again.
-	f.run += readTo - readFrom
-	f.large.Store(min(f.run, f.read-f.from) >= LargeRun)
 	f.fetched = max(f.fetched, chunksTo)
 	// The chunks holding the window's bytes that aren't fetched yet, up to
 	// MaxReadaheadChunks past the one holding the furthest byte read. It
