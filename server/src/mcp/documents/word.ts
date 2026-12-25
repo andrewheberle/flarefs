@@ -43,14 +43,28 @@ export function extractWord(archive: ZipArchive, main: string): DocumentPart[] {
 export interface WordStyles {
   /** Whether the document's defaults hide text. */
   readonly hidden: boolean;
-  /** Whether paragraph style `id`, or the default one for `null`, hides its text. */
-  paragraph(id: string | null): boolean;
-  /** Whether character style `id` hides its text. */
-  character(id: string): boolean;
+  /** Whether paragraph style `id`, or the default one for `null`, hides its text, or `null` if it doesn't say. */
+  paragraph(id: string | null): boolean | null;
+  /** Whether character style `id` hides its text, or `null` if it doesn't say. */
+  character(id: string): boolean | null;
 }
 
 /** A document without styles, which hide nothing. */
-export const NO_STYLES: WordStyles = { hidden: false, paragraph: () => false, character: () => false };
+export const NO_STYLES: WordStyles = { hidden: false, paragraph: () => null, character: () => null };
+
+/**
+ * Whether a run is hidden by its styles, given what its paragraph's style
+ * and its character style say, as Word combines them ([MS-OI29500] 17.7.3).
+ * When the document's defaults hide text, a style that doesn't say hides
+ * it too, and the text is hidden unless an odd number of the two say it
+ * isn't. Otherwise the two toggle: hidden on hidden shows the text.
+ */
+export function hiddenByStyles(styles: WordStyles, paragraph: boolean | null, character: boolean | null): boolean {
+  if (styles.hidden) {
+    return [paragraph ?? true, character ?? true].filter((v) => !v).length % 2 === 0;
+  }
+  return (paragraph ?? false) !== (character ?? false);
+}
 
 /**
  * The styles of a styles part, as far as they hide text. A style that
@@ -125,7 +139,7 @@ export function wordStyles(xml: string): WordStyles {
       }
     }
   }
-  const resolve = (type: string, id: string): boolean => {
+  const resolve = (type: string, id: string): boolean | null => {
     const seen = new Set<string>();
     for (let at: string | null = id; at !== null && !seen.has(at); ) {
       seen.add(at);
@@ -138,13 +152,13 @@ export function wordStyles(xml: string): WordStyles {
       }
       at = s.basedOn;
     }
-    return false;
+    return null;
   };
   return {
     hidden: defaults,
     paragraph: (id) => {
       const key = id ?? defaultParagraph;
-      return key === null ? false : resolve("paragraph", key);
+      return key === null ? null : resolve("paragraph", key);
     },
     character: (id) => resolve("character", id),
   };
@@ -164,9 +178,8 @@ const SEPARATORS = new Set(["separator", "continuationSeparator", "continuationN
 
 /**
  * The text of a WordprocessingML part. A run is hidden as Word shows it:
- * by its own properties if they say, and otherwise by its paragraph's style
- * and its character style, which toggle each other, as hidden on hidden
- * shows the text.
+ * by its own properties if they say, and otherwise by its styles, as
+ * {@link hiddenByStyles} combines them.
  */
 export function wordText(xml: string, styles: WordStyles = NO_STYLES): string {
   const out: { text: string; mark: Mark }[] = [];
@@ -183,9 +196,9 @@ export function wordText(xml: string, styles: WordStyles = NO_STYLES): string {
   // The properties a tracked formatting change says a run or paragraph had before.
   let earlier = 0;
   // Each open paragraph's style's say, the innermost last, as a text box's paragraphs sit in another's.
-  const paragraphHidden: boolean[] = [];
+  const paragraphHidden: (boolean | null)[] = [];
   let runDirect: boolean | null = null;
-  let runStyled = false;
+  let runStyled: boolean | null = null;
   let deleted = 0;
   let inText = false;
   let skip = 0;
@@ -201,7 +214,7 @@ export function wordText(xml: string, styles: WordStyles = NO_STYLES): string {
       }
       continue;
     }
-    const hidden = (): boolean => runDirect ?? (styles.hidden !== (paragraphHidden.at(-1) ?? styles.paragraph(null)) !== runStyled);
+    const hidden = (): boolean => runDirect ?? hiddenByStyles(styles, paragraphHidden.length > 0 ? (paragraphHidden.at(-1) ?? null) : styles.paragraph(null), runStyled);
     const mark = (): Mark => (deleted > 0 ? "deleted" : hidden() ? "hidden" : "plain");
     switch (event.type) {
       case "open":
@@ -229,7 +242,7 @@ export function wordText(xml: string, styles: WordStyles = NO_STYLES): string {
           case "r":
             run++;
             runDirect = null;
-            runStyled = false;
+            runStyled = null;
             break;
           case "pPr":
             paragraphProperties++;
@@ -286,7 +299,7 @@ export function wordText(xml: string, styles: WordStyles = NO_STYLES): string {
           case "r":
             run = Math.max(0, run - 1);
             runDirect = null;
-            runStyled = false;
+            runStyled = null;
             break;
           case "pPr":
             paragraphProperties = Math.max(0, paragraphProperties - 1);

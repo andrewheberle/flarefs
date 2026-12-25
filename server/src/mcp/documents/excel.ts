@@ -291,8 +291,8 @@ const REFERENCE =
 /**
  * A shared formula, as written in the cell it's shared from, as the cell
  * `rows` down and `columns` across has it: its relative references moved,
- * and those moved off the sheet made #REF!. Strings and quoted sheet names
- * are left as they are.
+ * and those moved off the sheet made #REF!. Strings, quoted sheet names
+ * and what's in brackets, such as a table's column names, are left as they are.
  */
 export function shiftFormula(formula: string, rows: number, columns: number): string {
   const column = (fixed: string, letters: string): string | null => {
@@ -323,11 +323,59 @@ export function shiftFormula(formula: string, rows: number, columns: number): st
       const end = row(b2 ?? "", bottom ?? "");
       return start === null || end === null ? "#REF!" : `${start}:${end}`;
     });
-  // Split at strings and quoted sheet names, which the odd pieces are.
-  return formula
-    .split(/("(?:[^"]|"")*"|'(?:[^']|'')*')/)
-    .map((piece, i) => (i % 2 === 1 ? piece : shift(piece)))
+  return formulaPieces(formula)
+    .map(({ text, literal }) => (literal ? text : shift(text)))
     .join("");
+}
+
+/**
+ * A formula in pieces, those that hold only names and references, and the
+ * literal ones: strings, quoted sheet names, and brackets, as a table's
+ * column names in its structured references, such as Table1[A1], are.
+ */
+function formulaPieces(formula: string): { text: string; literal: boolean }[] {
+  const pieces: { text: string; literal: boolean }[] = [];
+  let start = 0;
+  let i = 0;
+  const literal = (end: number): void => {
+    if (i > start) {
+      pieces.push({ text: formula.slice(start, i), literal: false });
+    }
+    pieces.push({ text: formula.slice(i, end), literal: true });
+    start = i = end;
+  };
+  while (i < formula.length) {
+    const c = formula.charAt(i);
+    if (c === '"' || c === "'") {
+      // Up to the closing quote, a doubled one standing for itself.
+      let end = i + 1;
+      while (end < formula.length && !(formula.charAt(end) === c && formula.charAt(end + 1) !== c)) {
+        end += formula.charAt(end) === c ? 2 : 1;
+      }
+      literal(Math.min(formula.length, end + 1));
+    } else if (c === "[") {
+      // Up to the matching bracket, where ' escapes the character after it.
+      let depth = 0;
+      let end = i;
+      for (; end < formula.length; end++) {
+        const d = formula.charAt(end);
+        if (d === "'") {
+          end++;
+        } else if (d === "[") {
+          depth++;
+        } else if (d === "]" && --depth === 0) {
+          break;
+        }
+      }
+      literal(Math.min(formula.length, end + 1));
+    } else {
+      i++;
+    }
+  }
+  if (start < formula.length) {
+    pieces.push({ text: formula.slice(start), literal: false });
+  }
+  return pieces;
 }
 
 /** A column's letters, from 1 for A. */

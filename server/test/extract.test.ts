@@ -535,6 +535,23 @@ describe("taking hidden text out of Word as Word shows it", () => {
     expect(documentOf(await extractDocument(docx({ body, styles }))).parts[0]?.text).toBe("Toggled.");
   });
 
+  it("with text hidden by the document's defaults, shows it only where an odd number of style levels say it isn't hidden", async () => {
+    const defaults = '<w:docDefaults><w:rPrDefault><w:rPr><w:vanish/></w:rPr></w:rPrDefault></w:docDefaults>';
+    const all =
+      defaults +
+      styles +
+      style("paragraph", "Unhidden", '<w:rPr><w:vanish w:val="0"/></w:rPr>') +
+      style("character", "CharUnhidden", '<w:rPr><w:vanish w:val="0"/></w:rPr>');
+    const body =
+      `<w:p>${run("Default.")}</w:p>` +
+      `<w:p><w:pPr><w:pStyle w:val="Secret"/></w:pPr>${run("Both hide.")}</w:p>` +
+      `<w:p><w:pPr><w:pStyle w:val="Unhidden"/></w:pPr>${run("One says shown.")}</w:p>` +
+      `<w:p><w:pPr><w:pStyle w:val="Unhidden"/></w:pPr>${run("Two say shown.", '<w:rStyle w:val="CharUnhidden"/>')}</w:p>`;
+    expect(documentOf(await extractDocument(docx({ body, styles: all }))).parts[0]?.text).toBe(
+      "[hidden text: Default.]\n[hidden text: Both hide.]\nOne says shown.\n[hidden text: Two say shown.]",
+    );
+  });
+
   it("ignores the properties a tracked formatting change says the run had before", async () => {
     const body =
       `<w:p>${run("Visible now.", '<w:rPrChange w:id="1" w:author="Bob"><w:rPr><w:vanish/><w:rStyle w:val="Hid"/></w:rPr></w:rPrChange>')}</w:p>` +
@@ -552,12 +569,12 @@ describe("taking the rest of a workbook's values out", () => {
 
   it("gives a shared formula's copies, without saved values, their own references", async () => {
     const rows =
-      '<row r="1"><c r="A1"><v>1</v></c><c r="B1"><f t="shared" si="0" ref="B1:C2">A1*2+$A$1+SUM(A1:A2)+LOG10(A1)+Other!A1+\'My Sheet\'!B$1&amp;"A1"+SUM(A:A)+SUM(1:1)</f></c><c r="C1"><f t="shared" si="0"/></c></row>' +
+      '<row r="1"><c r="A1"><v>1</v></c><c r="B1"><f t="shared" si="0" ref="B1:C2">A1*2+$A$1+SUM(A1:A2)+LOG10(A1)+Other!A1+\'My Sheet\'!B$1&amp;"A1"+SUM(A:A)+SUM(1:1)+SUM(Table1[A1])+Table1[[#This Row],[B2]]</f></c><c r="C1"><f t="shared" si="0"/></c></row>' +
       '<row r="2"><c r="B2"><f t="shared" si="0"/></c><c r="C2"><f t="shared" si="0"/></c></row>';
     const got = documentOf(await extractDocument(workbook(rows)));
     expect(got.parts[0]?.text.split("\n")).toEqual([
-      `1\t1\t=A1*2+$A$1+SUM(A1:A2)+LOG10(A1)+Other!A1+'My Sheet'!B$1&"A1"+SUM(A:A)+SUM(1:1)\t=B1*2+$A$1+SUM(B1:B2)+LOG10(B1)+Other!B1+'My Sheet'!C$1&"A1"+SUM(B:B)+SUM(1:1)`,
-      `2\t\t=A2*2+$A$1+SUM(A2:A3)+LOG10(A2)+Other!A2+'My Sheet'!B$1&"A1"+SUM(A:A)+SUM(2:2)\t=B2*2+$A$1+SUM(B2:B3)+LOG10(B2)+Other!B2+'My Sheet'!C$1&"A1"+SUM(B:B)+SUM(2:2)`,
+      `1\t1\t=A1*2+$A$1+SUM(A1:A2)+LOG10(A1)+Other!A1+'My Sheet'!B$1&"A1"+SUM(A:A)+SUM(1:1)+SUM(Table1[A1])+Table1[[#This Row],[B2]]\t=B1*2+$A$1+SUM(B1:B2)+LOG10(B1)+Other!B1+'My Sheet'!C$1&"A1"+SUM(B:B)+SUM(1:1)+SUM(Table1[A1])+Table1[[#This Row],[B2]]`,
+      `2\t\t=A2*2+$A$1+SUM(A2:A3)+LOG10(A2)+Other!A2+'My Sheet'!B$1&"A1"+SUM(A:A)+SUM(2:2)+SUM(Table1[A1])+Table1[[#This Row],[B2]]\t=B2*2+$A$1+SUM(B2:B3)+LOG10(B2)+Other!B2+'My Sheet'!C$1&"A1"+SUM(B:B)+SUM(2:2)+SUM(Table1[A1])+Table1[[#This Row],[B2]]`,
     ]);
   });
 
