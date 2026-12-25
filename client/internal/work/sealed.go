@@ -172,6 +172,48 @@ type sealedFile struct {
 	// it's tried, so that one that fails counts as a change too: it may
 	// have changed some of the content.
 	changes uint64
+
+	// fault, if not nil, is asked before each write or truncation of f
+	// whether it fails, as a full or failing disk would make it, and for
+	// a write, after how many bytes, which are written first. Only tests
+	// set it.
+	fault func(c fileChange) (written int, err error)
+}
+
+// fileChange is a write or truncation of a sealedFile's f, which its fault
+// is asked about.
+type fileChange struct {
+	// truncate is set for a truncation, to off bytes. A write is of n
+	// bytes at off.
+	truncate bool
+	off      int64
+	n        int
+}
+
+// writeFile writes p to f at off, all of it or failing.
+func (s *sealedFile) writeFile(p []byte, off int64) error {
+	if s.fault != nil {
+		if n, err := s.fault(fileChange{off: off, n: len(p)}); err != nil {
+			if n = min(max(n, 0), len(p)); n > 0 {
+				if _, werr := s.f.WriteAt(p[:n], off); werr != nil {
+					return werr
+				}
+			}
+			return err
+		}
+	}
+	_, err := s.f.WriteAt(p, off)
+	return err
+}
+
+// truncateFile changes f's size to size bytes.
+func (s *sealedFile) truncateFile(size int64) error {
+	if s.fault != nil {
+		if _, err := s.fault(fileChange{truncate: true, off: size}); err != nil {
+			return err
+		}
+	}
+	return s.f.Truncate(size)
 }
 
 // createSealed makes f, which must be empty, a sealed file with a key of
@@ -606,7 +648,7 @@ func (s *sealedFile) write(ctx context.Context, p []byte, off int64, u *undo) er
 	s.changes++
 	u.tried = true
 	at := int64(headerSize) + first*slotSize
-	if _, err := s.f.WriteAt(out, at); err != nil {
+	if err := s.writeFile(out, at); err != nil {
 		return fmt.Errorf("writing blocks %d to %d: %w", first, last, err)
 	}
 	s.size = size
@@ -641,9 +683,9 @@ func (s *sealedFile) restore(u *undo) {
 	// Each slot as it was, whole: if this too is cut short where the
 	// failure was, the rest of the slot is still as it was.
 	for k, o := range u.old[:u.kept] {
-		_, _ = s.f.WriteAt(u.slot(k), int64(headerSize)+o.i*slotSize)
+		_ = s.writeFile(u.slot(k), int64(headerSize)+o.i*slotSize)
 	}
-	if err := s.f.Truncate(storedSize(u.size)); err != nil {
+	if err := s.truncateFile(storedSize(u.size)); err != nil {
 		s.resync()
 		return
 	}
@@ -699,8 +741,7 @@ func (s *sealedFile) holeAgain(i int64) bool {
 	if written == 0 {
 		return true
 	}
-	_, err = s.f.WriteAt(zeros[:written], at)
-	return err == nil
+	return s.writeFile(zeros[:written], at) == nil
 }
 
 // undoGrowth cuts the file back to its size before a write that failed
@@ -709,7 +750,7 @@ func (s *sealedFile) holeAgain(i int64) bool {
 // every later read of it, or every snapshot of the file. If the file can't
 // be cut, the size is taken from it instead.
 func (s *sealedFile) undoGrowth() {
-	if err := s.f.Truncate(storedSize(s.size)); err != nil {
+	if err := s.truncateFile(storedSize(s.size)); err != nil {
 		s.resync()
 	}
 }
@@ -775,7 +816,7 @@ func (s *sealedFile) growSparse(ctx context.Context, size int64, u *undo) error 
 	}
 	s.changes++
 	u.tried = true
-	if err := s.f.Truncate(storedSize(size)); err != nil {
+	if err := s.truncateFile(storedSize(size)); err != nil {
 		return fmt.Errorf("growing to %d: %w", size, err)
 	}
 	s.size = size
@@ -845,7 +886,7 @@ func (s *sealedFile) truncate(ctx context.Context, size int64) error {
 		}
 	}
 	s.changes++
-	if err := s.f.Truncate(storedSize(i * blockSize)); err != nil {
+	if err := s.truncateFile(storedSize(i * blockSize)); err != nil {
 		s.resync()
 		return fmt.Errorf("truncating: %w", err)
 	}
@@ -857,7 +898,7 @@ func (s *sealedFile) truncate(ctx context.Context, size int64) error {
 		s.present = s.present.cut(i)
 	}
 	if last > 0 {
-		if _, err := s.f.WriteAt(s.sealBlock(nil, i, b[:last]), int64(headerSize)+i*slotSize); err != nil {
+		if err := s.writeFile(s.sealBlock(nil, i, b[:last]), int64(headerSize)+i*slotSize); err != nil {
 			s.undoGrowth()
 			return fmt.Errorf("writing block %d: %w", i, err)
 		}

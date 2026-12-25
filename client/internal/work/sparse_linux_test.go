@@ -101,46 +101,11 @@ func TestSparseFailedWriteReachesSnapshot(t *testing.T) {
 // that the disk cuts short, inside a block or between two, leaves the Copy
 // its size from before, with every block whole, a block never written here
 // that the failure tore reading from the base again, and that it can still
-// be committed (#679, #680).
+// be committed (#679, #680). The file size limit cuts it.
 func TestSparseChangeCutShort(t *testing.T) {
-	// Block 512 is the last, of 100 bytes.
-	const size = 2<<20 + 100
-	const k = 100 // a block never written here
-	end := storedSize(size)
-	gap := int64(size + 5*blockSize + 7)
-	for _, c := range []struct {
-		cutShort
-		// tail writes the last block here first.
-		tail bool
-	}{
-		{cutShort: cutShort{name: "first write to blocks, inside one", write: randomBytes(3*blockSize, 2), at: k * blockSize, limit: slotAt(k+1) + 2048}},
-		{cutShort: cutShort{name: "first write to blocks, between two", write: randomBytes(3*blockSize, 2), at: k * blockSize, limit: slotAt(k + 1)}},
-		{cutShort: cutShort{name: "first write to blocks, inside the first", write: randomBytes(3*blockSize, 2), at: k * blockSize, limit: slotAt(k) + 10}},
-		{cutShort: cutShort{name: "first write to blocks partly covered, inside the first", write: randomBytes(2*blockSize, 2), at: k*blockSize + 100, limit: slotAt(k) + 1000}},
-		{cutShort: cutShort{name: "first write to blocks partly covered, inside the last", write: randomBytes(2*blockSize, 2), at: k*blockSize + 100, limit: slotAt(k+2) + 50}},
-		{cutShort: cutShort{name: "adding to a last block never written, inside it", write: fill(9, 3*blockSize), at: size, limit: slotAt(512) + 50}},
-		{cutShort: cutShort{name: "adding to a last block never written, inside a later block", write: fill(9, 3*blockSize), at: size, limit: slotAt(514) + 10}},
-		{cutShort: cutShort{name: "adding to a last block written, inside it", write: fill(9, 3*blockSize), at: size, limit: end + 50}, tail: true},
-		{cutShort: cutShort{name: "adding to a last block written, between two blocks", write: fill(9, 3*blockSize), at: size, limit: slotAt(514)}, tail: true},
-		{cutShort: cutShort{name: "adding to a last block written, inside a later block", write: fill(9, 3*blockSize), at: size, limit: slotAt(514) + 10}, tail: true},
-		{cutShort: cutShort{name: "past the end, sealing the last block", write: fill(9, 2*blockSize), at: gap, limit: end + 50}, tail: true},
-		{cutShort: cutShort{name: "past the end, growing", write: fill(9, 2*blockSize), at: gap, limit: slotAt(514)}, tail: true},
-		{cutShort: cutShort{name: "past the end, in the write after the gap's steps", write: fill(9, 2*blockSize), at: gap, limit: storedSize(gap) + 100}, tail: true},
-		{cutShort: cutShort{name: "past the end of a last block never written, in the write", write: fill(9, 2*blockSize), at: gap, limit: storedSize(gap) + 100}},
-		{cutShort: cutShort{name: "growing, sealing the last block", truncate: size + 3<<20 + 77, limit: end + 50}, tail: true},
-		{cutShort: cutShort{name: "growing, after sealing the last block", truncate: size + 3<<20 + 77, limit: end + 5000}, tail: true},
-		{cutShort: cutShort{name: "growing from a last block never written", truncate: size + 3<<20 + 77, limit: end + 5000}},
-	} {
+	for _, c := range sparseCutShorts() {
 		t.Run(c.name, func(t *testing.T) {
-			m := sparseModel(t, randomBytes(size, 1))
-			if c.tail {
-				m.write(fill(8, 10), size-50)
-			}
-			read := m.store.read.Load()
-			checkCutShort(t, m, c.cutShort)
-			if c.write != nil && c.at < size && m.store.read.Load() == read {
-				t.Error("nothing was read from the base")
-			}
+			checkSparseCutShort(t, c, fileSizeLimit)
 		})
 	}
 }
@@ -157,5 +122,5 @@ func TestSparseCutShortAfterCancel(t *testing.T) {
 	if _, err := m.c.WriteAt(cancelled, randomBytes(3*blockSize, 2), k*blockSize); err == nil {
 		t.Fatal("the write went ahead with a cancelled context")
 	}
-	checkCutShort(t, m, cutShort{write: randomBytes(3*blockSize, 3), at: k * blockSize, limit: slotAt(k) + 10})
+	checkCutShort(t, m, cutShort{write: randomBytes(3*blockSize, 3), at: k * blockSize, limit: slotAt(k) + 10}, fileSizeLimit)
 }
