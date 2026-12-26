@@ -3001,7 +3001,10 @@ export function loggedExtension(name: string): string {
   return isExtension(lower) ? `*.${lower}` : "*";
 }
 
-/** Whether `ending`, in ASCII lower case and without its dot, is an extension by {@link loggedExtension}'s rules. */
+/**
+ * Whether `ending`, in ASCII lower case and without its dot, is an
+ * extension by {@link loggedExtension}'s rules.
+ */
 function isExtension(ending: string): boolean {
   return (
     PLAIN_EXTENSION.test(ending) ||

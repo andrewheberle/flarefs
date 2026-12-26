@@ -240,9 +240,9 @@ func setName(span trace.Span, nameKey, extKey, name string) {
 
 // Quote formats a file's name or path for error text: quoted, as %q
 // would, if SetNames allowed names, and otherwise only its extension, as
-// "*.docx", or "*" for a name without one. Only an ending ext accepts
-// counts as an extension, so "Dr. Smith payroll" is "*". name may be a
-// path, with / or \ between its names.
+// "*.docx", or "*" for a name without one. Only what ext accepts as an
+// extension counts, so "Dr. Smith payroll" is "*". name may be a path,
+// with / or \ between its names.
 func Quote(name string) string {
 	if names.Load() {
 		return strconv.Quote(name)
@@ -253,10 +253,11 @@ func Quote(name string) string {
 // LogName is a log attribute for a file's name or path, under key: the
 // name if SetNames allowed names, and otherwise only its extension, as
 // "*.docx", or "*" for a name without one, as Quote writes them but
-// without the quotes. Only an ending ext accepts counts as an extension. name may be a path, with / or \ between its names.
-// The value is worked out only when the line is written, so a line below
-// the logger's level costs nothing. Log attributes that are names or
-// paths go through LogName or LogPath, which a test of this module checks.
+// without the quotes. Only what ext accepts as an extension counts. name
+// may be a path, with / or \ between its names. The value is worked out
+// only when the line is written, so a line below the logger's level costs
+// nothing. Log attributes that are names or paths go through LogName or
+// LogPath, which a test of this module checks.
 func LogName(key, name string) slog.Attr {
 	return slog.Any(key, logName(name))
 }
@@ -318,7 +319,8 @@ func ext(path string) string {
 // namedExtensions are real extensions, in lower case and without their
 // dot, that the first of ext's rules hides: those in mime-db 1.54.0 and
 // shared-mime-info 2.4, and VS Code's code-workspace. The server's
-// namedExtensions, in server/src/volume/object.ts, is the same list.
+// NAMED_EXTENSIONS, in server/src/volume/object.ts, is the same list, so
+// change both together.
 var namedExtensions = map[string]bool{
 	"appinstaller":             true,
 	"application":              true,
@@ -342,7 +344,7 @@ var namedExtensions = map[string]bool{
 
 // extensionSuffixes may follow an extension that passes ext's first rule:
 // SQLite's working files, editors' backups and LibreOffice's lock file.
-// The server's extensionSuffixes is the same list.
+// The server's EXTENSION_SUFFIXES is the same list.
 var extensionSuffixes = []string{"-wal", "-shm", "-journal", "~", "#"}
 
 // isExtension says whether ending, in ASCII lower case and without its dot,

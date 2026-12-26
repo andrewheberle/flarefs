@@ -338,8 +338,7 @@ var extTests = []struct{ path, want string }{
 }
 
 func TestExt(t *testing.T) {
-	tests := extTests
-	for _, tt := range tests {
+	for _, tt := range extTests {
 		t.Run(tt.path, func(t *testing.T) {
 			if got := ext(tt.path); got != tt.want {
 				t.Errorf("ext(%q) = %q, want %q", tt.path, got, tt.want)
