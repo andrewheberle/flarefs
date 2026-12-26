@@ -462,6 +462,13 @@ describe("the MCP server", () => {
     expect(textOf(read)).toBe("was here twice");
   });
 
+  it("lists a deleted folder, marked as one, with nothing to read it by", async () => {
+    await writer.call({ case: "open", value: { path: [FOLDER, "gone-folder"], disposition: Disposition.CREATE, want: Want.FOLDER } });
+    await writer.call({ case: "unlink", value: { folder: await folderId(), name: "gone-folder", isFolder: true } });
+    const listed = jsonOf(await callTool("list_deleted", { volume: "dev", path: `/${FOLDER}/gone-folder` }));
+    expect(listed.files).toEqual([{ kind: "folder", path: `/${FOLDER}/gone-folder`, deleted: expect.any(String) as string, deleted_by: "tests@example.com" }]);
+  });
+
   it("lists a deleted empty file, and says it's empty when its Generation is read", async () => {
     await createFiles("dev", [[FOLDER, "gone-empty.txt"]]);
     await writer.call({ case: "unlink", value: { folder: await folderId(), name: "gone-empty.txt", isFolder: false } });

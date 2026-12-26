@@ -181,11 +181,12 @@ The server keeps earlier versions of each file, its **Generations**:
 
 - every version for a day, then one an hour for 7 days, one a day for 30 days and one a week for 180 days;
 - always the 10 newest;
-- a deleted file's history for 30 days after the delete.
+- a deleted file's history for 30 days after the delete;
+- a record of each deleted folder for 30 days after the delete, with its attributes and times.
 
 An empty version is kept only when an empty file is deleted, so the deleted file can be restored. Each version is kept with the file's read-only, hidden and system attributes, from this release on.
 
-**Everyone on the Volume can see who changed a file.** Each version records when it was saved and who saved it: the account that signed in, and the **Device** and machine it was saved on. Each delete records who deleted the file. Anyone who can read the file sees these for as long as its history is kept, and **Backups** keep them longer, encrypted. The names a file leaves by a rename or a move are kept for 30 days too, with who and when, but only **Backups** hold those so far: `flarefs history` doesn't show them. A change made from the web app records no **Device**. Versions and deletes from before this release show who and when as unknown.
+**Everyone on the Volume can see who changed a file.** Each version records when it was saved and who saved it: the account that signed in, and the **Device** and machine it was saved on. Each delete records who deleted the file or folder. Anyone who can read the file sees these for as long as its history is kept, and **Backups** keep them longer, encrypted. The names a file leaves by a rename or a move are kept for 30 days too, with who and when, but only **Backups** hold those so far: `flarefs history` doesn't show them. A change made from the web app records no **Device**. Versions and deletes from before this release show who and when as unknown.
 
 ```sh
 flarefs history <server-url> <volume ID> <path>
@@ -197,13 +198,23 @@ lists the file's current version and its earlier ones, newest first, each with i
 - `--restore <id>:<generation> --beside` puts that version in a new file beside it instead, named `<name> (restored <id>-<generation>)<extension>`, and leaves the file as it is.
 - Either way, the file gets the version's created and written times back, so sorting a folder by date still shows when the work was done. A new file also gets its read-only, hidden and system attributes, where the history has them. A restore over a file that's there leaves its attributes as they are.
 
-To find and restore deleted files:
+To find and restore deleted files and folders:
 
 ```sh
 flarefs history <server-url> <volume ID> --deleted <folder>
 ```
 
-lists the deleted files at or under that folder (`/` for the whole **Volume**) whose history is still kept, newest first, empty files included. `--restore <id>` as well restores a file's newest kept version to the path it had, recreating any folders that have gone, and is refused if that name is taken. The file gets its history back, and its times and attributes, as above. With `--beside` too, it goes into a new file beside that path instead. A file emptied before it was deleted restores its last content. Deleted folders aren't listed: a restore recreates those a file was in, but not empty ones (#674).
+lists the deleted files at or under that folder (`/` for the whole **Volume**) whose history is still kept, empty files included, and the deleted folders, newest first. A folder shows `folder` in place of a size. `--restore <id>` as well restores a file's newest kept version to the path it had, recreating any folders that have gone, and is refused if that name is taken. The file gets its history back, and its times and attributes, as above. With `--beside` too, it goes into a new file beside that path instead. A file emptied before it was deleted restores its last content.
+
+A deleted folder's ID restores that folder to the path it had, with its attributes and its created and written times:
+
+- **Nothing that was in it comes back.** Restore the files by their own IDs. So this is for empty folders, such as those in a project template.
+- It's refused if anything has the folder's name, and `--beside` is refused, as it would only make an empty folder with another name.
+- Only the latest delete at each path is listed. Deleting a folder again at the same path replaces the earlier record, so programs that keep making and deleting a folder don't fill the list.
+- The written time is the one the folder had when it was deleted. Deleting what was in it moved that time, so for a folder that wasn't empty, it's about when its contents went.
+- Making anything in a folder moves its written time, as always. So a folder keeps the time it had only until the next file is restored into it.
+
+Folders recreated on the way to a restored file or folder get their attributes and times back in the same way. One whose delete isn't recorded, as from before this release, comes back as a plain new folder, and one that's already there isn't changed.
 
 ### History in scripts: `--json`
 
@@ -224,23 +235,25 @@ A file's versions, the current one first:
 | `machine` | The machine that saved it |
 | `name` | The file's name in that version, if it had one |
 
-Deleted files, with `--deleted`:
+Deleted files and folders, with `--deleted`:
 
 | Field | Value |
 |---|---|
-| `id` | The deleted file's ID, as `--restore` takes it with `--deleted` |
+| `id` | The deleted file's or folder's ID, as `--restore` takes it with `--deleted` |
+| `kind` | `"file"` or `"folder"` |
 | `path` | The path it had |
 | `deleted` | When it was deleted |
 | `deleted_by` | Who deleted it, as an object with `principal`, `device` and `machine` as above |
-| `generation` | Its newest kept version, which a restore brings back |
-| `size`, `created`, `written`, `saved`, `principal`, `device`, `machine` | That version's, as above |
+| `generation` | A file's newest kept version, which a restore brings back. A folder has none. |
+| `size`, `created`, `written`, `saved`, `principal`, `device`, `machine` | That version's, as above. A folder has only `created` and `written`, the times it had when it was deleted. |
 
 A restore, with `--restore`, once it's done:
 
 | Field | Value |
 |---|---|
-| `id` | The deleted file's ID. Only with `--deleted`. |
-| `generation` | The version restored |
+| `id` | The deleted file's or folder's ID. Only with `--deleted`. |
+| `kind` | `"file"` or `"folder"`. Only with `--deleted`. |
+| `generation` | The version restored. A folder has none. |
 | `path` | Where it was restored to. For a file that's there, the path keeps the upper and lower case you gave it in. |
 
 - Times are RFC 3339 in UTC, always with nine decimals, such as `"2026-12-24T09:30:00.123000000Z"`, so they sort and compare as text. To compare one with a moment, leave the `Z` off the moment, as below.
@@ -252,13 +265,13 @@ For example, to restore the spreadsheets deleted from `Projects` since 09:00 UTC
 
 ```sh
 flarefs history <server-url> <volume ID> --deleted /Projects --json > deleted.jsonl &&
-  jq -r 'select(.deleted >= "2026-12-24T09:00:00" and (.path | endswith(".xlsx"))) | .id, .path' deleted.jsonl |
+  jq -r 'select(.kind == "file" and .deleted >= "2026-12-24T09:00:00" and (.path | endswith(".xlsx"))) | .id, .path' deleted.jsonl |
     while read -r id && IFS= read -r path; do
       flarefs history <server-url> <volume ID> --deleted "$path" --restore "$id" --json
     done
 ```
 
-If the **Volume** is rolled back, discard any listing made before it and list again, as an ID can then belong to another file. Giving `--deleted` the file's own path, not the folder's, makes restoring the wrong file less likely, as the ID is then looked for only at or under that path.
+If the **Volume** is rolled back, discard any listing made before it and list again, as an ID can then belong to another file or folder. Giving `--deleted` the file's own path, not the folder's, makes restoring the wrong one less likely, as the ID is then looked for only at or under that path.
 
 Each restore prints its line. One that's refused, such as when a file has the name again, prints its error, and the loop carries on.
 

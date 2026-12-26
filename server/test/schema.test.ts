@@ -1,8 +1,10 @@
 import { env } from "cloudflare:workers";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { keptGeneration } from "../src/volume/history";
+import { deletedFiles } from "../src/volume/content";
+import { keptGeneration, type Deleted } from "../src/volume/history";
 import { MIGRATIONS, migrate, type Migration } from "../src/volume/schema";
+import { unlink } from "../src/volume/volume";
 
 // Two test steps after the real ones, which the object has already applied
 // when it started. They're applied only to objects that are never restarted,
@@ -79,6 +81,29 @@ describe("step 26, attributes in Generation history", () => {
       return { applied, kept: keptGeneration(storage.sql, 7, 7, 1) };
     });
     expect(result).toMatchObject({ applied: MIGRATIONS.length - 25, kept: { size: 100, createdNs: 1n, writtenNs: 2n, attributes: null } });
+  });
+});
+
+describe("step 28, deleted folders", () => {
+  it("records the delete of a folder made before it, and has none from then", async () => {
+    const stub = env.VOLUMES.get(env.VOLUMES.newUniqueId());
+    const result = await runInDurableObject(stub, async (_, { storage }) => {
+      const { sql } = storage;
+      await storage.deleteAll();
+      migrate(storage, MIGRATIONS.slice(0, 27));
+      sql.exec("INSERT INTO inodes (ino, type, btime_ns, mtime_ns, ctime_ns, win_attrs) VALUES (7, 2, 1, 2, 3, 2)");
+      sql.exec("INSERT INTO dirents (parent, name_key, name, ino) VALUES (1, 'OLD', 'old', 7)");
+      const applied = migrate(storage, MIGRATIONS);
+      const listed = (): Deleted[] => deletedFiles(sql, { prefix: [], limit: 0, afterDeletedNs: 0n, afterId: 0, folders: true }).files;
+      const before = listed();
+      unlink(sql, { session: "a", folder: 1, name: "old", isFolder: true }, 4n);
+      return { applied, before, after: listed() };
+    });
+    expect(result).toMatchObject({
+      applied: MIGRATIONS.length - 27,
+      before: [],
+      after: [{ kind: "folder", id: 7, path: ["old"], attributes: 2, createdNs: 1n, writtenNs: 2n, deletedNs: 4n }],
+    });
   });
 });
 

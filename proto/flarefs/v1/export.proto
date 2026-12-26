@@ -70,6 +70,7 @@ message ExportedRecord {
     ExportedPage page = 4;
     ExportedNamesLeft names_left = 5;
     ExportedNamesKept names_kept = 6;
+    ExportedDeletedFolder deleted_folder = 7;
   }
 }
 
@@ -154,6 +155,25 @@ message ExportedDeletion {
   optional string principal = 4;
   optional string device = 5;
   optional string machine = 6;
+}
+
+// A deleted folder, kept for 30 days after the delete, or until it's restored
+// or another folder at its path is deleted.
+message ExportedDeletedFolder {
+  // The folder's ID.
+  uint64 id = 1;
+  // The path it had from the root, as names joined by "/".
+  string path = 2;
+  // On the server's clock.
+  int64 deleted_ns = 3;
+  // As an ExportedEntry's, as they were at the delete.
+  uint32 attributes = 4;
+  int64 created_ns = 5;
+  int64 written_ns = 6;
+  // Who deleted it, where that's known.
+  optional string principal = 7;
+  optional string device = 8;
+  optional string machine = 9;
 }
 
 // Which hours' names left the Volume keeps, as it keeps them for 30 days.

@@ -8,12 +8,132 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 )
+
+// historyRunner returns a function that runs flarefs history on the test's
+// Volume, signed in, and returns what it printed.
+func historyRunner(t *testing.T) func(args ...string) (string, error) {
+	t.Helper()
+	server := "http://" + env.server
+	signIn := storeSignIn(t, env.server, signedIn(t))
+	return func(args ...string) (string, error) {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, env.bin, append([]string{"history", server, volume}, args...)...)
+		cmd.Env = append(os.Environ(), signIn...)
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+}
+
+// TestHistoryRestoresDeletedFolders deletes a tree through a mount, whose empty
+// folder is hidden and has times of its own, then restores the empty folder
+// with flarefs history --deleted --restore. It comes back with its attributes
+// and times, and so does the folder above it, once the command has finished.
+// Restoring a file does the same for the folder it was in.
+func TestHistoryRestoresDeletedFolders(t *testing.T) {
+	const hidden = 0x2
+	root := fmt.Sprintf("folders-%d", time.Now().UnixNano())
+	history := historyRunner(t)
+	s := openTestSession(t, "folder-restorer")
+	call := func(msg *flarefsv1.ClientMessage) *flarefsv1.Reply {
+		t.Helper()
+		reply, err := s.Call(t.Context(), msg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return reply
+	}
+	lookup := func(names ...string) *flarefsv1.Entry {
+		t.Helper()
+		return call(&flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Lookup{Lookup: &flarefsv1.Lookup{Path: append([]string{root}, names...)}}}).GetLookup().GetEntry()
+	}
+	// deleted returns what's recorded of each deleted file and folder, by its path below root.
+	deleted := func() map[string]*flarefsv1.DeletedFile {
+		t.Helper()
+		found := map[string]*flarefsv1.DeletedFile{}
+		reply := call(&flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_ListDeleted{ListDeleted: &flarefsv1.ListDeleted{Path: []string{root}, Folders: true}}})
+		for _, f := range reply.GetListDeleted().GetFiles() {
+			found[strings.Join(f.GetPath()[1:], "/")] = f
+		}
+		return found
+	}
+	same := func(name string, got *flarefsv1.Entry, want *flarefsv1.DeletedFolder) {
+		t.Helper()
+		if got.GetKind() != flarefsv1.Kind_KIND_FOLDER || got.GetAttributes() != want.GetAttributes() || got.GetCreatedNs() != want.GetCreatedNs() || got.GetWrittenNs() != want.GetWrittenNs() {
+			t.Errorf("%s came back as %v, want a folder with %v", name, got, want)
+		}
+	}
+
+	m := startMount(t, "")
+	for _, name := range []string{"Template/Empty", "Papers"} {
+		if err := os.MkdirAll(m.path(root+"/"+name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	content := []byte("in a folder that goes")
+	if err := writeFile(m.path(root+"/Papers/note.txt"), content); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 10*time.Second, "the save reaches the server", func() bool {
+		return lookup("Papers", "note.txt").GetSize() == uint64(len(content))
+	})
+	created, written, attributes := int64(1_600_000_000e9), int64(1_700_000_000e9), uint32(hidden)
+	call(&flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_SetInfo{SetInfo: &flarefsv1.SetInfo{
+		Id: lookup("Template", "Empty").GetId(), Attributes: &attributes, CreatedNs: &created, WrittenNs: &written,
+	}}})
+	for _, name := range []string{"Template", "Papers"} {
+		if err := os.RemoveAll(m.path(root + "/" + name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	records := deleted()
+	empty, template, papers, note := records["Template/Empty"], records["Template"], records["Papers"], records["Papers/note.txt"]
+	if empty.GetFolder() == nil || template.GetFolder() == nil || papers.GetFolder() == nil || note.GetNewest() == nil {
+		t.Fatalf("recorded %v, want three folders and a file", records)
+	}
+	if f := empty.GetFolder(); f.GetAttributes() != hidden || f.GetCreatedNs() != created || f.GetWrittenNs() != written {
+		t.Errorf("Empty is recorded as %v, want it hidden, created %d and written %d", f, created, written)
+	}
+	listed, err := history("--deleted", "/"+root)
+	if err != nil {
+		t.Fatalf("listing: %v\n%s", err, listed)
+	}
+	if !regexp.MustCompile(fmt.Sprintf(`(?m)^%d .* folder .* %s/Template/Empty$`, empty.GetId(), root)).MatchString(listed) {
+		t.Errorf("Empty isn't listed as a deleted folder:\n%s", listed)
+	}
+
+	restore := func(id uint64) (string, error) {
+		return history("--deleted", "/"+root, "--restore", strconv.FormatUint(id, 10))
+	}
+	if out, err := restore(empty.GetId()); err != nil || !strings.Contains(out, "without anything that was in it") {
+		t.Fatalf("restoring Empty: %v\n%s", err, out)
+	}
+	same("Template/Empty", lookup("Template", "Empty"), empty.GetFolder())
+	same("Template", lookup("Template"), template.GetFolder())
+	if out, err := restore(note.GetId()); err != nil {
+		t.Fatalf("restoring the file: %v\n%s", err, out)
+	}
+	same("Papers", lookup("Papers"), papers.GetFolder())
+	if left := deleted(); len(left) != 0 {
+		t.Errorf("still recorded as deleted after the restores: %v", left)
+	}
+	eventually(t, 10*time.Second, "the mount sees the restored folders", func() bool {
+		info, err := os.Stat(m.path(root + "/Template/Empty"))
+		return err == nil && info.IsDir() && contentIs(m.path(root+"/Papers/note.txt"), content)
+	})
+	eventually(t, 10*time.Second, "the mount shows a folder's time as it was", func() bool {
+		info, err := os.Stat(m.path(root + "/Papers"))
+		return err == nil && info.ModTime().UnixNano() == papers.GetFolder().GetWrittenNs()
+	})
+}
 
 // TestHistoryRestoresDeletedHiddenAndEmptyFiles deletes a hidden file, written
 // long ago, and an empty one through a mount, then restores each with
@@ -24,19 +144,14 @@ import (
 func TestHistoryRestoresDeletedHiddenAndEmptyFiles(t *testing.T) {
 	const hidden = 0x2
 	folder := fmt.Sprintf("history-%d", time.Now().UnixNano())
-	server := "http://" + env.server
-	signIn := storeSignIn(t, env.server, signedIn(t))
+	run := historyRunner(t)
 	history := func(args ...string) string {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, env.bin, append([]string{"history", server, volume}, args...)...)
-		cmd.Env = append(os.Environ(), signIn...)
-		out, err := cmd.CombinedOutput()
+		out, err := run(args...)
 		if err != nil {
 			t.Fatalf("flarefs history %q: %v\n%s", args, err, out)
 		}
-		return string(out)
+		return out
 	}
 	s := openTestSession(t, "history-restorer")
 	lookup := func(name string) *flarefsv1.Entry {

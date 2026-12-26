@@ -326,9 +326,9 @@ export const TOOLS: readonly Tool[] = [
   },
   {
     name: "list_deleted",
-    title: "List deleted files",
+    title: "List deleted files and folders",
     description:
-      "Lists deleted files whose history FlareFS still keeps, for 30 days after the delete, newest first, under a folder's path, its subfolders included, as a deleted folder's files can be found no other way, or the whole Volume. Gives each one's file_id, for list_history and read_generation, and who deleted it, by email, or else the machine, where known.",
+      "Lists deleted files whose history FlareFS still keeps, for 30 days after the delete, newest first, under a folder's path, its subfolders included, as a deleted folder's files can be found no other way, or the whole Volume. Folders deleted in that time are listed among them, each with kind folder and no file_id, as a folder has no Generations. Gives each file's file_id, for list_history and read_generation, and who deleted each, by email, or else the machine, where known.",
     inputSchema: schema(
       { volume: VOLUME, path: { ...PATH, description: `${PATH.description} The folder needn't exist any more. The whole Volume if not given.` }, cursor: CURSOR },
       ["volume"],
@@ -342,20 +342,24 @@ export const TOOLS: readonly Tool[] = [
           const cursor = after === null ? { deletedNs: 0n, id: 0n } : deletedKey(after);
           const page = await ask(session, {
             case: "listDeleted",
-            value: { path, limit: 100, afterDeletedNs: cursor.deletedNs, afterId: cursor.id },
+            value: { path, limit: 100, afterDeletedNs: cursor.deletedNs, afterId: cursor.id, folders: true },
           });
           const last = page.files.at(-1);
           const next = page.more && last !== undefined ? writeCursor(scope, [last.deletedNs.toString(), last.id.toString()]) : null;
           return {
             content: json({
-              files: page.files.map((f) => ({
-                file_id: f.id.toString(),
-                path: joinPath(f.path),
-                deleted: isoTime(f.deletedNs),
-                ...byField("deleted_by", f),
-                size: Number(f.newest?.size ?? 0n),
-                generation: Number(f.newest?.generation ?? 0n),
-              })),
+              files: page.files.map((f) => {
+                const deleted = { path: joinPath(f.path), deleted: isoTime(f.deletedNs), ...byField("deleted_by", f) };
+                return f.folder === undefined
+                  ? {
+                      kind: "file",
+                      file_id: f.id.toString(),
+                      ...deleted,
+                      size: Number(f.newest?.size ?? 0n),
+                      generation: Number(f.newest?.generation ?? 0n),
+                    }
+                  : { kind: "folder", ...deleted };
+              }),
               ...(next === null ? {} : { next_cursor: next }),
             }),
             file: null,

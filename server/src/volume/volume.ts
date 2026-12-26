@@ -5,10 +5,15 @@ import {
   arrive,
   capture,
   depart,
+  deletedFolders,
   deletedHistory,
+  departFolder,
   departing,
+  folderDeletedAt,
+  folderReturned,
   leave,
   lineageOf,
+  pathOf,
   recordNameLeft,
   returned,
   sessionBy,
@@ -17,6 +22,7 @@ import {
   tunneled,
   type ChangedBy,
   type Departure,
+  type FolderRecord,
 } from "./history";
 import { MAX_PATH_LENGTH, nameKey, nameProblem } from "./names";
 import {
@@ -236,6 +242,73 @@ export function open(sql: SqlStorage, request: OpenRequest, now: bigint): OpenRe
   const kind = want === Want.FOLDER ? Kind.FOLDER : Kind.FILE;
   const entry = create(sql, request.session, parent.id, name, kind, request.attributes, now);
   return { entry, created: true, handle: handleOn(entry.id) };
+}
+
+/** What {@link restoreFolder} makes: the deleted folder with an ID, at its path, or the folders missing from a path. */
+export type FolderToRestore =
+  | { readonly kind: "deleted"; readonly id: number }
+  | { readonly kind: "missing"; readonly path: readonly string[] };
+
+/** A folder {@link restoreFolder} made. */
+export interface RestoredFolder {
+  readonly entry: Entry;
+  /** The ID of the deleted folder whose attributes and times it has, or `null` if no delete was recorded at its path. */
+  readonly from: number | null;
+}
+
+/**
+ * Makes a deleted folder again, with any missing above it, or the folders
+ * missing from a path (ADR 0022). Each whose delete is recorded gets the
+ * attributes and the created and written times it had, and its record goes.
+ * The rest are plain new ones. A folder that's there isn't changed.
+ *
+ * @returns The folders it made, the highest first.
+ * @throws {@link Refusal} if no delete of the folder is recorded, anything
+ * has its name ({@link Code.EXISTS}), or as {@link open} does for a folder on
+ * the way.
+ */
+export function restoreFolder(sql: SqlStorage, session: string, folder: FolderToRestore, now: bigint): RestoredFolder[] {
+  const path = folder.kind === "missing" ? folder.path : deletedFolders(sql, [folder.id]).get(folder.id)?.path;
+  if (path === undefined) {
+    throw new Refusal(Code.NOT_FOUND, "no delete of a folder with that ID is recorded");
+  }
+  checkPath(path);
+  const made: { readonly id: number; readonly record: FolderRecord | null }[] = [];
+  for (let depth = 1; depth <= path.length; depth++) {
+    const at = path.slice(0, depth);
+    const record = folderDeletedAt(sql, at);
+    const last = depth === path.length;
+    const { entry, created } = open(
+      sql,
+      {
+        session,
+        path: at,
+        disposition: folder.kind === "deleted" && last ? Disposition.CREATE : Disposition.OPEN_IF,
+        want: Want.FOLDER,
+        attributes: record?.attributes ?? 0,
+        access: 0, // So it registers no Handle.
+        share: ALL,
+        posix: false,
+      },
+      now,
+    );
+    if (created) {
+      made.push({ id: entry.id, record });
+    }
+  }
+  // Only once they're all made, as making one moves the written time of the folder it's in.
+  for (const { id: ino, record } of made) {
+    if (record !== null) {
+      sql.exec(
+        "UPDATE inodes SET btime_ns = CAST(? AS INTEGER), mtime_ns = CAST(? AS INTEGER) WHERE ino = ?",
+        record.createdNs.toString(),
+        record.writtenNs.toString(),
+        ino,
+      );
+      folderReturned(sql, record, now);
+    }
+  }
+  return made.map(({ id: ino, record }) => ({ entry: entryById(sql, ino), from: record?.id ?? null }));
 }
 
 /** What {@link setInfo} is asked to change. Unset fields don't change. */
@@ -715,7 +788,8 @@ function move(sql: SqlStorage, session: string, source: Entry, folder: number, n
  * Generation joins its history, and a file taking the name moments later
  * inherits that history (history.ts). When `deleted`, as for a delete rather
  * than a rename onto the name, an empty file whose history holds nothing
- * joins it too, if it goes now, so the delete is recorded, as made `by`.
+ * joins it too, if it goes now, so the delete is recorded, as made `by`. So
+ * is a folder's, here, as nothing can take over what it had.
  *
  * @returns Where a file was, for the caller to record its delete with
  * {@link depart} once nothing else in the call can give its history a
@@ -729,6 +803,9 @@ function removeName(sql: SqlStorage, entry: Entry, now: bigint, deleted: boolean
     capture(sql, entry.id, now, deleted && !held);
     leave(sql, entry.id, entry.parent, entry.name, now);
     departure = departing(sql, entry.id, by);
+  } else if (deleted) {
+    const { id, attributes, createdNs, writtenNs } = entry;
+    departFolder(sql, { id, path: pathOf(sql, id), attributes, createdNs, writtenNs, deletedNs: now, deletedBy: by });
   }
   sql.exec("DELETE FROM dirents WHERE ino = ?", entry.id);
   touchFolder(sql, entry.parent, now);
@@ -768,7 +845,7 @@ function collect(sql: SqlStorage, ino: number, now: bigint): void {
   }
 }
 
-/** Returns who marked file `ino` Delete pending, as {@link setDelete} recorded it. */
+/** Returns who marked file or folder `ino` Delete pending, as {@link setDelete} recorded it. */
 function markedBy(sql: SqlStorage, ino: number): ChangedBy {
   return sql
     .exec<{ principal: string | null; device: string | null; machine: string | null }>(

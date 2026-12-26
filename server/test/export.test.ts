@@ -10,14 +10,14 @@ import { commit, restore } from "../src/volume/content";
 import { EXPORT_KEPT_NS, EXPORT_LIMITS, exportPage, type ExportFrom, type ExportLimits, type PlainRecord } from "../src/volume/export";
 import { moveExtents, pagesNamed, readExtents, removeExtents, type Extent } from "../src/volume/extents";
 import { Phase } from "../src/volume/gc";
-import { NAMES_LEFT_KEPT_NS, expireBatch, expireNamesLeft } from "../src/volume/history";
+import { DELETED_KEPT_NS, NAMES_LEFT_KEPT_NS, expireBatch, expireFolders, expireNamesLeft } from "../src/volume/history";
 import { VolumeObject } from "../src/volume/object";
 import { PageSweep } from "../src/volume/pages";
 import { putSettings } from "../src/volume/settings";
 import { Refusal } from "../src/volume/refusal";
 import { ALL, DELETE, READ, WRITE } from "../src/volume/share";
 import { sweepBatch, type SweepStore } from "../src/volume/sweep";
-import { ROOT, open, posixRename, release, setDelete, setInfo, unlink, type OpenResult } from "../src/volume/volume";
+import { ROOT, open, posixRename, release, restoreFolder, setDelete, setInfo, unlink, type OpenResult } from "../src/volume/volume";
 import { serveSealedChunk } from "../src/backup";
 import { issueKey } from "./key";
 import { listOf, plain, randomFrom, writeOldExtents } from "./lists";
@@ -117,6 +117,8 @@ interface Contents {
   readonly chunks: readonly string[];
   /** The names files left, oldest first. */
   readonly names: readonly (readonly string[])[];
+  /** The deleted folders, by ID. */
+  readonly folders: Record<string, readonly string[]>;
 }
 
 /** Reads what a Backup holds, opening its records. */
@@ -134,6 +136,7 @@ function contentsOf(records: readonly PlainRecord[]): Contents {
   const parts = new Map<string, ExportedHistory[]>();
   const lists: Record<string, readonly string[]> = {};
   const names: string[][] = [];
+  const folders: Record<string, readonly string[]> = {};
   for (const kind of opened) {
     switch (kind?.case) {
       case "entry": {
@@ -147,6 +150,11 @@ function contentsOf(records: readonly PlainRecord[]): Contents {
       case "namesLeft":
         names.push(...kind.value.names.map((n) => [n.leftNs, n.fileId, n.parent, n.name, n.principal ?? null, n.device ?? null, n.machine ?? null].map(String)));
         break;
+      case "deletedFolder": {
+        const f = kind.value;
+        folders[String(f.id)] = [f.path, f.attributes, f.createdNs, f.writtenNs, f.deletedNs, f.principal ?? null, f.device ?? null, f.machine ?? null].map(String);
+        break;
+      }
       case "history":
         parts.set(String(kind.value.lineage), [...(parts.get(String(kind.value.lineage)) ?? []), kind.value]);
         break;
@@ -184,7 +192,7 @@ function contentsOf(records: readonly PlainRecord[]): Contents {
   }
   const chunks = new Set(records.flatMap((r) => Array.from({ length: r.chunks.length / 32 }, (_, i) => r.chunks.slice(i * 32, i * 32 + 32).toHex())));
   names.sort((a, b) => compareNames(a, b));
-  return { entries, histories, lists, chunks: [...chunks].sort(), names };
+  return { entries, histories, lists, chunks: [...chunks].sort(), names, folders };
 }
 
 /** Orders names left by when, then by file, as their table's key does. */
@@ -253,7 +261,14 @@ function contentsIn(sql: SqlStorage, now?: bigint): Contents {
     `SELECT CAST(left_ns AS TEXT), ino, parent, name, principal, device, machine FROM names_left
      WHERE left_ns >= CAST(${kept.toString()} AS INTEGER) ORDER BY left_ns, ino`,
   ).map((row) => row.map(String));
-  return { entries, histories, lists, chunks: [...chunks].sort(), names };
+  const folders = Object.fromEntries(
+    rowsOf(
+      sql,
+      `SELECT ino, path, win_attrs, CAST(btime_ns AS TEXT), CAST(mtime_ns AS TEXT), CAST(deleted_ns AS TEXT), principal, device, machine
+       FROM departed_folders`,
+    ).map((row) => [String(row[0]), row.slice(1).map(String)]),
+  );
+  return { entries, histories, lists, chunks: [...chunks].sort(), names, folders };
 }
 
 /** Runs an export to its end into `destination`, calling `between` after each page but the last, and returns what it ended with. */
@@ -409,6 +424,42 @@ describe("an export", () => {
       // An export since one that old starts over, and the Backup's copy of an expired hour goes.
       exportAll(sql, destination, FULL, () => NOW + 2n * HOUR + NAMES_LEFT_KEPT_NS);
       expect(contentsOf(destination.prune()).names.map((n) => n[3])).toEqual(["renamed"]);
+    });
+  });
+
+  it("gives each deleted folder, and says when its record is replaced, or goes as the folder is restored or 30 days pass", async () => {
+    await inVolume((sql) => {
+      sql.exec("INSERT INTO sessions (session, principal, machine, connected, device) VALUES ('a', 'ana@example.com', 'desk-1', 1, 'device-1')");
+      const makeAndDelete = (name: string, now: bigint): string => {
+        const { entry } = open(
+          sql,
+          { session: "a", path: [name], disposition: Disposition.CREATE, want: Want.FOLDER, attributes: 0x2, access: 0, share: ALL, posix: false },
+          now,
+        );
+        unlink(sql, { session: "a", folder: ROOT, name, isFolder: true }, now + HOUR);
+        return String(entry.id);
+      };
+      const [kept, replaced, restored] = [makeAndDelete("kept", NOW), makeAndDelete("again", NOW), makeAndDelete("back", NOW)];
+      const destination = new Destination();
+      const foldersHeld = (): Contents["folders"] => contentsOf(destination.prune()).folders;
+      // A page at a time, so it goes on part way through the table.
+      let finished = exportAll(sql, destination, FULL, () => NOW + HOUR, { ...ONE_PAGE, records: 1 });
+      expect(Object.keys(foldersHeld()).sort()).toEqual([kept, replaced, restored].sort());
+      expect(foldersHeld()[kept]).toEqual(["kept", "2", String(NOW), String(NOW), String(NOW + HOUR), "ana@example.com", "device-1", "desk-1"]);
+
+      const newer = makeAndDelete("AGAIN", NOW + DAY);
+      restoreFolder(sql, "a", { kind: "deleted", id: Number(restored) }, NOW + DAY);
+      finished = exportAll(sql, destination, { kind: "since", finished }, () => NOW + 2n * DAY);
+      expect(Object.keys(foldersHeld()).sort()).toEqual([kept, newer].sort());
+
+      // One that old by the end would start over, so there's another in between.
+      finished = exportAll(sql, destination, { kind: "since", finished }, () => NOW + 20n * DAY);
+      expect(Object.keys(foldersHeld())).toContain(kept);
+      const late = NOW + HOUR + DELETED_KEPT_NS;
+      expect(expireFolders(sql, late, 100, late)).toBe(1);
+      exportAll(sql, destination, { kind: "since", finished }, () => late);
+      expect(contentsOf(destination.prune())).toEqual(contentsIn(sql, late));
+      expect(Object.keys(foldersHeld())).toEqual([newer]);
     });
   });
 
@@ -630,6 +681,8 @@ describe("an export", () => {
       let held: { readonly id: number; readonly handle: number }[] = [];
       const names = ["a", "b", "c", "d"];
       const folders = [ROOT, openAt(sql, ["f"], now, Disposition.OPEN_IF, Want.FOLDER).entry.id];
+      // Folders that are made, deleted and restored, with nothing in them.
+      const empty = ["g", "h", "i"];
       const pathOf = (): string[] => (random(3) === 0 ? ["f", pick(names) ?? "a"] : [pick(names) ?? "a"]);
       const content = (): Extent[] => {
         const from = random(1_000);
@@ -671,6 +724,15 @@ describe("an export", () => {
             setDelete(sql, { session: "a", id: file.id, handle: file.handle, deletePending: true }, now);
           }
         },
+        (): void => void openAt(sql, [pick(empty) ?? "g"], now, Disposition.OPEN_IF, Want.FOLDER),
+        (): void => void unlink(sql, { session: "a", folder: ROOT, name: pick(empty) ?? "g", isFolder: true }, now),
+        (): void => {
+          const id = pick(sql.exec<{ ino: number }>("SELECT ino FROM departed_folders").toArray())?.ino;
+          if (id !== undefined) {
+            restoreFolder(sql, "a", { kind: "deleted", id }, now);
+          }
+        },
+        (): void => void expireFolders(sql, now, 1 + random(3), now),
         (): void => void setInfo(sql, { id: pick(held)?.id ?? ROOT, attributes: random(2) * 2 }, now),
         (): void => {
           const from = pick(sql.exec<{ lineage: number; ino: number; generation: number }>("SELECT lineage, ino, generation FROM history").toArray());

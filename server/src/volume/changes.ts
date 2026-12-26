@@ -34,6 +34,15 @@ export function recordHistoryChange(sql: SqlStorage, ino: number, lineage: numbe
   );
 }
 
+/**
+ * Records that the record of deleted folder `ino` went, or gave way to a
+ * later one, at `now`, for a Backup's export: a {@link HISTORY_CHANGED} row
+ * without a lineage, as a folder has none.
+ */
+export function recordFolderRecordGone(sql: SqlStorage, ino: number, now: bigint): void {
+  sql.exec("INSERT INTO changes (ino, kind, at_ns) VALUES (?, ?, CAST(? AS INTEGER))", ino, HISTORY_CHANGED, now.toString());
+}
+
 /** Whether the log still holds every change after `seq` up to `to`, with none trimmed from among them. */
 export function holdsAll(sql: SqlStorage, seq: number, to: number): boolean {
   return sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM changes WHERE seq > ? AND seq <= ?", seq, to).one().n === to - seq;
