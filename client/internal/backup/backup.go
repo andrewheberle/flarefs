@@ -75,7 +75,7 @@ type Config struct {
 
 	// now is the clock; nil means time.Now.
 	now func() time.Time
-	// client overrides the timings of requests, in tests.
+	// client overrides the timings of requests, or their transport, in tests.
 	client func(*client)
 	// store stands in for the bucket, and locks for its lock's times.
 	store store

@@ -104,8 +104,8 @@ type outage struct {
 	failed, warned time.Time
 }
 
-// warn notes a failed try, and reports whether to log it.
-func (o *outage) warn() bool {
+// shouldWarn notes a failed try, and reports whether to log it.
+func (o *outage) shouldWarn() bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	now := time.Now()
@@ -342,13 +342,14 @@ func (c *client) do(ctx context.Context, r request) (answer, error) {
 		limit := c.retryFor
 		if !c.answered.Load() {
 			if dns, ok := errors.AsType[*net.DNSError](err); ok && dns.IsNotFound {
-				return answer{}, fmt.Errorf("there's no host named %q: check the server's address", dns.Name)
+				return answer{}, fmt.Errorf("there's no host named %q: check the address", dns.Name)
 			}
 			limit, wait = min(limit, c.startFor), min(wait, startMaxBackoff)
 		}
 		giveUp := time.Since(started)+wait > limit
-		if c.outage.warn() {
+		if c.outage.shouldWarn() {
 			if giveUp {
+				// The first try can take all the time there is.
 				c.log.Warn("a request to the server failed: giving up", slog.Any("err", err))
 			} else {
 				c.log.Warn("a request to the server failed: trying again", slog.Any("err", err), slog.Duration("for_up_to", limit))

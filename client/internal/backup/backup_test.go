@@ -844,28 +844,22 @@ func during(after, until time.Duration, f fault) func(int, *http.Request) (*http
 
 const forever = 1000 * time.Hour
 
-// neverReached are the faults that a run gives up on after 30 seconds, if the
-// server hasn't answered yet, with the reason it gives.
-var neverReached = []struct {
+// faults are the ways a request can fail that a run outlasts once the server
+// has answered.
+var faults = []struct {
 	name  string
 	fault fault
-	want  string
+	// reason is what a run that gives up before the first answer says. It's
+	// empty if it doesn't try again at all.
+	reason string
+	// hangs is whether one try takes all the time until it gives up.
+	hangs bool
 }{
-	{"a refused connection", refusesConnection, "connection refused"},
-	{"a 503", unavailable, "the server answered 503"},
-	{"a server that never answers", neverAnswers, "didn't answer in time"},
-	{"a lookup that fails for now", lookupFails, "server misbehaving"},
-}
-
-// outages are the faults that a run outlasts once the server has answered.
-var outages = []struct {
-	name  string
-	fault fault
-}{
-	{"a refused connection", refusesConnection},
-	{"a 503", unavailable},
-	{"a server that never answers", neverAnswers},
-	{"a host that isn't found", noSuchHost},
+	{name: "a refused connection", fault: refusesConnection, reason: "connection refused"},
+	{name: "a 503", fault: unavailable, reason: "the server answered 503"},
+	{name: "a server that never answers", fault: neverAnswers, reason: "didn't answer in time", hangs: true},
+	{name: "a lookup that fails for now", fault: lookupFails, reason: "server misbehaving"},
+	{name: "a host that isn't found", fault: noSuchHost},
 }
 
 // wantGaveUp checks what a command that never reached the server did.
@@ -910,7 +904,7 @@ func TestNoSuchHost(t *testing.T) {
 		f.cfg.client = n.use
 		start := time.Now()
 		err := f.run()
-		if err == nil || !strings.Contains(err.Error(), `"flarefs.example.com"`) || !strings.Contains(err.Error(), "check the server's address") {
+		if err == nil || !strings.Contains(err.Error(), `"flarefs.example.com"`) || !strings.Contains(err.Error(), "check the address") {
 			t.Errorf("err = %v, want it to name the host, and say to check the address", err)
 		}
 		if took := time.Since(start); took != 0 || n.requests != 1 {
@@ -920,7 +914,10 @@ func TestNoSuchHost(t *testing.T) {
 }
 
 func TestServerNeverReached(t *testing.T) {
-	for _, tt := range neverReached {
+	for _, tt := range faults {
+		if tt.reason == "" {
+			continue
+		}
 		t.Run(tt.name, func(t *testing.T) {
 			f := newFixture(t)
 			synctest.Test(t, func(t *testing.T) {
@@ -928,7 +925,7 @@ func TestServerNeverReached(t *testing.T) {
 				f.cfg.client = (&network{fault: during(0, forever, tt.fault)}).use
 				start := time.Now()
 				err := f.run()
-				f.wantGaveUp(err, time.Since(start), tt.want)
+				f.wantGaveUp(err, time.Since(start), tt.reason)
 			})
 		})
 	}
@@ -956,9 +953,9 @@ func TestLastTryIsCutShort(t *testing.T) {
 }
 
 func TestServerReachedInTime(t *testing.T) {
-	for _, tt := range neverReached {
-		if tt.name == "a server that never answers" {
-			continue // Its first try takes all the time there is.
+	for _, tt := range faults {
+		if tt.hangs || tt.reason == "" {
+			continue
 		}
 		t.Run(tt.name, func(t *testing.T) {
 			f := newFixture(t)
@@ -1019,7 +1016,7 @@ func TestSlowFirstAnswer(t *testing.T) {
 // export, while 8 downloads are under way.
 func TestOutageAfterAnAnswer(t *testing.T) {
 	chunks := []string{"1", "2", "3", "4", "5", "6", "7", "8"}
-	for _, tt := range outages {
+	for _, tt := range faults {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newFixture(t)
 			f.server.save("a", 1, chunks...)
@@ -1058,31 +1055,39 @@ func TestOutagesApart(t *testing.T) {
 			want  bool
 		}{{0, true}, {time.Second, false}, {90 * time.Second, false}, {2 * time.Minute, true}, {time.Second, false}} {
 			time.Sleep(tt.after)
-			if got := o.warn(); got != tt.want {
-				t.Errorf("failure %d: warn() = %t, want %t", i, got, tt.want)
+			if got := o.shouldWarn(); got != tt.want {
+				t.Errorf("failure %d: shouldWarn() = %t, want %t", i, got, tt.want)
 			}
 		}
 	})
 }
 
 func TestInterruptedWhileRetrying(t *testing.T) {
-	for _, tt := range outages {
-		if tt.name == "a host that isn't found" {
-			continue // It isn't tried again.
-		}
-		t.Run(tt.name, func(t *testing.T) {
-			f := newFixture(t)
-			synctest.Test(t, func(t *testing.T) {
-				f.cfg.client = (&network{fault: during(0, forever, tt.fault)}).use
-				ctx, cancel := context.WithCancel(t.Context())
-				time.AfterFunc(10*time.Second, cancel)
-				start := time.Now()
-				err := Run(ctx, f.cfg)
-				if took := time.Since(start); !errors.Is(err, context.Canceled) || took != 10*time.Second {
-					t.Errorf("it ended with %v after %v, want it to stop at once at 10s", err, took)
-				}
+	for _, answered := range []bool{false, true} {
+		for _, tt := range faults {
+			if !answered && tt.reason == "" {
+				continue
+			}
+			t.Run(fmt.Sprintf("%s, answered before = %t", tt.name, answered), func(t *testing.T) {
+				f := newFixture(t)
+				f.server.save("a", 1, "one")
+				synctest.Test(t, func(t *testing.T) {
+					f.cfg.client = (&network{handler: f.server.serve, fault: func(n int, r *http.Request) (*http.Response, error) {
+						if answered && n == 1 {
+							return nil, nil
+						}
+						return tt.fault(r)
+					}}).use
+					ctx, cancel := context.WithCancel(t.Context())
+					time.AfterFunc(10*time.Second, cancel)
+					start := time.Now()
+					err := Run(ctx, f.cfg)
+					if took := time.Since(start); !errors.Is(err, context.Canceled) || took != 10*time.Second {
+						t.Errorf("it ended with %v after %v, want it to stop at once at 10s", err, took)
+					}
+				})
 			})
-		})
+		}
 	}
 }
 

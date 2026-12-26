@@ -47,7 +47,7 @@ type RepairConfig struct {
 	// DryRun sends nothing.
 	DryRun bool
 
-	// client overrides the timings of requests, in tests.
+	// client overrides the timings of requests, or their transport, in tests.
 	client func(*client)
 }
 

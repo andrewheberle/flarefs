@@ -468,12 +468,15 @@ func TestRepairServerNeverReached(t *testing.T) {
 			}
 		})
 	})
-	for _, tt := range neverReached {
+	for _, tt := range faults {
+		if tt.reason == "" {
+			continue
+		}
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				f.t = t
 				_, took, err := f.repairOver(server, &network{fault: during(0, forever, tt.fault)})
-				f.wantGaveUp(err, took, tt.want)
+				f.wantGaveUp(err, took, tt.reason)
 			})
 		})
 	}
@@ -481,7 +484,7 @@ func TestRepairServerNeverReached(t *testing.T) {
 
 func TestRepairOutageAfterAnAnswer(t *testing.T) {
 	chunks := []string{"one", "two"}
-	for _, tt := range outages {
+	for _, tt := range faults {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newFixture(t)
 			f.server.save("a", 1, chunks...)
