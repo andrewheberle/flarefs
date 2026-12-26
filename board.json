@@ -1,0 +1,440 @@
+{
+ "at": "2026-12-26T23:06:59+00:00",
+ "slot": "2026-12-26T23:06:59+00:00",
+ "yours": [],
+ "grill": [
+  {
+   "issue": 825,
+   "title": "server: let MCP clients ask for shorter pages of a document, and return less by default"
+  }
+ ],
+ "underway": [
+  {
+   "pr": 839,
+   "title": "fix: show a file's name in traces and logs only by what clearly is its extension",
+   "stage": "checks",
+   "issues": [
+    696
+   ],
+   "by_hand": false
+  },
+  {
+   "pr": 840,
+   "title": "test(client): stop TestOpenSessionStopsAtARollback failing under load",
+   "stage": "building",
+   "issues": [
+    730
+   ],
+   "by_hand": false
+  }
+ ],
+ "queue": [],
+ "next": [
+  {
+   "issue": 829,
+   "title": "test(client): TestFillSparse sometimes fails on Windows, reading a base as it's replaced"
+  },
+  {
+   "issue": 645,
+   "title": "perf(client): bound and coalesce push-started prefetches"
+  },
+  {
+   "issue": 318,
+   "title": "Restore many deleted files at once, by folder and time"
+  },
+  {
+   "issue": 791,
+   "title": "docs: revoking is what cuts a Device off, and which revocation to use when"
+  },
+  {
+   "issue": 811,
+   "title": "lanes: count a CodeRabbit review that was posted though its check failed"
+  },
+  {
+   "issue": 572,
+   "title": "Formalise the office workload behind the README's cost model"
+  },
+  {
+   "issue": 687,
+   "title": "Prune a Backup in an S3-compatible bucket"
+  },
+  {
+   "issue": 704,
+   "title": "Spike: tell antivirus and search indexers that a mount's files are remote"
+  },
+  {
+   "issue": 713,
+   "title": "Compare two versions of a document's text over MCP"
+  },
+  {
+   "issue": 731,
+   "title": "client(windows): ReplaceFile without a backup leaves a ~RF.TMP file when the old file is still mapped"
+  },
+  {
+   "issue": 773,
+   "title": "web: don't offer a Viewer what they can't do"
+  },
+  {
+   "issue": 789,
+   "title": "docs: reorder and shorten the README for new readers"
+  },
+  {
+   "issue": 800,
+   "title": "ADR: edit Word and Excel files in the browser"
+  },
+  {
+   "issue": 802,
+   "title": "lanes: say that a quiet board isn't a fault, and that its timer can be hours late"
+  },
+  {
+   "issue": 822,
+   "title": "web: ask whether to stay signed in on this browser"
+  }
+ ],
+ "held": [
+  {
+   "issue": 714,
+   "title": "Don't record the empty file a refused `flarefs history --restore` removes",
+   "why": "overlaps #839 on server/test/deleted.test.ts"
+  },
+  {
+   "issue": 782,
+   "title": "Backup export: bound the last page's names left",
+   "why": "overlaps #839 on server/src/volume/object.ts"
+  },
+  {
+   "issue": 512,
+   "title": "perf: return a file's extents with its Open",
+   "why": "overlaps #839 on server/src/volume/object.ts"
+  },
+  {
+   "issue": 557,
+   "title": "perf: empty the Working copy locally on a Windows overwrite",
+   "why": "overlaps #839 on server/src/volume/object.ts"
+  },
+  {
+   "issue": 447,
+   "title": "Add flarefs tray: tray icon, menu and sign-in",
+   "why": "blocked by #446"
+  },
+  {
+   "issue": 795,
+   "title": "client: read chunks through a Shared cache with --chunk-cache",
+   "why": "blocked by #794"
+  },
+  {
+   "issue": 813,
+   "title": "An admin role: do the operator's work as a signed-in person, not with a shared token",
+   "why": "overlaps #839 on server/src/volume/object.ts"
+  },
+  {
+   "issue": 755,
+   "title": "client: a mount the server refuses never recovers, even once its user is let back in",
+   "why": "overlaps #840 on client/cmd/flarefs/mount_test.go; #645 on client/internal/volume/volume.go"
+  },
+  {
+   "issue": 319,
+   "title": "Restore a folder as it was at a moment, from Generation history",
+   "why": "blocked by #318"
+  },
+  {
+   "issue": 446,
+   "title": "Serve a local status channel from each mount",
+   "why": "blocked by #755"
+  },
+  {
+   "issue": 448,
+   "title": "Notify the user when a sign-in ends",
+   "why": "blocked by #447"
+  },
+  {
+   "issue": 449,
+   "title": "Give flarefs.exe a manifest so the tray starts without a console window",
+   "why": "blocked by #447"
+  },
+  {
+   "issue": 774,
+   "title": "server: copy a file's chunks from one Volume to another",
+   "why": "overlaps #839 on server/src/volume/object.ts"
+  },
+  {
+   "issue": 775,
+   "title": "web: copy files and folders, within a Volume or to another",
+   "why": "blocked by #774"
+  },
+  {
+   "issue": 792,
+   "title": "server: let a Shared cache check a Chunk pass and get its cache key",
+   "why": "overlaps #839 on server/src/volume/object.ts"
+  },
+  {
+   "issue": 793,
+   "title": "client: let several chunk stores share one size limit",
+   "why": "overlaps #645 on client/internal/data/data_test.go, client/internal/data/store.go"
+  },
+  {
+   "issue": 794,
+   "title": "client: add flarefs cache, a Shared cache for an office",
+   "why": "blocked by #792, #793"
+  },
+  {
+   "issue": 815,
+   "title": "server: Guest links, to download one file without signing in",
+   "why": "overlaps #839 on server/src/volume/object.ts, server/test/"
+  },
+  {
+   "issue": 818,
+   "title": "server: admin routes for a Volume's information",
+   "why": "blocked by #813"
+  },
+  {
+   "issue": 819,
+   "title": "web: an admin page that shows the Volumes",
+   "why": "blocked by #818"
+  },
+  {
+   "issue": 820,
+   "title": "web: manage Service accounts on the admin page",
+   "why": "blocked by #819"
+  },
+  {
+   "issue": 748,
+   "title": "client: count a held allocation again when another Device commits the file at a new size",
+   "why": "overlaps #645 on client/internal/volume/volume.go"
+  },
+  {
+   "issue": 810,
+   "title": "client: history --restore says Restored after a Rollback it has noticed",
+   "why": "overlaps #318 on client/cmd/flarefs/history.go, client/cmd/flarefs/history_test.go"
+  },
+  {
+   "issue": 152,
+   "title": "A Shared cache for an office: flarefs cache as a pull-through chunk cache for the mounts on a LAN",
+   "why": "its sub-issues are the work: #792, #793, #794, #795, #796, #797, #834"
+  },
+  {
+   "issue": 177,
+   "title": "Rollback and Backups: get a Volume back after damage or after losing the account",
+   "why": "its sub-issues are the work: #687"
+  },
+  {
+   "issue": 317,
+   "title": "Recovery tooling: restoring many files, and finding what to restore",
+   "why": "its sub-issues are the work: #318, #319, #320, #321, #324"
+  },
+  {
+   "issue": 320,
+   "title": "Undo the changes one machine made since a moment",
+   "why": "blocked by #318, #319"
+  },
+  {
+   "issue": 321,
+   "title": "Find a file's history by a name it used to have",
+   "why": "overlaps #839 on server/src/volume/object.ts; #318 on client/cmd/flarefs/history.go, client/cmd/flarefs/history_test.go"
+  },
+  {
+   "issue": 324,
+   "title": "Browse and restore history in the web app",
+   "why": "overlaps #839 on server/src/volume/object.ts"
+  },
+  {
+   "issue": 339,
+   "title": "Search a Volume by name",
+   "why": "overlaps #839 on server/src/volume/object.ts"
+  },
+  {
+   "issue": 444,
+   "title": "Tray app: show each mount's state and sign the user back in",
+   "why": "its sub-issues are the work: #446, #447, #448, #449, #450, #451"
+  },
+  {
+   "issue": 450,
+   "title": "Start the tray at sign-in from the MSI",
+   "why": "blocked by #447, #448, #449"
+  },
+  {
+   "issue": 451,
+   "title": "Start the tray at sign-in on Linux desktops",
+   "why": "blocked by #447"
+  },
+  {
+   "issue": 457,
+   "title": "Show when a file's holder is disconnected and in its grace",
+   "why": "overlaps #839 on server/src/volume/object.ts; #840 on client/cmd/flarefs/holders_test.go"
+  },
+  {
+   "issue": 558,
+   "title": "perf(client): bound the metadata cache",
+   "why": "overlaps #645 on client/internal/volume/; #318 on client/internal/integration/"
+  },
+  {
+   "issue": 655,
+   "title": "Give agents their own GitHub Apps, so that what they do isn't in the maintainer's name",
+   "why": "its sub-issues are the work: #766, #767"
+  },
+  {
+   "issue": 666,
+   "title": "Implement roles",
+   "why": "its sub-issues are the work: #772, #773"
+  },
+  {
+   "issue": 668,
+   "title": "web: cross Volume moves/copies",
+   "why": "its sub-issues are the work: #774, #775, #776"
+  },
+  {
+   "issue": 675,
+   "title": "docs: review README and other docs",
+   "why": "its sub-issues are the work: #788, #789"
+  },
+  {
+   "issue": 684,
+   "title": "Record the server's metrics in Workers Analytics Engine",
+   "why": "overlaps #839 on server/src/volume/object.ts, server/test/; #572 on server/test/"
+  },
+  {
+   "issue": 691,
+   "title": "Report the server's version to its clients and its operator",
+   "why": "overlaps #839 on server/src/volume/object.ts"
+  },
+  {
+   "issue": 707,
+   "title": "lanes: watch GitHub from a script, and wake the loop only when the plan changes",
+   "why": "overlaps #811 on .claude/skills/lanes/scripts/lanes.py, .claude/skills/lanes/scripts/test_lanes.py"
+  },
+  {
+   "issue": 759,
+   "title": "Ship a systemd unit and timer that prune a Backup",
+   "why": "overlaps #687 on client/contrib/systemd/, client/packaging/linux/check-packages.sh"
+  },
+  {
+   "issue": 767,
+   "title": "lanes: run agents under their own GitHub App, and take decisions only from the maintainer",
+   "why": "blocked by #766"
+  },
+  {
+   "issue": 772,
+   "title": "client: mount a Volume as read-only for a Viewer",
+   "why": "overlaps #645 on client/internal/volume/; #318 on client/cmd/flarefs/history.go, client/internal/integration/"
+  },
+  {
+   "issue": 776,
+   "title": "web: move files and folders to another Volume",
+   "why": "blocked by #775"
+  },
+  {
+   "issue": 777,
+   "title": "Allow shareable links from the web app",
+   "why": "its sub-issues are the work: #815, #816"
+  },
+  {
+   "issue": 783,
+   "title": "Keep CodeRabbit's settings in the repo, and stop its \"Review skipped\" comments",
+   "why": "blocked by #766"
+  },
+  {
+   "issue": 788,
+   "title": "docs: generate a reference page for each flarefs command",
+   "why": "overlaps #572 on .github/workflows/changes.yml"
+  },
+  {
+   "issue": 796,
+   "title": "client: package flarefs cache for Linux, and document running one",
+   "why": "blocked by #795"
+  },
+  {
+   "issue": 797,
+   "title": "client: send uploads through the Shared cache",
+   "why": "blocked by #795"
+  },
+  {
+   "issue": 806,
+   "title": "server: refuse web downloads and Backup exports as soon as their sign-in is revoked",
+   "why": "overlaps #839 on server/src/volume/object.ts"
+  },
+  {
+   "issue": 812,
+   "title": "server: show each Device's machine name, user and last-seen day in the operator's list",
+   "why": "blocked by #791"
+  },
+  {
+   "issue": 814,
+   "title": "web: an admin page for Volumes, Service accounts and Grants",
+   "why": "its sub-issues are the work: #818, #819, #820, #821"
+  },
+  {
+   "issue": 816,
+   "title": "web: share a file with a Guest link",
+   "why": "blocked by #815"
+  },
+  {
+   "issue": 821,
+   "title": "web: find and revoke Grants on the admin page",
+   "why": "blocked by #820"
+  },
+  {
+   "issue": 828,
+   "title": "ci: pin every gem that publishing to the apt repository installs",
+   "why": "overlaps #572 on .github/workflows/client.yml"
+  }
+ ],
+ "to_prepare": 4,
+ "notes": [],
+ "merged": [
+  {
+   "pr": 838,
+   "title": "chore(lanes): build nothing new while a PC's weekly quota is ahead of its pace",
+   "at": "2026-12-26T22:43:31Z"
+  },
+  {
+   "pr": 830,
+   "title": "fix(client): publish what's in progress, so the scenario suite's counts miss no late reply",
+   "at": "2026-12-26T22:19:47Z"
+  },
+  {
+   "pr": 835,
+   "title": "fix(client): give the size and times of a save that finishes as they're asked for",
+   "at": "2026-12-26T22:15:47Z"
+  },
+  {
+   "pr": 831,
+   "title": "ci: keep the apt repository's account ID out of the logs",
+   "at": "2026-12-26T15:12:18Z"
+  },
+  {
+   "pr": 827,
+   "title": "ci: publish the .deb to an apt repository",
+   "at": "2026-12-26T13:57:27Z"
+  },
+  {
+   "pr": 823,
+   "title": "feat: give each Volume read-only Viewers, held to it by the server",
+   "at": "2026-12-26T13:56:36Z"
+  },
+  {
+   "pr": 826,
+   "title": "docs: say what to do before upgrading to v0.11.0",
+   "at": "2026-12-26T11:16:50Z"
+  },
+  {
+   "pr": 786,
+   "title": "fix(client): give up a removed file's unsaved changes as the reply arrives",
+   "at": "2026-12-26T10:44:18Z"
+  },
+  {
+   "pr": 808,
+   "title": "fix(client): stop a file just saved on Linux from reading as empty or losing its start to an append",
+   "at": "2026-12-26T09:45:30Z"
+  },
+  {
+   "pr": 809,
+   "title": "chore: stop Renovate from updating spikes' dependencies",
+   "at": "2026-12-26T08:48:19Z"
+  },
+  {
+   "pr": 790,
+   "title": "feat: record deleted folders, and restore them from history",
+   "at": "2026-12-26T08:32:15Z"
+  }
+ ]
+}
