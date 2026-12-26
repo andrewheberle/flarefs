@@ -1,0 +1,40 @@
+{
+  "x2t": {
+    "about": "CryptPad's build of Euro-Office's x2t converter, in WebAssembly",
+    "url": "https://github.com/cryptpad/onlyoffice-x2t-wasm/releases/download/v9.3.2%2B4/x2t.zip",
+    "sha512": "8fa965d86ef81c8615f2cc7c67eb0da270f88c573d137dcf82bb5b54d7ffacd66adb0e29f16b46a537279fc1c9ddf13ebc2b6e2f491c08cc4f266e6669763af6"
+  },
+  "editor": {
+    "about": "CryptPad's build of the Euro-Office editors",
+    "url": "https://github.com/cryptpad/onlyoffice-editor/releases/download/v9.3.2%2B3/onlyoffice-editor.zip",
+    "sha512": "181978176e443b9ff9cce127e6aa9668a4ee8e81473cb0c0c4cf0d83dea9b6636c730d40e704ebe8fdf313498a3106bafe5c4021ae937b269d05a07b7be6bbb4"
+  },
+  "fixtures": {
+    "about": "Apache POI's test data (Apache-2.0)",
+    "base": "https://raw.githubusercontent.com/apache/poi/ae74620de8a828f4ec1466773bfb52202a3bc433/test-data/",
+    "files": {
+      "document/Styles.docx": "63f3fe4c3b4fbdc211eca8fa7fd31a799ff4438afbf4ca6e771b3aef107c732e",
+      "document/headerFooter.docx": "0ad90c6ee8ec8b9fab1ae8219387eca8d934b739580918d76a1b6c911bc41913",
+      "document/delins.docx": "7ecad102602586be7f1371f117fc567ea47f3ed0ca703b353e003002f1ff8d3f",
+      "document/testComment.docx": "06b63b13f0b78a7179151af52c2282557c1ed204899feee9fcef4ca575344f97",
+      "document/comment.docx": "23bbfe33e1acf7073253bd87552cbee5be0a07cbd08a479a4bf139f09b1dd6dc",
+      "document/VariousPictures.docx": "c1eecbca7de9f99e21c677e1d5b045eaa1d5a442eff4c82f0cbe9af93726a070",
+      "document/chartex.docx": "5d7f0ca9aa26d0244eedbc8ff862f08910689ec3848a036c622b17d56a290b57",
+      "document/footnotes.docx": "9070094b27ff5201477f4de4b2c027730c66cb889106a1609c5adeed207a59c1",
+      "document/sample.docx": "be4fc1bf778ad8183f714e09b9df40669de34e9ecbc3adecfc8953f00749036f",
+      "document/SimpleMacro.docm": "fd591958fcf5322f72c0a740e9606309c949254bda4c3d9bd966481ddf220563",
+      "spreadsheet/styles.xlsx": "4b544c197c391a8eb1711e9c6a962fd6371a96815dded21aa2461d71e27a046c",
+      "spreadsheet/headerFooterTest.xlsx": "db7483ac7bc96d071db57ec6239d2c1b8593a5ef3c7f5b7418df0309753c1fe2",
+      "spreadsheet/SimpleWithComments.xlsx": "d7d337b3436e863487d26439a57ef749950c599862325d7bce7e830acf1df0ba",
+      "spreadsheet/picture.xlsx": "fea2f13189e87d06297d7b5313abca4d0b6cd8747d5ca450e4db11273b265279",
+      "spreadsheet/WithChart.xlsx": "51f27aabf7417f5aaa0542857b6bb56a92d4afbabdc5c63f084c06f92b67429d",
+      "spreadsheet/WithThreeCharts.xlsx": "629b69bd250d9b4e173eb2088eb80b656b7748b0287cd7b0df0c2dc22c6af7b0",
+      "spreadsheet/simple-table-named-range.xlsx": "e0ee2fee568358edffac97ad935966b09664625283af2797e4fc4657479f0645",
+      "spreadsheet/testNames.xlsm": "2283c7bbffb916e9764b3dd0338a48f2a8b1685e6acc0e93482c3433578fd85f",
+      "spreadsheet/WithConditionalFormatting.xlsx": "ead4aad13d2b975f795b50e7c8b7da443fb1525a8f9fa7347a5f09041a3ed426",
+      "spreadsheet/DataValidations-49244.xlsx": "8066b12c878d74aa35b55b22dc9daba9a56e91332a35cf96c4fc0f6af6bd3bd1",
+      "spreadsheet/ExcelPivotTableSample.xlsx": "f0ef1d61c9f3d8b27b18a876b8e24676314c6450ed64a725a7bfaa603fdd67e3",
+      "spreadsheet/SimpleMacro.xlsm": "f76c986f4ebc25c2cc57c088b2511a1269f4bd61d6223a2ab58db351da348ba6"
+    }
+  }
+}

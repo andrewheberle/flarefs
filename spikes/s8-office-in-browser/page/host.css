@@ -1,0 +1,5 @@
+html, body { margin: 0; height: 100%; font: 14px system-ui, sans-serif; }
+body { display: flex; flex-direction: column; }
+header { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 6px; border-bottom: 1px solid #ccc; }
+iframe { flex: 1; border: 0; width: 100%; }
+#status { color: #555; }
