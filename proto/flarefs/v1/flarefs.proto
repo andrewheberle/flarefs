@@ -224,7 +224,9 @@ enum Code {
   // supersede a read-only file; the Handle the call is made through lacks the
   // access it needs; or a classic rename would replace a folder, a read-only
   // file or a file another Session has open, or move a folder with something
-  // inside it open in another Session (ADR 0007).
+  // inside it open in another Session (ADR 0007). Or the call is one that only
+  // an Editor may make, and the Principal is a Viewer, or the server can't read
+  // its config to tell (ADR 0053).
   CODE_ACCESS_DENIED = 15;
   // The file is Delete pending, so it can't be opened or renamed onto, and a
   // folder that's Delete pending can't gain entries.
@@ -361,6 +363,23 @@ message HelloResult {
   // never reached it, or too many changes were made since. The client clears
   // its caches, whatever changes it was sent before this.
   bool caches_stale = 15;
+  // What the Session's Principal may do on the Volume (ADR 0053). The server
+  // enforces it whatever the client does. Unspecified from an older server,
+  // or one that can't tell just then: the client takes itself for an Editor.
+  Role role = 16;
+}
+
+// What a Principal may do on a Volume (ADR 0053). It can change while a
+// Session is open: the client learns of it from its next RenewResult or
+// HelloResult, and the server refuses calls by the new one meanwhile.
+enum Role {
+  ROLE_UNSPECIFIED = 0;
+  // Reads and changes everything.
+  ROLE_EDITOR = 1;
+  // Reads the current content of everything, and changes nothing. Calls that
+  // change something, or read Generation history or deleted files, are
+  // refused with CODE_ACCESS_DENIED.
+  ROLE_VIEWER = 2;
 }
 
 // Settings a Volume gives a Device at Hello (ADR 0029). A client ignores
@@ -653,7 +672,7 @@ message GetExtentsResult {
   Delta delta = 4;
   // When the Generation became the file's content, on the server's clock,
   // and the Principal, Device and machine of the Session that made it, as
-  // HistoricGeneration gives them.
+  // HistoricGeneration gives them. Unset for a Viewer (ADR 0053).
   optional int64 became_ns = 5;
   optional string principal = 6;
   optional string device = 7;
@@ -957,6 +976,8 @@ message RenewResult {
   // The Session's new Chunk pass, as HelloResult gives it, expiring with the
   // renewed sign-in. Empty when the server issues none.
   string chunk_pass = 4;
+  // The Principal's role now, as HelloResult gives it.
+  Role role = 5;
 }
 
 // One Handle on a file, and who holds it.

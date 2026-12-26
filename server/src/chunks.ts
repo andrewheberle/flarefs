@@ -1,3 +1,4 @@
+import type { Role } from "./config";
 import type { Keyring } from "./keyring";
 import { annotate } from "./tracing";
 import type { ChunkCipher } from "./volume/cipher";
@@ -5,6 +6,8 @@ import { MAX_UPLOAD_LENGTH, chunkKey, isChunkHash, sealedChunkKey, type UploadAn
 
 /** What {@link uploadChunk} needs from the Worker's environment. */
 export interface UploadStore {
+  /** The caller's role on the Volume (ADR 0053): only an Editor may upload. */
+  readonly role: Role;
   /** The edge cache, which uploads that create a chunk fill (design review §3.2.6), or `null` to fill none. */
   readonly cache: Cache | null;
   /** The Volume's keys, for sealing and opening its chunks (ADR 0023). */
@@ -98,7 +101,8 @@ function badHash(): Response {
  * opening a file just saved, needn't wait on R2. Returns 201 when it created the
  * chunk and 200 when the chunk already existed, so a retry is harmless, and
  * 503 when the object couldn't store it or garbage collection is deleting
- * it, both of which the client retries (ADR 0022).
+ * it, both of which the client retries (ADR 0022). A Viewer's is refused
+ * with 403, before its body is read (ADR 0053).
  */
 export async function uploadChunk(
   request: Request,
@@ -106,6 +110,9 @@ export async function uploadChunk(
   volume: string,
   hash: string,
 ): Promise<Response> {
+  if (store.role !== "editor") {
+    return text(403, "You're a Viewer of this Volume, so you can't change anything on it");
+  }
   if (!isChunkHash(hash)) {
     return badHash();
   }

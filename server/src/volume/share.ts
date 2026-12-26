@@ -1,4 +1,4 @@
-import { Disposition } from "../gen/flarefs/v1/flarefs_pb";
+import { Disposition, type Access } from "../gen/flarefs/v1/flarefs_pb";
 
 /**
  * Windows' Share mode rule (design review §4.4), as the kernel's
@@ -14,6 +14,11 @@ export const WRITE = 2;
 export const DELETE = 4;
 /** All three: a Share mode that denies nothing. */
 export const ALL = READ | WRITE | DELETE;
+
+/** Converts an {@link Access} to a bitmask. Unset is none. */
+export function toBits(access: Access | undefined): number {
+  return (access?.read === true ? READ : 0) | (access?.write === true ? WRITE : 0) | (access?.delete === true ? DELETE : 0);
+}
 
 /** An open's access and Share mode. */
 export interface ShareAccess {

@@ -225,7 +225,7 @@ func (c *client) page(ctx context.Context, query url.Values) (_ *flarefsv1.Expor
 	case http.StatusGone:
 		return nil, errStartOver
 	case http.StatusNotFound:
-		return nil, fmt.Errorf("reading the export: the server has no Volume %q for this service account: check its ID, and that its users list names the account", c.volume)
+		return nil, fmt.Errorf("reading the export: the server has no Volume %q for this service account: check its ID, and that its viewers or users list names the account", c.volume)
 	default:
 		return nil, fmt.Errorf("reading the export: the server answered %d %s", a.status, http.StatusText(a.status))
 	}

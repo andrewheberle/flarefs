@@ -1,13 +1,14 @@
 import { create, fromBinary, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
 import type { Principal } from "../auth";
 import { ClientMessageSchema, ServerMessageSchema, type Reply } from "../gen/flarefs/v1/flarefs_pb";
-import type { VolumeConfig } from "../config";
+import { roleOf, type VolumeConfig } from "../config";
 import {
   DEVICE_HEADER,
   EXPIRES_HEADER,
   GRANT_HEADER,
   PRINCIPAL_HEADER,
   PROTOCOL_VERSION,
+  ROLE_HEADER,
   TOOL_HEADER,
   VOLUME_LABEL_HEADER,
   VOLUME_SIZE_HEADER,
@@ -42,12 +43,13 @@ export interface WorkerSession {
   close(): void;
 }
 
-/** What a Volume's object is told of the Volume's config with each Session. */
-export type SessionVolume = Pick<VolumeConfig, "label" | "size">;
+/** What of a Volume's config each Session is opened with. Its object is told the Principal's role, not the lists. */
+export type SessionVolume = Pick<VolumeConfig, "label" | "size" | "users" | "viewers">;
 
 /**
  * Overwrites, on `headers`, the Worker's headers telling a Volume's object
- * who opened a Session (`principal`), the Volume's label and size, and
+ * who opened a Session (`principal`), the Volume's label and size, the role
+ * its lists give them (ADR 0053), and
  * whether it's the Worker's own Session for an MCP tool call (`tool`). A
  * client can't set them, as anything it sent under the same names goes.
  */
@@ -55,6 +57,7 @@ export function setSessionHeaders(headers: Headers, principal: Principal, volume
   headers.set(PRINCIPAL_HEADER, principal.name);
   headers.set(VOLUME_LABEL_HEADER, volume.label);
   setOrDelete(headers, VOLUME_SIZE_HEADER, volume.size === undefined ? null : String(volume.size));
+  setOrDelete(headers, ROLE_HEADER, roleOf(volume, principal.name));
   setOrDelete(headers, GRANT_HEADER, principal.grant ?? null);
   setOrDelete(headers, DEVICE_HEADER, principal.device ?? null);
   setOrDelete(headers, EXPIRES_HEADER, principal.expires === undefined ? null : String(principal.expires));

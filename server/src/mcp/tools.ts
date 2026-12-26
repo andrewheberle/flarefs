@@ -1,3 +1,4 @@
+import type { Role } from "../config";
 import { Code, Disposition, Kind, Want, type Entry, type Extent, type HistoricGeneration } from "../gen/flarefs/v1/flarefs_pb";
 import { nameKey } from "../volume/names";
 import { Refusal } from "../volume/refusal";
@@ -35,6 +36,8 @@ const MAX_DIFF_CONTEXT = 20;
 export interface ToolVolume {
   readonly id: string;
   readonly label: string;
+  /** The Principal's role on it (ADR 0053). */
+  readonly role: Role;
 }
 
 /** What the tools reach the Volumes through. */
@@ -156,7 +159,7 @@ export const TOOLS: readonly Tool[] = [
     inputSchema: schema({ volume: VOLUME, path: { ...PATH, description: `${PATH.description} The root if not given.` }, cursor: CURSOR }, ["volume"]),
     run: (context, args) =>
       outcome(() =>
-        withSession(context, args, async (session, a, volume) => {
+        withSession("viewer", context, args, async (session, a, volume) => {
           const path = optionalString(a, "path") ?? "";
           const { entry } = await ask(session, { case: "lookup", value: { path: splitPath(path) } });
           const folder = requireEntry(entry);
@@ -193,7 +196,7 @@ export const TOOLS: readonly Tool[] = [
     inputSchema: schema({ volume: VOLUME, path: PATH }, ["volume", "path"]),
     run: (context, args) =>
       outcome(() =>
-        withSession(context, args, async (session, a) => {
+        withSession("viewer", context, args, async (session, a) => {
           const path = requiredString(a, "path");
           const { entry } = await ask(session, { case: "lookup", value: { path: splitPath(path) } });
           const found = requireEntry(entry);
@@ -229,7 +232,7 @@ export const TOOLS: readonly Tool[] = [
     inputSchema: schema({ volume: VOLUME, path: PATH, offset: OFFSET, length: LENGTH }, ["volume", "path"]),
     run: (context, args) =>
       outcome(() =>
-        withSession(context, args, async (session, a, volume) => {
+        withSession("viewer", context, args, async (session, a, volume) => {
           const path = requiredString(a, "path");
           // Opened as a mount opens a file only to read it: in one
           // transaction that refuses a file being deleted, registering no
@@ -259,7 +262,7 @@ export const TOOLS: readonly Tool[] = [
     inputSchema: schema({ volume: VOLUME, path: PATH, file_id: FILE_ID, cursor: CURSOR }, ["volume"]),
     run: (context, args) =>
       outcome(() =>
-        withSession(context, args, async (session, a, volume) => {
+        withSession("editor", context, args, async (session, a, volume) => {
           const id = await fileIdOf(session, a);
           const scope = [volume.id, "history", id.toString()];
           const after = readCursor(optionalString(a, "cursor"), scope);
@@ -309,7 +312,7 @@ export const TOOLS: readonly Tool[] = [
     ),
     run: (context, args) =>
       outcome(() =>
-        withSession(context, args, async (session, a, volume) => {
+        withSession("editor", context, args, async (session, a, volume) => {
           const id = await fileIdOf(session, a);
           const generation = requiredInteger(a, "generation", 0);
           const fromText = optionalString(a, "from_file_id");
@@ -335,7 +338,7 @@ export const TOOLS: readonly Tool[] = [
     ),
     run: (context, args) =>
       outcome(() =>
-        withSession(context, args, async (session, a, volume) => {
+        withSession("editor", context, args, async (session, a, volume) => {
           const path = splitPath(optionalString(a, "path") ?? "");
           const scope = [volume.id, "deleted", nameKey(joinPath(path))];
           const after = readCursor(optionalString(a, "cursor"), scope);
@@ -384,7 +387,7 @@ export const TOOLS: readonly Tool[] = [
       },
       ["volume"],
     ),
-    run: (context, args) => outcome(() => withSession(context, args, (session, a, volume) => diffGenerations(context, session, a, volume))),
+    run: (context, args) => outcome(() => withSession("editor", context, args, (session, a, volume) => diffGenerations(context, session, a, volume))),
   },
 ];
 
@@ -448,23 +451,34 @@ function refusalMessage(code: Code): string {
   return REFUSALS.get(code) ?? `The Volume refused the call (${Code[code]}).`;
 }
 
+/** What a Viewer is told of a tool that shows Generation history or deleted files. */
+const VIEWER =
+  "You're a Viewer of this Volume, so you can read its current files, but not their earlier Generations or deleted files. Only an Editor can.";
+
 /** What a caller is told of the refusals a read can meet. */
 const REFUSALS: ReadonlyMap<Code, string> = new Map([
   [Code.NOT_FOUND, "No such file or folder."],
   [Code.PATH_NOT_FOUND, "A folder on the path doesn't exist."],
   [Code.NOT_A_FOLDER, "A name on the path is a file, not a folder."],
   [Code.IS_A_FOLDER, "That's a folder, not a file: list it with list_folder."],
-  [Code.DELETE_PENDING, "The file is being deleted, so it can't be read. Its earlier Generations can, with list_history."],
+  [Code.DELETE_PENDING, "The file is being deleted, so it can't be read. An Editor can read its earlier Generations, with list_history."],
+  // A tool opens nothing for writing, so this is the Volume's object refusing
+  // a Viewer by a newer config than the Worker's, or anyone while it can't
+  // read its config.
+  [Code.ACCESS_DENIED, `${VIEWER} If you are an Editor, the server can't read its config just now: try again later.`],
   [Code.INVALID_NAME, "A name on the path isn't valid."],
   [Code.INVALID_ARGUMENT, "A name or value isn't valid."],
 ]);
 
 /**
  * Runs `body` on a new Session on the Volume the arguments name, closing
- * it after. A Volume not on the Principal's list is answered as if it
- * didn't exist.
+ * it after. A Volume whose lists don't have the Principal is answered as if
+ * it didn't exist. A tool that shows Generation history or deleted files
+ * `needs` an Editor, and is refused to a Viewer (ADR 0053) before it opens
+ * the Session, on which the Volume's object would refuse its calls.
  */
 async function withSession(
+  needs: Role,
   context: ToolContext,
   args: unknown,
   body: (session: WorkerSession, args: Readonly<Record<string, unknown>>, volume: ToolVolume) => Promise<Answer>,
@@ -474,6 +488,9 @@ async function withSession(
   const volume = context.volumes.find((v) => v.id === id);
   if (volume === undefined) {
     throw new ToolError(`There's no Volume ${JSON.stringify(id)}: list_volumes gives those you can read.`, "no-volume");
+  }
+  if (needs === "editor" && volume.role !== "editor") {
+    throw new ToolError(VIEWER, "access-denied");
   }
   const session = await context.open(volume);
   try {

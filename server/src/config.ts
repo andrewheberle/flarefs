@@ -12,9 +12,15 @@ export interface VolumeConfig {
    * Who may use the Volume (ADR 0034): lower-cased emails, service
    * accounts' Principals (`svc:<name>`, ADR 0036), or {@link EVERYONE} for
    * everyone who signs in, which doesn't include service accounts. It applies to every client
-   * and to browsers (ADR 0026). Without a list, no one may use the Volume.
+   * and to browsers (ADR 0026). Everyone on it is an Editor (ADR 0053).
    */
   readonly users?: readonly string[];
+  /**
+   * Who may only read the Volume's current content (ADR 0053), as entries of
+   * the same form as {@link users}. Without either list, no one may use the
+   * Volume. {@link roleOf} says which list decides for whom.
+   */
+  readonly viewers?: readonly string[];
   /**
    * The Volume size in bytes (ADR 0037), which caps its Used space. Without
    * one, the Volume is unlimited.
@@ -22,7 +28,13 @@ export interface VolumeConfig {
   readonly size?: number;
 }
 
-/** In a Volume's `users` list, allows everyone who signs in, but no service account (ADR 0036). */
+/**
+ * What a Principal may do on a Volume (ADR 0053): an Editor reads and changes
+ * everything, and a Viewer reads the current content and changes nothing.
+ */
+export type Role = "editor" | "viewer";
+
+/** In a Volume's `users` or `viewers` list, names everyone who signs in, but no service account (ADR 0036). */
 export const EVERYONE = "*";
 
 /**
@@ -108,6 +120,7 @@ function parseVolume(entry: unknown, i: number): VolumeConfig {
   const label: unknown = Reflect.get(entry, "label");
   const locationHint: unknown = Reflect.get(entry, "locationHint");
   const users = parseUsers(entry, i);
+  const viewers = parseViewers(entry, i, users ?? []);
   if (typeof id !== "string" || !VOLUME_ID.test(id)) {
     throw new ConfigError(
       `FLAREFS_VOLUMES[${String(i)}].id must be 1-63 lower-case letters, digits or dashes`,
@@ -123,6 +136,7 @@ function parseVolume(entry: unknown, i: number): VolumeConfig {
     id,
     label,
     ...(users === undefined ? {} : { users }),
+    ...(viewers === undefined ? {} : { viewers }),
     ...(size === undefined ? {} : { size }),
   };
   if (locationHint === undefined) {
@@ -177,6 +191,27 @@ function parseUsers(entry: object, i: number): readonly string[] | undefined {
   return users === undefined ? undefined : parseEmailList(users, `FLAREFS_VOLUMES[${String(i)}].users`);
 }
 
+/**
+ * Validates a Volume's `viewers` list (ADR 0053), as {@link parseUsers} does
+ * its `users`. An entry that's in both is refused, as it would leave the
+ * reader of the config to guess which role it gives.
+ */
+function parseViewers(entry: object, i: number, users: readonly string[]): readonly string[] | undefined {
+  const value: unknown = Reflect.get(entry, "viewers");
+  if (value === undefined) {
+    return undefined;
+  }
+  const where = `FLAREFS_VOLUMES[${String(i)}]`;
+  const viewers = parseEmailList(value, `${where}.viewers`);
+  for (const [j, name] of viewers.entries()) {
+    const other = users.indexOf(name);
+    if (other !== -1) {
+      throw new ConfigError(`${where}.viewers[${String(j)}], "${name}", is also ${where}.users[${String(other)}]: put it in only one of them`);
+    }
+  }
+  return viewers;
+}
+
 /** Validates a list of emails, service accounts' Principals, or {@link EVERYONE}, lower-casing the emails. */
 function parseEmailList(value: unknown, where: string): readonly string[] {
   if (!Array.isArray(value)) {
@@ -200,16 +235,25 @@ function parseEmailList(value: unknown, where: string): readonly string[] {
 }
 
 /**
- * Reports whether `principal`, an email as a provider signed it in or a
- * service account's `svc:<name>`, may use `volume`: the Volume has a
- * `users` list, and it names the Principal, or holds {@link EVERYONE} and
- * the Principal isn't a service account, so a new account reaches only the
- * Volumes that name it (ADR 0036).
+ * The role `principal`, an email as a provider signed it in or a service
+ * account's `svc:<name>`, has on `volume` (ADR 0053), or `null` if it may not
+ * use it. Everyone on its `users` list is an Editor, and everyone on its
+ * `viewers` a Viewer. A name in either beats {@link EVERYONE} in the other.
+ * {@link EVERYONE} doesn't cover service accounts, so a new account reaches
+ * only the Volumes that name it (ADR 0036).
  */
-export function allowed(volume: VolumeConfig, principal: string): boolean {
-  const list = volume.users;
+export function roleOf(volume: Pick<VolumeConfig, "users" | "viewers">, principal: string): Role | null {
+  const { users = [], viewers = [] } = volume;
   const name = principal.toLowerCase();
-  return list !== undefined && (list.includes(name) || (list.includes(EVERYONE) && !name.startsWith(SERVICE_PREFIX)));
+  for (const entry of name.startsWith(SERVICE_PREFIX) ? [name] : [name, EVERYONE]) {
+    if (users.includes(entry)) {
+      return "editor";
+    }
+    if (viewers.includes(entry)) {
+      return "viewer";
+    }
+  }
+  return null;
 }
 
 /**

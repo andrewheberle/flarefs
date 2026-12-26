@@ -10,7 +10,7 @@ import type { VolumeObject } from "../src/volume/object";
 import { MAX_LOST_PUSHED } from "../src/volume/sweep";
 import worker from "../src/worker";
 import { runAlarm } from "./alarm";
-import { connect, hello, type TestClient } from "./client";
+import { TEST_PRINCIPAL, connect, hello, restoreObjectVolumes, setObjectVolumes, type TestClient } from "./client";
 import { cipherOf, sealOf, sealedKeyOf, uncache } from "./sealed";
 import { devAuth } from "./key";
 
@@ -410,6 +410,23 @@ describe("asking Sessions to heal lost chunks", () => {
       expect(client.lost).toHaveLength(1);
       expect(client.lost[0]?.map(toHex).sort()).toEqual([...lost].sort());
     }
+  });
+
+  it("doesn't send them to a Viewer, who can't upload, and could read an old one by its hash (ADR 0053)", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const a = await session();
+    await referenced(1, true);
+    setObjectVolumes([{ id: "dev", label: "FlareFS dev", users: ["*"], viewers: [TEST_PRINCIPAL] }]);
+    try {
+      expect(await run()).toMatchObject({ lost: 1 });
+      await a.call(hello());
+      expect(a.lost).toEqual([]);
+    } finally {
+      restoreObjectVolumes();
+    }
+    await run();
+    await a.call(hello());
+    expect(a.lost).toHaveLength(1);
   });
 
   it("sends nothing after a run that finds no chunk lost", async () => {

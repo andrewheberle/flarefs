@@ -186,7 +186,7 @@ The server keeps earlier versions of each file, its **Generations**:
 
 An empty version is kept only when an empty file is deleted, so the deleted file can be restored. Each version is kept with the file's read-only, hidden and system attributes, from this release on.
 
-**Everyone on the Volume can see who changed a file.** Each version records when it was saved and who saved it: the account that signed in, and the **Device** and machine it was saved on. Each delete records who deleted the file or folder. Anyone who can read the file sees these for as long as its history is kept, and **Backups** keep them longer, encrypted. The names a file leaves by a rename or a move are kept for 30 days too, with who and when, but only **Backups** hold those so far: `flarefs history` doesn't show them. A change made from the web app records no **Device**. Versions and deletes from before this release show who and when as unknown.
+**Everyone who can change files on the Volume can also see who changed one.** Someone the operator has made a **Viewer** can only read the current files, and isn't told who saved them, so `flarefs history` is refused for them. That isn't a promise that nothing old can reach them: [operating.md](operating.md#editors-and-viewers) lists what still can. Each version records when it was saved and who saved it: the account that signed in, and the **Device** and machine it was saved on. Each delete records who deleted the file or folder. Every **Editor** sees these for as long as its history is kept, and **Backups** keep them longer, encrypted. The names a file leaves by a rename or a move are kept for 30 days too, with who and when, but only **Backups** hold those so far: `flarefs history` doesn't show them. A change made from the web app records no **Device**. Versions and deletes from before this release show who and when as unknown.
 
 ```sh
 flarefs history <server-url> <volume ID> <path>
@@ -380,7 +380,7 @@ To go back to an earlier version, unmount, then copy `device-id` into the defaul
 
 ## Agents: the MCP server
 
-Agents that can't mount a **Volume**, such as Claude in the browser or ChatGPT, can read it through the server's MCP server at `https://<server>/mcp`, the same address as `flarefs login` with `/mcp` after it. It's read-only: it changes nothing, and no tool can write. An agent sees the **Volumes** your email is on, as a mount does, and also what a mount doesn't show: earlier **Generations**, deleted files, and who has a file **Locked**.
+Agents that can't mount a **Volume**, such as Claude in the browser or ChatGPT, can read it through the server's MCP server at `https://<server>/mcp`, the same address as `flarefs login` with `/mcp` after it. It's read-only: it changes nothing, and no tool can write. An agent sees the **Volumes** your email is on, as a mount does, and also what a mount doesn't show: earlier **Generations** and deleted files, unless you're a **Viewer**, and who has a file **Locked**.
 
 Connecting asks you to sign in through your organisation's identity provider, then shows a FlareFS page asking whether to let the agent read your files. The agent registers itself, so there's nothing to set up first. To stop an agent, remove the connector, or ask your operator to revoke its **Grant**.
 
@@ -390,7 +390,7 @@ Connecting asks you to sign in through your organisation's identity provider, th
 
 These menus move between releases of each app; any client that speaks MCP over Streamable HTTP with OAuth works.
 
-An agent with no person to sign in, such as one in a CI job or a scheduled script, uses a **Service account**'s key with the `mcp` scope instead, which your operator issues ([operating.md](operating.md#service-accounts)). It sees the **Volumes** whose `users` list names the account, and nothing else. Configure the client with the `/mcp` address and the key as a bearer header, `Authorization: Bearer flarefs_sa_…`, and no OAuth. Give the key through the client's config, never as an option's value on the command line, where other users can see it. For Claude Code, a `.mcp.json` reads it from `FLAREFS_SERVICE_KEY` when Claude Code starts:
+An agent with no person to sign in, such as one in a CI job or a scheduled script, uses a **Service account**'s key with the `mcp` scope instead, which your operator issues ([operating.md](operating.md#service-accounts)). It sees the **Volumes** whose `users` or `viewers` list names the account, and nothing else. Configure the client with the `/mcp` address and the key as a bearer header, `Authorization: Bearer flarefs_sa_…`, and no OAuth. Give the key through the client's config, never as an option's value on the command line, where other users can see it. For Claude Code, a `.mcp.json` reads it from `FLAREFS_SERVICE_KEY` when Claude Code starts:
 
 ```json
 {

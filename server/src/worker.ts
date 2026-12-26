@@ -5,13 +5,14 @@ import { authenticateBrowser, serveSignIn, signInHref, withCookies } from "./bro
 import { CorruptChunkError, readChunk, reportLost, serveChunk, uploadChunk, type UploadStore } from "./chunks";
 import {
   ConfigError,
-  allowed,
   parseAdminToken,
   oauthSettings,
   parseVolumes,
   parseWeb,
+  roleOf,
   warnRetiredToken,
   type OAuthConfig,
+  type Role,
   type VolumeConfig,
   type WebConfig,
 } from "./config";
@@ -177,9 +178,13 @@ async function serveNative(request: Request, env: Env, ctx: ExecutionContext, co
   const volume = config.volumes.find((v) => v.id === route?.volume);
   // A client reaches only the Volumes that list its Principal, and the
   // others look as if they didn't exist.
-  if (route === null || volume === undefined || !allowed(volume, principal.name)) {
+  const role = volume === undefined ? null : roleOf(volume, principal.name);
+  if (route === null || volume === undefined || role === null) {
     return new Response("Not found", { status: 404 });
   }
+  // A Viewer is enough for each of these (ADR 0053), but for uploading a chunk,
+  // which uploadChunk refuses them, and for some of a Session's calls, which
+  // the Volume's object does.
   switch (route.kind) {
     case "session":
       return openSession(request, env, volume, principal);
@@ -188,7 +193,7 @@ async function serveNative(request: Request, env: Env, ctx: ExecutionContext, co
       return serveChunk(
         request,
         {
-          ...uploadStore(env, ctx, volume, principal),
+          ...uploadStore(env, ctx, volume, principal, role),
           bucket: env.CHUNKS,
           cache: caches.default,
           lost: (hash, began) => volumeObject(env, volume).chunkLost(hash, began),
@@ -197,6 +202,8 @@ async function serveNative(request: Request, env: Env, ctx: ExecutionContext, co
         route.hash,
       );
     case "export":
+      // A Viewer's Backup takes the history too, as nothing in it can be read
+      // without the master key.
       return serveExport(
         request,
         { page: (from) => volumeObject(env, volume).exportPage(from), keys: volumeKeys(env, volume) },
@@ -290,7 +297,7 @@ async function serveSignedIn(
   url: URL,
   route: Route | null,
 ): Promise<Response> {
-  const usable = config.volumes.filter((v) => allowed(v, principal.name));
+  const usable = config.volumes.filter((v) => roleOf(v, principal.name) !== null);
   if (url.pathname === VOLUMES_PATH) {
     return Response.json(
       { email: principal.name, volumes: usable.map(({ id, label }) => ({ id, label })) },
@@ -301,9 +308,12 @@ async function serveSignedIn(
     return new Response("Not found", { status: 404 });
   }
   const volume = usable.find((v) => v.id === route.volume);
-  if (volume === undefined) {
+  const role = volume === undefined ? null : roleOf(volume, principal.name);
+  if (volume === undefined || role === null) {
     return new Response("Not found", { status: 404 });
   }
+  // As in serveNative, a Viewer is enough for each of these but an upload: a
+  // download by file ID is always of the current content.
   switch (route.kind) {
     case "session":
       return openSession(request, env, volume, principal);
@@ -327,7 +337,7 @@ async function serveSignedIn(
       annotate({ auth: "cookie" });
       // The edge cache is keyed by hostname, and nothing reads chunks from
       // it under this one.
-      return uploadChunk(request, { ...uploadStore(env, ctx, volume, principal), cache: null }, volume.id, route.hash);
+      return uploadChunk(request, { ...uploadStore(env, ctx, volume, principal, role), cache: null }, volume.id, route.hash);
     case "export":
     case "sealed chunk":
       // A Backup reads these from the API's hostname, with a key.
@@ -375,7 +385,10 @@ async function serveMcpRoute(request: Request, env: Env, ctx: ExecutionContext, 
       headers: { "WWW-Authenticate": config.oauth === null ? 'Bearer realm="flarefs"' : challenge(config.oauth.origin, "mcp") },
     });
   }
-  const volumes = config.volumes.filter((v) => allowed(v, principal.name));
+  const volumes = config.volumes.flatMap((v) => {
+    const role = roleOf(v, principal.name);
+    return role === null ? [] : [{ ...v, role }];
+  });
   const configOf = (id: string): VolumeConfig => {
     const volume = volumes.find((v) => v.id === id);
     if (volume === undefined) {
@@ -428,7 +441,7 @@ async function renewWebSession(request: Request, env: Env, volume: VolumeConfig,
   switch (renewal.kind) {
     case "renewed":
       return Response.json(
-        { expiresMs: renewal.expiresMs === null ? null : String(renewal.expiresMs), cachesStale: renewal.cachesStale },
+        { expiresMs: renewal.expiresMs === null ? null : String(renewal.expiresMs), cachesStale: renewal.cachesStale, role: renewal.role },
         { headers: noStore },
       );
     case "unknown":
@@ -495,8 +508,9 @@ async function authenticateNative(request: Request, env: Env, config: Config, fr
 /**
  * The Principal a native client's Chunk pass names, if the request carries
  * one valid for Volume `volume` (ADR 0046) and the Volume still lists its
- * Principal, or `null`, so its bearer token is checked instead. With
- * signing in off, no pass is taken, as passes come only from sign-ins.
+ * Principal, in either role, or `null`, so its bearer token is checked
+ * instead. With signing in off, no pass is taken, as passes come only from
+ * sign-ins.
  */
 async function passPrincipal(request: Request, config: Config, volume: string): Promise<Principal | null> {
   const pass = request.headers.get(CHUNK_PASS_HEADER);
@@ -505,7 +519,7 @@ async function passPrincipal(request: Request, config: Config, volume: string): 
     return null;
   }
   const principal = await checkChunkPass(config.chunkPassKey, pass, volume, Date.now());
-  return principal !== null && allowed(listed, principal.name) ? principal : null;
+  return principal !== null && roleOf(listed, principal.name) !== null ? principal : null;
 }
 
 /**
@@ -568,9 +582,10 @@ async function readForDownload(env: Env, ctx: ExecutionContext, volume: VolumeCo
   }
 }
 
-/** What storing a chunk that `principal` uploads to `volume` needs, but for the edge cache. */
-function uploadStore(env: Env, ctx: ExecutionContext, volume: VolumeConfig, principal: Principal): Omit<UploadStore, "cache"> {
+/** What storing a chunk that `principal`, whose role is `role`, uploads to `volume` needs, but for the edge cache. */
+function uploadStore(env: Env, ctx: ExecutionContext, volume: VolumeConfig, principal: Principal, role: Role): Omit<UploadStore, "cache"> {
   return {
+    role,
     keys: volumeKeys(env, volume),
     store: (hash, sealed, keyId) =>
       volumeObject(env, volume).storeSealedChunk(volume.id, hash, sealed, keyId, {
