@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.11.1](https://github.com/andrewheberle/flarefs/compare/v0.11.0...v0.11.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **client:** give the size and times of a save that finishes as they're asked for ([#835](https://github.com/andrewheberle/flarefs/issues/835)) ([11bff38](https://github.com/andrewheberle/flarefs/commit/11bff385e2590a303fe8babb9c27e66eee9fce75))
+* **client:** publish what's in progress, so the scenario suite's counts miss no late reply ([#830](https://github.com/andrewheberle/flarefs/issues/830)) ([51a6687](https://github.com/andrewheberle/flarefs/commit/51a6687069f971aeb6b7ab7f35edf80b1254c39f))
+
 ## [0.11.0](https://github.com/andrewheberle/flarefs/compare/v0.10.0...v0.11.0) (2026-12-26)
 
 
