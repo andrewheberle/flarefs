@@ -2298,6 +2298,50 @@ func TestExtentCacheKeepsOpenFiles(t *testing.T) {
 	}
 }
 
+// TestExtentCacheRestoresByLastUse checks that lists set aside while their
+// files were open go back among the rest in the order they were last used,
+// whichever file is closed first.
+func TestExtentCacheRestoresByLastUse(t *testing.T) {
+	const older, newer = 1, 2
+	tests := []struct {
+		name   string
+		closes []uint64
+	}{
+		{"the older closed first", []uint64{older, newer}},
+		{"the newer closed first", []uint64{newer, older}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := &fakeCaller{results: map[uint64]*flarefsv1.GetExtentsResult{}}
+			for id := range uint64(4) {
+				f.results[id+1] = listOf(id+1, 1, 1)
+			}
+			var open openSet
+			open.set(older, true)
+			open.set(newer, true)
+			x := NewExtentCache(f, nil)
+			x.SetOpen(open.open)
+			x.limit = 2 * listCost(1)
+			mustGet(t, x, older)
+			mustGet(t, x, newer)
+			// Past the limit: both are set aside, and file 3 goes.
+			mustGet(t, x, 3)
+			for _, id := range tt.closes {
+				open.set(id, false)
+				x.Closed(id)
+			}
+			mustGet(t, x, 4)
+			x.mu.Lock()
+			_, keptOlder := x.byID[older]
+			_, keptNewer := x.byID[newer]
+			x.mu.Unlock()
+			if keptOlder || !keptNewer {
+				t.Errorf("the older list kept: %v, and the newer: %v; want only the newer", keptOlder, keptNewer)
+			}
+		})
+	}
+}
+
 // TestExtentCacheDroppedDuringCall checks that a call under way when its
 // file's list is dropped still answers every Get waiting for it, with the
 // content it fetched.
@@ -2309,9 +2353,12 @@ func TestExtentCacheDroppedDuringCall(t *testing.T) {
 			return listOf(id, 3, gen.Add(1))
 		}}
 		x := NewExtentCache(g, nil)
-		x.limit = listCost(1)
+		x.limit = listCost(3)
 		close(g.gate)
 		mustGet(t, x, id)
+		if len(x.Held(id).Extents) != 3 {
+			t.Fatal("the list wasn't held before the call")
+		}
 		x.Apply([]*flarefsv1.Change{{Id: id, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}})
 		g.gate = make(chan struct{})
 		got := make(chan Content, 2)

@@ -428,6 +428,56 @@ func TestDeltaWithTheExtentCacheFull(t *testing.T) {
 	}
 }
 
+// TestOpenFilesListsStayUntilClosed checks that a file's list stays while
+// it's open, even as it's opened with the cache past its limit on other open
+// files' lists, and goes once it's closed and room is needed, without a
+// save or a read in between (#703).
+func TestOpenFilesListsStayUntilClosed(t *testing.T) {
+	tests := []struct {
+		name string
+		// crowd is whether another open file's list alone takes the cache
+		// past its limit before the open.
+		crowd bool
+	}{
+		{"with room", false},
+		{"with other open files' lists past the limit", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newServer()
+			fsys := newWriteFS(t, s, t.TempDir())
+			id := saveNew(t, fsys, "report.docx", randomBytes(1, 1<<20))
+			fillExtents(fsys)
+			if tt.crowd {
+				other := saveNew(t, fsys, "large.pst", randomBytes(2, 1<<10))
+				oh, err := fsys.OpenRead(t.Context(), other)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = oh.Close() }()
+				// As a very large file's list would be.
+				fsys.extents.Put(other, data.Content{Generation: 1, Extents: make([]data.Extent, data.ExtentCacheLimit/48+1)})
+			}
+			h, err := fsys.OpenRead(t.Context(), id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fillExtents(fsys)
+			if _, ok := fsys.extents.Peek(id); !ok {
+				t.Fatal("the open file's list went")
+			}
+			fillExtents(fsys)
+			if err := h.Close(); err != nil {
+				t.Fatal(err)
+			}
+			fillExtents(fsys)
+			if _, ok := fsys.extents.Peek(id); ok {
+				t.Error("the closed file's list stayed with the cache full")
+			}
+		})
+	}
+}
+
 // TestDroppedListGivesTheRightContent checks that a file whose list the
 // extents cache dropped reads, takes another Session's change, and saves
 // as one whose list it kept (#703).

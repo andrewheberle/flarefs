@@ -640,15 +640,21 @@ func TestUnsaved(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	check := func(when string, want map[uint64]bool) {
+		t.Helper()
+		for id, want := range want {
+			if got := d.Unsaved(id); got != want {
+				t.Errorf("%s, Unsaved(%d) = %v, want %v", when, id, got, want)
+			}
+		}
+	}
+	check("while open", map[uint64]bool{1: false, 2: true, 3: true, 4: false})
 	d.MarkGone(3)
+	check("while open, with one gone", map[uint64]bool{1: false, 2: true, 3: false, 4: false})
 	for _, c := range []*Copy{clean, dirty, gone} {
 		d.Release(c)
 	}
-	for id, want := range map[uint64]bool{1: false, 2: true, 3: false, 4: false} {
-		if got := d.Unsaved(id); got != want {
-			t.Errorf("Unsaved(%d) = %v, want %v", id, got, want)
-		}
-	}
+	check("once closed", map[uint64]bool{1: false, 2: true, 3: false, 4: false})
 }
 
 func TestHeldTimes(t *testing.T) {

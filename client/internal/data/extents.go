@@ -143,7 +143,9 @@ type ExtentCache struct {
 	// until Closed or a use puts them back in recent.
 	recent, aside ring
 	// open reports whether a file is open here, from SetOpen.
-	open  func(id uint64) bool
+	open func(id uint64) bool
+	// uses counts the uses of lists, to stamp each with its last.
+	uses  uint64
 	epoch uint64
 	// resets counts the calls to Reset, after which no extents held before
 	// may be used to ask from.
@@ -173,6 +175,8 @@ type cachedContent struct {
 	// aside says.
 	prev, next *cachedContent
 	aside      bool
+	// lastUse is the cache's count of uses at this one's last.
+	lastUse uint64
 }
 
 // ring is a list of cachedContents, linked through a sentinel, which takes
@@ -183,9 +187,6 @@ func (r *ring) init() { r.head.prev, r.head.next = &r.head, &r.head }
 
 // pushFront puts c first.
 func (r *ring) pushFront(c *cachedContent) { link(&r.head, c, r.head.next) }
-
-// pushBack puts c last.
-func (r *ring) pushBack(c *cachedContent) { link(r.head.prev, c, &r.head) }
 
 // back returns the last, or nil if r is empty.
 func (r *ring) back() *cachedContent {
@@ -238,10 +239,16 @@ func (x *ExtentCache) Closed(id uint64) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	if c := x.byID[id]; c != nil && c.aside && !x.isOpen(id) {
-		// It was the least recently used when it was set aside.
 		c.unlink()
 		c.aside = false
-		x.recent.pushBack(c)
+		// Every list in recent was used since it was set aside, as the
+		// least recently used, but those set aside and put back before it.
+		// So it goes in front of the older of those, at the old end.
+		at := x.recent.head.prev
+		for at != &x.recent.head && at.lastUse < c.lastUse {
+			at = at.prev
+		}
+		link(at, c, at.next)
 	}
 	x.trim()
 }
@@ -273,6 +280,8 @@ func (x *ExtentCache) store(id uint64, c Content) {
 	held.Content, held.stale, held.aside = c, false, false
 	held.cost = listCost(len(c.Extents))
 	x.used += held.cost
+	x.uses++
+	held.lastUse = x.uses
 	x.recent.pushFront(held)
 	x.trim()
 }
@@ -281,6 +290,8 @@ func (x *ExtentCache) store(id uint64, c Content) {
 func (x *ExtentCache) touch(c *cachedContent) {
 	c.unlink()
 	c.aside = false
+	x.uses++
+	c.lastUse = x.uses
 	x.recent.pushFront(c)
 }
 

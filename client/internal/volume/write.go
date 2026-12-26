@@ -1274,6 +1274,9 @@ func (f *FS) settleDoubts(ctx context.Context, id, gen uint64, c *work.Copy) (bo
 	if !landed || got != gen || !c.Settle(ctx, got, d) {
 		return false, nil
 	}
+	// Settled, c may have nothing unsaved left, which kept the file's
+	// extents cached.
+	defer f.extents.Closed(id)
 	f.log.InfoContext(ctx, "a save whose reply was lost had landed: carrying on from it", slog.Uint64("id", id), slog.Uint64("generation", got))
 	// Counted once, now the server's Used space has it.
 	f.savedCopy(id, uint64(d.Size), c)
