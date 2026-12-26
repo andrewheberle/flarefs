@@ -346,6 +346,49 @@ class Quota(unittest.TestCase):
         self.assertIsNone(r["quota"]["resets"])
         self.assertEqual(held(r)[3], "starting nothing new, as the 5-hour limit is at 82%")
 
+    def test_the_weekly_limit_can_rise_through_the_week(self):
+        # read's week resets in 3 days, so 4 of its 7 have passed: 15 + 70 * 4/7 is 55.
+        began = NOW - dt.timedelta(days=4)
+        self.assertIsNone(self.run_plan(read(10, 55), pace_from=15)["quota"])
+        q = self.run_plan(read(10, 64), pace_from=15)["quota"]
+        self.assertEqual({k: q[k] for k in ("limit", "percent", "max", "stop")}, {"limit": "weekly", "percent": 64, "max": 55, "stop": False})
+        self.assertTrue(q["paced"])
+        self.assertAlmostEqual((q["resets"] - began) / dt.timedelta(days=1), 4.9, places=3)  # 49 of the 70 points
+        self.assertIn("as the weekly limit is at 64%, ahead of its pace", q["why"])
+        # The time it gives is when it starts again, had nothing more been used.
+        usage = {"session": None, "weekly_all": {"percent": 64, "resets": began + lanes.WEEK}}
+        for minutes, holds in [(-1, True), (1, False)]:
+            self.assertEqual(bool(lanes.over(usage, lanes.DEFAULTS | {"pace_from": 15}, q["resets"] + dt.timedelta(minutes=minutes))), holds)
+
+    def test_ahead_of_its_pace_it_still_prepares_triage(self):
+        r = self.run_plan(read(10, 64), pace_from=15)
+        self.assertEqual(self.actions(r), ["review-loop", "request-review", "add-touches", "prepare"])
+        self.assertIn("building nothing new until ", held(r)[3])
+        self.assertFalse(r["finished"])
+        # Another limit, which holds that back too, comes first, though the pace has longer to wait.
+        r = self.run_plan(read(71, 64), pace_from=15)
+        self.assertEqual(self.actions(r), ["review-loop", "request-review"])
+        self.assertEqual(r["quota"]["limit"], "5-hour")
+
+    def test_a_pace_keeps_the_other_limits(self):
+        week = NOW + dt.timedelta(days=3)
+        for name, usage, cfg, want in [
+            ("past max_week, until the reset", read(10, 86), {}, (86, 85, week, False)),
+            ("past 95, until the reset", read(10, 96), {"max_week": 100}, (96, 95, week, True)),
+            ("the 5-hour limit doesn't rise", read(71, 10), {}, (71, 70, NOW + dt.timedelta(minutes=80), False)),
+        ]:
+            with self.subTest(name):
+                q = self.run_plan(usage, **{"pace_from": 15} | cfg)["quota"]
+                self.assertEqual((q["percent"], q["max"], q["resets"], q["stop"]), want)
+                self.assertNotIn("pace", q["why"])
+
+    def test_no_pace(self):
+        unknown = {"session": None, "weekly_all": {"percent": 80, "resets": None}}
+        for name, usage, cfg in [("the default", read(10, 85), {}), ("from max_week up", read(10, 60), {"pace_from": 60, "max_week": 60}),
+                                 ("no reset to count from", unknown, {"pace_from": 15})]:
+            with self.subTest(name):
+                self.assertIsNone(self.run_plan(usage, **cfg)["quota"])
+
     def test_past_both_it_waits_for_the_later_reset(self):
         self.assertEqual(self.run_plan(read(82, 90))["quota"]["limit"], "weekly")
 

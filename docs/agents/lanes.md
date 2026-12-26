@@ -105,12 +105,13 @@ The version is a short hash of the rest of `SKILL.md`, and is in its plan comman
 
 ## The account's quota
 
-Each PC reads its own account's usage once a round, with `claude -p "/usage"`, and holds back before the account runs out partway through an issue. Two settings, shown and changed with `lanes.py config`, say how far it goes:
+Each PC reads its own account's usage once a round, with `claude -p "/usage"`, and holds back before the account runs out partway through an issue. Three settings, shown and changed with `lanes.py config`, say how far it goes:
 
 - `--max-session`, 70 by default: past this share of the 5-hour limit, the PC starts no issue, prepares none and adds no Touches lists. Its open PRs still get finished, and the lead still asks for reviews.
 - `--max-week`, 85 by default: the same, for the weekly limit across all models.
+- `--pace-from`, 100 by default, which turns it off: with a lower share, the PC also starts no issue past a line that rises through the week, from that share at its start to `--max-week` at its reset. With 15 and 85, that's 50% halfway through the week. Preparing triage goes on, up to `--max-week`, as one issue takes about a quarter of what building one does (a median, on one PC in December 2026). It counts everything the account is used for, so a PC builds less in a week when you use the account more. It decides only when to start, so a large issue can still go over.
 
-Past 95% of either, a fixed number, the PC starts no agent at all, even for its own PRs, and only asks for reviews if it's the lead. Agents already running carry on. The plan says which limit it's past, how far, and when it resets, and the PC's loop wakes just after the reset to start again. Past 95% of the week, its open PRs wait for the weekly reset.
+Past 95% of either, a fixed number, the PC starts no agent at all, even for its own PRs, and only asks for reviews if it's the lead. Agents already running carry on. The plan says which limit it's past, how far, and when it can start again: at the reset, or for a PC ahead of its pace, when the rising limit reaches what it has used. Its loop wakes just after that. Past 95% of the week, its open PRs wait for the weekly reset.
 
 To choose the 5-hour limit, start from 100, take 10 to finish up, and take the most that one issue has used of the 5 hours on that account, once for each builder. With one builder and issues of up to 20%, that's 70. With one builder at 40%, or two at 20%, it's 50. An account that does other work needs a lower one too.
 

@@ -20,7 +20,7 @@ sys.path.insert(0, str(HERE.parents[1] / "coderabbit-loop" / "scripts"))
 import cr  # noqa: E402  the review skill's reader of CodeRabbit
 
 DEFAULTS = {"dry_run": True, "lead": False, "builders": 0, "triage": 0, "max_waiting": 5, "max_prepared": 5,
-            "max_session": 70, "max_week": 85}
+            "max_session": 70, "max_week": 85, "pace_from": 100}
 RETIRED = {"board"}  # settings a PC may still have saved, which config drops at its next change
 REVIEW_EVERY = dt.timedelta(minutes=60)
 CLAIM = "issue/"  # one branch name per issue, so only one PC can create it
@@ -36,6 +36,7 @@ ACTIVE = {"building", "fix", "loop", "update"}
 # The account's limits a PC watches, by the kind of row /usage gives: a name, and the setting past which it starts
 # nothing new. Rows for one model are left out, as they could hold a PC back for a model it doesn't use.
 LIMITS = {"session": ("5-hour", "max_session"), "weekly_all": ("weekly", "max_week")}
+WEEK = dt.timedelta(days=7)  # how long the weekly limit runs from one reset to the next
 STOP = 95  # past this share of either, a PC starts no agent at all, so the loop itself has room to carry on
 
 
@@ -278,17 +279,36 @@ def clock(time, now):
     return time.astimezone().strftime("%a %H:%M %Z" if time - now > dt.timedelta(hours=20) else "%H:%M %Z")
 
 
+def hold(kind, row, cfg, now):
+    """What this PC holds back past on one limit, as {"max", "resets", "paced"}: resets is when it carries on, if known.
+
+    The weekly one can rise through the week, in a straight line from pace_from at its start to max_week at its reset.
+    A pace_from of max_week or more leaves it at max_week.
+    """
+    most, first = cfg[LIMITS[kind][1]], cfg["pace_from"]
+    whole = {"max": most, "resets": row["resets"], "paced": False}
+    if kind != "weekly_all" or first >= most or not row["resets"] or row["percent"] > most:
+        return whole
+    began = row["resets"] - WEEK
+    passed = min(max((now - began) / WEEK, 0), 1)
+    line = int(first + (most - first) * passed)
+    return {"max": line, "resets": began + WEEK * ((row["percent"] - first) / (most - first)), "paced": True}
+
+
 def over(usage, cfg, now):
     """The limit this PC is holding back for, or None. Past STOP it's the one that stops it altogether."""
-    passed = [(kind, r) for kind, r in (usage or {}).items() if r and r["percent"] > min(cfg[LIMITS[kind][1]], STOP)]
-    stop = [(kind, r) for kind, r in passed if r["percent"] > STOP]
+    rows = [(kind, r["percent"], r["resets"], hold(kind, r, cfg, now)) for kind, r in (usage or {}).items() if r]
+    stop = [(kind, percent, {"max": STOP, "resets": resets, "paced": False}) for kind, percent, resets, _ in rows if percent > STOP]
+    passed = [(kind, percent, h) for kind, percent, _, h in rows if percent > h["max"]]
+    # The pace holds back only building, so a limit that holds back more is the one to say, if there is one.
+    passed = stop or [p for p in passed if not p[2]["paced"]] or passed
     if not passed:
         return None
-    # It carries on once every limit it's past has reset, so the one that resets last is the one to wait for.
-    kind, r = max(stop or passed, key=lambda p: p[1]["resets"] or dt.datetime.max.replace(tzinfo=dt.timezone.utc))
-    name, until = LIMITS[kind][0], f" until {clock(r['resets'], now)}" if r["resets"] else ""
-    return {"limit": name, "percent": r["percent"], "max": STOP if stop else cfg[LIMITS[kind][1]], "resets": r["resets"], "stop": bool(stop),
-            "why": f"starting {'no agent' if stop else 'nothing new'}{until}, as the {name} limit is at {r['percent']}%"}
+    # It carries on once it's within every limit again, so the one that takes longest is the one to wait for.
+    kind, percent, h = max(passed, key=lambda p: p[2]["resets"] or dt.datetime.max.replace(tzinfo=dt.timezone.utc))
+    name, until = LIMITS[kind][0], f" until {clock(h['resets'], now)}" if h["resets"] else ""
+    return {"limit": name, "percent": percent, "max": h["max"], "resets": h["resets"], "stop": bool(stop), "paced": h["paced"],
+            "why": f"{'starting no agent' if stop else 'building nothing new' if h['paced'] else 'starting nothing new'}{until}, as the {name} limit is at {percent}%{', ahead of its pace' if h['paced'] else ''}"}
 
 
 def plan(snap, cfg, now, here=(), preparing=(), unpushed=None, usage=None):
@@ -411,9 +431,10 @@ def plan(snap, cfg, now, here=(), preparing=(), unpushed=None, usage=None):
             out["notes"].append(f"#{i['number']} has no triage label: {i['title']}")
 
     # The account's quota: past a limit, only the work this PC has gets finished, and past STOP only reviews are asked for.
+    # Ahead of the week's pace, it still prepares triage, which uses much less than building.
     out["quota"] = quota = over(usage, cfg, now)
     if quota:
-        keep = {"request-review"} if quota["stop"] else {"request-review", *verbs.values()}
+        keep = {"request-review"} if quota["stop"] else {"request-review", *verbs.values(), *(("prepare", "add-touches") if quota["paced"] else ())}
         out["held"] += [{"issue": a["issue"], "title": a["title"], "why": quota["why"]} for a in out["do"] if a["action"] == "start"]
         out["do"] = [a for a in out["do"] if a["action"] in keep]
     unread = [LIMITS[kind][0] for kind in LIMITS if usage is not None and not usage.get(kind)]
@@ -732,6 +753,7 @@ def main():
             s.add_argument("--" + number, type=int)
         s.add_argument("--max-session", type=percent, help="past this share of the account's 5-hour limit, start nothing new")
         s.add_argument("--max-week", type=percent, help="past this share of the account's weekly limit, start nothing new")
+        s.add_argument("--pace-from", type=percent, help="build nothing new past a share of the weekly limit that rises from this to --max-week through the week; 100 turns it off")
         if name == "plan":
             s.add_argument("--json", action="store_true", help="for the lanes loop")
             s.add_argument("--skill", metavar="VERSION", help="the version in the SKILL.md this session follows, to hear if it has changed")
