@@ -135,6 +135,10 @@ func TestFillSparse(t *testing.T) {
 	if n := m.store.read.Load(); n != size {
 		t.Errorf("reading it all read %d bytes from the source, want %d", n, size)
 	}
+	// The fill saves its base again in the background, forced to disk
+	// (#581), renaming it over the first: on Windows, a read as it's
+	// renamed can fail with a sharing violation (#829).
+	m.c.dir.flushes.Wait()
 	k, err := m.c.dir.key()
 	if err != nil {
 		t.Fatal(err)
