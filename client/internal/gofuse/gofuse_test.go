@@ -405,10 +405,11 @@ func TestDropContent(t *testing.T) {
 
 	m.Invalidator().(vfs.ContentDropper).DropContent()
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		if _, err := file.ReadAt(got, 0); errors.Is(err, fs.ErrPermission) {
+		// Some kernels make any failure to fill their cache EIO.
+		if _, err := file.ReadAt(got, 0); errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.EIO) {
 			break
 		} else if time.Now().After(deadline) {
-			t.Fatalf("reading after DropContent = %v, want access denied", err)
+			t.Fatalf("reading after DropContent = %v, want it refused", err)
 		}
 	}
 }

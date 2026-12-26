@@ -12,7 +12,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -73,7 +75,8 @@ func TestSignedOut(t *testing.T) {
 		refusesAll(t, m, "read.bin")
 		eventually(t, 5*time.Second, "reads of a file already open being refused", func() bool {
 			_, err := open.ReadAt(make([]byte, 100), 0)
-			return errors.Is(err, fs.ErrPermission)
+			// Some Linux kernels make any failure to fill their cache EIO.
+			return errors.Is(err, fs.ErrPermission) || runtime.GOOS == "linux" && errors.Is(err, syscall.EIO)
 		})
 
 		logIn(t, environ, server)
