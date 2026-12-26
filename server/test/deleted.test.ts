@@ -789,6 +789,7 @@ describe("logging restores over a Session", () => {
     { name: "payroll.ABCDEFGH10", extension: "*.abcdefgh10" },
     { name: "payroll.tar.7z", extension: "*.7z" },
     { name: ".profile", extension: "*" },
+    { name: "app.sqlite-wal", extension: "*.sqlite-wal" },
     // A short part of a name can't be told from an extension.
     { name: "payroll.smith", extension: "*.smith" },
   ])("logs $extension for a file named $name", async ({ name, extension }) => {
