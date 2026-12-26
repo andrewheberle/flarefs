@@ -221,55 +221,105 @@ func New(c Caller, opts Options) *FS {
 
 // Lookup implements vfs.FileSystem, with the size of a file being written.
 func (f *FS) Lookup(ctx context.Context, parent uint64, name string) (vfs.Entry, error) {
-	e, err := f.Cache.Lookup(ctx, parent, name)
-	if err != nil {
-		return e, err
-	}
-	return f.overlay(e), nil
+	return f.current(func() (vfs.Entry, error) { return f.Cache.Lookup(ctx, parent, name) })
 }
 
 // GetInfo implements vfs.FileSystem, with the size of a file being written.
 func (f *FS) GetInfo(ctx context.Context, id uint64) (vfs.Entry, error) {
-	e, err := f.Cache.GetInfo(ctx, id)
-	if err != nil {
-		return e, err
-	}
-	return f.overlay(e), nil
+	return f.current(func() (vfs.Entry, error) { return f.Cache.GetInfo(ctx, id) })
 }
 
 // ReadDir implements vfs.FileSystem, with the sizes of files being written.
 func (f *FS) ReadDir(ctx context.Context, folder uint64) ([]vfs.Entry, error) {
+	out, dropped, err := f.readDir(ctx, folder)
+	if dropped {
+		out, _, err = f.readDir(ctx, folder) // once, as current does
+	}
+	return out, err
+}
+
+// readDir is one try at ReadDir. dropped is whether overlay said so of an
+// entry.
+func (f *FS) readDir(ctx context.Context, folder uint64) (out []vfs.Entry, dropped bool, err error) {
 	entries, err := f.Cache.ReadDir(ctx, folder)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	out := make([]vfs.Entry, len(entries))
+	out = make([]vfs.Entry, len(entries))
 	for i, e := range entries {
-		out[i] = f.overlay(e)
+		var d bool
+		out[i], d = f.overlay(e)
+		dropped = dropped || d
 	}
-	return out, nil
+	return out, dropped, nil
+}
+
+// current returns the entry that read gets from the cache, as overlay has it.
+// If the cache drops the entry meanwhile, it's read again, as what dropped it
+// may be a save whose reply was lost. That's done once, so that a stream of
+// changes can't keep it going.
+func (f *FS) current(read func() (vfs.Entry, error)) (vfs.Entry, error) {
+	e, err := read()
+	if err != nil {
+		return e, err
+	}
+	now, dropped := f.overlay(e)
+	if !dropped {
+		return now, nil
+	}
+	if e, err = read(); err != nil {
+		return e, err
+	}
+	return f.withWorkingCopy(e), nil
+}
+
+// withWorkingCopy is overlay for an entry that's to be shown even if the
+// cache has dropped it, such as one from the server's reply.
+func (f *FS) withWorkingCopy(e vfs.Entry) vfs.Entry {
+	e, _ = f.overlay(e)
+	return e
 }
 
 // overlay gives a file with uncommitted writes its Working copy's size and
 // written time, which the kernel would otherwise see shrink back to the
 // server's until the Commit, and the times held for the Commit. A write
 // changes the file's change time too, as the Commit will (#407).
-func (f *FS) overlay(e vfs.Entry) vfs.Entry {
+//
+// A Commit can finish between the caller's reading of e and overlay's of the
+// Working copy, and leave nothing uncommitted. e is then from before it, so
+// overlay goes on from what the cache has now. The Commit records what it
+// saved there before the Working copy is clean, so the cache has to be read
+// after the Working copy (#817). dropped is set if the cache no longer has
+// the file's entry, and nothing is uncommitted: e may be from before a save.
+func (f *FS) overlay(e vfs.Entry) (_ vfs.Entry, dropped bool) {
 	if e.Folder {
-		return e
+		return e, false
 	}
-	c := f.work.Peek(e.ID)
+	v, unsaved := f.unsaved(e.ID)
+	now, ok := f.CachedInfo(e.ID)
+	if ok && now.Generation > e.Generation {
+		// Where the caller found the file stays.
+		now.Parent, now.Name = e.Parent, e.Name
+		e = now
+	}
+	if unsaved {
+		return withUnsaved(e, v), false
+	}
+	return e, !ok
+}
+
+// unsaved returns the View of the file's Working copy, if it has uncommitted
+// writes.
+func (f *FS) unsaved(id uint64) (_ work.View, ok bool) {
+	c := f.work.Peek(id)
 	if c == nil {
-		return e
+		return work.View{}, false
 	}
 	defer f.work.Release(c)
 	// View, unlike State and Stat, doesn't wait for a write fetching a
 	// chunk of a sparse Copy (#380).
 	v, ok := c.View()
-	if !ok || !v.Dirty {
-		return e
-	}
-	return withUnsaved(e, v)
+	return v, ok && v.Dirty
 }
 
 // withUnsaved returns e with the size and times of the Working copy that v is

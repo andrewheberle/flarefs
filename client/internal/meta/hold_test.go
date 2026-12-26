@@ -54,6 +54,9 @@ func TestHold(t *testing.T) {
 				if err != nil || got.ID != 3 || got.Size != 100 || got.Name != "" || got.Parent != 0 {
 					t.Fatalf("GetInfo = %+v, %v, want it with no name", got, err)
 				}
+				if cached, ok := c.CachedInfo(3); !ok || cached != got {
+					t.Fatalf("CachedInfo = %+v, %t, want what GetInfo answers", cached, ok)
+				}
 			}
 			if n := v.callCount() - before; n != tt.calls {
 				t.Errorf("%d calls, want %d", n, tt.calls)
@@ -69,6 +72,9 @@ func TestHold(t *testing.T) {
 			before = v.callCount()
 			if got, err := c.GetInfo(ctx, 3); !errors.Is(err, fs.ErrNotExist) {
 				t.Errorf("GetInfo once let go = %+v, %v, want not found", got, err)
+			}
+			if got, ok := c.CachedInfo(3); ok {
+				t.Errorf("CachedInfo once let go = %+v, want nothing", got)
 			}
 			if n := v.callCount() - before; n != 0 {
 				t.Errorf("%d calls once let go, want none", n)
@@ -100,5 +106,45 @@ func TestHoldFollowsARename(t *testing.T) {
 	c.Unhold(3)
 	if got, err := c.GetInfo(ctx, 3); err != nil || got.Name != "Answer.docx" {
 		t.Errorf("GetInfo once let go = %+v, %v, want Answer.docx", got, err)
+	}
+}
+
+// TestCachedInfo checks that CachedInfo answers from what's still valid, and
+// never asks the server. An open file whose entry was invalidated has
+// attributes as they were last known, which aren't an answer.
+func TestCachedInfo(t *testing.T) {
+	tests := []struct {
+		name   string
+		then   func(c *Cache, e vfs.Entry)
+		wantOK bool
+		want   uint64 // the size
+	}{
+		{"cached", func(*Cache, vfs.Entry) {}, true, 100},
+		{"saved since", func(c *Cache, e vfs.Entry) { e.Size = 7; c.Saved(e) }, true, 7},
+		{"invalidated", func(c *Cache, _ vfs.Entry) { c.Stale(3) }, false, 0},
+		{"invalidated while open", func(c *Cache, e vfs.Entry) { c.Hold(e); c.Stale(3) }, false, 0},
+		{"removed", func(c *Cache, _ vfs.Entry) { c.Removed(1, "Report.docx") }, false, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v := newFakeVolume()
+			c := New(v)
+			if _, ok := c.CachedInfo(3); ok {
+				t.Error("answered for a file it doesn't know")
+			}
+			e, err := c.Lookup(t.Context(), 1, "Report.docx")
+			if err != nil {
+				t.Fatal(err)
+			}
+			tt.then(c, e)
+			calls, stats := v.callCount(), c.Stats()
+			got, ok := c.CachedInfo(3)
+			if ok != tt.wantOK || got.Size != tt.want {
+				t.Errorf("CachedInfo = %+v, %t, want size %d, %t", got, ok, tt.want, tt.wantOK)
+			}
+			if v.callCount() != calls || c.Stats() != stats {
+				t.Error("made a call, or was counted in Stats: want neither")
+			}
+		})
 	}
 }

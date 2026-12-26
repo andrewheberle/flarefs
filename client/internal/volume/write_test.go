@@ -100,6 +100,9 @@ type server struct {
 	readDirErr error
 	// onReadDir, if set, runs before each ReadDir, outside the lock.
 	onReadDir func()
+	// afterReadDir, if set, runs after each ReadDir the server answered,
+	// outside the lock, before its reply is returned.
+	afterReadDir func()
 	// kinds lists the calls made, by kind, in order.
 	kinds []string
 	// asked lists how many chunks each MissingChunks asked about.
@@ -479,6 +482,14 @@ func (s *server) call(ctx context.Context, m *flarefsv1.ClientMessage) (*flarefs
 		s.mu.Unlock()
 		if hook != nil {
 			hook(r.GetOpen())
+		}
+	}
+	if err == nil && r.GetReadDir() != nil {
+		s.mu.Lock()
+		hook := s.afterReadDir
+		s.mu.Unlock()
+		if hook != nil {
+			hook()
 		}
 	}
 	return r, err
@@ -2192,6 +2203,172 @@ func TestListingDoesntWaitForAFetch(t *testing.T) {
 	close(release)
 	if err := <-wrote; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// sizeRequest is a request that answers with a file's size and times.
+type sizeRequest struct {
+	name string
+	ask  func(ctx context.Context, fsys *FS) (vfs.Entry, error)
+}
+
+// sizeRequests are the requests that answer with the size and times of
+// a.txt, the file 3 in the folder 2.
+func sizeRequests() []sizeRequest {
+	return []sizeRequest{
+		{"GetInfo", func(ctx context.Context, fsys *FS) (vfs.Entry, error) { return fsys.GetInfo(ctx, 3) }},
+		{"Lookup", func(ctx context.Context, fsys *FS) (vfs.Entry, error) { return fsys.Lookup(ctx, 2, "a.txt") }},
+		{"Resolve", func(ctx context.Context, fsys *FS) (vfs.Entry, error) { return fsys.Resolve(ctx, aPath) }},
+		{"ReadDir", func(ctx context.Context, fsys *FS) (vfs.Entry, error) {
+			entries, err := fsys.ReadDir(ctx, 2)
+			if err != nil {
+				return vfs.Entry{}, err
+			}
+			i := slices.IndexFunc(entries, func(e vfs.Entry) bool { return e.ID == 3 })
+			if i < 0 {
+				return vfs.Entry{}, errors.New("no entry for the file")
+			}
+			return entries[i], nil
+		}},
+	}
+}
+
+// TestSizeAsASaveFinishes has a save finish once a request has read the
+// file's entry, from before the save, and before it looks for unsaved
+// changes. The request answers with the saved size and times, not with the
+// size the file had before a write already seen here (#817).
+func TestSizeAsASaveFinishes(t *testing.T) {
+	saves := []struct {
+		name string
+		// closes has the save's open closed too, which lets the Working copy
+		// go.
+		closes bool
+		// lost has the save's reply lost, so the cache has no entry for what
+		// it saved.
+		lost bool
+	}{
+		{"the Working copy is kept", false, false},
+		{"the Working copy is let go", true, false},
+		{"the Working copy is kept, and the reply lost", false, true},
+		{"the Working copy is let go, and the reply lost", true, true},
+	}
+	for _, r := range sizeRequests() {
+		for _, tt := range saves {
+			t.Run(r.name+"/"+tt.name, func(t *testing.T) {
+				s := newServer()
+				fsys := newWriteFS(t, s, t.TempDir())
+				h, err := fsys.OpenWrite(t.Context(), 3, true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = h.Close() }()
+				mustWrite(t, h, strings.Repeat("x", 100), 0)
+				if e, err := r.ask(t.Context(), fsys); err != nil || e.Size != 100 {
+					t.Fatalf("before the save, %+v, %v: want the 100 bytes written", e, err)
+				}
+				if tt.lost {
+					losing(fsys, s, lose{"commit", true, nil})
+				}
+				// The cache fetches a listing again when a change crosses it,
+				// and returns the last it tries. So the request has the entry
+				// of that one, from before the save.
+				fetches := 0
+				s.mu.Lock()
+				s.afterReadDir = func() {
+					switch fetches++; {
+					case fetches < 3:
+						fsys.Apply(nil)
+					case fetches == 3:
+						if err := h.Flush(t.Context()); err != nil {
+							t.Errorf("Flush: %v", err)
+						}
+						if tt.closes {
+							if err := h.Close(); err != nil {
+								t.Errorf("Close: %v", err)
+							}
+						}
+					}
+				}
+				s.mu.Unlock()
+				fsys.Stale(3)
+				e, err := r.ask(t.Context(), fsys)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if fetches < 3 {
+					t.Fatalf("%d listings fetched, so nothing was saved", fetches)
+				}
+				if tt.closes != (fsys.work.Len() == 0) {
+					t.Errorf("%d Working copies left", fsys.work.Len())
+				}
+				if e.Size != 100 {
+					t.Errorf("the size is %d, want 100, as saved", e.Size)
+				}
+				if e.Written.UnixNano() != serverNow || e.Changed.UnixNano() != serverNow {
+					t.Errorf("the times are %v and %v, want those of the save, %v", e.Written, e.Changed, time.Unix(0, serverNow))
+				}
+			})
+		}
+	}
+}
+
+// TestSizeDuringSaves asks for a file's size over and over while a program
+// makes it longer and saves it. Each answer is a size the file had while it
+// was asked for (#817).
+func TestSizeDuringSaves(t *testing.T) {
+	const saves = 300
+	for _, closes := range []bool{false, true} {
+		t.Run(fmt.Sprintf("closed after each save %t", closes), func(t *testing.T) {
+			s := newServer()
+			fsys := newWriteFS(t, s, t.TempDir())
+			// The file has at least least bytes, and at most most.
+			var least, most atomic.Uint64
+			least.Store(8)
+			most.Store(8)
+			done := make(chan struct{})
+			var asking sync.WaitGroup
+			for _, r := range sizeRequests() {
+				asking.Go(func() {
+					for {
+						select {
+						case <-done:
+							return
+						default:
+						}
+						low := least.Load()
+						e, err := r.ask(t.Context(), fsys)
+						if high := most.Load(); err != nil || e.Size < low || e.Size > high {
+							t.Errorf("%s = size %d, %v: want from %d to %d", r.name, e.Size, err, low, high)
+							return
+						}
+					}
+				})
+			}
+			defer asking.Wait()
+			defer close(done)
+			var h vfs.File
+			for i := range saves {
+				if h == nil {
+					var err error
+					if h, err = fsys.OpenWrite(t.Context(), 3, true); err != nil {
+						t.Fatal(err)
+					}
+				}
+				size := uint64(8 + i)
+				most.Store(size + 1)
+				mustWrite(t, h, "x", int64(size))
+				least.Store(size + 1)
+				if err := h.Flush(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if closes || i == saves-1 {
+					if err := h.Close(); err != nil {
+						t.Fatal(err)
+					}
+					h = nil
+				}
+			}
+		})
 	}
 }
 

@@ -195,7 +195,7 @@ func (f *FS) SetInfo(ctx context.Context, id uint64, info vfs.Info) (vfs.Entry, 
 	if err != nil {
 		return vfs.Entry{}, err
 	}
-	return f.overlay(e), nil
+	return f.withWorkingCopy(e), nil
 }
 
 // Touch sets a file's written and change times to now, as a change to its
@@ -279,7 +279,7 @@ func (f *FS) setTimesLater(ctx context.Context, id uint64, info vfs.Info) (vfs.E
 			f.Apply([]*flarefsv1.Change{{Id: id, Kind: flarefsv1.ChangeKind_CHANGE_KIND_INFO}})
 		}
 	})
-	return f.overlay(e), nil
+	return f.withWorkingCopy(e), nil
 }
 
 // sentTimes tracks the SetInfos of times sent and not yet answered, by

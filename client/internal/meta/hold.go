@@ -42,6 +42,25 @@ func (c *Cache) Known(id uint64) (vfs.Entry, bool) {
 	return vfs.Entry{}, false
 }
 
+// CachedInfo is GetInfo from the cache alone, making no call: ok is false if
+// only the server can say. Unlike Known, it never gives an entry that has been
+// invalidated. It isn't counted in Stats.
+func (c *Cache) CachedInfo(id uint64) (_ vfs.Entry, ok bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n := c.nodes[id]
+	if n == nil {
+		return vfs.Entry{}, false
+	}
+	if n.entry != nil {
+		return *n.entry, true
+	}
+	if h := c.held[id]; h != nil && c.goneLocked(id, n) {
+		return h.nameless(), true
+	}
+	return vfs.Entry{}, false
+}
+
 // Unhold undoes a Hold. After the last, a file without a name is forgotten.
 func (c *Cache) Unhold(id uint64) {
 	c.mu.Lock()
@@ -86,7 +105,12 @@ func (c *Cache) nameless(id uint64) (vfs.Entry, error) {
 	if h == nil {
 		return vfs.Entry{}, notExist(fmt.Sprintf("ID %d", id))
 	}
+	return h.nameless(), nil
+}
+
+// nameless returns the file as last known, without a name.
+func (h *held) nameless() vfs.Entry {
 	e := h.entry
 	e.Parent, e.Name = 0, ""
-	return e, nil
+	return e
 }
