@@ -30,7 +30,8 @@ import (
 const MaxTransfers = ReadaheadTransfers + 8
 
 // ReadaheadTransfers is how many of the MaxTransfers downloads readahead
-// may use at once, across every file. The rest are kept for reads waiting
+// may use at once, across every file, with up to PrefetchTransfers of them for
+// Prefetch. The rest are kept for reads waiting
 // on a chunk, so opening a document while a large file streams doesn't
 // queue behind the large file's readahead (#127).
 //
@@ -133,7 +134,7 @@ type Store struct {
 	limit int64
 	log   *slog.Logger
 	slots chan struct{}
-	// ahead gives a place to each chunk readahead is fetching, of
+	// ahead gives a place to each chunk readahead or Prefetch is fetching, of
 	// ReadaheadTransfers.
 	ahead *readaheadGate
 	// queued holds a place for each chunk readahead has asked for and not

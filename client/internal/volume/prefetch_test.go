@@ -448,20 +448,83 @@ func TestPrefetchOutlivesTheClose(t *testing.T) {
 	})
 }
 
-// TestPrefetchTriesAgainAfterAFailure checks that a prefetch whose call fails
-// doesn't count as the one a file gets until it's opened again.
-func TestPrefetchTriesAgainAfterAFailure(t *testing.T) {
+// TestPrefetchCarriesOnAfterStoppingShort checks that a prefetch that ends
+// with its call failing, or with the file emptied, as Windows does before it
+// overwrites one, carries on at the next save, from the content it started
+// from and within the same prefetchLimit.
+func TestPrefetchCarriesOnAfterStoppingShort(t *testing.T) {
+	const saved = unrelated + 1
+	tests := []struct {
+		name string
+		// short has the prefetch under way, of a version of 32 new chunks,
+		// stop. The last 28 come back with the next save.
+		short func(f *FS, s *slowServer)
+	}{
+		{"its call fails", func(f *FS, s *slowServer) {
+			s.mu.Lock()
+			s.refuse = true
+			s.mu.Unlock()
+			saveElsewhere(f, s, saved, 0)
+		}},
+		{"the file is emptied", func(f *FS, s *slowServer) {
+			s.mu.Lock()
+			s.gens[saved]++
+			kept := s.files[saved]
+			s.files[saved] = []slowName{}
+			e := s.entry(saved)
+			s.mu.Unlock()
+			f.Apply([]*flarefsv1.Change{{Id: saved, Parent: 1, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT, Entry: e}})
+			f.refreshes.Wait()
+			s.mu.Lock()
+			s.files[saved] = kept
+			s.mu.Unlock()
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f, s := newSlow(t, 1)
+				saveElsewhere(f, s, saved, slowChunks)
+				time.Sleep(slowCall + slowDownload/2) // 4 are downloading
+				tt.short(f, s)
+				f.refreshes.Wait()
+				if got := s.of(saved, 2); got != 4 {
+					t.Fatalf("%d chunks were prefetched before it stopped, want 4", got)
+				}
+				s.mu.Lock()
+				s.refuse = false
+				s.mu.Unlock()
+				saveElsewhere(f, s, saved, 4)
+				f.refreshes.Wait()
+				if first, next := s.of(saved, 2), s.of(saved, 4); first != 4+24 || next != 4 {
+					t.Errorf("%d chunks of the first version and %d of the next were prefetched, want 28 and 4", first, next)
+				}
+				_, before := s.count()
+				saveElsewhere(f, s, saved, 4)
+				f.refreshes.Wait()
+				if _, after := s.count(); after != before {
+					t.Errorf("a save after that made %d downloads", after-before)
+				}
+			})
+		})
+	}
+}
+
+// TestPrefetchAfterAnOpenDuringOne checks that opening a file while its
+// prefetch is under way counts as opening it again, so the next save is
+// prefetched too.
+func TestPrefetchAfterAnOpenDuringOne(t *testing.T) {
 	const saved = unrelated + 1
 	synctest.Test(t, func(t *testing.T) {
 		f, s := newSlow(t, 1)
-		s.refuse = true
-		saveElsewhere(f, s, saved, 5)
+		saveElsewhere(f, s, saved, slowChunks)
+		time.Sleep(slowCall + slowDownload/2)
+		openSlow(t, f, saved)
 		f.refreshes.Wait()
-		s.refuse = false
 		saveElsewhere(f, s, saved, 5)
 		f.refreshes.Wait()
 		if got := s.of(saved, 3); got != 5 {
-			t.Errorf("%d chunks were prefetched at the next save, want 5", got)
+			t.Errorf("%d chunks of the next save were prefetched, want 5", got)
 		}
 	})
 }

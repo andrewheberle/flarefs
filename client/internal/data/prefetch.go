@@ -9,16 +9,17 @@ import (
 
 // PrefetchTransfers is how many of the ReadaheadTransfers downloads
 // Store.Prefetch may use at once, across every file (#645). What another
-// Session's save changed may never be read here, so readahead for a program
-// that is reading always has the other 12.
+// Session's save changed may never be read here, so they leave readahead for a
+// program that is reading the other 12. They count towards YieldingTransfers
+// while readahead gives way, as its own downloads do.
 const PrefetchTransfers = 4
 
-// PrefetchLimit is the most bytes of chunks Store.Prefetch may have waiting
+// PrefetchQueue is the most bytes of chunks Store.Prefetch may have waiting
 // or downloading at once, across every file (#645). It's four files' full
 // prefetches, and half the smallest cache.
-const PrefetchLimit = 32 << 20
+const PrefetchQueue = 32 << 20
 
-// prefetcher shares the PrefetchTransfers and the PrefetchLimit among the
+// prefetcher shares the PrefetchTransfers and the PrefetchQueue among the
 // chunks Store.Prefetch is asked for, first come, first served. Store.mu
 // guards it.
 type prefetcher struct {
@@ -61,7 +62,7 @@ type Prefetching struct {
 // downloading joins its download.
 //
 // It never waits. It skips the chunks from the first that would take what's
-// waiting or downloading past PrefetchLimit. The downloads carry on after ctx
+// waiting or downloading past PrefetchQueue. The downloads carry on after ctx
 // ends, until Close, but are traced as part of its span.
 func (s *Store) Prefetch(ctx context.Context, extents []Extent) *Prefetching {
 	p := &Prefetching{store: s, ctx: context.WithoutCancel(ctx), dropped: make(chan struct{}), done: make(chan struct{})}
@@ -73,7 +74,7 @@ func (s *Store) Prefetch(ctx context.Context, extents []Extent) *Prefetching {
 			if s.ready(name) {
 				continue
 			}
-			if s.prefetches.bytes+int64(e.Length) > PrefetchLimit {
+			if s.prefetches.bytes+int64(e.Length) > PrefetchQueue {
 				break
 			}
 			s.prefetches.bytes += int64(e.Length)

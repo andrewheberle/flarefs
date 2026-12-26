@@ -155,11 +155,10 @@ type FS struct {
 	// doesn't resume the Session.
 	soleHolder map[uint64]bool
 
-	// prefetching holds the prefetch under way for a file, by ID, and
-	// prefetched the files prefetched since a program here last opened
-	// them, while they're open. hmu guards both.
-	prefetching map[uint64]*prefetching
-	prefetched  map[uint64]bool
+	// prefetches holds, by file ID, the prefetch each file has had since a
+	// program here last opened it, while it's open or the prefetch runs. hmu
+	// guards it.
+	prefetches map[uint64]*prefetching
 	// refreshes tracks the goroutines that prefetch, for tests to wait for.
 	refreshes sync.WaitGroup
 
@@ -210,8 +209,7 @@ func New(c Caller, opts Options) *FS {
 		pushedDuring: map[uint64]uint64{},
 		reading:      map[uint64]int{},
 		soleHolder:   map[uint64]bool{},
-		prefetching:  map[uint64]*prefetching{},
-		prefetched:   map[uint64]bool{},
+		prefetches:   map[uint64]*prefetching{},
 
 		holdsCommits:  opts.HoldsCommits,
 		acceptsDeltas: opts.AcceptsDeltas,
@@ -528,6 +526,11 @@ func (f *FS) Reset() {
 func (f *FS) addHandle(h *handle, opened uint64) {
 	f.hmu.Lock()
 	defer f.hmu.Unlock()
+	f.addHandleLocked(h, opened)
+}
+
+// addHandleLocked is addHandle for a caller that holds f.hmu.
+func (f *FS) addHandleLocked(h *handle, opened uint64) {
 	f.handles[h.id] = append(f.handles[h.id], h)
 	if gen, ok := f.pushedDuring[h.id]; ok {
 		markStale([]*handle{h}, gen, true)
@@ -637,7 +640,7 @@ func (f *FS) dropHandle(h *handle) (removes bool) {
 		removes = f.soleHolder[h.id] && f.opening == 0
 		delete(f.handles, h.id)
 		delete(f.soleHolder, h.id)
-		delete(f.prefetched, h.id)
+		f.forgetPrefetch(h.id)
 	} else {
 		f.handles[h.id] = hs
 	}

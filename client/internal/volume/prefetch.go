@@ -13,26 +13,43 @@ import (
 // prefetchLimit is the most bytes of new chunks one prefetch of a file open
 // here downloads ahead of a read, once another Session saves it (#508), and
 // whatever newer versions it goes on to. Past it, or past what the mount may
-// prefetch at once (data.PrefetchLimit), the rest are fetched when they're
+// prefetch at once (data.PrefetchQueue), the rest are fetched when they're
 // read.
 const prefetchLimit = 8 << 20
 
 // refreshTimeout bounds a refresh's GetExtents call.
 const refreshTimeout = 30 * time.Second
 
-// prefetching is a file's prefetch under way.
+// prefetching is a file's prefetch, from the push that starts it until a
+// program here opens the file again. FS.hmu guards it, but for before and
+// left, which are its goroutine's while it runs.
 type prefetching struct {
 	// newer has a value once a push says there's a newer version than the
-	// one being prefetched. It's sent to with FS.hmu held.
+	// one being prefetched.
 	newer chan struct{}
+	// before is the content that what's prefetched is new to: the file's
+	// before the push that started it. Compared with that, chunks of a
+	// version in between that were dropped are still downloaded if the newest
+	// has them.
+	before data.Content
+	// left is how much of prefetchLimit it may still download.
+	left int64
+	// running is set while its goroutine runs, and done once it has
+	// prefetched a version that isn't empty. If it stops short of that, the
+	// next push has it carry on.
+	running, done bool
+	// empty is set if the newest version pushed is empty.
+	empty bool
+	// forget is set if it's to be forgotten once it stops running.
+	forget bool
 }
 
 // prefetchOpen starts, for each file open here whose content changes say
 // another Session changed, unless to empty, a prefetch in the background: a
 // refresh of its extents, asking only for what changed (ADR 0039), then
 // downloads of the new chunks, which give way to reads (data.Store.Prefetch).
-// A read of the file again then makes no call, and finds the chunks cached or
-// on their way, as the server pushes no extents: it doesn't know who has a
+// Opening the file again then makes no call, and its reads find the chunks
+// cached or on their way, as the server pushes no extents: it doesn't know who has a
 // file open to read (ADR 0006).
 //
 // A file has at most one prefetch under way, which goes on to the newest
@@ -52,43 +69,45 @@ func (f *FS) prefetchOpen(changes []*flarefsv1.Change, held []data.Content) {
 		// truncates one it overwrites, a push before the one of the content
 		// written.
 		e := c.GetEntry()
-		if p := f.beginPrefetch(c.GetId(), e != nil && e.GetSize() == 0); p != nil {
-			f.refreshes.Go(func() { f.prefetch(c.GetId(), p, held[i]) })
+		if p := f.beginPrefetch(c.GetId(), e != nil && e.GetSize() == 0, held[i]); p != nil {
+			f.refreshes.Go(func() { f.prefetch(c.GetId(), p) })
 		}
 	}
 }
 
-// beginPrefetch returns a new prefetch for a file that another Session has
-// changed, or nil if it needs none. It tells one under way of the change.
-func (f *FS) beginPrefetch(id uint64, empty bool) *prefetching {
+// beginPrefetch returns the prefetch to run for a file that another Session
+// has changed from the content before, or nil if there's none to. It tells one
+// that's running of the change.
+func (f *FS) beginPrefetch(id uint64, empty bool, before data.Content) *prefetching {
 	f.hmu.Lock()
 	defer f.hmu.Unlock()
 	open := len(f.handles[id]) > 0
-	p := f.prefetching[id]
-	if p == nil && (empty || !open || f.prefetched[id]) {
-		return nil
-	}
-	if open {
-		// Even for one under way: an open since it began was of a version
-		// before this one.
-		f.prefetched[id] = true
-	}
-	if p != nil {
+	p := f.prefetches[id]
+	if p != nil && p.running {
+		// An open since it began was of a version before this one. Once the
+		// file is closed, it's forgotten all the same.
+		p.empty, p.forget = empty, !open
 		select {
 		case p.newer <- struct{}{}:
 		default: // It hasn't got to the last one yet.
 		}
 		return nil
 	}
-	p = &prefetching{newer: make(chan struct{}, 1)}
-	f.prefetching[id] = p
+	if empty || !open || p != nil && p.done {
+		return nil
+	}
+	if p == nil {
+		p = &prefetching{newer: make(chan struct{}, 1), before: before, left: prefetchLimit}
+		f.prefetches[id] = p
+	}
+	p.running, p.empty = true, false
 	return p
 }
 
-// endPrefetch ends the file's prefetch p, unless there's a newer version for
-// it to go on to: it then returns false. failed is set if p learned nothing of
-// the file, so that the next save starts another.
-func (f *FS) endPrefetch(id uint64, p *prefetching, failed bool) bool {
+// endPrefetch stops the file's prefetch p, unless there's a newer version for
+// it to go on to: it then returns false. err is why it couldn't prefetch the
+// version it had, if it couldn't.
+func (f *FS) endPrefetch(id uint64, p *prefetching, err error) bool {
 	f.hmu.Lock()
 	defer f.hmu.Unlock()
 	select {
@@ -96,25 +115,38 @@ func (f *FS) endPrefetch(id uint64, p *prefetching, failed bool) bool {
 		return false
 	default:
 	}
-	delete(f.prefetching, id)
-	if failed {
-		delete(f.prefetched, id)
+	p.running, p.done = false, err == nil && !p.empty
+	if p.done {
+		p.before = data.Content{} // Not needed again, and it may be long.
+	}
+	if p.forget {
+		delete(f.prefetches, id)
 	}
 	return true
 }
 
-// prefetch does the prefetch p of the file id, whose content before the push
-// that started it was before. When a newer version comes, it drops the chunks
-// still waiting, lets those downloading finish, and starts again from that
-// version, within the same prefetchLimit. It always compares with before, so
-// that chunks of a version in between that it dropped are still downloaded if
-// the newest has them.
-func (f *FS) prefetch(id uint64, p *prefetching, before data.Content) {
-	left := int64(prefetchLimit)
+// forgetPrefetch forgets the file's prefetch, as a program has opened the file
+// again or its last handle here has gone, so that the next save of it once
+// it's open is prefetched. One that's running carries on, and is forgotten as
+// it stops. The caller holds f.hmu.
+func (f *FS) forgetPrefetch(id uint64) {
+	switch p := f.prefetches[id]; {
+	case p == nil:
+	case p.running:
+		p.forget = true
+	default:
+		delete(f.prefetches, id)
+	}
+}
+
+// prefetch runs the prefetch p of the file id. When a newer version comes, it
+// drops the chunks still waiting, lets those downloading finish, and starts
+// again from that version, within the same prefetchLimit.
+func (f *FS) prefetch(id uint64, p *prefetching) {
 	for {
-		chunks, err := f.refresh(id, p, before, left)
+		chunks, err := f.refresh(id, p)
 		if err != nil {
-			if f.endPrefetch(id, p, true) {
+			if f.endPrefetch(id, p, err) {
 				return
 			}
 			continue
@@ -123,12 +155,14 @@ func (f *FS) prefetch(id uint64, p *prefetching, before data.Content) {
 		case <-p.newer:
 			chunks.Drop()
 		case <-chunks.Done():
-			if f.endPrefetch(id, p, false) {
+			p.left -= chunks.Started()
+			if f.endPrefetch(id, p, nil) {
 				return
 			}
+			continue
 		}
 		<-chunks.Done()
-		left -= chunks.Started()
+		p.left -= chunks.Started()
 	}
 }
 
@@ -146,16 +180,16 @@ func (f *FS) heldBefore(changes []*flarefsv1.Change) []data.Content {
 }
 
 // refresh brings the extents of the file id up to date, and starts to download
-// the chunks that before didn't have, up to limit bytes, or none if there's a
-// newer version for p already.
-func (f *FS) refresh(id uint64, p *prefetching, before data.Content, limit int64) (_ *data.Prefetching, err error) {
+// the chunks p.before didn't have, up to what p has left, or none if there's a
+// newer version for it already.
+func (f *FS) refresh(id uint64, p *prefetching) (_ *data.Prefetching, err error) {
 	// Apply has no context: a push isn't any call's.
 	ctx, cancel := context.WithTimeout(context.Background(), refreshTimeout)
 	defer cancel()
 	ctx, span := tracing.Start(ctx, "refresh pushed extents")
 	tracing.SetID(span, id)
 	defer tracing.End(span, &err)
-	_, fresh, err := f.extents.Refresh(ctx, id, before)
+	_, fresh, err := f.extents.Refresh(ctx, id, p.before)
 	if err != nil {
 		f.log.DebugContext(ctx, "refreshing the extents of a file another Session changed", slog.Uint64("id", id), slog.Any("err", err))
 		return nil, err
@@ -163,7 +197,7 @@ func (f *FS) refresh(id uint64, p *prefetching, before data.Content, limit int64
 	if len(p.newer) > 0 {
 		fresh = nil
 	}
-	return f.chunks.Prefetch(ctx, toPrefetch(fresh, f.chunks.Has, limit)), nil
+	return f.chunks.Prefetch(ctx, toPrefetch(fresh, f.chunks.Has, p.left)), nil
 }
 
 // toPrefetch returns the first of the new extents whose chunks aren't

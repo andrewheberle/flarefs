@@ -137,10 +137,10 @@ func (f *FS) addOpen(h *handle, e vfs.Entry, opened uint64) {
 	if !e.Folder && h.reopen.GetPosix() {
 		f.Hold(e)
 	}
-	f.addHandle(h, opened)
 	f.hmu.Lock()
 	defer f.hmu.Unlock()
-	delete(f.prefetched, h.id)
+	f.forgetPrefetch(h.id)
+	f.addHandleLocked(h, opened)
 }
 
 // acquire returns the Working copy for a new open of the file id at
