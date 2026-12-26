@@ -94,7 +94,9 @@ Making someone a Viewer doesn't take back what they've already read, and they ca
 - whoever knows an old chunk's exact hash can download it while the history keeps it, and a client learns the hashes of the files it reads;
 - a deleted file that's still open somewhere can be read by whoever knows its ID.
 
-**Before adding the first `viewers`,** deploy the release that has them (Upgrading from older versions, below), and add the list in a second deploy. **Before going back to an older release,** know that it ignores `viewers`: Viewers lose access, but with `"*"` in `users`, everyone who signs in is an Editor again, so take `"*"` out first if that matters.
+**Before adding the first `viewers`,** deploy v0.11.0 or later, and add the list in a second deploy at least an hour later (Upgrading from older versions, below).
+
+**A Worker from before v0.11.0 ignores `viewers`,** so if one is deployed again, Viewers lose access, unless `users` has `"*"`, which takes them for Editors. It can't open a **Volume** used since the upgrade, for anyone (Upgrading from older versions, below), so going back isn't a way to undo a change of roles.
 
 ## Service accounts
 
@@ -718,9 +720,9 @@ What a deployment does before it deploys a release newer than the one it runs, o
 - **To v0.11.0:** nothing in the Worker's config has to change. Upgrade the client on every Linux machine that mounts a **Volume** soon, as v0.9.0 and v0.10.0 can damage files there.
   - **You can't go back to an older release.** Each **Volume**'s database is upgraded the first time it's used after the deploy, and an older Worker then refuses to open it. Take a **Backup** first (Backups, above), which can be restored into a new **Volume** (Bringing a whole Volume back, above).
   - **On Linux, v0.9.0 and v0.10.0 can damage a file that's appended to within about a second of being saved,** on the machine that saved it (#726). It's rare, and gives no error. The appended data overwrites part of the file, often its start, instead of going on the end, and every machine gets the result. Windows clients aren't affected. The fix is in the client, so upgrade it and restart the machine's mounts: deploying the Worker doesn't fix it. Upgrading doesn't repair a file that's already damaged, but the version from before the append may still be in its history ([using.md](using.md)).
-  - **History shows who changed each file.** From the deploy on, it records the email or **Service account** that saved each version and deleted each file or folder, and everyone who can read the **Volume** can see them. Tell your users before you deploy. Earlier versions and deletes show who as unknown. Who changed what stays after they leave (Access and offboarding, above).
+  - **History shows who changed each file.** From the deploy on, it records the email or **Service account** that saved each version and deleted each file or folder, and everyone on the **Volume**'s `users` list can see them. Tell your users before you deploy. Earlier versions and deletes show who as unknown. Who changed what stays after they leave (Access and offboarding, above).
   - **A mount stays up when its sign-in ends,** **Signed out**, where it used to unmount and exit. It refuses every call until someone runs `flarefs login` on that machine, and then goes on by itself. Change any script or monitoring that relies on the mount exiting. A mount with a **Service account**'s key still exits.
   - **`flarefs history --deleted` lists folders too.** With `--json`, a folder has no `generation` or `size`, and each line's `kind` says which it is. Check any script that reads it.
+  - **Optional:** to give people or **Service accounts** read-only access, deploy with the config as it is, then add `viewers` in another deploy at least an hour later (Editors and Viewers, above). A **Volume**'s object can run the old release for some minutes after a deploy, and would let a newly added Viewer change files.
   - **Optional:** to let agents read PDF, Word, Excel and OpenDocument text files through the MCP server, add the `ai` block ([deploying.md](deploying.md#12-optional-agents-read-documents), which says what's then sent to Workers AI).
-- **To the release that adds `viewers`:** deploy it with the config as it is, and add `viewers` in another deploy at least an hour later. A **Volume**'s object can run the old release for some minutes after a deploy, and would let a newly added Viewer change files.
 - **Any version:** a deployment made before the bucket lock was documented adds it as in deploying.md step 2.

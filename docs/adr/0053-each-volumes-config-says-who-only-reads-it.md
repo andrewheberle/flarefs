@@ -41,7 +41,7 @@ Everyone on a **Volume**'s `users` list (ADR 0034) can read and change everythin
 ## Consequences
 
 - **This replaces the lines of ADRs 0034 and 0036 that leave roles for Phase 3,** and ADR 0022's that everyone who can read a file can see who changed it. An admin role, which ADRs 0028 and 0041 among others mention, is still to come.
-- **An older server ignores `viewers`.** Rolled back to one, the Worker lets in only those on `users`, so Viewers lose access rather than gain any, unless `users` has `"*"`, which makes everyone who signs in an Editor again.
+- **An older server ignores `viewers`.** Rolled back to one, the Worker lets in only those on `users`, so Viewers lose access rather than gain any, unless `users` has `"*"`, which takes everyone who signs in for an Editor. A Worker from before v0.11.0, the first release with roles, also can't open a **Volume** used since the upgrade, as its database is newer.
 - **Deploy the release before adding the first `viewers`.** An object can run the old code for some minutes after a deploy, and that code knows no roles, so it would take someone the new Worker lets in as a Viewer for an Editor.
 - **Mounts and the web app don't show the role yet** (#772, #773). Until they do, a Viewer finds out from the refusal.
 - **Cost:** no meter moves. The role comes from the config, in memory, so there are no new requests, KV reads, rows or R2 operations.
