@@ -89,6 +89,10 @@ function resultOf<C extends NonNullable<Reply["result"]["case"]>>(reply: Reply, 
   return result.value as ResultOf<C>;
 }
 
+function detailOf(reply: Reply): string | undefined {
+  return reply.result.case === "error" ? reply.result.value.detail : undefined;
+}
+
 function codeOf(reply: Reply): Code | "ok" {
   return reply.result.case === "error" ? reply.result.value.code : "ok";
 }
@@ -300,7 +304,8 @@ describe("a Viewer's calls (ADR 0053)", () => {
     const before = await rows();
     log.mockClear();
     const refused = await bob.client.call(call(f));
-    expect(refused.result).toMatchObject({ case: "error", value: { code: Code.ACCESS_DENIED, detail: expect.stringMatching(/Viewer|only an Editor/) as string } });
+    expect(codeOf(refused)).toBe(Code.ACCESS_DENIED);
+    expect(detailOf(refused)).toMatch(/Viewer|only an Editor/);
     expect(await rows()).toBe(before);
     expect(log).not.toHaveBeenCalled();
     await alice.client.call({ case: "lookup", value: { path: [] } });
@@ -478,7 +483,8 @@ describe("an object whose config can't be read", () => {
     setObjectVolumes(setting);
     await restart();
     const refused = await bob.client.call(commit(file, await newChunk(), 0n, true));
-    expect(refused.result).toMatchObject({ case: "error", value: { code: Code.ACCESS_DENIED, detail: expect.stringContaining("can't read its config") as string } });
+    expect(codeOf(refused)).toBe(Code.ACCESS_DENIED);
+    expect(detailOf(refused)).toContain("can't read its config");
     expect(codeOf(await bob.client.call({ case: "open", value: { path: ["new"], disposition: Disposition.CREATE } }))).toBe(Code.ACCESS_DENIED);
     expect(codeOf(await bob.client.call({ case: "listDeleted", value: {} }))).toBe(Code.ACCESS_DENIED);
     expect(codeOf(await bob.client.call({ case: "getExtents", value: { id: file.id } }))).toBe("ok");

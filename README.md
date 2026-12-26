@@ -54,7 +54,7 @@ A multi-user file system on Cloudflare Workers, Durable Objects and R2, which Wi
 | Backups outside Cloudflare | ✅ | `flarefs backup run` to a folder or an S3-compatible bucket, daily if scheduled, `flarefs backup verify` to check it, `flarefs backup prune` to delete old snapshots from a folder, and `flarefs restore` for a file, a folder or a whole **Volume** (ADR 0028); pruning a bucket in [#687](https://github.com/andrewheberle/flarefs/issues/687) |
 | **Access** | | |
 | Per-user sign-in through one identity provider | ✅ | The Worker's own OAuth server (ADR 0034), for `flarefs login`, the web app and agents |
-| Per-**Volume** lists of who may use it | ✅ | Each **Volume**'s `users` list, for every client that signs in |
+| Per-**Volume** lists of who may use it | ✅ | Each **Volume**'s `users` and `viewers` lists, for every client that signs in |
 | Service accounts for mounts in CI, scripts and servers | ✅ | Keys the operator issues, scoped and expiring (ADR 0036), taken by `flarefs mount`, `flarefs history`, `flarefs holders` and `flarefs restore --to-volume` |
 | Service accounts for agents | ✅ | Keys with the `mcp` scope, given to an MCP client as a bearer header |
 | Service accounts for backups | ✅ | Keys with the `backup` scope, which read a **Volume**'s encrypted export and chunks, and nothing else (ADR 0028) |

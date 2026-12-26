@@ -390,7 +390,7 @@ Connecting asks you to sign in through your organisation's identity provider, th
 
 These menus move between releases of each app; any client that speaks MCP over Streamable HTTP with OAuth works.
 
-An agent with no person to sign in, such as one in a CI job or a scheduled script, uses a **Service account**'s key with the `mcp` scope instead, which your operator issues ([operating.md](operating.md#service-accounts)). It sees the **Volumes** whose `users` list names the account, and nothing else. Configure the client with the `/mcp` address and the key as a bearer header, `Authorization: Bearer flarefs_sa_…`, and no OAuth. Give the key through the client's config, never as an option's value on the command line, where other users can see it. For Claude Code, a `.mcp.json` reads it from `FLAREFS_SERVICE_KEY` when Claude Code starts:
+An agent with no person to sign in, such as one in a CI job or a scheduled script, uses a **Service account**'s key with the `mcp` scope instead, which your operator issues ([operating.md](operating.md#service-accounts)). It sees the **Volumes** whose `users` or `viewers` list names the account, and nothing else. Configure the client with the `/mcp` address and the key as a bearer header, `Authorization: Bearer flarefs_sa_…`, and no OAuth. Give the key through the client's config, never as an option's value on the command line, where other users can see it. For Claude Code, a `.mcp.json` reads it from `FLAREFS_SERVICE_KEY` when Claude Code starts:
 
 ```json
 {

@@ -462,9 +462,10 @@ const REFUSALS: ReadonlyMap<Code, string> = new Map([
   [Code.NOT_A_FOLDER, "A name on the path is a file, not a folder."],
   [Code.IS_A_FOLDER, "That's a folder, not a file: list it with list_folder."],
   [Code.DELETE_PENDING, "The file is being deleted, so it can't be read. An Editor can read its earlier Generations, with list_history."],
-  // A tool opens nothing for writing, so only a Viewer meets it, when the
-  // Volume's object has a newer config than the Worker.
-  [Code.ACCESS_DENIED, VIEWER],
+  // A tool opens nothing for writing, so this is the Volume's object refusing
+  // a Viewer by a newer config than the Worker's, or anyone while it can't
+  // read its config.
+  [Code.ACCESS_DENIED, `${VIEWER} If you are an Editor, the server can't read its config just now: try again later.`],
   [Code.INVALID_NAME, "A name on the path isn't valid."],
   [Code.INVALID_ARGUMENT, "A name or value isn't valid."],
 ]);

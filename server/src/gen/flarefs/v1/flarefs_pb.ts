@@ -2740,7 +2740,8 @@ export enum Code {
    * access it needs; or a classic rename would replace a folder, a read-only
    * file or a file another Session has open, or move a folder with something
    * inside it open in another Session (ADR 0007). Or the call is one that only
-   * an Editor may make, and the Principal is a Viewer (ADR 0053).
+   * an Editor may make, and the Principal is a Viewer, or the server can't read
+   * its config to tell (ADR 0053).
    *
    * @generated from enum value: CODE_ACCESS_DENIED = 15;
    */

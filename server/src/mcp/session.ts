@@ -43,7 +43,7 @@ export interface WorkerSession {
   close(): void;
 }
 
-/** What a Volume's object is told of the Volume's config with each Session. */
+/** What of a Volume's config each Session is opened with. Its object is told the Principal's role, not the lists. */
 export type SessionVolume = Pick<VolumeConfig, "label" | "size" | "users" | "viewers">;
 
 /**

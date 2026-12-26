@@ -1313,7 +1313,8 @@ export class VolumeObject extends DurableObject<Env> {
    * let through. The object's own config decides. The Worker can have a newer
    * one for some minutes after a deploy, and let in someone this one doesn't
    * list. The object then goes by the Worker's word, as it does for letting
-   * them in at all, until it wakes with the newer config or they renew.
+   * them in at all, until it wakes with the newer config. A Worker from before
+   * there were roles sends none, and lets in only Editors.
    */
   private roleNow(attachment: Attachment): Role | null {
     const roles = this.roles();

@@ -10,12 +10,13 @@ Everyone on a **Volume**'s `users` list (ADR 0034) can read and change everythin
 - **Viewers see the present, not the past.** Earlier **Generations** and deleted files hold what someone chose to replace or remove, so they're for Editors only, by every route: the lists, a **Generation**'s extents by its number, and the MCP tools. Later history features are for Editors too.
 - **Everything that changes the Volume needs an Editor:** creating, writing, renaming, deleting, setting attributes and times, committing, restoring and uploading a chunk. So does asking which chunks are missing, which only an upload needs, and only Editors are asked to upload lost chunks (ADR 0030). An `Open` is judged by what it asks for: a Viewer's is refused if it asks to write or delete, always replaces the content, or would create the file.
 - **A Viewer can still block an Editor.** Opening a file with a **Share mode** that refuses others' writes registers a **Handle**, as for anyone, so an Editor can find a file **Locked** by a Viewer. Office depends on **Share modes** meaning the same to everyone, and `flarefs holders` says who it is.
-- **Every call is in one group or the other.** One table in the server gives the role each call needs, and a call missing from it doesn't compile. Every MCP tool and chunk route states its need in the same way.
+- **Every call is in one group or the other.** One table in the server gives the role each call needs, and a call missing from it doesn't compile. Every MCP tool that opens a **Session** states its need too. Of the HTTP routes, only uploading a chunk needs an Editor.
 - **The object decides, from its own config, for each call.** It works the role out before the call is held, restores anything or changes a row, and again when a held **Commit** (ADR 0021) lands. The role isn't stored, so a change reaches open and resumed **Sessions** as soon as the object runs the new config, without closing them.
   - If the object can't read its config, it refuses whatever needs an Editor, rather than guess.
   - If its config lists the **Principal** nowhere, but the Worker let them in, the two are on different configs just after a deploy. The object then takes the role the Worker gave when the **Session** connected, so someone just added as a Viewer isn't an Editor for those minutes.
 - **The refusal is `CODE_ACCESS_DENIED`,** which existing clients already show as access denied. An upload answers 403.
 - **An Editor made a Viewer keeps the Handles they have** until they close them, but can't write through them. A held or later **Commit** is refused, so unsaved changes stay on the **Device**.
+- **A delete they had already marked still happens.** An Editor who marked a file **Delete pending** and is then made a Viewer can't take it back, so it's deleted as its last **Handle** closes. Their **Handle** only finishes what they did as an Editor.
 - **The client is told its role** when a **Session** opens and each time it renews. It's for showing, not for enforcing. A client told none, by an older server, takes itself for an Editor.
 - **A Viewer's Service account can take a Backup.** The `backup` scope reads the history too, but encrypted, and nothing in it can be read without the master key (ADR 0028). So a **Backup**'s account needn't be able to change the **Volume**.
 
@@ -24,7 +25,8 @@ Everyone on a **Volume**'s `users` list (ADR 0034) can read and change everythin
 - A file they have open stays at the **Generation** they opened, until they close it.
 - Content they've read, before or after becoming a Viewer, may still be in their **Device**'s cache.
 - A chunk is downloaded by its hash, and the server doesn't check that a current file uses it. So whoever knows an old chunk's exact hash can download it while the history keeps it. Hashes come only with a file's extents, so a Viewer knows those of content they could once read.
-- A deleted file that's still open somewhere can be read by its ID, as those who have it open need.
+- A deleted file that's still open somewhere can be read by its ID. An open that reads and lets others do anything registers no **Handle**, so the server can't tell whether a Viewer asking for its content has it open.
+- Asking what changed in a file since a **Generation** they hold gives only the current content's extents, not the old ones.
 
 ## Considered options
 
@@ -38,7 +40,7 @@ Everyone on a **Volume**'s `users` list (ADR 0034) can read and change everythin
 
 ## Consequences
 
-- **This replaces the lines of ADRs 0034 and 0036 that leave roles for Phase 3.** An admin role, which ADRs 0028 and 0041 among others mention, is still to come.
+- **This replaces the lines of ADRs 0034 and 0036 that leave roles for Phase 3,** and ADR 0022's that everyone who can read a file can see who changed it. An admin role, which ADRs 0028 and 0041 among others mention, is still to come.
 - **An older server ignores `viewers`.** Rolled back to one, the Worker lets in only those on `users`, so Viewers lose access rather than gain any, unless `users` has `"*"`, which makes everyone who signs in an Editor again.
 - **Deploy the release before adding the first `viewers`.** An object can run the old code for some minutes after a deploy, and that code knows no roles, so it would take someone the new Worker lets in as a Viewer for an Editor.
 - **Mounts and the web app don't show the role yet** (#772, #773). Until they do, a Viewer finds out from the refusal.

@@ -3,7 +3,7 @@ export interface Principal {
   /**
    * The email of whoever signed in, through the identity provider (ADR 0034),
    * in lower case, or a service account's `svc:<name>` (ADR 0036). Each
-   * Volume's `users` list names who may use it.
+   * Volume's `users` and `viewers` lists name who may use it.
    */
   readonly name: string;
   /**
