@@ -286,7 +286,7 @@ func TestPrefetchLimit(t *testing.T) {
 				cached[e.Hash] = i < len(tt.cached) && tt.cached[i]
 				off += int64(n)
 			}
-			got := toPrefetch(fresh, func(h [32]byte) bool { return cached[h] })
+			got := toPrefetch(fresh, func(h [32]byte) bool { return cached[h] }, prefetchLimit)
 			if len(got) != tt.want {
 				t.Errorf("prefetches %d chunks, want %d", len(got), tt.want)
 			}

@@ -1333,7 +1333,7 @@ func TestReadaheadLeavesTransfersForReads(t *testing.T) {
 		// Readahead from many files at once asks for more chunks than it
 		// may download at once.
 		for _, e := range c.Extents[:asked] {
-			s.Prefetch(t.Context(), e)
+			s.readAhead(t.Context(), fileKey{}, nil, e)
 		}
 		synctest.Wait()
 		if n := f.inFlight.Load(); n != ahead {
@@ -2021,7 +2021,8 @@ func TestStoreCloseStopsFetches(t *testing.T) {
 		start func(ctx context.Context, s *Store, e Extent)
 	}{
 		{"a read's", func(ctx context.Context, s *Store, e Extent) { _, _ = s.ReadAt(ctx, e, make([]byte, 1), 0) }},
-		{"readahead's", func(ctx context.Context, s *Store, e Extent) { s.Prefetch(ctx, e) }},
+		{"readahead's", func(ctx context.Context, s *Store, e Extent) { s.readAhead(ctx, fileKey{}, nil, e) }},
+		{"a prefetch's", func(ctx context.Context, s *Store, e Extent) { s.Prefetch(ctx, []Extent{e}) }},
 		{"a wanted chunk's", func(ctx context.Context, s *Store, e Extent) { s.Want(ctx, e) }},
 	}
 	for _, tt := range tests {
@@ -2051,7 +2052,8 @@ func TestStoreCloseStopsFetches(t *testing.T) {
 			if !h.ended.Load() {
 				t.Error("Close returned with the fetch still running")
 			}
-			s.Prefetch(t.Context(), missing)
+			s.readAhead(t.Context(), fileKey{}, nil, missing)
+			<-s.Prefetch(t.Context(), []Extent{missing}).Done()
 			s.Want(t.Context(), missing)
 			if _, err := s.ReadAt(t.Context(), missing, make([]byte, 1), 0); !errors.Is(err, ErrClosed) {
 				t.Errorf("a read after Close: err = %v, want ErrClosed", err)

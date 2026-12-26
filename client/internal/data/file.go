@@ -250,7 +250,7 @@ func (f *File) readahead(ctx context.Context, ss []span) {
 		to := min(f.content.locate(horizon-1), f.content.locate(f.read-1)+MaxReadaheadChunks)
 		for i := from; i <= to; i++ {
 			e := f.content.Extents[i]
-			if !f.store.prefetch(ctx, f.key(), &f.large, e) {
+			if !f.store.readAhead(ctx, f.key(), &f.large, e) {
 				break
 			}
 			f.fetched = e.Offset + int64(e.Length)

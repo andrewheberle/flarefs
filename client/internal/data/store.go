@@ -67,7 +67,7 @@ const LargeRun = 8 << 20
 
 // ReadaheadQueue is the most chunks readahead may have asked for and not
 // yet fetched, across every file, counting the ReadaheadTransfers
-// downloading (#505). Prefetch refuses a chunk past it rather than wait, so
+// downloading (#505). readAhead refuses a chunk past it rather than wait, so
 // a read never waits on readahead, and a reader's next read asks again.
 // It holds two files' full windows of the smallest chunks: a reader that
 // reads ahead of its downloads, such as one skipping to chunks already
@@ -139,6 +139,8 @@ type Store struct {
 	// queued holds a place for each chunk readahead has asked for and not
 	// yet fetched, of ReadaheadQueue.
 	queued chan struct{}
+	// prefetches holds the chunks Prefetch was asked for. mu guards it.
+	prefetches prefetcher
 	// background tracks the goroutines that prefetch and download chunks,
 	// for Close to wait for. Start one with goBackground.
 	background sync.WaitGroup
@@ -775,23 +777,16 @@ func (s *Store) Put(hash [32]byte, b []byte) error {
 	return nil
 }
 
-// Prefetch fetches the extent's chunk in the background, if it isn't cached,
-// once one of the ReadaheadTransfers places is free. As no reader is known to
-// want it, it gives way to any read waiting on a download, and for YieldFor
-// after: it then starts only with fewer than YieldingTransfers places taken.
-// The fetch carries on after ctx ends, until Close, but is traced as part of
-// its span.
+// readAhead fetches the extent's chunk in the background, if it isn't cached,
+// once one of the ReadaheadTransfers places is free. It's for file's
+// readahead, which gives way to reads of other files while large is set. The
+// fetch carries on after ctx ends, until Close, but is traced as part of its
+// span.
 //
 // It reports whether the chunk is cached or on its way. It refuses, without
 // waiting, a chunk past the ReadaheadQueue already waiting or downloading,
 // and once the Store is closed.
-func (s *Store) Prefetch(ctx context.Context, e Extent) bool {
-	return s.prefetch(ctx, fileKey{}, nil, e)
-}
-
-// prefetch is Prefetch for file's readahead, which gives way to reads of other
-// files while large is set.
-func (s *Store) prefetch(ctx context.Context, file fileKey, large *atomic.Bool, e Extent) bool {
+func (s *Store) readAhead(ctx context.Context, file fileKey, large *atomic.Bool, e Extent) bool {
 	k, err := s.key()
 	if err != nil {
 		return false
@@ -822,7 +817,7 @@ func (s *Store) prefetch(ctx context.Context, file fileKey, large *atomic.Bool, 
 			return
 		}
 		if _, _, err := s.ensure(ctx, k, name, e, true, nil); err != nil {
-			s.log.DebugContext(ctx, "prefetching a chunk", logattr.Local("chunk", hex.EncodeToString(e.Hash[:])), logattr.Local("err", err))
+			s.log.DebugContext(ctx, "reading a chunk ahead", logattr.Local("chunk", hex.EncodeToString(e.Hash[:])), logattr.Local("err", err))
 		}
 	})
 	if !ok {
@@ -834,7 +829,7 @@ func (s *Store) prefetch(ctx context.Context, file fileKey, large *atomic.Bool, 
 
 // Want fetches the extent's chunk in the background, if it isn't cached,
 // for a reader that will wait on it soon, such as a Commit that knows what
-// its cut reads (#506). Unlike Prefetch it takes no readahead place, so its
+// its cut reads (#506). Unlike readahead it takes no readahead place, so its
 // fetches may use every one of the MaxTransfers, and they aren't counted
 // as readahead. The fetch carries on after ctx ends, until Close, but is
 // traced as part of its span.

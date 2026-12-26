@@ -130,13 +130,17 @@ func (f *FS) handleOn(e vfs.Entry, h uint64, empty bool, o *flarefsv1.Open, kept
 	}
 }
 
-// addOpen adds h, an open of e that began in reconnect round opened, to the
-// FS's opens.
+// addOpen adds h, a program's open of e that began in reconnect round opened,
+// to the FS's opens. Every way a program opens a file comes here, so the next
+// save of it by another Session is prefetched (prefetchOpen).
 func (f *FS) addOpen(h *handle, e vfs.Entry, opened uint64) {
 	if !e.Folder && h.reopen.GetPosix() {
 		f.Hold(e)
 	}
 	f.addHandle(h, opened)
+	f.hmu.Lock()
+	defer f.hmu.Unlock()
+	delete(f.prefetched, h.id)
 }
 
 // acquire returns the Working copy for a new open of the file id at
