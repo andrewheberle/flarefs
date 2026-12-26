@@ -263,7 +263,7 @@ The design review's plan is in phases. Phases 0 and 1 (decisions and spikes) are
 - **Releases:** deploying the Worker from CI on a release tag ([#204](https://github.com/andrewheberle/flarefs/issues/204)).
 - **Web access** ([#209](https://github.com/andrewheberle/flarefs/issues/209), ADRs 0025 and 0026): a file manager in the browser, signed in through the Worker's own OAuth server (ADR 0034), in three slices. Sign in, browse and download ([#210](https://github.com/andrewheberle/flarefs/issues/210)) new folder, rename, move and delete ([#211](https://github.com/andrewheberle/flarefs/issues/211)), and uploads ([#212](https://github.com/andrewheberle/flarefs/issues/212)), which are all done.
 - **A tray app** ([#444](https://github.com/andrewheberle/flarefs/issues/444), ADR 0044), in order:
-  1. a mount whose sign-in ends staying up, **Signed out**, until its user signs in again ([#445](https://github.com/andrewheberle/flarefs/issues/445));
+  1. a mount whose sign-in ends staying up, **Signed out**, until its user signs in again ([#445](https://github.com/andrewheberle/flarefs/issues/445)), which is done;
   2. a local channel each mount serves, with its state ([#446](https://github.com/andrewheberle/flarefs/issues/446));
   3. `flarefs tray`, with each **Volume**'s state and Sign in, Open and Show log ([#447](https://github.com/andrewheberle/flarefs/issues/447)), then notifications ([#448](https://github.com/andrewheberle/flarefs/issues/448));
   4. starting it without a console window ([#449](https://github.com/andrewheberle/flarefs/issues/449)), and at sign-in, from the MSI ([#450](https://github.com/andrewheberle/flarefs/issues/450)) and the Linux packages ([#451](https://github.com/andrewheberle/flarefs/issues/451)).

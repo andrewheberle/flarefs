@@ -162,18 +162,3 @@ func startMountWith(t *testing.T, addr, cache string, environ []string, flags ..
 	dir, point, extra := newMountpoint(t)
 	return mountOn(t, addr, cache, dir, point, extra, environ, flags)
 }
-
-// refuse makes the stand-in provider refuse every refresh from now on, as
-// for a user disabled at the provider.
-func (p *provider) refuse() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.refused = true
-}
-
-// allow lets refreshes through again.
-func (p *provider) allow() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.refused = false
-}

@@ -13,7 +13,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -21,11 +20,6 @@ import (
 	"github.com/andrewheberle/flarefs/client/internal/oauth"
 	"github.com/andrewheberle/flarefs/client/internal/oauth/oauthtest"
 )
-
-// shortTokenTTL is how long the access tokens of the server
-// TestSessionRenewsItsSignIn starts last, in seconds:
-// FLAREFS_ACCESS_TOKEN_TTL's least.
-const shortTokenTTL = 60
 
 // TestSessionRenewsItsSignIn checks that a mount keeps its Session through
 // its sign-in's expiries, renewing it in place (ADR 0041). On a server of
@@ -124,31 +118,6 @@ func TestSessionRenewsItsSignIn(t *testing.T) {
 	if n := strings.Count(a.logText(), `msg="session started"`); n != 1 {
 		t.Errorf("%d Sessions started, want 1, with one Hello", n)
 	}
-}
-
-// startOwnServer starts a wrangler dev of the test's own, with vars set, and
-// returns its address, the file with its master key, and a function that
-// stops it. It's stopped when the test ends, after its mounts, if it hasn't
-// been.
-func startOwnServer(t *testing.T, name string, vars ...string) (addr, key string, stop func()) {
-	t.Helper()
-	// A directory of its own each time, as each start makes a new master
-	// key, which can't open the Volume key an earlier run's state holds.
-	dir := t.TempDir()
-	addr, pid, err := startWrangler(dir, name, vars...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	stop = sync.OnceFunc(func() { killTree(pid) })
-	t.Cleanup(func() {
-		stop()
-		if t.Failed() {
-			if b, err := os.ReadFile(filepath.Join(dir, "wrangler-"+name+".log")); err == nil {
-				t.Logf("its wrangler dev's log:\n%s", b)
-			}
-		}
-	})
-	return addr, masterKeyFile(dir, name), stop
 }
 
 // mountSignedInAt mounts the dev Volume from the server at addr, with a

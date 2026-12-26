@@ -232,6 +232,41 @@ func startWrangler(tmp, name string, vars ...string) (string, int, error) {
 	return addr, w.Process.Pid, nil
 }
 
+// shortTokenTTL is how long the access tokens of a server that a test starts
+// for that last, in seconds: FLAREFS_ACCESS_TOKEN_TTL's least. It's less than
+// oauth.RefreshMargin, so a mount renews its sign-in before every call.
+const shortTokenTTL = 60
+
+// startOwnServer starts a wrangler dev of the test's own, with vars set, and
+// returns its address, the file with its master key, and a function that
+// stops it. It's stopped when the test ends, after its mounts, if it hasn't
+// been.
+func startOwnServer(t *testing.T, name string, vars ...string) (addr, key string, stop func()) {
+	t.Helper()
+	// A directory of its own each time, as each start makes a new master
+	// key, which can't open the Volume key an earlier run's state holds.
+	dir, err := os.MkdirTemp(env.tmp, name+"-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr, pid, err := startWrangler(dir, name, vars...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop = sync.OnceFunc(func() { killTree(pid) })
+	t.Cleanup(func() {
+		// Not t.TempDir, as Windows may not let go of its files at once.
+		defer func() { _ = os.RemoveAll(dir) }()
+		stop()
+		if t.Failed() {
+			if b, err := os.ReadFile(filepath.Join(dir, "wrangler-"+name+".log")); err == nil {
+				t.Logf("its wrangler dev's log:\n%s", b)
+			}
+		}
+	})
+	return addr, masterKeyFile(dir, name), stop
+}
+
 // masterKeyFile is where startWrangler, given the same tmp and name, puts
 // the server's master key.
 func masterKeyFile(tmp, name string) string { return filepath.Join(tmp, "master-key"+name) }
