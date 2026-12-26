@@ -281,7 +281,7 @@ func TestSettleWaitsForEverySession(t *testing.T) {
 					t.Fatal(err)
 				}
 				// The quiet time starts once nothing is in progress.
-				if took := time.Since(start); took < tt.takes+DefaultQuiet-50*time.Millisecond || took > tt.takes+DefaultQuiet+100*time.Millisecond {
+				if took := time.Since(start); took < tt.takes+DefaultQuiet || took > tt.takes+DefaultQuiet+100*time.Millisecond {
 					t.Errorf("settled after %s, want about %s", took, tt.takes+DefaultQuiet)
 				}
 			})

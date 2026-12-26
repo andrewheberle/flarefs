@@ -16,10 +16,37 @@ import (
 // mounts runs a scenario on running mounts, one per Session, in the
 // scenario's folder inside the working folder.
 type mounts struct {
-	cfg    *config
+	cfg     *config
+	metrics *metricsReader
+	sc      *scenario.Scenario
+	stderr  io.Writer
+}
+
+// metricsReader reads each Session's mount's metrics, and warns once for
+// each whose client is too old to say what's in progress. It lasts for the
+// whole run, as a restart can bring back a different client.
+type metricsReader struct {
 	client *http.Client
-	sc     *scenario.Scenario
+	urls   map[string]string
 	stderr io.Writer
+	warned map[string]bool
+}
+
+// scrape returns the counts of session's mount, and what it has in
+// progress, which is nothing if it doesn't say.
+func (r *metricsReader) scrape(ctx context.Context, session string) (scenario.Counts, scenario.InFlight, error) {
+	c, f, err := scenario.Scrape(ctx, r.client, r.urls[session])
+	if err != nil {
+		return nil, scenario.InFlight{}, err
+	}
+	if f != nil {
+		return c, *f, nil
+	}
+	if !r.warned[session] {
+		r.warned[session] = true
+		_, _ = fmt.Fprintf(r.stderr, "flarefs-bench: warning: the mount of Session %s is of an older client, whose metrics don't say what's in progress, so its counts may miss late replies\n", session)
+	}
+	return c, scenario.InFlight{}, nil
 }
 
 // restartWithin is how long the mounts have to answer again after the
@@ -31,12 +58,7 @@ func (m *mounts) Dir(session string) string {
 }
 
 func (m *mounts) Counts(ctx context.Context, session string) (scenario.Counts, scenario.InFlight, error) {
-	c, f, err := scenario.Scrape(ctx, m.client, m.cfg.metrics[session])
-	if f == nil {
-		// An older client: run has warned of it.
-		return c, scenario.InFlight{}, err
-	}
-	return c, *f, err
+	return m.metrics.scrape(ctx, session)
 }
 
 // Restart runs the restart command, then waits until each Session's mount

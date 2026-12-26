@@ -197,14 +197,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return errors.New("no scenario to run")
 	}
 
-	client := &http.Client{Timeout: 10 * time.Second}
-	for s, url := range cfg.metrics {
-		_, inFlight, err := scenario.Scrape(ctx, client, url)
-		if err != nil {
+	metrics := &metricsReader{client: &http.Client{Timeout: 10 * time.Second}, urls: cfg.metrics, stderr: stderr, warned: map[string]bool{}}
+	for s := range cfg.metrics {
+		if _, _, err := metrics.scrape(ctx, s); err != nil {
 			return fmt.Errorf("the mount of Session %s: %w", s, err)
-		}
-		if inFlight == nil {
-			_, _ = fmt.Fprintf(stderr, "flarefs-bench: warning: the mount of Session %s is of an older client, whose metrics don't say what's in progress, so its counts may miss late replies\n", s)
 		}
 	}
 	work := filepath.Join(cfg.mounts["a"], cfg.folder)
@@ -223,7 +219,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	results := &scenario.Results{Platform: runtime.GOOS, Target: cfg.target, CPU: scenario.CPU(), Started: time.Now().UTC()}
 	var failed []string
 	for _, sc := range todo {
-		r, err := runOne(ctx, sc, cfg, client, stderr)
+		r, err := runOne(ctx, sc, cfg, metrics, stderr)
 		if err != nil {
 			_, _ = fmt.Fprintf(stdout, "%s failed: %v\n", sc.Name, err)
 			failed = append(failed, sc.Name)
@@ -269,8 +265,8 @@ func writeReport(w io.Writer, r *scenario.Result) error {
 }
 
 // runOne runs sc in a folder of its own inside the working folder.
-func runOne(ctx context.Context, sc *scenario.Scenario, cfg *config, client *http.Client, stderr io.Writer) (*scenario.Result, error) {
-	tgt := &mounts{cfg: cfg, client: client, sc: sc, stderr: stderr}
+func runOne(ctx context.Context, sc *scenario.Scenario, cfg *config, metrics *metricsReader, stderr io.Writer) (*scenario.Result, error) {
+	tgt := &mounts{cfg: cfg, metrics: metrics, sc: sc, stderr: stderr}
 	if err := os.Mkdir(tgt.Dir("a"), 0o755); err != nil {
 		return nil, fmt.Errorf("making the scenario's folder: %w", err)
 	}

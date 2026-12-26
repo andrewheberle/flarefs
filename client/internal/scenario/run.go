@@ -487,7 +487,7 @@ func settle(ctx context.Context, tgt Target, sessions []string, quiet time.Durat
 		}
 		return true
 	}
-	last, _, err := scrape()
+	last, wasBusy, err := scrape()
 	if last == nil || err != nil {
 		return nil, err
 	}
@@ -501,8 +501,9 @@ func settle(ctx context.Context, tgt Target, sessions []string, quiet time.Durat
 			return nil, err
 		}
 		switch {
-		case busy != "" || !same(cur, last):
-			last, stable = cur, time.Now()
+		// The quiet time starts at the first scrape with nothing in progress.
+		case busy != "" || wasBusy != "" || !same(cur, last):
+			last, wasBusy, stable = cur, busy, time.Now()
 		case time.Since(stable) >= quiet:
 			return cur, nil
 		}

@@ -202,6 +202,30 @@ func TestRunWarnsOfAnOlderClient(t *testing.T) {
 	}
 }
 
+func TestRunWarnsOfAnOlderClientAfterARestart(t *testing.T) {
+	mount := t.TempDir()
+	log := filepath.Join(t.TempDir(), "restarts")
+	// The restart command starts a client without the gauges.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if _, err := os.Stat(log); err == nil {
+			return
+		}
+		_, _ = w.Write([]byte("flarefs_server_calls_in_flight 0\n" +
+			"flarefs_chunk_transfers_in_flight{direction=\"upload\"} 0\n" +
+			"flarefs_chunk_transfers_in_flight{direction=\"download\"} 0\n"))
+	}))
+	t.Cleanup(srv.Close)
+	var stdout, stderr bytes.Buffer
+	err := run(t.Context(), append(append([]string{}, fast...), "-a", mount, "-a-metrics", srv.URL,
+		"-run", "^lookup-missing$", "-repeat", "2", "-restart", `echo restarted >> "`+log+`"`), &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("run = %v\n%s", err, stderr.String())
+	}
+	if got := strings.Count(stderr.String(), "warning: the mount of Session a "); got != 1 {
+		t.Errorf("%d warnings, want 1:\n%s", got, stderr.String())
+	}
+}
+
 func TestRunRefusesAnExistingFolder(t *testing.T) {
 	mount := t.TempDir()
 	kept := filepath.Join(mount, "work", "keep.txt")
