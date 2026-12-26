@@ -6,7 +6,33 @@ FlareFS is in beta, released as 0.x pre-releases. A 0.x release can still make b
 
 ## Installing
 
-Install the client from a release, as the repo's [README.md](../README.md#installing) describes:
+On **Debian and Ubuntu**, on amd64 or arm64, install the client from the apt repository, which gets each release from v0.11.0 on:
+
+```sh
+sudo install -d -m 755 /etc/apt/keyrings
+sudo curl -fsSL https://raw.githubusercontent.com/andrewheberle/flarefs/main/client/packaging/linux/flarefs-apt.asc -o /etc/apt/keyrings/flarefs.asc
+sudo chmod 644 /etc/apt/keyrings/flarefs.asc
+echo "deb [signed-by=/etc/apt/keyrings/flarefs.asc] https://packages.hebs.net.au/flarefs stable main" |
+  sudo tee /etc/apt/sources.list.d/flarefs.list
+sudo apt update
+sudo apt install flarefs
+```
+
+The key comes from this repo, not from the server that has the packages. It goes in a file of its own, and `signed-by` has apt accept it for this repository only. After that, `sudo apt update && sudo apt upgrade` moves to each new release. The repository lists only the newest version: for an older one, download its `.deb`. If `apt update` says "Hash Sum mismatch", a release is being published: run it again a minute later.
+
+**An upgrade doesn't change a mount that's running.** It goes on with the old version until you restart it, so do that once nothing on it is in use:
+
+```sh
+# Mounts with the flarefs@ user unit
+systemctl --user daemon-reload
+systemctl --user restart flarefs@<volume ID>
+# Mounts with the flarefs-service@ system unit
+sudo systemctl restart flarefs-service@<volume ID>
+```
+
+Stop a mount you started by hand, and run `flarefs mount` again.
+
+You can still install the client from a release's downloads instead, as the repo's [README.md](../README.md#installing) describes:
 
 - **Linux:** the `.deb` or `.rpm`, which installs `/usr/bin/flarefs`, FUSE 3 and the systemd units below, or the `.tar.gz` with FUSE 3 installed yourself (`/dev/fuse` and `fusermount3`), which has the units in `contrib/systemd`.
 - **Windows:** [WinFsp](https://winfsp.dev) first, then the `.msi`.

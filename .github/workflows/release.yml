@@ -11,6 +11,11 @@ name: Release
 # GoReleaser also pushes the container image to ghcr.io, with the version's
 # tag only, and "latest" moves to it after publishing (ADR 0045).
 #
+# Also after publishing, the apt job puts the release's .deb packages in the
+# apt repository at https://packages.hebs.net.au/flarefs, an R2 bucket, and
+# signs its index with a GPG key. A tag with a pre-release suffix is skipped.
+# client/README.md has the setup it needs in the release environment.
+#
 # Signing uses Azure Artifact Signing through jsign, with an Entra token from
 # the release environment's federated credential. That environment deploys
 # from v* tags only, so only this workflow, on a tag, can sign.
@@ -37,6 +42,9 @@ env:
   SIGNING_ENDPOINT: swn.codesigning.azure.net
   SIGNING_ACCOUNT: ${{ vars.SIGNING_ACCOUNT_NAME }}
   SIGNING_PROFILE: ${{ vars.CERTIFICATE_PROFILE_NAME }}
+  # The same version as client.yml, which tests publish-apt.sh with it.
+  # renovate: datasource=rubygems depName=deb-s3
+  DEB_S3_VERSION: 26.1.0
 
 jobs:
   goreleaser:
@@ -310,3 +318,77 @@ jobs:
           digest() { docker buildx imagetools inspect "$1" --format '{{.Manifest.Digest}}'; }
           docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE:$TAG"
           [ "$(digest "$IMAGE:latest")" = "$(digest "$IMAGE:$TAG")" ]
+
+  # Publishes the released .deb packages to the apt repository. It's a job of
+  # its own, after publishing, so that apt never offers a version that isn't
+  # out, a failure doesn't affect the release, and it can be re-run by itself.
+  # A re-run for an old release leaves a newer version in place
+  # (client/packaging/linux/publish-apt.sh).
+  apt:
+    name: apt repository
+    needs: publish
+    # v0 releases are published too: GitHub marks them as pre-releases, but
+    # their tags have no suffix.
+    if: ${{ !contains(github.ref_name, '-') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: read
+    # For every tag, so that two releases don't race on the index. A waiting
+    # job is cancelled by the next one unless they queue.
+    concurrency:
+      group: apt-repository
+      cancel-in-progress: false
+      queue: max
+    steps:
+      # Only whether each secret is set, not its value.
+      - name: Check the release environment
+        env:
+          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY != '' }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID != '' }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY != '' }}
+          APT_GPG_KEY_ID: ${{ vars.APT_GPG_KEY_ID != '' }}
+          R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID != '' }}
+        run: |
+          missing=0
+          for name in APT_GPG_PRIVATE_KEY R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY APT_GPG_KEY_ID R2_ACCOUNT_ID; do
+            if [ "${!name}" != true ]; then
+              echo "::error::$name isn't set in the release environment (client/README.md)"
+              missing=1
+            fi
+          done
+          exit "$missing"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      # Each package must be in checksums.txt: sha256sum fails if it's given
+      # no line to check.
+      - name: Download the released packages
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          mkdir "$RUNNER_TEMP/apt"
+          cd "$RUNNER_TEMP/apt"
+          for deb in "flarefs_${TAG#v}_amd64.deb" "flarefs_${TAG#v}_arm64.deb"; do
+            gh release download "$TAG" --pattern "$deb"
+          done
+          gh release download "$TAG" --pattern checksums.txt
+          for deb in *.deb; do
+            awk -v name="$deb" '$2 == name' checksums.txt | sha256sum -c -
+          done
+      - name: Install deb-s3
+        run: sudo gem install deb-s3 --version "$DEB_S3_VERSION" --no-document
+      - name: Import the signing key
+        env:
+          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+        run: printf '%s\n' "$APT_GPG_PRIVATE_KEY" | gpg --batch --import
+      - name: Publish the packages
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          ENDPOINT: https://${{ vars.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
+          KEY: ${{ vars.APT_GPG_KEY_ID }}
+        run: client/packaging/linux/publish-apt.sh "$ENDPOINT" packages "$KEY" client/packaging/linux/flarefs-apt.asc "$RUNNER_TEMP"/apt/*.deb

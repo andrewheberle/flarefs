@@ -173,6 +173,28 @@ packaging/windows/build-msi.sh 1.2.3 dist/flarefs_windows_amd64_v1/flarefs.exe f
 
 The version must be the one stamped in the exe, the snapshot's version without its suffix, which the script checks. `go test ./packaging/windows/` checks the WiX source's GUIDs, the exe's version, and that it registers the WinFsp Launcher class as `contrib/windows/flarefs-launcher.ps1` does. Releases sign the exes as GoReleaser builds them, and the MSI after it's built, with `packaging/windows/sign.sh`, which signs only when `FLAREFS_SIGN=1` (`release.yml`). CI builds the MSI, unsigned, in the Debian container the release uses, then `packaging/windows/test-msi.ps1` installs it on Windows: refused without WinFsp, then installed, upgraded from the previous release's MSI when that has one, and uninstalled, checking the exe, the machine's `PATH` and the Launcher class each time.
 
+### The apt repository
+
+Once a release is published, `release.yml`'s `apt` job puts its two `.deb` packages in the apt repository at `https://packages.hebs.net.au/flarefs`, with `packaging/linux/publish-apt.sh`. That's the prefix `flarefs` of the R2 bucket `packages`, which another project's repository shares under a prefix of its own. The index lists only the newest version, signed with a GPG key that's for FlareFS alone, and the public key is beside it as `pubkey.gpg`. The install instructions fetch the same key from this repo instead, `packaging/linux/flarefs-apt.asc` on `main`, so that whoever can write to the bucket can't replace both the packages and the key: keep the file at that path. The script uploads nothing if the signing key doesn't match it. A tag with a pre-release suffix is skipped. If the job fails, re-run it by itself: the release isn't affected, and a job for an old release leaves a newer version in place. While it runs, `apt update` can fail with "Hash Sum mismatch" for some seconds, as `deb-s3` replaces the package lists before the signed index. That's a known limitation, and a later `apt update` works.
+
+It needs these in the `release` environment, which only `v*` tags can use, and fails naming any that's missing:
+
+| Name | Kind | Value |
+| --- | --- | --- |
+| `APT_GPG_PRIVATE_KEY` | secret | The private key, from `gpg --armor --export-secret-keys`: for signing only, without a passphrase, and backed up |
+| `APT_GPG_KEY_ID` | variable | The key's fingerprint, without spaces |
+| `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | secrets | An R2 API token with **Object Read & Write** on the `packages` bucket only |
+| `R2_ACCOUNT_ID` | variable | The Cloudflare account that has the bucket |
+
+To change the key:
+
+1. Replace `packaging/linux/flarefs-apt.asc` with both public keys, from `gpg --armor --export <old fingerprint> <new fingerprint>`, as new users fetch it from `main` while the index is still signed with the old key.
+2. Before the next release, put the new key in `APT_GPG_PRIVATE_KEY` and `APT_GPG_KEY_ID`.
+3. Tell users to fetch the key again, as the README's instructions do: apt refuses an index signed with a key it doesn't have.
+4. Once that release is out, take the old key out of the file.
+
+CI publishes the snapshot's packages with the same script to a [versitygw](https://github.com/versity/versitygw) on the runner, with a throwaway key, and installs and upgrades from there in a Debian container: `packaging/linux/test-apt.sh dist`. It needs Docker, `deb-s3` and the AWS CLI, and `FLAREFS_VERSITYGW` as for the integration tests.
+
 ## Generated code
 
 `internal/gen` is generated from `../proto` by `buf.gen.yaml`, with `protoc-gen-go` from the `tool` directive in `go.mod`. Regenerate it with `npm run generate` in `../server`, which generates the server's and the web app's code too, and commit the result.
