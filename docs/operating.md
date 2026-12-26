@@ -37,13 +37,13 @@ If the object can't read `FLAREFS_VOLUMES`, it logs an error and closes no **Ses
 
 Signing in gives each client a **Grant**. Access tokens last an hour and refresh tokens 30 days, renewed while in use. Each renewal asks the identity provider again, so a user the provider has disabled or removed loses access within the hour. A provider that gives no refresh token isn't asked again, and its users keep access until their **Grants** expire unused, 30 days after their last renewal.
 
-A mount renews its **Session**'s sign-in in place as its token is renewed (ADR 0041), so it keeps the files it has open, and their locks, through each hour. A **Session** whose token has expired can do nothing until it renews, but a **Device** left on, connected and idle, with a document open, keeps that document **Locked** after its user is disabled at the provider: until it sleeps or disconnects, or, once 30 days have passed since its token expired, until the **Volume** next pushes a change to its **Sessions**, which ends that one. Revoking by the user's email or the **Device**'s ID (step 3 below) frees those locks at once, even after the **Grant** has expired unused, 30 days after its last renewal.
+A mount renews its **Session**'s sign-in in place as its token is renewed (ADR 0041), so it keeps the files it has open, and their locks, through each hour. A **Session** whose token has expired can do nothing until it renews, but a **Device** left on, connected and idle, with a document open, keeps that document **Locked** after its user is disabled at the provider: until it sleeps or disconnects, or, once 30 days have passed since its token expired, until the **Volume** next pushes a change to its **Sessions**, which ends that one. Revoking by the user's email or the **Device**'s ID (step 2 below) frees those locks at once, even after the **Grant** has expired unused, 30 days after its last renewal.
 
 To offboard someone:
 
 1. Disable them at the provider.
-2. Take them off every **Volume**'s `users` and `viewers` lists, and deploy.
-3. Revoke their **Grants** by their email, which closes all their **Sessions** at once. Don't rely on revoking by `device` for this, as they may have signed in under other **Device** IDs. Without step 1, they could sign in again. If they signed in within the last few minutes, list their **Grants** again a few minutes later, and revoke any that appear, as KV can take a minute or more to show a new one.
+2. Revoke their **Grants** by their email, which closes all their **Sessions** at once. Don't rely on revoking by `device` for this, as they may have signed in under other **Device** IDs. Without step 1, they could sign in again. If they signed in within the last few minutes, list their **Grants** again a few minutes later, and revoke any that appear, as KV can take a minute or more to show a new one.
+3. Take them off every **Volume**'s `users` and `viewers` lists, and deploy. Do it after step 2, as taking someone off `viewers` makes them an Editor where `users` has `"*"`, until their **Sessions** end.
 
 The operator lists and revokes **Grants** with the admin token:
 
@@ -66,7 +66,7 @@ Every **Volume** refuses new **Sessions** with a revoked **Grant** from then on,
 
 A mount's sign-in can download only chunks whose hashes it learned from a **Session** while one was open, so nothing its user couldn't already read.
 
-So when offboarding someone, step 2 matters as well as step 3: once the Worker runs the new config, a **Volume** that no longer lists them refuses all their downloads, whatever they still hold. A **Volume** whose list is `"*"` doesn't, and takes a **Chunk pass** until it expires. If that hour matters, put a new `FLAREFS_CHUNK_PASS_KEY` ([deploying.md](deploying.md#7-set-the-secrets)). That ends every **Chunk pass**, which leaves only the minute or two, and other people's mounts carry on with their sign-ins.
+So when offboarding someone, step 3 matters as well as step 2: once the Worker runs the new config, a **Volume** that no longer lists them refuses all their downloads, whatever they still hold. A **Volume** whose list is `"*"` doesn't, and takes a **Chunk pass** until it expires. If that hour matters, put a new `FLAREFS_CHUNK_PASS_KEY` ([deploying.md](deploying.md#7-set-the-secrets)). That ends every **Chunk pass**, which leaves only the minute or two, and other people's mounts carry on with their sign-ins.
 
 The answer counts the **Grants** revoked and the **Sessions** closed. Revoking by `principal` alone, or by `device`, also closes **Sessions** whose **Grant** has expired, so it can close some when `revoked` is 0. It leaves **Service accounts**' **Sessions**, which are revoked as below. Revoking one `grant` closes only the **Sessions** it opened, and does nothing once it has expired, so use `device` or `principal` then.
 
@@ -80,10 +80,10 @@ Everyone on `users` is an **Editor**, who can read and change everything. Those 
 { "id": "main", "label": "Main", "users": ["alice@example.com"], "viewers": ["bob@example.com", "svc:nightly-backup"] }
 ```
 
-- **A name beats `"*"`.** With `"users": ["*"]` and `"viewers": ["bob@example.com"]`, everyone who signs in is an Editor except Bob. With `"viewers": ["*"]`, everyone can read, and only those named in `users` can change anything.
+- **A name beats `"*"`.** With `"users": ["*"]` and `"viewers": ["bob@example.com"]`, everyone who signs in is an Editor except Bob. So taking Bob off `viewers` there makes them an Editor, rather than keeping them out: to do that, follow the steps for offboarding (above). With `"viewers": ["*"]`, everyone can read, and only those named in `users` can change anything.
 - **An entry in both lists is a config error,** and the Worker refuses every request until it's fixed. The log line names it.
 - **To change someone's role,** move their entry from one list to the other, and deploy. It applies to their open **Sessions** within minutes, once the **Volume**'s object runs the new config, and they needn't do anything. If the object can't read `FLAREFS_VOLUMES`, it refuses everyone's changes until a deploy corrects it.
-- **An Editor made a Viewer** keeps the files they have open, and any locks, until they close them, but can't save to them. Have them save and close their work first, as later saves are refused.
+- **An Editor made a Viewer** keeps the files they have open, and any locks, until they close them, but the server refuses what they save. A program can go on writing to a file it has open, as that's kept on the **Device** first, so have them save and close their work before the change.
 - **A Viewer can lock a file.** Opening a document in a program that refuses others' writes keeps Editors from saving it until it's closed. `flarefs holders` shows who has it open.
 - **A Viewer's Service account can take a Backup,** with the `backup` scope. That's an exception, as a **Backup** includes the history. It's encrypted, and can't be read without the master key, so an account that only takes **Backups** is best as a Viewer.
 

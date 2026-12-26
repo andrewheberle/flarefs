@@ -15,7 +15,7 @@ Everyone on a **Volume**'s `users` list (ADR 0034) can read and change everythin
   - If the object can't read its config, it refuses whatever needs an Editor, rather than guess.
   - If its config lists the **Principal** nowhere, but the Worker let them in, the two are on different configs just after a deploy. The object then takes the role the Worker gave when the **Session** connected, so someone just added as a Viewer isn't an Editor for those minutes.
 - **The refusal is `CODE_ACCESS_DENIED`,** which existing clients already show as access denied. An upload answers 403.
-- **An Editor made a Viewer keeps the Handles they have** until they close them, but can't write through them. A held or later **Commit** is refused, so unsaved changes stay on the **Device**.
+- **An Editor made a Viewer keeps the Handles they have** until they close them. A file open for writing can still take writes into its **Working copy**, as the server doesn't see those, but a held or later **Commit** is refused, so the changes stay on the **Device** and never reach the **Volume**.
 - **A delete they had already marked still happens.** An Editor who marked a file **Delete pending** and is then made a Viewer can't take it back, so it's deleted as its last **Handle** closes. Their **Handle** only finishes what they did as an Editor.
 - **The client is told its role** when a **Session** opens and each time it renews. It's for showing, not for enforcing. A client told none, by an older server, takes itself for an Editor.
 - **A Viewer's Service account can take a Backup.** The `backup` scope reads the history too, but encrypted, and nothing in it can be read without the master key (ADR 0028). So a **Backup**'s account needn't be able to change the **Volume**.
