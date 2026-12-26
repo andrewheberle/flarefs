@@ -1,0 +1,8 @@
+# Fetched third-party code and test files, and what the harness writes.
+# The editors are AGPL and the fonts in Euro-Office's release carry terms of
+# their own, so none of this is committed.
+node_modules/
+vendor/
+fixtures/
+out/
+test-results/

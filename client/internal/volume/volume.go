@@ -55,6 +55,11 @@ type Options struct {
 	// carries only what changed (ADR 0039), as its Hello reply says, for
 	// each connection.
 	AcceptsDeltas func() bool
+	// CheckSignIn, if set, is called at each call while the mount is Signed
+	// out (Volume.SignOut), to look for a new sign-in and call
+	// Volume.SignIn. With wait set it returns once it has the answer, or
+	// ctx ends; otherwise at once.
+	CheckSignIn func(ctx context.Context, wait bool)
 	// IncarnationFile is where a Volume remembers its Incarnation across
 	// restarts (ADR 0027), or empty to remember it only while it runs.
 	IncarnationFile string
@@ -140,6 +145,10 @@ type FS struct {
 	// came between an Open's reply and its handle being added.
 	opening      int
 	pushedDuring map[uint64]uint64
+	// reading counts, by file ID, the opens to read under way whose
+	// handles aren't added yet, so that the extents cache keeps the list
+	// they fetch (inUse).
+	reading map[uint64]int
 	// soleHolder are the files this Session marked Delete pending while it
 	// held every Handle on them, by ID, so that the server removes them at
 	// its last release here. They're forgotten as the last handle to them
@@ -196,12 +205,14 @@ func New(c Caller, opts Options) *FS {
 		commits: map[uint64]int{},
 
 		pushedDuring: map[uint64]uint64{},
+		reading:      map[uint64]int{},
 		soleHolder:   map[uint64]bool{},
 
 		holdsCommits:  opts.HoldsCommits,
 		acceptsDeltas: opts.AcceptsDeltas,
 	}
 	f.commitsDone = sync.NewCond(&f.hmu)
+	f.extents.SetOpen(f.inUse)
 	if f.work != nil && f.chunks != nil {
 		f.work.SetSources(f.source, f.log)
 	}
@@ -310,6 +321,8 @@ func (f *FS) openRead(ctx context.Context, id uint64) (*handle, error) {
 	if e.Folder {
 		return nil, fmt.Errorf("opening %d: %w", id, vfs.ErrIsFolder)
 	}
+	f.beginRead(id)
+	defer f.endRead(id)
 	c, content, err := f.versionToRead(ctx, e)
 	if err != nil {
 		return nil, err
@@ -614,6 +627,42 @@ func (f *FS) committing(id uint64) bool {
 	return f.commits[id] > 0
 }
 
+// inUse reports whether the file id is open here: it has a handle, an open
+// to read under way, a Commit under way, or a Working copy with unsaved
+// changes, which its next writer commits. The extents cache keeps such a file's list, from which a Commit
+// sends only what changed (#703).
+//
+// The cache asks with its lock held, so the order is the extents cache's
+// lock, then f.hmu, then the Working copies' Dir's: nothing may call
+// f.extents while holding f.hmu or the Dir's lock. Where the answer may
+// change from true to false, as when the last handle is dropped, an open
+// to read ends, the last Commit ends, or a save in doubt is settled,
+// f.extents.Closed is told, after f.hmu is released.
+func (f *FS) inUse(id uint64) bool {
+	f.hmu.Lock()
+	open := len(f.handles[id]) > 0 || f.reading[id] > 0 || f.commits[id] > 0
+	f.hmu.Unlock()
+	return open || f.work != nil && f.work.Unsaved(id)
+}
+
+// beginRead notes an open to read the file id under way, until endRead,
+// once its handle is added or it failed.
+func (f *FS) beginRead(id uint64) {
+	f.hmu.Lock()
+	defer f.hmu.Unlock()
+	f.reading[id]++
+}
+
+func (f *FS) endRead(id uint64) {
+	f.hmu.Lock()
+	if f.reading[id]--; f.reading[id] == 0 {
+		delete(f.reading, id)
+	}
+	f.hmu.Unlock()
+	// After f.hmu, as inUse says.
+	f.extents.Closed(id)
+}
+
 // dropHandle forgets h, and reports whether releasing its Handle removes its
 // file: this Session marked the file Delete pending while it held every
 // Handle on it, h is the last handle to it here, and no Open under way could
@@ -621,14 +670,18 @@ func (f *FS) committing(id uint64) bool {
 // dropped at once, one is the last.
 func (f *FS) dropHandle(h *handle) (removes bool) {
 	f.hmu.Lock()
-	defer f.hmu.Unlock()
 	hs := slices.DeleteFunc(f.handles[h.id], func(x *handle) bool { return x == h })
-	if len(hs) == 0 {
+	last := len(hs) == 0
+	if last {
 		removes = f.soleHolder[h.id] && f.opening == 0
 		delete(f.handles, h.id)
 		delete(f.soleHolder, h.id)
 	} else {
 		f.handles[h.id] = hs
+	}
+	f.hmu.Unlock()
+	if last {
+		f.extents.Closed(h.id)
 	}
 	return removes
 }

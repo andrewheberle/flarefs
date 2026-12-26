@@ -134,6 +134,8 @@ func (f *FS) abandon(ctx context.Context, removed uint64) {
 	}
 	f.noteAbandoned(ctx, removed, f.work.Abandon)
 	f.dropped(removed)
+	// Its changes aren't unsaved any more, so its list can age out.
+	f.extents.Closed(removed)
 }
 
 // noteAbandoned abandons Working copies of the deleted file id, with abandon,

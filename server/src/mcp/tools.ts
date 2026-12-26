@@ -255,7 +255,7 @@ export const TOOLS: readonly Tool[] = [
   {
     name: "list_history",
     title: "List a file's history",
-    description: `Lists the earlier Generations of a file that FlareFS keeps, newest first, at most ${String(PAGE_SIZE)} a call. History follows the file's name, so it can hold Generations of files that had the name before, each with its own file_id. Works for deleted files by the file_id list_deleted gives.`,
+    description: `Lists the earlier Generations of a file that FlareFS keeps, newest first, at most ${String(PAGE_SIZE)} a call. History follows the file's name, so it can hold Generations of files that had the name before, each with its own file_id, and with when it was saved and who saved it, by email, or else the machine, where known. Works for deleted files by the file_id list_deleted gives.`,
     inputSchema: schema({ volume: VOLUME, path: PATH, file_id: FILE_ID, cursor: CURSOR }, ["volume"]),
     run: (context, args) =>
       outcome(() =>
@@ -326,9 +326,9 @@ export const TOOLS: readonly Tool[] = [
   },
   {
     name: "list_deleted",
-    title: "List deleted files",
+    title: "List deleted files and folders",
     description:
-      "Lists deleted files whose history FlareFS still keeps, for 30 days after the delete, newest first, under a folder's path, its subfolders included, as a deleted folder's files can be found no other way, or the whole Volume. Gives each one's file_id, for list_history and read_generation.",
+      "Lists deleted files whose history FlareFS still keeps, for 30 days after the delete, newest first, under a folder's path, its subfolders included, as a deleted folder's files can be found no other way, or the whole Volume. Folders deleted in that time are listed among them, each with kind folder and no file_id, as a folder has no Generations. Gives each file's file_id, for list_history and read_generation, and who deleted each, by email, or else the machine, where known.",
     inputSchema: schema(
       { volume: VOLUME, path: { ...PATH, description: `${PATH.description} The folder needn't exist any more. The whole Volume if not given.` }, cursor: CURSOR },
       ["volume"],
@@ -342,19 +342,24 @@ export const TOOLS: readonly Tool[] = [
           const cursor = after === null ? { deletedNs: 0n, id: 0n } : deletedKey(after);
           const page = await ask(session, {
             case: "listDeleted",
-            value: { path, limit: 100, afterDeletedNs: cursor.deletedNs, afterId: cursor.id },
+            value: { path, limit: 100, afterDeletedNs: cursor.deletedNs, afterId: cursor.id, folders: true },
           });
           const last = page.files.at(-1);
           const next = page.more && last !== undefined ? writeCursor(scope, [last.deletedNs.toString(), last.id.toString()]) : null;
           return {
             content: json({
-              files: page.files.map((f) => ({
-                file_id: f.id.toString(),
-                path: joinPath(f.path),
-                deleted: isoTime(f.deletedNs),
-                size: Number(f.newest?.size ?? 0n),
-                generation: Number(f.newest?.generation ?? 0n),
-              })),
+              files: page.files.map((f) => {
+                const deleted = { path: joinPath(f.path), deleted: isoTime(f.deletedNs), ...byField("deleted_by", f) };
+                return f.folder === undefined
+                  ? {
+                      kind: "file",
+                      file_id: f.id.toString(),
+                      ...deleted,
+                      size: Number(f.newest?.size ?? 0n),
+                      generation: Number(f.newest?.generation ?? 0n),
+                    }
+                  : { kind: "folder", ...deleted };
+              }),
               ...(next === null ? {} : { next_cursor: next }),
             }),
             file: null,
@@ -509,7 +514,7 @@ interface Side {
   /** The Generation from the file's history, or `null` for the current content. */
   readonly kept: KeptRef | null;
   readonly content: ResultOf<"getExtents">;
-  /** For the diff's header: the Generation, its time and the machine that saved it, where known. */
+  /** For the diff's header: the Generation, its times and who saved it, where known. */
   readonly label: string;
   /** For messages: "generation 3 of file 12", or "the current content". */
   readonly name: string;
@@ -637,7 +642,7 @@ async function currentSide(
   return {
     kept: null,
     content,
-    label: `current content, generation ${content.generation.toString()} of file ${id.toString()}${time}`,
+    label: `current content, generation ${content.generation.toString()} of file ${id.toString()}${time}${saved(content)}`,
     name: "the current content",
   };
 }
@@ -652,8 +657,29 @@ function keptSide(ref: KeptRef, content: ResultOf<"getExtents">, history: readon
   const kept = history.find((g) => g.id === ref.id && g.generation === ref.generation);
   const name = `generation ${ref.generation.toString()} of file ${ref.id.toString()}`;
   const time = kept === undefined ? "" : `, modified ${isoTime(kept.writtenNs)}`;
-  const machine = kept?.machine === undefined ? "" : `, saved on ${kept.machine}`;
-  return { kept: { id: ref.id, generation: ref.generation }, content, label: `${name}${time}${machine}`, name };
+  return { kept: { id: ref.id, generation: ref.generation }, content, label: `${name}${time}${saved(kept ?? content)}`, name };
+}
+
+/**
+ * When a Generation became the file's content, and who made it, for a
+ * diff's header: ", saved <time> by <Principal>", with the machine in
+ * place of a Principal from before Principals were recorded, and either
+ * left out where it isn't known.
+ */
+function saved(g: { readonly becameNs?: bigint; readonly principal?: string; readonly machine?: string }): string {
+  const time = g.becameNs === undefined ? "" : ` ${isoTime(g.becameNs)}`;
+  const by = g.principal !== undefined ? ` by ${g.principal}` : g.machine !== undefined ? ` on ${g.machine}` : "";
+  return time === "" && by === "" ? "" : `, saved${time}${by}`;
+}
+
+/**
+ * Who made a change, as a listing gives it under `name`: the Principal, or
+ * the machine for a change from before Principals were recorded, or
+ * nothing where neither is known.
+ */
+function byField(name: string, by: { readonly principal?: string; readonly machine?: string }): Record<string, string> {
+  const who = by.principal ?? by.machine;
+  return who === undefined ? {} : { [name]: who };
 }
 
 /**
@@ -1094,6 +1120,8 @@ function describeGeneration(g: HistoricGeneration): Record<string, unknown> {
     size: Number(g.size),
     modified: isoTime(g.writtenNs),
     superseded: isoTime(g.supersededNs),
+    ...(g.becameNs === undefined ? {} : { saved: isoTime(g.becameNs) }),
+    ...byField("saved_by", g),
     ...(g.machine === undefined ? {} : { machine: g.machine }),
   };
 }

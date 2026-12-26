@@ -161,7 +161,8 @@ func newLogoutCommand(env environment) *logoutCommand {
 	return &logoutCommand{
 		Command: simplecommand.New("logout", "Signs out of a server",
 			simplecommand.WithLong("Revokes the sign-in \"flarefs login\" stored for the server at <server-url>, "+
-				"which ends it for every mount of this Device that uses it, and removes it. "+
+				"which signs out every mount of this Device that uses it, and removes it. "+
+				"Those mounts stay up, refusing every call, until \"flarefs login\" signs in again. "+
 				"One stored for an http:// server on another machine, which FlareFS no longer uses, is only removed. "+
 				"A shared token an earlier version stored with --token is only removed."),
 			simplecommand.WithArgs(cobra.ExactArgs(1)),

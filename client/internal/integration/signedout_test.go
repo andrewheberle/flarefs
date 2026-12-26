@@ -1,0 +1,217 @@
+//go:build integration
+
+package integration
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/andrewheberle/flarefs/client/internal/credential"
+	"github.com/andrewheberle/flarefs/client/internal/oauth"
+)
+
+// TestSignedOut checks that a mount whose sign-in ends stays mounted, Signed
+// out, refusing every call, and goes on after flarefs login, with no remount
+// (ADR 0044). It's on a server of its own whose access tokens last 60 s, so
+// the mount finds out at its next call, and revoking a Grant there leaves the
+// harness's sign-in alone. CI's Windows job picks it by the start of its name.
+func TestSignedOut(t *testing.T) {
+	addr, _, _ := startOwnServer(t, "signed-out", fmt.Sprintf("FLAREFS_ACCESS_TOKEN_TTL:%d", shortTokenTTL))
+	server := "http://" + addr
+	environ, store := ownSignIns(t, server)
+	logIn(t, environ, server)
+	mount := func(t *testing.T, cache string) *mount {
+		t.Helper()
+		dir, point, extra := newMountpoint(t)
+		return mountOn(t, addr, cache, dir, point, extra, environ, nil)
+	}
+
+	t.Run("revoked while mounted", func(t *testing.T) {
+		m := mount(t, "")
+		want := randomBytes(300 << 10)
+		if err := writeFile(m.path("read.bin"), want); err != nil {
+			t.Fatal(err)
+		}
+		if !contentIs(m.path("read.bin"), want) {
+			t.Fatal("the file doesn't hold what was written")
+		}
+		f, err := os.Create(m.path("unsaved.bin"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = f.Close() }()
+		if _, err := f.Write(want); err != nil {
+			t.Fatal(err)
+		}
+
+		// The kernel has cached the content of a file that's open.
+		open, err := os.Open(m.path("read.bin"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = open.Close() }()
+		if _, err := io.Copy(io.Discard, open); err != nil {
+			t.Fatal(err)
+		}
+
+		revokeGrants(t, server)
+		if err := f.Sync(); !errors.Is(err, fs.ErrPermission) {
+			t.Errorf("saving a file once signed out = %v, want access denied", err)
+		}
+		// Windows reports no failure at a close.
+		_ = f.Close()
+		refusesAll(t, m, "read.bin")
+		eventually(t, 5*time.Second, "reads of a file already open being refused", func() bool {
+			_, err := open.ReadAt(make([]byte, 100), 0)
+			// Some Linux kernels make any failure to fill their cache EIO.
+			return errors.Is(err, fs.ErrPermission) || runtime.GOOS == "linux" && errors.Is(err, syscall.EIO)
+		})
+
+		logIn(t, environ, server)
+		resumesAfterLogin(t, m)
+		if !contentIs(m.path("read.bin"), want) {
+			t.Error("the mount doesn't read its file once signed in again")
+		}
+		if err := writeFile(m.path("after.txt"), []byte("after")); err != nil {
+			t.Errorf("writing once signed in again: %v", err)
+		}
+		// Nothing here has touched the file since its close: another mount
+		// finds that the first has saved it.
+		other := mount(t, "")
+		eventually(t, 20*time.Second, "the save made while Signed out", func() bool {
+			return contentIs(other.path("unsaved.bin"), want)
+		})
+		if n := strings.Count(m.logText(), "msg=mounted"); n != 1 {
+			t.Errorf("mounted %d times, want once", n)
+		}
+	})
+
+	t.Run("refused at the start", func(t *testing.T) {
+		// A crash leaves a change unsaved.
+		m := mount(t, "")
+		f, err := os.Create(m.path("crashed.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.Write([]byte("not saved")); err != nil {
+			t.Fatal(err)
+		}
+		m.kill()
+		_ = f.Close()
+
+		revokeGrants(t, server)
+		expire(t, store, addr)
+		m = mountOn(t, addr, m.cache, m.dir, m.point, m.extra, environ, nil)
+		refusesAll(t, m, "read.bin")
+
+		logIn(t, environ, server)
+		resumesAfterLogin(t, m)
+		found, err := filepath.Glob(m.path("crashed (* unsaved changes *).txt"))
+		if err != nil || len(found) != 1 || !contentIs(found[0], []byte("not saved")) {
+			t.Errorf("Recovered copies %q, %v; want one, of the change the crash left", found, err)
+		}
+	})
+
+	t.Run("after flarefs logout", func(t *testing.T) {
+		m := mount(t, "")
+		cmd := exec.Command(env.bin, "logout", server)
+		cmd.Env = environ
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("logout: %v\n%s", err, out)
+		}
+		refusesAll(t, m, "read.bin")
+		logIn(t, environ, server)
+		resumesAfterLogin(t, m)
+	})
+}
+
+// refusesAll checks that m stays mounted and refuses every call but for the
+// root's attributes, and name, a file in its root.
+func refusesAll(t *testing.T, m *mount, name string) {
+	t.Helper()
+	// The kernel answers from its own caches for up to a second.
+	eventually(t, 10*time.Second, "the mount refusing calls", func() bool {
+		_, err := os.Stat(m.path(name))
+		return errors.Is(err, fs.ErrPermission)
+	})
+	if _, err := os.ReadFile(m.path(name)); !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("reading a file while Signed out = %v, want access denied", err)
+	}
+	if err := writeFile(m.path("refused.txt"), []byte("x")); !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("creating a file while Signed out = %v, want access denied", err)
+	}
+	if _, err := os.ReadDir(m.dir); !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("listing the root while Signed out = %v, want access denied", err)
+	}
+	if info, err := os.Stat(m.dir); err != nil || !info.IsDir() {
+		t.Errorf("the root's attributes while Signed out = %v, %v; want them answered", info, err)
+	}
+	select {
+	case <-m.done:
+		t.Fatalf("the mount exited:\n%s", m.logText())
+	default:
+	}
+	if !strings.Contains(m.logText(), "flarefs login http://"+m.addr) {
+		t.Errorf("the log doesn't say to run flarefs login:\n%s", m.logText())
+	}
+}
+
+// resumesAfterLogin waits for m to go on with a new sign-in, which its calls
+// have it look for at most once every 5 s.
+func resumesAfterLogin(t *testing.T, m *mount) {
+	t.Helper()
+	took := eventually(t, 20*time.Second, "the mount going on after flarefs login", func() bool {
+		_, err := os.ReadDir(m.dir)
+		return err == nil
+	})
+	t.Logf("resumed %s after flarefs login", took.Round(time.Millisecond))
+}
+
+// revokeGrants revokes testUser's Grants at server, as an operator does.
+func revokeGrants(t *testing.T, server string) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodDelete, server+"/v1/admin/grants?principal="+url.QueryEscape(testUser), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+env.adminToken)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode/100 != 2 {
+		t.Fatalf("revoking the Grants: %s", resp.Status)
+	}
+}
+
+// expire makes the access token of the sign-in stored for the server at addr
+// expired, so whatever uses it next has to renew it.
+func expire(t *testing.T, store signInStore, addr string) {
+	t.Helper()
+	key := credential.Key(&url.URL{Scheme: "http", Host: addr})
+	v, err := store.Get(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := oauth.Decode(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Expiry = time.Now().Add(-time.Minute)
+	if err := store.Set(key, c.Encode()); err != nil {
+		t.Fatal(err)
+	}
+}

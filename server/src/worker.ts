@@ -22,7 +22,7 @@ import { MCP_PATH, serveMcp } from "./mcp/server";
 import { authenticateToken, challenge, grantStore, resourcesOf, serveOAuth } from "./oauth";
 
 import { openWorkerSession, setSessionHeaders } from "./mcp/session";
-import { CHUNK_PASS_HEADER, OLD_CHUNK_PASS_HEADER, checkChunkPass, parseChunkPassKey } from "./pass";
+import { CHUNK_PASS_HEADER, checkChunkPass, parseChunkPassKey } from "./pass";
 import { authenticateServiceKey, isServiceKey, serviceAccounts } from "./service";
 import { annotate } from "./tracing";
 import { volumeObject } from "./volumes";
@@ -499,7 +499,7 @@ async function authenticateNative(request: Request, env: Env, config: Config, fr
  * signing in off, no pass is taken, as passes come only from sign-ins.
  */
 async function passPrincipal(request: Request, config: Config, volume: string): Promise<Principal | null> {
-  const pass = request.headers.get(CHUNK_PASS_HEADER) ?? request.headers.get(OLD_CHUNK_PASS_HEADER);
+  const pass = request.headers.get(CHUNK_PASS_HEADER);
   const listed = config.volumes.find((v) => v.id === volume);
   if (pass === null || config.chunkPassKey === null || config.oauth === null || listed === undefined) {
     return null;

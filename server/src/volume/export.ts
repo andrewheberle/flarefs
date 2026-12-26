@@ -1,25 +1,30 @@
 import { create, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
 import { ExportedRecordSchema } from "../gen/flarefs/v1/export_pb";
-import { Kind } from "../gen/flarefs/v1/flarefs_pb";
-import { holdsAll, latestSeq } from "./changes";
+import { ChangeKind, Kind } from "../gen/flarefs/v1/flarefs_pb";
+import { HISTORY_CHANGED, holdsAll, latestSeq } from "./changes";
 import { chunksNamed, storedList } from "./extents";
+import { NAMES_LEFT_KEPT_NS, byFields, deletedFolders, foldersAfter, listNamesLeft, type FolderRecord } from "./history";
 import { incarnation } from "./incarnation";
 import { CHANGES_KEPT_NS } from "./sweep";
 
 /**
  * The export a Backup reads (ADR 0028): the Volume's metadata as records,
  * which the Worker seals (backup.ts) and the Backup keeps by their keys.
- * There are four kinds. An entry is a file or folder, and a history a file's
- * earlier Generations: a snapshot holds those. A long history takes several
- * records, so that each is bounded, and its first needs the rest. Extent lists and their pages
- * never change, and are only there for as long as another record needs them.
+ * An entry is a file or folder, and a history a file's earlier Generations:
+ * a snapshot holds those, and the record of each deleted folder. So it does the one record of which hours' names
+ * left the Volume keeps, which needs the records of those names, a few for
+ * a busy hour. A long history takes several records too, so that each is
+ * bounded, and its first needs the rest. Extent lists and their pages never
+ * change, and are only there for as long as another record needs them, as
+ * are names once they expire.
  *
  * A full export reads each table a page at a time, while calls go on between
  * the pages. It then reads the `changes` log from where it was at the start,
  * and gives again whatever each change touched, until a page reaches the
  * log's end. Every record is then as it was at that moment, as a call changes
  * a record and logs it in one transaction. An export of what changed since
- * an earlier one only reads the log.
+ * an earlier one only reads the log, the hours names have been left in
+ * since, which aren't logged, and which hours are kept.
  *
  * Nothing is kept between pages: each page's cursor says where the next goes
  * on. So an export costs rows read, and writes none. The Worker seals the
@@ -91,8 +96,21 @@ interface Start {
 }
 
 /** The tables a full export reads, in order. Lists in the old format come before the new, which move.ts moves them to. */
-const TABLES = ["entries", "histories", "old lists", "lists", "pages"] as const;
-type Table = (typeof TABLES)[number];
+const TABLES = ["entries", "histories", "old lists", "lists", "pages", "deleted folders", "names left"] as const;
+/**
+ * What an export reads before the log: {@link TABLES} for a full one, and
+ * for one since another, only the hours names have been left in since.
+ * Either reads only the hours that ended before it began, by
+ * {@link CLOCK_MARGIN_NS}, as names can still be left in the rest, and
+ * gives those with its last page (see {@link lastNames}).
+ */
+type Table = (typeof TABLES)[number] | "names since";
+
+/** The most names one record of an hour's names left holds. It must stay the same from one export to the next, as the record of which hours are kept names their records by it. */
+export const NAMES_PER_RECORD = 1_000;
+
+/** An hour, which the names left are kept in records of. SQLite divides by it as an integer only if it's written in the query. */
+const HOUR_NS = 60n * 60n * 1_000_000_000n;
 
 /** Where an export has got to. */
 interface Position {
@@ -130,7 +148,7 @@ export function exportPage(sql: SqlStorage, from: ExportFrom, now: bigint, limit
     if (read.start.incarnation !== current.incarnation || now - BigInt(since.ns) > EXPORT_KEPT_NS) {
       return { kind: "start over" };
     }
-    at = from.kind === "cursor" ? read : { start: current, since, seq: read.seq, table: null, set: null };
+    at = from.kind === "cursor" ? read : { start: current, since, seq: read.seq, table: { name: "names since", after: [] }, set: null };
   }
 
   const page = new PageOf(limits);
@@ -145,6 +163,10 @@ export function exportPage(sql: SqlStorage, from: ExportFrom, now: bigint, limit
     }
     if (to === null) {
       finished = true;
+      // Past the limits, but only by a few hours' names.
+      for (const record of lastNames(sql, at, now)) {
+        page.add(record);
+      }
       break;
     }
     at = readChanges(sql, at, to, page, limits);
@@ -172,7 +194,7 @@ class PageOf {
 /** Gives the rows of a table after the last one given, until the page is full or they end. */
 function readTable(sql: SqlStorage, at: Position, { name, after }: NonNullable<Position["table"]>, page: PageOf, limits: ExportLimits): Position {
   let last = after;
-  for (const { key, records } of rowsOf(sql, name, after, limits)) {
+  for (const { key, records } of rowsOf(sql, at, name, after, limits)) {
     if (page.full) {
       return { ...at, table: { name, after: last } };
     }
@@ -181,7 +203,7 @@ function readTable(sql: SqlStorage, at: Position, { name, after }: NonNullable<P
     }
     last = key;
   }
-  const next = TABLES[TABLES.indexOf(name) + 1];
+  const next = name === "names since" ? undefined : TABLES[TABLES.indexOf(name) + 1];
   return { ...at, table: next === undefined ? null : { name: next, after: [] } };
 }
 
@@ -192,9 +214,53 @@ interface TableRow {
 }
 
 /** The rows of `table` after the one whose key is `after`, read as they're asked for. */
-function* rowsOf(sql: SqlStorage, table: Table, after: readonly (number | string)[], limits: ExportLimits): Generator<TableRow> {
+function* rowsOf(
+  sql: SqlStorage,
+  at: Position,
+  table: Table,
+  after: readonly (number | string)[],
+  limits: ExportLimits,
+): Generator<TableRow> {
   const [first = 0, second = 0] = after;
+  // Names left before then have expired, whether or not garbage collection has removed them yet.
+  const kept = BigInt(at.start.ns) - NAMES_LEFT_KEPT_NS;
   switch (table) {
+    case "names left":
+    case "names since": {
+      if (after.length > 0 && typeof first === "number") {
+        const parts = namesParts(sql, first, kept);
+        for (let part = Number(second) + 1; part < parts; part++) {
+          yield { key: [first, part], records: () => [namesRecord(sql, first, kept, part)] };
+        }
+      }
+      const next = after.length > 0 ? BigInt(Number(first) + 1) * HOUR_NS : 0n;
+      const settled = settledHour(at) * HOUR_NS;
+      // An export since another gives the hours names have been left in
+      // since it began, and the hour the oldest kept are in, as those
+      // before them have expired since, and its records' parts have moved.
+      // The hours before it have none left, and the record of the hours
+      // kept no longer needs theirs.
+      const ranges: (readonly [bigint, bigint])[] =
+        table === "names left"
+          ? [[kept, settled]]
+          : [
+              [kept, (kept / HOUR_NS + 1n) * HOUR_NS],
+              [BigInt(at.since.ns) - CLOCK_MARGIN_NS, settled],
+            ];
+      const hours = new Set<number>();
+      for (const [from, to] of ranges) {
+        for (const hour of hoursOfNames(sql, from > next ? from : next, to)) {
+          hours.add(hour);
+        }
+      }
+      for (const hour of [...hours].sort((a, b) => a - b)) {
+        const parts = namesParts(sql, hour, kept);
+        for (let part = 0; part < parts; part++) {
+          yield { key: [hour, part], records: () => [namesRecord(sql, hour, kept, part)] };
+        }
+      }
+      return;
+    }
     case "entries":
       for (const { ino } of sql.exec<{ ino: number }>("SELECT ino FROM inodes WHERE ino > ? ORDER BY ino", first)) {
         yield { key: [ino], records: () => [entryRecord(sql, ino)] };
@@ -242,12 +308,130 @@ function* rowsOf(sql: SqlStorage, table: Table, after: readonly (number | string
       }
       return;
     }
+    case "deleted folders":
+      for (const folder of foldersAfter(sql, Number(first))) {
+        yield { key: [folder.id], records: () => [folderRecord(folder.id, folder)] };
+      }
+      return;
     default: {
       const unhandled: never = table;
       throw new Error(`unhandled table ${String(unhandled)}`);
     }
   }
 }
+
+/** The first hour names may still be left in, as the export `at` began: those before have ended. */
+function settledHour(at: Position): bigint {
+  return (BigInt(at.start.ns) - CLOCK_MARGIN_NS) / HOUR_NS;
+}
+
+/** The hours with names left from `from` up to `to`, in order. */
+function hoursOfNames(sql: SqlStorage, from: bigint, to: bigint): number[] {
+  return sql
+    .exec<{ hour: number }>(
+      `SELECT DISTINCT left_ns / ${HOUR_NS.toString()} AS hour FROM names_left
+       WHERE left_ns >= CAST(? AS INTEGER) AND left_ns < CAST(? AS INTEGER) ORDER BY hour`,
+      from.toString(),
+      to.toString(),
+    )
+    .toArray()
+    .map((row) => row.hour);
+}
+
+/**
+ * What an export gives with its last page, in one step with it: the names
+ * left in the hours names may still be left in as it began, and the record
+ * of which hours are kept, which needs those and the hours the export gave
+ * before, or an earlier one did. Every export gives it, so the Backup's
+ * snapshot drops the names that have expired since the last.
+ */
+function* lastNames(sql: SqlStorage, at: Position, now: bigint): Generator<PlainRecord> {
+  const kept = BigInt(at.start.ns) - NAMES_LEFT_KEPT_NS;
+  const settled = settledHour(at) * HOUR_NS;
+  // Garbage collection may have expired names left before then since the
+  // export began, moving the records of the hours they were in after it gave
+  // them, so it gives those hours again. Those before them have none left.
+  const expired = now - NAMES_LEFT_KEPT_NS;
+  const hours = new Set(expired > kept ? hoursOfNames(sql, kept, (expired / HOUR_NS + 1n) * HOUR_NS) : []);
+  for (const hour of hoursOfNames(sql, settled > kept ? settled : kept, BigInt(Number.MAX_SAFE_INTEGER) * HOUR_NS)) {
+    hours.add(hour);
+  }
+  for (const hour of [...hours].sort((a, b) => a - b)) {
+    const parts = namesParts(sql, hour, kept);
+    for (let part = 0; part < parts; part++) {
+      yield namesRecord(sql, hour, kept, part);
+    }
+  }
+  yield namesKeptRecord(sql, kept);
+}
+
+/** How many records the names left in `hour` since `kept` take. */
+function namesParts(sql: SqlStorage, hour: number, kept: bigint): number {
+  const [from, to] = hourBounds(hour, kept);
+  const { n } = sql
+    .exec<{ n: number }>(
+      "SELECT COUNT(*) AS n FROM names_left WHERE left_ns >= CAST(? AS INTEGER) AND left_ns < CAST(? AS INTEGER)",
+      from.toString(),
+      to.toString(),
+    )
+    .one();
+  return Math.ceil(n / NAMES_PER_RECORD);
+}
+
+/** Where the names left in `hour` since `kept` start, and where they end. */
+function hourBounds(hour: number, kept: bigint): readonly [bigint, bigint] {
+  const start = BigInt(hour) * HOUR_NS;
+  return [start > kept ? start : kept, start + HOUR_NS];
+}
+
+/**
+ * Record `part`, from 0, of those the names left in `hour` since `kept`
+ * take (see {@link namesParts}), as they are now. The record of which
+ * hours are kept needs it, as long as it's kept.
+ */
+function namesRecord(sql: SqlStorage, hour: number, kept: bigint, part: number): PlainRecord {
+  const [from, to] = hourBounds(hour, kept);
+  const names = listNamesLeft(sql, from, to, part * NAMES_PER_RECORD, NAMES_PER_RECORD);
+  return {
+    label: namesLabel(hour, part),
+    value: encodeRecord({
+      case: "namesLeft",
+      value: {
+        hour: BigInt(hour),
+        part,
+        names: names.map((n) => ({
+          fileId: BigInt(n.id),
+          parent: BigInt(n.parent),
+          name: n.name,
+          leftNs: n.leftNs,
+          ...byFields(n.by),
+        })),
+      },
+    }),
+    root: false,
+    needs: [],
+    chunks: NO_CHUNKS,
+  };
+}
+
+/** The record of which hours' names left since `kept` the Volume keeps, which needs each of their records. */
+function namesKeptRecord(sql: SqlStorage, kept: bigint): PlainRecord {
+  const hours = sql
+    .exec<{ hour: number; n: number }>(
+      `SELECT left_ns / ${HOUR_NS.toString()} AS hour, COUNT(*) AS n FROM names_left WHERE left_ns >= CAST(? AS INTEGER)
+       GROUP BY hour ORDER BY hour`,
+      kept.toString(),
+    )
+    .toArray();
+  return {
+    label: NAMES_KEPT_LABEL,
+    value: encodeRecord({ case: "namesKept", value: { hours: hours.map(({ hour }) => BigInt(hour)) } }),
+    root: true,
+    needs: hours.flatMap(({ hour, n }) => Array.from({ length: Math.ceil(n / NAMES_PER_RECORD) }, (_, part) => namesLabel(hour, part))),
+    chunks: NO_CHUNKS,
+  };
+}
+
 
 /** The lineages of both queries, each in ascending order, in that order and each once. */
 function* merged(a: Iterable<{ lineage: number }>, b: Iterable<{ lineage: number }>): Generator<number> {
@@ -306,17 +490,28 @@ function readChanges(sql: SqlStorage, at: Position, to: number, page: PageOf, li
  */
 type Touched = (since: Position["since"], pages: Set<string>) => Iterable<PlainRecord>;
 
+/** The kind of a name that went, as the `changes` table has it. */
+const UNLINKED: number = ChangeKind.UNLINKED;
+
 /** What the changes after `seq`, up to `to`, touched, in the order they first did. */
 function touched(sql: SqlStorage, seq: number, to: number, limits: ExportLimits): Touched[] {
   const things = new Map<string, Touched>();
   const entry = (ino: number): void => {
     things.set(entryLabel(ino), (since, pages) => entryRecords(sql, ino, since, pages));
   };
-  for (const { ino, parent, lineage } of sql.exec<{ ino: number; parent: number | null; lineage: number | null }>(
-    "SELECT ino, parent, lineage FROM changes WHERE seq > ? AND seq <= ? ORDER BY seq",
+  const folders = new Set<number>();
+  for (const { ino, parent, lineage, kind } of sql.exec<{ ino: number; parent: number | null; lineage: number | null; kind: number }>(
+    "SELECT ino, parent, lineage, kind FROM changes WHERE seq > ? AND seq <= ? ORDER BY seq",
     seq,
     to,
   )) {
+    // Without a lineage, it's a folder. It was deleted, or its record went.
+    if (lineage === null && (kind === UNLINKED || kind === HISTORY_CHANGED)) {
+      folders.add(ino);
+      if (kind === HISTORY_CHANGED) {
+        continue;
+      }
+    }
     entry(ino);
     if (parent !== null) {
       entry(parent); // Its times moved.
@@ -324,6 +519,14 @@ function touched(sql: SqlStorage, seq: number, to: number, limits: ExportLimits)
     if (lineage !== null) {
       things.set(historyLabel(lineage), (since, pages) => historyRecords(sql, lineage, since, pages, limits));
     }
+  }
+  // Each look for records by ID reads them all, so there's one for the set.
+  let deleted: Map<number, FolderRecord> | undefined;
+  for (const ino of folders) {
+    things.set(folderLabel(ino), () => {
+      deleted ??= deletedFolders(sql, [...folders]);
+      return [folderRecord(ino, deleted.get(ino))];
+    });
   }
   return [...things.values()];
 }
@@ -384,8 +587,11 @@ const NO_CHUNKS = new Uint8Array(0);
 
 const entryLabel = (ino: number): string => `entry ${String(ino)}`;
 const historyLabel = (lineage: number, part = 0): string => `history ${String(lineage)}${part === 0 ? "" : ` ${String(part)}`}`;
+const folderLabel = (ino: number): string => `deleted folder ${String(ino)}`;
 const listLabel = (ino: number, generation: number): string => `extents ${String(ino)} ${String(generation)}`;
 const pageLabel = (hash: string): string => `page ${hash}`;
+const namesLabel = (hour: number, part: number): string => `names left ${String(hour)} ${String(part)}`;
+const NAMES_KEPT_LABEL = "names kept";
 
 /** File or folder `ino` as it is now, or that it's gone. A file open without a name is kept, as its content joins its history later. */
 function entryRecord(sql: SqlStorage, ino: number): PlainRecord {
@@ -400,11 +606,15 @@ function entryRecord(sql: SqlStorage, ino: number): PlainRecord {
       win_attrs: number;
       lineage: number;
       machine: string | null;
+      became: string | null;
+      principal: string | null;
+      device: string | null;
       parent: number | null;
       name: string | null;
     }>(
       `SELECT i.type, i.size, i.generation, CAST(i.btime_ns AS TEXT) AS btime, CAST(i.mtime_ns AS TEXT) AS mtime,
-         CAST(i.ctime_ns AS TEXT) AS ctime, i.win_attrs, COALESCE(i.lineage, i.ino) AS lineage, i.machine, d.parent, d.name
+         CAST(i.ctime_ns AS TEXT) AS ctime, i.win_attrs, COALESCE(i.lineage, i.ino) AS lineage, i.machine,
+         CAST(i.became_ns AS TEXT) AS became, i.principal, i.device, d.parent, d.name
        FROM inodes i LEFT JOIN dirents d ON d.ino = i.ino WHERE i.ino = ?`,
       ino,
     )
@@ -429,11 +639,37 @@ function entryRecord(sql: SqlStorage, ino: number): PlainRecord {
         writtenNs: BigInt(row.mtime),
         changedNs: BigInt(row.ctime),
         lineage: BigInt(file ? row.lineage : 0),
-        ...(row.machine === null ? {} : { machine: row.machine }),
+        ...byFields(row),
+        ...(row.became === null ? {} : { becameNs: BigInt(row.became) }),
       },
     }),
     root: true,
     needs: file && row.size > 0 ? [listLabel(ino, row.generation)] : [],
+    chunks: NO_CHUNKS,
+  };
+}
+
+/** The record of deleted folder `ino`, or that it's gone. */
+function folderRecord(ino: number, folder: FolderRecord | undefined): PlainRecord {
+  return {
+    label: folderLabel(ino),
+    value:
+      folder === undefined
+        ? null
+        : encodeRecord({
+            case: "deletedFolder",
+            value: {
+              id: BigInt(ino),
+              path: folder.path.join("/"),
+              deletedNs: folder.deletedNs,
+              attributes: folder.attributes,
+              createdNs: folder.createdNs,
+              writtenNs: folder.writtenNs,
+              ...byFields(folder.deletedBy),
+            },
+          }),
+    root: true,
+    needs: [],
     chunks: NO_CHUNKS,
   };
 }
@@ -460,12 +696,15 @@ function historyRecord(sql: SqlStorage, lineage: number, part: number, parts: nu
       ctime: string;
       superseded: string;
       machine: string | null;
+      became: string | null;
+      principal: string | null;
+      device: string | null;
       parent: number | null;
       name: string | null;
       win_attrs: number | null;
     }>(
       `SELECT ino, generation, size, CAST(btime_ns AS TEXT) AS btime, CAST(mtime_ns AS TEXT) AS mtime, CAST(ctime_ns AS TEXT) AS ctime,
-         CAST(superseded_ns AS TEXT) AS superseded, machine, parent, name, win_attrs
+         CAST(superseded_ns AS TEXT) AS superseded, machine, CAST(became_ns AS TEXT) AS became, principal, device, parent, name, win_attrs
        FROM history WHERE lineage = ? ORDER BY ino, generation LIMIT ? OFFSET ?`,
       lineage,
       limits.generations,
@@ -473,8 +712,8 @@ function historyRecord(sql: SqlStorage, lineage: number, part: number, parts: nu
     )
     .toArray();
   const deleted = sql
-    .exec<{ ino: number; path: string; deleted: string }>(
-      "SELECT ino, path, CAST(deleted_ns AS TEXT) AS deleted FROM departed WHERE lineage = ?",
+    .exec<{ ino: number; path: string; deleted: string; principal: string | null; device: string | null; machine: string | null }>(
+      "SELECT ino, path, CAST(deleted_ns AS TEXT) AS deleted, principal, device, machine FROM departed WHERE lineage = ?",
       lineage,
     )
     .toArray()[0];
@@ -498,12 +737,15 @@ function historyRecord(sql: SqlStorage, lineage: number, part: number, parts: nu
           writtenNs: BigInt(g.mtime),
           changedNs: BigInt(g.ctime),
           supersededNs: BigInt(g.superseded),
-          ...(g.machine === null ? {} : { machine: g.machine }),
+          ...byFields(g),
+          ...(g.became === null ? {} : { becameNs: BigInt(g.became) }),
           parent: BigInt(g.parent ?? 0),
           name: g.name ?? "",
           ...(g.win_attrs === null ? {} : { attributes: g.win_attrs }),
         })),
-        ...(deleted === undefined ? {} : { deleted: { id: BigInt(deleted.ino), path: deleted.path, deletedNs: BigInt(deleted.deleted) } }),
+        ...(deleted === undefined
+          ? {}
+          : { deleted: { id: BigInt(deleted.ino), path: deleted.path, deletedNs: BigInt(deleted.deleted), ...byFields(deleted) } }),
       },
     }),
     root: part === 0,
@@ -584,7 +826,8 @@ function decode(text: string): Position | null {
 }
 
 function tableFrom(value: unknown): Position["table"] | undefined {
-  const name = TABLES.find((t) => t === field(value, "name"));
+  // A const assertion, not a cast: it keeps the literal's type for the union.
+  const name = [...TABLES, "names since" as const].find((t) => t === field(value, "name"));
   const after = field(value, "after");
   if (name === undefined || !Array.isArray(after)) {
     return undefined;

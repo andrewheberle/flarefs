@@ -177,6 +177,8 @@ func (f *FS) pending(ctx context.Context, fl *file, m *mark) (bool, error) {
 	case errors.Is(err, fs.ErrNotExist):
 		return true, nil
 	case err != nil:
+		// Such as while the mount is Signed out: another Session may have
+		// called the delete off since, so the changes are saved.
 		return false, fmt.Errorf("finding whether a file is Delete pending: %w", err)
 	case e.DeletePending:
 		return true, nil

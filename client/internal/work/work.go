@@ -882,6 +882,24 @@ func (d *Dir) Behind(c *Copy, gen uint64) bool {
 	return c.genLocked() < gen && (!ok || !v.forNextWriter())
 }
 
+// Unsaved reports whether a Copy of the file, of any version, has changes
+// not yet committed that aren't abandoned. Like View, it never waits for a
+// read or write under way, and is as of the last change that finished.
+func (d *Dir) Unsaved(id uint64) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if c := d.copies[id]; c != nil && c.hasUnsaved() {
+		return true
+	}
+	return slices.ContainsFunc(d.older[id], (*Copy).hasUnsaved)
+}
+
+// hasUnsaved is Unsaved for c.
+func (c *Copy) hasUnsaved() bool {
+	v, ok := c.View()
+	return ok && v.Dirty && !c.Abandoned()
+}
+
 // Current returns the file's current Copy, or nil, without holding a
 // reference: only to tell which opens have it.
 func (d *Dir) Current(id uint64) *Copy {
@@ -901,6 +919,18 @@ func (d *Dir) Peek(id uint64) *Copy {
 	}
 	c.refs++
 	return c
+}
+
+// Hold takes a reference to c, which a caller knows of without one, and
+// reports whether d still has it.
+func (d *Dir) Hold(c *Copy) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.copies[c.id] != c && !slices.Contains(d.older[c.id], c) {
+		return false
+	}
+	c.refs++
+	return true
 }
 
 // Release drops a reference. When the last goes, a Copy with nothing to

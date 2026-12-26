@@ -44,8 +44,10 @@ type SourceOptions struct {
 	// MaxLength is the longest credential Store holds, in bytes; zero means
 	// no limit.
 	MaxLength int
-	// OnRefused, if set, is called once, with an error wrapping
-	// [ErrRefused], when the OAuth server refuses to renew the sign-in.
+	// OnRefused, if set, is called with an error wrapping [ErrRefused] when
+	// the OAuth server refuses to renew the sign-in: once, unless
+	// [Source.CheckStored] takes up another, which can be refused too. It
+	// must not use the Source, or wait for a call that does.
 	OnRefused func(error)
 	// Logger logs renewals; nil means they aren't.
 	Logger *slog.Logger
@@ -74,7 +76,8 @@ type Source struct {
 	replaced string
 	// stored is the value Store held when last read or written.
 	stored string
-	// refused is set once the OAuth server has refused to renew.
+	// refused is set once the OAuth server has refused to renew, until
+	// CheckStored takes up another sign-in.
 	refused error
 }
 
@@ -240,6 +243,45 @@ func (s *Source) takeUp(stored string) error {
 	}
 	s.stored = stored
 	return nil
+}
+
+// CheckStored reports whether the Source has a sign-in to use. If the one
+// it had was refused, it reads the Store, and goes on with the sign-in
+// stored there if that's another: `flarefs login` stored it. Nothing else
+// takes a Source out of being refused. It makes no request.
+func (s *Source) CheckStored(ctx context.Context) (bool, error) {
+	if err := s.lock(ctx); err != nil {
+		return false, err
+	}
+	defer s.unlock()
+	if s.refused == nil {
+		return true, nil
+	}
+	stored, err := s.store.Get()
+	if errors.Is(err, ErrNotStored) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("reading the stored sign-in: %w", err)
+	}
+	c, err := Decode(stored)
+	if err != nil || c.RefreshToken == s.cred.RefreshToken || c.RefreshToken == s.replaced {
+		// A shared token, a damaged sign-in, or the one refused.
+		return false, nil
+	}
+	s.cred, s.stored = c, stored
+	s.unsaved, s.replaced, s.refused = false, "", nil
+	return true, nil
+}
+
+// End marks the sign-in as refused, for err, as when the server turns away
+// its access token for good. It doesn't call OnRefused.
+func (s *Source) End(err error) {
+	s.sem <- struct{}{}
+	defer s.unlock()
+	if s.refused == nil {
+		s.refused = fmt.Errorf("%w: %w", ErrRefused, err)
+	}
 }
 
 // refuse marks the sign-in as ended, for err.

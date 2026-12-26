@@ -58,9 +58,19 @@ curl -X DELETE -H "$ADMIN" "https://$API_HOST/v1/admin/grants?principal=alice@ex
 curl -X DELETE -H "$ADMIN" "https://$API_HOST/v1/admin/grants?device=<device ID>"
 ```
 
-Every **Volume** refuses new **Sessions** with a revoked **Grant** from then on, even while KV, which is only eventually consistent, still shows its tokens. A revoked token can still fetch chunks for up to a minute.
+Every **Volume** refuses new **Sessions** with a revoked **Grant** from then on, even while KV, which is only eventually consistent, still shows its tokens. Uploads with it are refused at once too. Downloads can go on for a while:
+
+- **From a mount, with `FLAREFS_CHUNK_PASS_KEY` set:** for up to an hour, until the **Chunk pass** it holds expires (ADR 0046).
+- **From a mount without it:** for a minute or two, as for a **Service account**'s key (below).
+- **From the web app:** for a minute or two, of any file on the **Volume**.
+
+A mount's sign-in can download only chunks whose hashes it learned from a **Session** while one was open, so nothing its user couldn't already read.
+
+So when offboarding someone, step 2 matters as well as step 3: once the Worker runs the new config, a **Volume** that no longer lists them refuses all their downloads, whatever they still hold. A **Volume** whose list is `"*"` doesn't, and takes a **Chunk pass** until it expires. If that hour matters, put a new `FLAREFS_CHUNK_PASS_KEY` ([deploying.md](deploying.md#7-set-the-secrets)). That ends every **Chunk pass**, which leaves only the minute or two, and other people's mounts carry on with their sign-ins.
 
 The answer counts the **Grants** revoked and the **Sessions** closed. Revoking by `principal` alone, or by `device`, also closes **Sessions** whose **Grant** has expired, so it can close some when `revoked` is 0. It leaves **Service accounts**' **Sessions**, which are revoked as below. Revoking one `grant` closes only the **Sessions** it opened, and does nothing once it has expired, so use `device` or `principal` then.
+
+**Who changed what stays after they leave.** Each file's history records who saved each version and who deleted each file, by the email or `svc:<name>` they signed in with and the **Device** and machine they used, and keeps the names files leave by a rename or a move for 30 days, with who and when (#366). Everyone on the **Volume** who can read a file sees who saved its versions and who deleted it, through `flarefs history` and the MCP tools, for as long as the history is kept: 30 days after a delete, and for a file that's there, up to 180 days, except that its 10 newest earlier versions are kept however old they are. The names files left aren't shown there yet, but **Backups** hold them. Offboarding someone leaves their email in that history. **Backups** keep all of it for as long as their snapshots, encrypted. None of it goes into the logs.
 
 ## Service accounts
 
@@ -93,7 +103,7 @@ curl -X DELETE -H "$ADMIN" "https://$API_HOST/v1/admin/service-accounts/ci/keys/
 curl -X DELETE -H "$ADMIN" "https://$API_HOST/v1/admin/service-accounts/ci"
 ```
 
-Revoking closes the **Sessions** the keys opened at once, and every **Volume** refuses new ones with them, as for a **Grant**. A revoked key can still fetch chunks for a minute or two: KV can take a minute or more to show the deletion everywhere, and each Worker trusts a key it has checked for up to a minute more. Each issue, new key and revocation writes one line to the Worker's logs, without the key. Nothing records when a key was last used; the Worker's logs show its requests.
+Revoking closes the **Sessions** the keys opened at once, and every **Volume** refuses new ones with them, as for a **Grant**. Uploads with them are refused at once too. A revoked key can still download chunks, or take an export if its scope is `backup`, for a minute or two: KV can take a minute or more to show the deletion everywhere, and each Worker trusts a key it has checked for up to a minute more. It gets no **Chunk pass**, so the hour above doesn't apply. Each issue, new key and revocation writes one line to the Worker's logs, without the key. Nothing records when a key was last used; the Worker's logs show its requests.
 
 ## Rotating the master key
 
@@ -210,6 +220,7 @@ To see the edge's spans in the client's trace, send both to the same OpenTelemet
   - **Which file:** `file` is the ID of the file restored into, as `flarefs history` shows it, and `extension` is its name's extension, such as `*.docx`, or `*` if it has none. The rest of the name, and the path, are left out on purpose, as a name that's been logged or exported can't be taken back. Only up to 10 letters (A to Z) and digits after the name's last dot count as its extension, so `Dr. Smith payroll` is logged as `*`. A short part of a name can still show: `payroll.smith` is logged as `*.smith`.
   - **What changed:** `generation` is the file's new **Generation**, `superseded` the one it replaced (`null` for a file never saved to before, such as a new one), and `from` the one restored, as `<id>:<generation>`.
   - **Where it went:** `into` is `existing file`, `deleted file's old path`, or `another file`, such as a new one beside it. For a file restored within 15 seconds of its delete, `deleted file's old path` means the same name in the same folder, even if that folder was renamed or moved in the meantime.
+- `restored a folder`: one for each deleted folder `flarefs history` made again, with its attributes and times: the one asked for (`asked` is `true`), or one on the way to a restored file or folder. It has who, as above, `folder`, the new folder's ID, and `from`, the deleted one's, and neither the name nor the path.
 - `mcp tool call`: one per agent's call to the MCP server, with the **Principal**, the OAuth client (none for a **Service account**'s key), the tool, the **Volume**, the file's ID, the result and how long it took, and no file names (ADR 0035). An agent's **Grant** is listed and revoked like any other.
 
 ## Rolling a Volume back
@@ -285,6 +296,8 @@ Each change logs `changed Device settings`, with the **Volume**, the **Device** 
 
 A **Backup** is a copy of a **Volume** outside the account (ADR 0028), for losing the account or the bucket. `flarefs backup run` takes one into a local folder, on Linux or Windows, or into an S3-compatible bucket (Backups in a bucket, below). `flarefs backup list` shows what it holds, `flarefs backup verify` checks it, and `flarefs restore` gets files back out. `flarefs backup prune` deletes old snapshots from a folder, which a run never does.
 
+A **Backup** holds each file's history as the **Volume** has it, with who saved each version and who deleted each file, and the names files left in the last 30 days, so it keeps those for as long as it keeps the snapshot, encrypted like the rest. A run after the first exports only what changed.
+
 1. Issue a **Service account** with the `backup` scope (above), and add `svc:<name>` to the **Volume**'s `users` list.
 2. On a machine outside Cloudflare, make a folder for this **Volume** alone. On a disk of its own, use a folder on the disk rather than where it's mounted: if the disk isn't mounted, the folder isn't there, and the run fails instead of filling the system disk.
 3. Run it, with the key in a file:
@@ -301,6 +314,8 @@ The first run copies every chunk, and can take days. Stop it when you like, as t
 - 77: the server refused the key. A key lasts a year at most, so renew it before then.
 - 78: the server URL isn't one the client can use, such as an `http://` one, or the systemd unit has no server or folder set.
 - 1: anything else, such as no connection, a full disk, a bucket that can't be used, or another run using the folder or bucket.
+
+**If the server can't be reached,** a run logs a warning with the reason, and tries again. One that hasn't had an answer yet gives up after 30 seconds, or at once if the server's host name isn't found, as a mistyped address never recovers. So a scheduled **Backup** that starts during an outage of over 30 seconds fails, and the next run catches up. Once the server has started to answer, a run outlasts an outage of up to about 10 minutes. `flarefs repair` does the same.
 
 **Keep the master key.** Nothing in the folder can be read or restored without it, so keep its copy outside Cloudflare, and not in the same folder. Someone with the folder alone can still see some of the **Volume**'s shape, such as how many files there are and their sizes, which ADR 0028 lists.
 

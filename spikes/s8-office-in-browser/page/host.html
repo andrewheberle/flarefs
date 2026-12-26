@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>S8: Office documents in the browser</title>
+<link rel="stylesheet" href="/host.css">
+</head>
+<body>
+<header>
+  <label>Editor
+    <select id="editor">
+      <option value="euro">Euro-Office (Word, Excel)</option>
+      <option value="superdoc">SuperDoc (Word)</option>
+    </select>
+  </label>
+  <label>Test file <select id="fixture"></select></label>
+  <label>or your own <input id="own" type="file" accept=".docx,.docm,.xlsx,.xlsm"></label>
+  <button id="open">Open</button>
+  <button id="save" disabled>Save</button>
+  <a id="download" hidden>Download the saved file</a>
+  <span id="status"></span>
+</header>
+<iframe id="frame" title="Editor" hidden></iframe>
+<script src="/host.js"></script>
+</body>
+</html>

@@ -67,6 +67,8 @@ type Volume struct {
 	// recovering is held while leftovers are saved, so that no two saves
 	// are of the same ones.
 	recovering sync.Mutex
+	// signIn is whether the mount is Signed out.
+	signIn signIn
 	// ctx ends the recoveries running in the background, at Close, and wg
 	// waits for them.
 	ctx  context.Context
@@ -86,6 +88,7 @@ func NewVolume(c Caller, opts Options) *Volume {
 	}
 	opts.counts = &counts{}
 	v := &Volume{call: c, opts: opts, log: opts.Logger, counts: opts.counts}
+	v.signIn.since = time.Now()
 	v.ctx, v.stop = context.WithCancel(context.Background())
 	if opts.IncarnationFile != "" {
 		inc, err := readIncarnation(opts.IncarnationFile)
@@ -151,18 +154,28 @@ func (e *era) failed(err error) error {
 // io.EOF or a lost connection, would be taken for the reason.
 func rolledBack(err error) error { return fmt.Errorf("%w (%v)", vfs.ErrRolledBack, err) }
 
-// on returns the current era, and the server's ID that id, as given out,
-// stands for in it.
-func (v *Volume) on(id uint64) (*era, uint64, error) {
-	e := v.cur.Load()
+// on begins a call in the current era, and returns the server's ID that id,
+// as given out, stands for in it. It refuses the call if the mount is Signed
+// out.
+func (v *Volume) on(ctx context.Context, id uint64) (op, uint64, error) {
+	e, err := v.begin(ctx, v.cur.Load())
+	if err != nil {
+		return op{}, 0, err
+	}
+	plain, err := e.plain(id)
+	return e, plain, err
+}
+
+// plain returns the server's ID that id, as given out, stands for in e.
+func (e *era) plain(id uint64) (uint64, error) {
 	if id <= vfs.RootID {
-		return e, id, nil
+		return id, nil
 	}
 	plain := id & (1<<idBits - 1)
 	if e.tag(plain) != id {
-		return nil, 0, fmt.Errorf("file %d: %w", plain, vfs.ErrRolledBack)
+		return 0, fmt.Errorf("file %d: %w", plain, vfs.ErrRolledBack)
 	}
-	return e, plain, nil
+	return plain, nil
 }
 
 // eraCaller makes one era's calls, until it ends: a call under way or
@@ -479,6 +492,9 @@ func (v *Volume) SetInvalidator(inv vfs.Invalidator) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	v.inval = inv
+	v.signIn.mu.Lock()
+	v.signIn.dropper, _ = inv.(vfs.ContentDropper)
+	v.signIn.mu.Unlock()
 	v.tell(v.cur.Load())
 }
 
@@ -534,7 +550,7 @@ func (v *Volume) Space() vfs.Space { return v.cur.Load().fs.Space() }
 
 // Allocate allocates size bytes to an open file: see FS.Allocate.
 func (v *Volume) Allocate(ctx context.Context, id, size uint64) error {
-	e, id, err := v.on(id)
+	e, id, err := v.on(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -544,14 +560,15 @@ func (v *Volume) Allocate(ctx context.Context, id, size uint64) error {
 // Deallocate releases the size allocated to a file: see FS.Deallocate. What
 // was allocated before a Rollback went with it.
 func (v *Volume) Deallocate(id uint64) {
-	if e, id, err := v.on(id); err == nil {
+	e := v.cur.Load()
+	if id, err := e.plain(id); err == nil {
 		e.fs.Deallocate(id)
 	}
 }
 
 // Path returns the names from the root down to the file or folder.
 func (v *Volume) Path(ctx context.Context, id uint64) ([]string, error) {
-	e, id, err := v.on(id)
+	e, id, err := v.on(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -561,7 +578,7 @@ func (v *Volume) Path(ctx context.Context, id uint64) ([]string, error) {
 
 // Lookup implements vfs.FileSystem.
 func (v *Volume) Lookup(ctx context.Context, parent uint64, name string) (vfs.Entry, error) {
-	e, parent, err := v.on(parent)
+	e, parent, err := v.on(ctx, parent)
 	if err != nil {
 		return vfs.Entry{}, err
 	}
@@ -569,9 +586,17 @@ func (v *Volume) Lookup(ctx context.Context, parent uint64, name string) (vfs.En
 	return e.entry(en), e.failed(err)
 }
 
-// GetInfo implements vfs.FileSystem.
+// GetInfo implements vfs.FileSystem. The root's is answered even while the
+// mount is Signed out.
 func (v *Volume) GetInfo(ctx context.Context, id uint64) (vfs.Entry, error) {
-	e, id, err := v.on(id)
+	if id == vfs.RootID {
+		return v.rootInfo(ctx, func() (vfs.Entry, error) { return v.getInfo(ctx, id) })
+	}
+	return v.getInfo(ctx, id)
+}
+
+func (v *Volume) getInfo(ctx context.Context, id uint64) (vfs.Entry, error) {
+	e, id, err := v.on(ctx, id)
 	if err != nil {
 		return vfs.Entry{}, err
 	}
@@ -581,7 +606,7 @@ func (v *Volume) GetInfo(ctx context.Context, id uint64) (vfs.Entry, error) {
 
 // ReadDir implements vfs.FileSystem.
 func (v *Volume) ReadDir(ctx context.Context, folder uint64) ([]vfs.Entry, error) {
-	e, folder, err := v.on(folder)
+	e, folder, err := v.on(ctx, folder)
 	if err != nil {
 		return nil, err
 	}
@@ -599,7 +624,7 @@ func (v *Volume) ReadDir(ctx context.Context, folder uint64) ([]vfs.Entry, error
 // goes on reading it after a Rollback, as its chunks are named by their
 // hashes, and no Handle holds it.
 func (v *Volume) OpenRead(ctx context.Context, id uint64) (vfs.File, error) {
-	e, id, err := v.on(id)
+	e, id, err := v.on(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -607,12 +632,12 @@ func (v *Volume) OpenRead(ctx context.Context, id uint64) (vfs.File, error) {
 	if err != nil {
 		return nil, e.failed(err)
 	}
-	return &openedReader{opened: opened{e: e, f: h}, h: h}, nil
+	return &openedReader{opened: opened{v: v, e: e.era, f: h}, h: h}, nil
 }
 
 // OpenWrite implements vfs.FileSystem.
 func (v *Volume) OpenWrite(ctx context.Context, id uint64, read bool) (vfs.File, error) {
-	e, id, err := v.on(id)
+	e, id, err := v.on(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -620,12 +645,12 @@ func (v *Volume) OpenWrite(ctx context.Context, id uint64, read bool) (vfs.File,
 	if err != nil {
 		return nil, e.failed(err)
 	}
-	return &opened{e: e, f: h}, nil
+	return &opened{v: v, e: e.era, f: h}, nil
 }
 
 // Create implements vfs.FileSystem.
 func (v *Volume) Create(ctx context.Context, parent uint64, name string, opts vfs.CreateOptions) (vfs.Entry, vfs.File, error) {
-	e, parent, err := v.on(parent)
+	e, parent, err := v.on(ctx, parent)
 	if err != nil {
 		return vfs.Entry{}, nil, err
 	}
@@ -633,12 +658,12 @@ func (v *Volume) Create(ctx context.Context, parent uint64, name string, opts vf
 	if err != nil {
 		return vfs.Entry{}, nil, e.failed(err)
 	}
-	return e.entry(en), &opened{e: e, f: h}, nil
+	return e.entry(en), &opened{v: v, e: e.era, f: h}, nil
 }
 
 // Mkdir implements vfs.FileSystem.
 func (v *Volume) Mkdir(ctx context.Context, parent uint64, name string) (vfs.Entry, error) {
-	e, parent, err := v.on(parent)
+	e, parent, err := v.on(ctx, parent)
 	if err != nil {
 		return vfs.Entry{}, err
 	}
@@ -648,7 +673,7 @@ func (v *Volume) Mkdir(ctx context.Context, parent uint64, name string) (vfs.Ent
 
 // Unlink implements vfs.FileSystem.
 func (v *Volume) Unlink(ctx context.Context, parent uint64, name string, folder bool) error {
-	e, parent, err := v.on(parent)
+	e, parent, err := v.on(ctx, parent)
 	if err != nil {
 		return err
 	}
@@ -657,15 +682,15 @@ func (v *Volume) Unlink(ctx context.Context, parent uint64, name string, folder 
 
 // Rename implements vfs.FileSystem.
 func (v *Volume) Rename(ctx context.Context, parent uint64, name string, newParent uint64, newName string) (vfs.Entry, error) {
-	e, parent, err := v.on(parent)
+	e, parent, err := v.on(ctx, parent)
 	if err != nil {
 		return vfs.Entry{}, err
 	}
-	to, newParent, err := v.on(newParent)
+	to, newParent, err := v.on(ctx, newParent)
 	if err != nil {
 		return vfs.Entry{}, err
 	}
-	if to != e {
+	if to.era != e.era {
 		return vfs.Entry{}, vfs.ErrRolledBack // between the two
 	}
 	en, err := e.fs.Rename(ctx, parent, name, newParent, newName)
@@ -674,7 +699,7 @@ func (v *Volume) Rename(ctx context.Context, parent uint64, name string, newPare
 
 // SetInfo implements vfs.FileSystem.
 func (v *Volume) SetInfo(ctx context.Context, id uint64, info vfs.Info) (vfs.Entry, error) {
-	e, id, err := v.on(id)
+	e, id, err := v.on(ctx, id)
 	if err != nil {
 		return vfs.Entry{}, err
 	}
@@ -684,7 +709,7 @@ func (v *Volume) SetInfo(ctx context.Context, id uint64, info vfs.Info) (vfs.Ent
 
 // Touch sets a file's written and change times to now: see FS.Touch.
 func (v *Volume) Touch(ctx context.Context, id uint64) (vfs.Entry, error) {
-	e, id, err := v.on(id)
+	e, id, err := v.on(ctx, id)
 	if err != nil {
 		return vfs.Entry{}, err
 	}
@@ -694,32 +719,71 @@ func (v *Volume) Touch(ctx context.Context, id uint64) (vfs.Entry, error) {
 
 // Truncate implements vfs.FileSystem.
 func (v *Volume) Truncate(ctx context.Context, id uint64, size int64) error {
-	e, id, err := v.on(id)
+	e, id, err := v.on(ctx, id)
 	if err != nil {
 		return err
 	}
-	return e.failed(e.fs.Truncate(ctx, id, size))
+	if err = e.failed(e.fs.Truncate(ctx, id, size)); errors.Is(err, vfs.ErrSignedOut) {
+		if c := e.fs.work.Current(id); c != nil && !c.Abandoned() && c.State().Dirty {
+			v.keepUnsaved(ctx, e.era, id, c)
+		}
+	}
+	return err
 }
 
-// Resolve implements vfs.Classic.
+// Resolve implements vfs.Classic. The root is found even while the mount is
+// Signed out.
 func (v *Volume) Resolve(ctx context.Context, path []string) (vfs.Entry, error) {
-	e := v.cur.Load()
+	if len(path) == 0 {
+		return v.rootInfo(ctx, func() (vfs.Entry, error) { return v.resolve(ctx, path) })
+	}
+	return v.resolve(ctx, path)
+}
+
+func (v *Volume) resolve(ctx context.Context, path []string) (vfs.Entry, error) {
+	e, err := v.begin(ctx, v.cur.Load())
+	if err != nil {
+		return vfs.Entry{}, err
+	}
 	en, err := e.fs.Resolve(ctx, path)
 	return e.entry(en), e.failed(err)
 }
 
-// Open implements vfs.Classic.
+// Open implements vfs.Classic. The root can be opened even while the mount
+// is Signed out.
 func (v *Volume) Open(ctx context.Context, req vfs.OpenRequest) (vfs.Entry, vfs.Handle, error) {
-	e := v.cur.Load()
+	if len(req.Path) > 0 {
+		return v.open(ctx, req)
+	}
+	if en, h, ok, err := v.openSignedOutRoot(ctx, req); ok {
+		return en, h, err
+	}
+	en, h, err := v.open(ctx, req)
+	if errors.Is(err, vfs.ErrSignedOut) {
+		// The sign-in ended meanwhile.
+		if en, h, ok, err := v.openSignedOutRoot(ctx, req); ok {
+			return en, h, err
+		}
+	}
+	return en, h, err
+}
+
+func (v *Volume) open(ctx context.Context, req vfs.OpenRequest) (vfs.Entry, vfs.Handle, error) {
+	e, err := v.begin(ctx, v.cur.Load())
+	if err != nil {
+		return vfs.Entry{}, nil, err
+	}
 	en, h, err := e.fs.Open(ctx, req)
 	if err != nil {
 		return vfs.Entry{}, nil, e.failed(err)
 	}
-	return e.entry(en), &openedHandle{opened: opened{e: e, f: h}, h: h}, nil
+	return e.entry(en), &openedHandle{opened: opened{v: v, e: e.era, f: h}, h: h}, nil
 }
 
-// opened is an open file or folder of one era, which fails once it's over.
+// opened is an open file or folder of one era, which fails once it's over,
+// and while the mount is Signed out.
 type opened struct {
+	v *Volume
 	e *era
 	f vfs.File
 }
@@ -754,15 +818,29 @@ func (o *opened) over() error {
 	return nil
 }
 
+// begin starts a call through the open, or refuses it if its era is over or
+// the mount is Signed out.
+func (o *opened) begin(ctx context.Context) (op, error) {
+	call, err := o.v.begin(ctx, o.e)
+	if err != nil {
+		return op{}, err
+	}
+	return call, o.over()
+}
+
 // ReadAt implements vfs.File.
 func (o *opened) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
-	if err := o.over(); err != nil {
+	call, err := o.begin(ctx)
+	if err != nil {
 		return 0, err
 	}
 	n, err := o.f.ReadAt(ctx, p, off)
 	// Even the end of the file: its Working copy may have closed under the
 	// read.
 	if over := o.over(); over != nil {
+		return 0, over
+	}
+	if over := call.over(); over != nil {
 		return 0, over
 	}
 	return n, err // io.EOF stays bare, as io.ReaderAt says
@@ -778,8 +856,15 @@ type openedReader struct {
 // version it opened, if that's all it has read, as that comes from chunks
 // alone. If it has read what this machine wrote, it fails.
 func (o *openedReader) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
+	call, err := o.v.begin(ctx, o.e)
+	if err != nil {
+		return 0, err
+	}
 	if o.over() == nil {
 		n, followed, err := o.h.read(ctx, p, off)
+		if over := call.over(); over != nil {
+			return 0, over
+		}
 		if o.over() == nil {
 			return n, err // io.EOF stays bare, as io.ReaderAt says
 		}
@@ -789,40 +874,64 @@ func (o *openedReader) ReadAt(ctx context.Context, p []byte, off int64) (int, er
 		}
 	}
 	if content := o.h.asOpened(); content != nil {
-		return content.ReadAt(ctx, p, off)
+		n, err := content.ReadAt(ctx, p, off)
+		if over := call.over(); over != nil {
+			return 0, over
+		}
+		return n, err
 	}
 	return 0, o.over()
 }
 
 // WriteAt implements vfs.File. A write that succeeds as the Volume is
-// rolled back is in the Working copy that's recovered.
+// rolled back is in the Working copy that's recovered. One refused as the
+// mount is Signed out is logged as the handle does, if it comes through a
+// view that has outlived the file's close.
 func (o *opened) WriteAt(ctx context.Context, p []byte, off int64) (int, error) {
-	if err := o.over(); err != nil {
+	call, err := o.begin(ctx)
+	if err != nil {
+		if h, ok := o.f.(*handle); ok && errors.Is(err, vfs.ErrSignedOut) && h.late() {
+			h.logLateWrite(ctx, err)
+		}
 		return 0, err
 	}
 	n, err := o.f.WriteAt(ctx, p, off)
-	return n, o.e.failed(err)
+	return n, call.failed(err)
 }
 
 // Truncate implements vfs.File.
 func (o *opened) Truncate(ctx context.Context, size int64) error {
-	if err := o.over(); err != nil {
+	call, err := o.begin(ctx)
+	if err != nil {
 		return err
 	}
-	return o.e.failed(o.f.Truncate(ctx, size))
+	return call.failed(o.f.Truncate(ctx, size))
 }
 
 // Flush implements vfs.File. After a Rollback it fails if the file has
-// changes it didn't commit, as they're going to a Recovered copy.
+// changes it didn't commit, as they're going to a Recovered copy. While the
+// mount is Signed out it fails if the file has changes to commit, which are
+// committed once it's signed in again.
 func (o *opened) Flush(ctx context.Context) error {
+	h, ok := o.f.(*handle)
+	call := o.v.newOp(o.e)
+	if ok && h.unsaved() && !o.e.call.ended() {
+		var err error
+		if call, err = o.v.begin(ctx, o.e); err != nil {
+			return o.v.saveFailed(ctx, o.e, h, fmt.Errorf("saving a file: %w", err))
+		}
+	}
 	var err error
 	if !o.e.call.ended() {
 		err = o.f.Flush(ctx)
 	}
 	if !o.e.call.ended() {
+		if err = call.signedOut(err); ok {
+			err = o.v.saveFailed(ctx, o.e, h, err)
+		}
 		return err
 	}
-	if h, ok := o.f.(*handle); err != nil || ok && h.unsaved() {
+	if err != nil || ok && h.unsaved() {
 		return fmt.Errorf("saving a file: %w", vfs.ErrRolledBack)
 	}
 	return nil
@@ -851,39 +960,57 @@ type openedHandle struct {
 
 // SetDelete implements vfs.Handle.
 func (o *openedHandle) SetDelete(ctx context.Context, pending bool) (vfs.Entry, error) {
-	if err := o.over(); err != nil {
+	call, err := o.begin(ctx)
+	if err != nil {
 		return vfs.Entry{}, err
 	}
 	en, err := o.h.SetDelete(ctx, pending)
-	return o.e.entry(en), o.e.failed(err)
+	return o.e.entry(en), call.failed(err)
 }
 
 // Rename implements vfs.Handle.
 func (o *openedHandle) Rename(ctx context.Context, to []string, replace bool) (vfs.Entry, error) {
-	if err := o.over(); err != nil {
+	call, err := o.begin(ctx)
+	if err != nil {
 		return vfs.Entry{}, err
 	}
 	en, err := o.h.Rename(ctx, to, replace)
-	return o.e.entry(en), o.e.failed(err)
+	return o.e.entry(en), call.failed(err)
 }
 
 // Overwrite implements vfs.Handle.
 func (o *openedHandle) Overwrite(ctx context.Context, supersede bool, attributes uint32) (vfs.Entry, error) {
-	if err := o.over(); err != nil {
+	call, err := o.begin(ctx)
+	if err != nil {
 		return vfs.Entry{}, err
 	}
 	en, err := o.h.Overwrite(ctx, supersede, attributes)
-	return o.e.entry(en), o.e.failed(err)
+	return o.e.entry(en), call.failed(err)
 }
 
 // Keep implements vfs.Handle.
 func (o *openedHandle) Keep() { o.h.Keep() }
 
 // Cleanup implements vfs.Handle. After a Rollback, deleting through the
-// open fails, and otherwise it's as Flush.
+// open fails, and otherwise it's as Flush. While the mount is Signed out it
+// fails if the file has changes to commit, as Flush does. The server released
+// the Handle as the Session ended, and removed a file it held Delete pending.
 func (o *openedHandle) Cleanup(ctx context.Context, del bool) error {
+	h, ok := o.f.(*handle)
+	call := o.v.newOp(o.e)
+	if ok && !del && h.unsaved() && !o.e.call.ended() {
+		var err error
+		if call, err = o.v.begin(ctx, o.e); err != nil {
+			h.closing()
+			return o.v.saveFailed(ctx, o.e, h, fmt.Errorf("saving a file: %w", err))
+		}
+	}
 	if !o.e.call.ended() {
-		if err := o.h.Cleanup(ctx, del); err == nil || !o.e.call.ended() {
+		err := call.signedOut(o.h.Cleanup(ctx, del))
+		if err == nil || !o.e.call.ended() {
+			if ok {
+				err = o.v.saveFailed(ctx, o.e, h, err)
+			}
 			return err
 		}
 	}

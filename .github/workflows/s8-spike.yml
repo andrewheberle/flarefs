@@ -1,0 +1,86 @@
+name: S8 spike
+
+# Spike S8 (#602): edits Word and Excel files in the browser, with
+# Euro-Office (CryptPad's build) and SuperDoc, and no editor server. Stage 1
+# converts the test files and back in Node. Stage 2 opens, edits and saves
+# them in headless Chromium, with the page and the editor on two origins.
+# Each fails if a fidelity row differs from the one FINDINGS.md records, so
+# a change in an editor's release, or in the harness, shows up.
+#
+# The editors are AGPL. fetch.mjs downloads their pinned releases and checks
+# them against the hashes in pins.json; nothing fetched is committed or
+# uploaded. The job has no secrets and nothing from FlareFS.
+
+on:
+  pull_request:
+    paths:
+      - "spikes/s8-office-in-browser/**"
+      - ".github/workflows/s8-spike.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "spikes/s8-office-in-browser/**"
+      - ".github/workflows/s8-spike.yml"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  stage1:
+    name: Stage 1, files only
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: spikes/s8-office-in-browser
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: spikes/s8-office-in-browser/.node-version
+          cache: npm
+          cache-dependency-path: spikes/s8-office-in-browser/package-lock.json
+      - name: Install
+        run: npm ci
+      - name: Test the comparison
+        run: npm test
+      - name: Fetch the converter and the test files
+        run: node fetch.mjs
+      - name: Run, and compare with FINDINGS.md
+        run: |
+          set -o pipefail
+          node stage1.mjs --expect FINDINGS.md | tee -a "$GITHUB_STEP_SUMMARY"
+
+  stage2:
+    name: Stage 2, one browser
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: spikes/s8-office-in-browser
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: spikes/s8-office-in-browser/.node-version
+          cache: npm
+          cache-dependency-path: spikes/s8-office-in-browser/package-lock.json
+      - name: Install, with Chromium
+        run: |
+          npm ci
+          npx playwright install --with-deps --only-shell chromium
+      - name: Fetch the editors and the test files
+        run: node fetch.mjs --editor
+      - name: Run, and compare with FINDINGS.md
+        run: |
+          set -o pipefail
+          node stage2.mjs --expect FINDINGS.md | tee -a "$GITHUB_STEP_SUMMARY"

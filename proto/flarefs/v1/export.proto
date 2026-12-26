@@ -68,6 +68,9 @@ message ExportedRecord {
     ExportedHistory history = 2;
     ExportedExtents extents = 3;
     ExportedPage page = 4;
+    ExportedNamesLeft names_left = 5;
+    ExportedNamesKept names_kept = 6;
+    ExportedDeletedFolder deleted_folder = 7;
   }
 }
 
@@ -92,6 +95,12 @@ message ExportedEntry {
   uint64 lineage = 11;
   // The machine that committed its content, where that's known.
   optional string machine = 12;
+  // When its content became its current Generation, on the server's
+  // clock, and the Principal and Device of the Session that made it, where
+  // those are known.
+  optional int64 became_ns = 13;
+  optional string principal = 14;
+  optional string device = 15;
 }
 
 // A file's Generation history (ADR 0022), or a deleted file's.
@@ -128,6 +137,10 @@ message ExportedGeneration {
   // ExportedEntry's; unset for a Generation captured before history kept
   // them.
   optional uint32 attributes = 11;
+  // As an ExportedEntry's.
+  optional int64 became_ns = 12;
+  optional string principal = 13;
+  optional string device = 14;
 }
 
 // The delete of a file whose history is kept.
@@ -138,6 +151,61 @@ message ExportedDeletion {
   string path = 2;
   // On the server's clock.
   int64 deleted_ns = 3;
+  // Who deleted it, where that's known.
+  optional string principal = 4;
+  optional string device = 5;
+  optional string machine = 6;
+}
+
+// A deleted folder, kept for 30 days after the delete, or until it's restored
+// or another folder at its path is deleted.
+message ExportedDeletedFolder {
+  // The folder's ID.
+  uint64 id = 1;
+  // The path it had from the root, as names joined by "/".
+  string path = 2;
+  // On the server's clock.
+  int64 deleted_ns = 3;
+  // As an ExportedEntry's, as they were at the delete.
+  uint32 attributes = 4;
+  int64 created_ns = 5;
+  int64 written_ns = 6;
+  // Who deleted it, where that's known.
+  optional string principal = 7;
+  optional string device = 8;
+  optional string machine = 9;
+}
+
+// Which hours' names left the Volume keeps, as it keeps them for 30 days.
+// Every export gives this record, which needs each of those hours'
+// ExportedNamesLeft records, so they go from a snapshot as they expire.
+message ExportedNamesKept {
+  // Hours since the Unix epoch, on the server's clock, oldest first.
+  repeated uint64 hours = 1;
+}
+
+// Some of the names files left in one hour, by a rename or a move.
+message ExportedNamesLeft {
+  // Hours since the Unix epoch, on the server's clock.
+  uint64 hour = 1;
+  // Oldest first.
+  repeated ExportedNameLeft names = 2;
+  // A busy hour takes several records: which this is, from 0.
+  uint32 part = 3;
+}
+
+// A name a file left.
+message ExportedNameLeft {
+  uint64 file_id = 1;
+  // The folder it was in, and the name.
+  uint64 parent = 2;
+  string name = 3;
+  // On the server's clock.
+  int64 left_ns = 4;
+  // Who renamed or moved it, where that's known.
+  optional string principal = 5;
+  optional string device = 6;
+  optional string machine = 7;
 }
 
 // A Generation's extent list (ADR 0039). It never changes.

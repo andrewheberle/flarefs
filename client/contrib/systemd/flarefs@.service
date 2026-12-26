@@ -48,9 +48,9 @@ StateDirectory=flarefs
 ExecStartPre=-/usr/bin/fusermount3 -u -z ${FLAREFS_MOUNTPOINT}
 ExecStartPre=/usr/bin/mkdir -p ${FLAREFS_MOUNTPOINT}
 # Without a service key, the client reads the sign-in "flarefs login" stored,
-# and fails at once if there's none. It renews the sign-in as it goes, and
-# exits with an error saying to run "flarefs login" again once the server
-# refuses to renew it, which Restart= then can't mend.
+# and fails at once if there's none. It renews the sign-in as it goes. Once
+# the server refuses to renew it, the mount stays up but refuses every call,
+# until "flarefs login" is run again: no restart is needed.
 ExecStart=/usr/bin/flarefs mount %i ${FLAREFS_MOUNTPOINT}
 # On SIGTERM the client unmounts and exits, committing nothing further: a
 # file is committed when it's closed. The unmount fails while files on the

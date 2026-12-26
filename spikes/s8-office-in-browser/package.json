@@ -1,0 +1,20 @@
+{
+  "name": "s8-office-in-browser",
+  "private": true,
+  "type": "module",
+  "description": "Spike S8 (#602): throwaway harness for editing Office documents in the browser",
+  "license": "MIT",
+  "scripts": {
+    "fetch": "node fetch.mjs",
+    "test": "node --test lib/",
+    "stage1": "node stage1.mjs",
+    "stage2": "node stage2.mjs",
+    "stage4": "node stage4.mjs"
+  },
+  "dependencies": {
+    "fflate": "0.8.3",
+    "jsdom": "31.3.0",
+    "playwright": "1.66.1",
+    "superdoc": "1.47.7"
+  }
+}

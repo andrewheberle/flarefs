@@ -559,12 +559,12 @@ func (f *FS) finalClose(ctx context.Context, fl *file) (err error) {
 	unsaved := fl.unsaved
 	fl.mu.Unlock()
 	if unsaved {
-		// The commit has logged a full Volume and a Conflicted copy, which
-		// holds the changes. Any other error may come after the server took
+		// The commit has logged a full Volume, a Signed out mount and a
+		// Conflicted copy, which holds the changes. Any other error may come after the server took
 		// the changes, from saving the Working copy's state, so the message
 		// doesn't say they're unsaved. It may also name a file in the cache
 		// folder.
-		if err = fl.h.Flush(ctx); err != nil && !errors.Is(err, vfs.ErrNoSpace) && !errors.Is(err, vfs.ErrChangedElsewhere) {
+		if err = fl.h.Flush(ctx); err != nil && !errors.Is(err, vfs.ErrNoSpace) && !errors.Is(err, vfs.ErrChangedElsewhere) && !errors.Is(err, vfs.ErrSignedOut) {
 			f.log.ErrorContext(ctx, "committing a file's changes at its final close: any not committed are kept on this machine, for its next save or the next start",
 				slog.Uint64("id", fl.id), logattr.Local("err", err))
 		}

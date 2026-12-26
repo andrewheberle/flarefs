@@ -443,6 +443,7 @@ type ClientMessage struct {
 	//	*ClientMessage_ListHolders
 	//	*ClientMessage_Renew
 	//	*ClientMessage_CreateFile
+	//	*ClientMessage_RestoreFolder
 	Call          isClientMessage_Call `protobuf_oneof:"call"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -663,6 +664,15 @@ func (x *ClientMessage) GetCreateFile() *CreateFile {
 	return nil
 }
 
+func (x *ClientMessage) GetRestoreFolder() *RestoreFolder {
+	if x != nil {
+		if x, ok := x.Call.(*ClientMessage_RestoreFolder); ok {
+			return x.RestoreFolder
+		}
+	}
+	return nil
+}
+
 type isClientMessage_Call interface {
 	isClientMessage_Call()
 }
@@ -743,6 +753,10 @@ type ClientMessage_CreateFile struct {
 	CreateFile *CreateFile `protobuf:"bytes,20,opt,name=create_file,json=createFile,proto3,oneof"`
 }
 
+type ClientMessage_RestoreFolder struct {
+	RestoreFolder *RestoreFolder `protobuf:"bytes,21,opt,name=restore_folder,json=restoreFolder,proto3,oneof"`
+}
+
 func (*ClientMessage_Hello) isClientMessage_Call() {}
 
 func (*ClientMessage_Lookup) isClientMessage_Call() {}
@@ -780,6 +794,8 @@ func (*ClientMessage_ListHolders) isClientMessage_Call() {}
 func (*ClientMessage_Renew) isClientMessage_Call() {}
 
 func (*ClientMessage_CreateFile) isClientMessage_Call() {}
+
+func (*ClientMessage_RestoreFolder) isClientMessage_Call() {}
 
 // Everything the server sends.
 type ServerMessage struct {
@@ -1187,6 +1203,7 @@ type Reply struct {
 	//	*Reply_ListHolders
 	//	*Reply_Renew
 	//	*Reply_CreateFile
+	//	*Reply_RestoreFolder
 	Result isReply_Result `protobuf_oneof:"result"`
 	// The file or folder whose name the call took: what Unlink removed, or what
 	// PosixRename or Rename replaced. 0 for other calls, if a rename replaced
@@ -1433,6 +1450,15 @@ func (x *Reply) GetCreateFile() *Entry {
 	return nil
 }
 
+func (x *Reply) GetRestoreFolder() *RestoreFolderResult {
+	if x != nil {
+		if x, ok := x.Result.(*Reply_RestoreFolder); ok {
+			return x.RestoreFolder
+		}
+	}
+	return nil
+}
+
 func (x *Reply) GetRemoved() uint64 {
 	if x != nil {
 		return x.Removed
@@ -1538,6 +1564,10 @@ type Reply_CreateFile struct {
 	CreateFile *Entry `protobuf:"bytes,23,opt,name=create_file,json=createFile,proto3,oneof"`
 }
 
+type Reply_RestoreFolder struct {
+	RestoreFolder *RestoreFolderResult `protobuf:"bytes,25,opt,name=restore_folder,json=restoreFolder,proto3,oneof"`
+}
+
 func (*Reply_Error) isReply_Result() {}
 
 func (*Reply_Hello) isReply_Result() {}
@@ -1577,6 +1607,8 @@ func (*Reply_ListHolders) isReply_Result() {}
 func (*Reply_Renew) isReply_Result() {}
 
 func (*Reply_CreateFile) isReply_Result() {}
+
+func (*Reply_RestoreFolder) isReply_Result() {}
 
 // A refused call.
 type Error struct {
@@ -3451,7 +3483,14 @@ type GetExtentsResult struct {
 	// In place of extents: what changed since since_generation. Not given when
 	// the server no longer keeps that Generation, or when the delta would be no
 	// smaller than the whole list.
-	Delta         *Delta `protobuf:"bytes,4,opt,name=delta,proto3" json:"delta,omitempty"`
+	Delta *Delta `protobuf:"bytes,4,opt,name=delta,proto3" json:"delta,omitempty"`
+	// When the Generation became the file's content, on the server's clock,
+	// and the Principal, Device and machine of the Session that made it, as
+	// HistoricGeneration gives them.
+	BecameNs      *int64  `protobuf:"varint,5,opt,name=became_ns,json=becameNs,proto3,oneof" json:"became_ns,omitempty"`
+	Principal     *string `protobuf:"bytes,6,opt,name=principal,proto3,oneof" json:"principal,omitempty"`
+	Device        *string `protobuf:"bytes,7,opt,name=device,proto3,oneof" json:"device,omitempty"`
+	Machine       *string `protobuf:"bytes,8,opt,name=machine,proto3,oneof" json:"machine,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3512,6 +3551,34 @@ func (x *GetExtentsResult) GetDelta() *Delta {
 		return x.Delta
 	}
 	return nil
+}
+
+func (x *GetExtentsResult) GetBecameNs() int64 {
+	if x != nil && x.BecameNs != nil {
+		return *x.BecameNs
+	}
+	return 0
+}
+
+func (x *GetExtentsResult) GetPrincipal() string {
+	if x != nil && x.Principal != nil {
+		return *x.Principal
+	}
+	return ""
+}
+
+func (x *GetExtentsResult) GetDevice() string {
+	if x != nil && x.Device != nil {
+		return *x.Device
+	}
+	return ""
+}
+
+func (x *GetExtentsResult) GetMachine() string {
+	if x != nil && x.Machine != nil {
+		return *x.Machine
+	}
+	return ""
 }
 
 // Asks which chunks the Volume doesn't have, so a client uploads only those
@@ -3935,7 +4002,11 @@ func (x *ListGenerations) GetId() uint64 {
 type ListGenerationsResult struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Newest first, by when each was superseded.
-	Generations   []*HistoricGeneration `protobuf:"bytes,1,rep,name=generations,proto3" json:"generations,omitempty"`
+	Generations []*HistoricGeneration `protobuf:"bytes,1,rep,name=generations,proto3" json:"generations,omitempty"`
+	// The file's current Generation, with when it became the file's content
+	// and who made it, as of the same moment as generations. Its
+	// superseded_ns is 0. Unset for a deleted file.
+	Current       *HistoricGeneration `protobuf:"bytes,2,opt,name=current,proto3" json:"current,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3977,6 +4048,13 @@ func (x *ListGenerationsResult) GetGenerations() []*HistoricGeneration {
 	return nil
 }
 
+func (x *ListGenerationsResult) GetCurrent() *HistoricGeneration {
+	if x != nil {
+		return x.Current
+	}
+	return nil
+}
+
 // A Generation that a later one superseded, as its history keeps it.
 type HistoricGeneration struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -3994,11 +4072,21 @@ type HistoricGeneration struct {
 	// When a Commit, an overwrite, a rename or a delete replaced it, on the
 	// server's clock.
 	SupersededNs int64 `protobuf:"varint,7,opt,name=superseded_ns,json=supersededNs,proto3" json:"superseded_ns,omitempty"`
-	// The machine whose Session committed it, as its Hello named it; unset
-	// where that isn't known.
+	// The machine whose Session made it, as its Hello named it; unset where
+	// that isn't known.
 	Machine *string `protobuf:"bytes,8,opt,name=machine,proto3,oneof" json:"machine,omitempty"`
 	// The name the file had when it was superseded; empty if it had none.
-	Name          string `protobuf:"bytes,9,opt,name=name,proto3" json:"name,omitempty"`
+	Name string `protobuf:"bytes,9,opt,name=name,proto3" json:"name,omitempty"`
+	// When it became the file's content, by a Commit, a restore, a create or
+	// an overwrite at Open, on the server's clock. Unset where that isn't
+	// known, as for a Generation made before it was recorded.
+	BecameNs *int64 `protobuf:"varint,10,opt,name=became_ns,json=becameNs,proto3,oneof" json:"became_ns,omitempty"`
+	// The Principal of the Session that made it. Unset where that isn't
+	// known, as for a Generation made before it was recorded.
+	Principal *string `protobuf:"bytes,11,opt,name=principal,proto3,oneof" json:"principal,omitempty"`
+	// The Device the Hello of the Session that made it named. Unset where
+	// that isn't known, or the Session named none, as the web app's doesn't.
+	Device        *string `protobuf:"bytes,12,opt,name=device,proto3,oneof" json:"device,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -4092,6 +4180,27 @@ func (x *HistoricGeneration) GetMachine() string {
 func (x *HistoricGeneration) GetName() string {
 	if x != nil {
 		return x.Name
+	}
+	return ""
+}
+
+func (x *HistoricGeneration) GetBecameNs() int64 {
+	if x != nil && x.BecameNs != nil {
+		return *x.BecameNs
+	}
+	return 0
+}
+
+func (x *HistoricGeneration) GetPrincipal() string {
+	if x != nil && x.Principal != nil {
+		return *x.Principal
+	}
+	return ""
+}
+
+func (x *HistoricGeneration) GetDevice() string {
+	if x != nil && x.Device != nil {
+		return *x.Device
 	}
 	return ""
 }
@@ -4210,7 +4319,8 @@ func (x *Restore) GetCreated() bool {
 
 // Lists the deleted files whose history is still kept (ADR 0022): those
 // no file with a name has the history of any more, for 30 days after the
-// delete. Newest first, under a folder's path, in pages. A file deleted with
+// delete, and, if asked, the folders deleted in the last 30 days, of which
+// only the latest at each path is kept. Newest first, under a folder's path, in pages. A file deleted with
 // its folder is listed under the path it had. Needs no Handle, as
 // ListGenerations doesn't.
 type ListDeleted struct {
@@ -4219,14 +4329,18 @@ type ListDeleted struct {
 	// exist any more; empty for the whole Volume. A path naming a deleted
 	// file lists that file too. Compared as ADR 0011 says.
 	Path []string `protobuf:"bytes,1,rep,name=path,proto3" json:"path,omitempty"`
-	// At most this many files: 1 to 100, or 0 for 100.
+	// At most this many files and folders: 1 to 100, or 0 for 100.
 	Limit uint32 `protobuf:"varint,2,opt,name=limit,proto3" json:"limit,omitempty"`
-	// To list the next page: the deleted_ns and id of the last file the
+	// To list the next page: the deleted_ns and id of the last one the
 	// previous page gave. Both 0 for the first page.
 	AfterDeletedNs int64  `protobuf:"varint,3,opt,name=after_deleted_ns,json=afterDeletedNs,proto3" json:"after_deleted_ns,omitempty"`
 	AfterId        uint64 `protobuf:"varint,4,opt,name=after_id,json=afterId,proto3" json:"after_id,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// List deleted folders too, among the files, each with its folder field
+	// set. A client that doesn't know of them leaves this unset, as it would
+	// take one for an empty file.
+	Folders       bool `protobuf:"varint,5,opt,name=folders,proto3" json:"folders,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ListDeleted) Reset() {
@@ -4287,6 +4401,13 @@ func (x *ListDeleted) GetAfterId() uint64 {
 	return 0
 }
 
+func (x *ListDeleted) GetFolders() bool {
+	if x != nil {
+		return x.Folders
+	}
+	return false
+}
+
 type ListDeletedResult struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Newest first, by when each was deleted, then by ID.
@@ -4341,19 +4462,28 @@ func (x *ListDeletedResult) GetMore() bool {
 	return false
 }
 
-// A deleted file whose history is still kept.
+// A deleted file whose history is still kept, or a deleted folder.
 type DeletedFile struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The file's last ID, which ListGenerations and Restore take as its
-	// history's.
+	// history's, or the folder's, which RestoreFolder takes.
 	Id uint64 `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
 	// The path it had from the Volume's root, one name per level.
 	Path []string `protobuf:"bytes,2,rep,name=path,proto3" json:"path,omitempty"`
 	// When it was deleted, on the server's clock, in nanoseconds since the
 	// Unix epoch.
 	DeletedNs int64 `protobuf:"varint,3,opt,name=deleted_ns,json=deletedNs,proto3" json:"deleted_ns,omitempty"`
-	// The newest Generation its history keeps.
-	Newest        *HistoricGeneration `protobuf:"bytes,4,opt,name=newest,proto3" json:"newest,omitempty"`
+	// The newest Generation its history keeps. Unset for a folder.
+	Newest *HistoricGeneration `protobuf:"bytes,4,opt,name=newest,proto3" json:"newest,omitempty"`
+	// Who deleted it, by a delete or a rename onto its name: the Principal,
+	// Device and machine of the Session that did, as HistoricGeneration gives
+	// them. Each is unset where it isn't known, as for a delete from before
+	// they were recorded.
+	Principal *string `protobuf:"bytes,5,opt,name=principal,proto3,oneof" json:"principal,omitempty"`
+	Device    *string `protobuf:"bytes,6,opt,name=device,proto3,oneof" json:"device,omitempty"`
+	Machine   *string `protobuf:"bytes,7,opt,name=machine,proto3,oneof" json:"machine,omitempty"`
+	// Set only for a folder, and only if the call asked for folders.
+	Folder        *DeletedFolder `protobuf:"bytes,8,opt,name=folder,proto3" json:"folder,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -4416,6 +4546,264 @@ func (x *DeletedFile) GetNewest() *HistoricGeneration {
 	return nil
 }
 
+func (x *DeletedFile) GetPrincipal() string {
+	if x != nil && x.Principal != nil {
+		return *x.Principal
+	}
+	return ""
+}
+
+func (x *DeletedFile) GetDevice() string {
+	if x != nil && x.Device != nil {
+		return *x.Device
+	}
+	return ""
+}
+
+func (x *DeletedFile) GetMachine() string {
+	if x != nil && x.Machine != nil {
+		return *x.Machine
+	}
+	return ""
+}
+
+func (x *DeletedFile) GetFolder() *DeletedFolder {
+	if x != nil {
+		return x.Folder
+	}
+	return nil
+}
+
+// What a deleted folder had as it was deleted. Its contents were deleted
+// before it, which moved its written time.
+type DeletedFolder struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// As Open's attributes.
+	Attributes uint32 `protobuf:"varint,1,opt,name=attributes,proto3" json:"attributes,omitempty"`
+	// In nanoseconds since the Unix epoch.
+	CreatedNs     int64 `protobuf:"varint,2,opt,name=created_ns,json=createdNs,proto3" json:"created_ns,omitempty"`
+	WrittenNs     int64 `protobuf:"varint,3,opt,name=written_ns,json=writtenNs,proto3" json:"written_ns,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeletedFolder) Reset() {
+	*x = DeletedFolder{}
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[45]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeletedFolder) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeletedFolder) ProtoMessage() {}
+
+func (x *DeletedFolder) ProtoReflect() protoreflect.Message {
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[45]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeletedFolder.ProtoReflect.Descriptor instead.
+func (*DeletedFolder) Descriptor() ([]byte, []int) {
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{45}
+}
+
+func (x *DeletedFolder) GetAttributes() uint32 {
+	if x != nil {
+		return x.Attributes
+	}
+	return 0
+}
+
+func (x *DeletedFolder) GetCreatedNs() int64 {
+	if x != nil {
+		return x.CreatedNs
+	}
+	return 0
+}
+
+func (x *DeletedFolder) GetWrittenNs() int64 {
+	if x != nil {
+		return x.WrittenNs
+	}
+	return 0
+}
+
+// Makes a deleted folder again, or the folders missing from a path, in one
+// transaction (ADR 0022). Each folder it makes whose delete is recorded gets
+// the attributes and the created and written times it had, and its record
+// goes. One with no record is a plain new folder. A folder that's there
+// isn't changed, and nothing that was in a folder comes back with it.
+// Registers no Handle.
+type RestoreFolder struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The deleted folder to make again at the path it had, with any folders
+	// missing above it, by the ID ListDeleted gives. Refused with
+	// CODE_EXISTS if anything has its name, and with CODE_NOT_FOUND if no
+	// delete of a folder with the ID is recorded.
+	Id uint64 `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
+	// With an ID of 0: the path from the Volume's root of a folder to make,
+	// with any missing above it, before a deleted file is restored into it.
+	// It's no error if they're all there.
+	Path          []string `protobuf:"bytes,2,rep,name=path,proto3" json:"path,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RestoreFolder) Reset() {
+	*x = RestoreFolder{}
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[46]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RestoreFolder) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RestoreFolder) ProtoMessage() {}
+
+func (x *RestoreFolder) ProtoReflect() protoreflect.Message {
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[46]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RestoreFolder.ProtoReflect.Descriptor instead.
+func (*RestoreFolder) Descriptor() ([]byte, []int) {
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{46}
+}
+
+func (x *RestoreFolder) GetId() uint64 {
+	if x != nil {
+		return x.Id
+	}
+	return 0
+}
+
+func (x *RestoreFolder) GetPath() []string {
+	if x != nil {
+		return x.Path
+	}
+	return nil
+}
+
+type RestoreFolderResult struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The folders it made, the highest first.
+	Folders       []*RestoredFolder `protobuf:"bytes,1,rep,name=folders,proto3" json:"folders,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RestoreFolderResult) Reset() {
+	*x = RestoreFolderResult{}
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[47]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RestoreFolderResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RestoreFolderResult) ProtoMessage() {}
+
+func (x *RestoreFolderResult) ProtoReflect() protoreflect.Message {
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[47]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RestoreFolderResult.ProtoReflect.Descriptor instead.
+func (*RestoreFolderResult) Descriptor() ([]byte, []int) {
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{47}
+}
+
+func (x *RestoreFolderResult) GetFolders() []*RestoredFolder {
+	if x != nil {
+		return x.Folders
+	}
+	return nil
+}
+
+type RestoredFolder struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The folder as it is now.
+	Entry *Entry `protobuf:"bytes,1,opt,name=entry,proto3" json:"entry,omitempty"`
+	// Whether its delete was recorded, so it has the attributes and times it
+	// had. Making something inside it moves its written time, so a client that
+	// does sets the time again with SetInfo.
+	Recorded      bool `protobuf:"varint,2,opt,name=recorded,proto3" json:"recorded,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RestoredFolder) Reset() {
+	*x = RestoredFolder{}
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[48]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RestoredFolder) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RestoredFolder) ProtoMessage() {}
+
+func (x *RestoredFolder) ProtoReflect() protoreflect.Message {
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[48]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RestoredFolder.ProtoReflect.Descriptor instead.
+func (*RestoredFolder) Descriptor() ([]byte, []int) {
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{48}
+}
+
+func (x *RestoredFolder) GetEntry() *Entry {
+	if x != nil {
+		return x.Entry
+	}
+	return nil
+}
+
+func (x *RestoredFolder) GetRecorded() bool {
+	if x != nil {
+		return x.Recorded
+	}
+	return false
+}
+
 // Lists the Handles every Session holds on a file, with who holds each, so a
 // client can say who has it Locked: an open that a Handle's Share mode or
 // access conflicts with meets a Sharing violation (ADR 0006). Needs no
@@ -4430,7 +4818,7 @@ type ListHolders struct {
 
 func (x *ListHolders) Reset() {
 	*x = ListHolders{}
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[45]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4442,7 +4830,7 @@ func (x *ListHolders) String() string {
 func (*ListHolders) ProtoMessage() {}
 
 func (x *ListHolders) ProtoReflect() protoreflect.Message {
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[45]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4455,7 +4843,7 @@ func (x *ListHolders) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListHolders.ProtoReflect.Descriptor instead.
 func (*ListHolders) Descriptor() ([]byte, []int) {
-	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{45}
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *ListHolders) GetId() uint64 {
@@ -4476,7 +4864,7 @@ type ListHoldersResult struct {
 
 func (x *ListHoldersResult) Reset() {
 	*x = ListHoldersResult{}
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[46]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4488,7 +4876,7 @@ func (x *ListHoldersResult) String() string {
 func (*ListHoldersResult) ProtoMessage() {}
 
 func (x *ListHoldersResult) ProtoReflect() protoreflect.Message {
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[46]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4501,7 +4889,7 @@ func (x *ListHoldersResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListHoldersResult.ProtoReflect.Descriptor instead.
 func (*ListHoldersResult) Descriptor() ([]byte, []int) {
-	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{46}
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *ListHoldersResult) GetHolders() []*Holder {
@@ -4531,7 +4919,7 @@ type Renew struct {
 
 func (x *Renew) Reset() {
 	*x = Renew{}
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[47]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4543,7 +4931,7 @@ func (x *Renew) String() string {
 func (*Renew) ProtoMessage() {}
 
 func (x *Renew) ProtoReflect() protoreflect.Message {
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[47]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4556,7 +4944,7 @@ func (x *Renew) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Renew.ProtoReflect.Descriptor instead.
 func (*Renew) Descriptor() ([]byte, []int) {
-	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{47}
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *Renew) GetCredential() string {
@@ -4586,7 +4974,7 @@ type RenewResult struct {
 
 func (x *RenewResult) Reset() {
 	*x = RenewResult{}
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[48]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4598,7 +4986,7 @@ func (x *RenewResult) String() string {
 func (*RenewResult) ProtoMessage() {}
 
 func (x *RenewResult) ProtoReflect() protoreflect.Message {
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[48]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4611,7 +4999,7 @@ func (x *RenewResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RenewResult.ProtoReflect.Descriptor instead.
 func (*RenewResult) Descriptor() ([]byte, []int) {
-	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{48}
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *RenewResult) GetExpiresMs() uint64 {
@@ -4660,7 +5048,7 @@ type Holder struct {
 
 func (x *Holder) Reset() {
 	*x = Holder{}
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[49]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4672,7 +5060,7 @@ func (x *Holder) String() string {
 func (*Holder) ProtoMessage() {}
 
 func (x *Holder) ProtoReflect() protoreflect.Message {
-	mi := &file_flarefs_v1_flarefs_proto_msgTypes[49]
+	mi := &file_flarefs_v1_flarefs_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4685,7 +5073,7 @@ func (x *Holder) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Holder.ProtoReflect.Descriptor instead.
 func (*Holder) Descriptor() ([]byte, []int) {
-	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{49}
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *Holder) GetPrincipal() string {
@@ -4721,7 +5109,7 @@ var File_flarefs_v1_flarefs_proto protoreflect.FileDescriptor
 const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\n" +
 	"\x18flarefs/v1/flarefs.proto\x12\n" +
-	"flarefs.v1\"\x99\b\n" +
+	"flarefs.v1\"\xdd\b\n" +
 	"\rClientMessage\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12)\n" +
 	"\x05hello\x18\x02 \x01(\v2\x11.flarefs.v1.HelloH\x00R\x05hello\x12,\n" +
@@ -4746,7 +5134,8 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\flist_holders\x18\x12 \x01(\v2\x17.flarefs.v1.ListHoldersH\x00R\vlistHolders\x12)\n" +
 	"\x05renew\x18\x13 \x01(\v2\x11.flarefs.v1.RenewH\x00R\x05renew\x129\n" +
 	"\vcreate_file\x18\x14 \x01(\v2\x16.flarefs.v1.CreateFileH\x00R\n" +
-	"createFileB\x06\n" +
+	"createFile\x12B\n" +
+	"\x0erestore_folder\x18\x15 \x01(\v2\x19.flarefs.v1.RestoreFolderH\x00R\rrestoreFolderB\x06\n" +
 	"\x04call\"\xd9\x01\n" +
 	"\rServerMessage\x12)\n" +
 	"\x05reply\x18\x01 \x01(\v2\x11.flarefs.v1.ReplyH\x00R\x05reply\x12/\n" +
@@ -4770,7 +5159,8 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\x06parent\x18\x03 \x01(\x04R\x06parent\x12*\n" +
 	"\x04kind\x18\x04 \x01(\x0e2\x16.flarefs.v1.ChangeKindR\x04kind\x12'\n" +
 	"\x05entry\x18\x05 \x01(\v2\x11.flarefs.v1.EntryR\x05entry\x12)\n" +
-	"\x06folder\x18\x06 \x01(\v2\x11.flarefs.v1.EntryR\x06folder\"\xd9\t\n" +
+	"\x06folder\x18\x06 \x01(\v2\x11.flarefs.v1.EntryR\x06folder\"\xa3\n" +
+	"\n" +
 	"\x05Reply\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12)\n" +
 	"\x05error\x18\x02 \x01(\v2\x11.flarefs.v1.ErrorH\x00R\x05error\x12/\n" +
@@ -4796,7 +5186,8 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\flist_holders\x18\x13 \x01(\v2\x1d.flarefs.v1.ListHoldersResultH\x00R\vlistHolders\x12/\n" +
 	"\x05renew\x18\x15 \x01(\v2\x17.flarefs.v1.RenewResultH\x00R\x05renew\x124\n" +
 	"\vcreate_file\x18\x17 \x01(\v2\x11.flarefs.v1.EntryH\x00R\n" +
-	"createFile\x12\x18\n" +
+	"createFile\x12H\n" +
+	"\x0erestore_folder\x18\x19 \x01(\v2\x1f.flarefs.v1.RestoreFolderResultH\x00R\rrestoreFolder\x12\x18\n" +
 	"\aremoved\x18\x14 \x01(\x04R\aremoved\x12+\n" +
 	"\afolders\x18\x16 \x03(\v2\x11.flarefs.v1.EntryR\afolders\x12\x1f\n" +
 	"\vsole_holder\x18\x18 \x01(\bR\n" +
@@ -4967,14 +5358,25 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x17\n" +
 	"\afrom_id\x18\x02 \x01(\x04R\x06fromId\x12'\n" +
 	"\x0ffrom_generation\x18\x03 \x01(\x04R\x0efromGeneration\x12)\n" +
-	"\x10since_generation\x18\x04 \x01(\x04R\x0fsinceGeneration\"\x9d\x01\n" +
+	"\x10since_generation\x18\x04 \x01(\x04R\x0fsinceGeneration\"\xd1\x02\n" +
 	"\x10GetExtentsResult\x12\x1e\n" +
 	"\n" +
 	"generation\x18\x01 \x01(\x04R\n" +
 	"generation\x12\x12\n" +
 	"\x04size\x18\x02 \x01(\x04R\x04size\x12,\n" +
 	"\aextents\x18\x03 \x03(\v2\x12.flarefs.v1.ExtentR\aextents\x12'\n" +
-	"\x05delta\x18\x04 \x01(\v2\x11.flarefs.v1.DeltaR\x05delta\"'\n" +
+	"\x05delta\x18\x04 \x01(\v2\x11.flarefs.v1.DeltaR\x05delta\x12 \n" +
+	"\tbecame_ns\x18\x05 \x01(\x03H\x00R\bbecameNs\x88\x01\x01\x12!\n" +
+	"\tprincipal\x18\x06 \x01(\tH\x01R\tprincipal\x88\x01\x01\x12\x1b\n" +
+	"\x06device\x18\a \x01(\tH\x02R\x06device\x88\x01\x01\x12\x1d\n" +
+	"\amachine\x18\b \x01(\tH\x03R\amachine\x88\x01\x01B\f\n" +
+	"\n" +
+	"_became_nsB\f\n" +
+	"\n" +
+	"_principalB\t\n" +
+	"\a_deviceB\n" +
+	"\n" +
+	"\b_machine\"'\n" +
 	"\rMissingChunks\x12\x16\n" +
 	"\x06hashes\x18\x01 \x03(\fR\x06hashes\"/\n" +
 	"\x13MissingChunksResult\x12\x18\n" +
@@ -5006,9 +5408,10 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\x06remove\x18\x02 \x01(\rR\x06remove\x12*\n" +
 	"\x06insert\x18\x03 \x03(\v2\x12.flarefs.v1.ExtentR\x06insert\"!\n" +
 	"\x0fListGenerations\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\x04R\x02id\"Y\n" +
+	"\x02id\x18\x01 \x01(\x04R\x02id\"\x93\x01\n" +
 	"\x15ListGenerationsResult\x12@\n" +
-	"\vgenerations\x18\x01 \x03(\v2\x1e.flarefs.v1.HistoricGenerationR\vgenerations\"\x99\x02\n" +
+	"\vgenerations\x18\x01 \x03(\v2\x1e.flarefs.v1.HistoricGenerationR\vgenerations\x128\n" +
+	"\acurrent\x18\x02 \x01(\v2\x1e.flarefs.v1.HistoricGenerationR\acurrent\"\xa2\x03\n" +
 	"\x12HistoricGeneration\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x1e\n" +
 	"\n" +
@@ -5023,9 +5426,18 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"changed_ns\x18\x06 \x01(\x03R\tchangedNs\x12#\n" +
 	"\rsuperseded_ns\x18\a \x01(\x03R\fsupersededNs\x12\x1d\n" +
 	"\amachine\x18\b \x01(\tH\x00R\amachine\x88\x01\x01\x12\x12\n" +
-	"\x04name\x18\t \x01(\tR\x04nameB\n" +
+	"\x04name\x18\t \x01(\tR\x04name\x12 \n" +
+	"\tbecame_ns\x18\n" +
+	" \x01(\x03H\x01R\bbecameNs\x88\x01\x01\x12!\n" +
+	"\tprincipal\x18\v \x01(\tH\x02R\tprincipal\x88\x01\x01\x12\x1b\n" +
+	"\x06device\x18\f \x01(\tH\x03R\x06device\x88\x01\x01B\n" +
 	"\n" +
-	"\b_machine\"\xd5\x01\n" +
+	"\b_machineB\f\n" +
+	"\n" +
+	"_became_nsB\f\n" +
+	"\n" +
+	"_principalB\t\n" +
+	"\a_device\"\xd5\x01\n" +
 	"\aRestore\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x16\n" +
 	"\x06handle\x18\x02 \x01(\x04R\x06handle\x12'\n" +
@@ -5034,21 +5446,47 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"history_id\x18\x04 \x01(\x04R\thistoryId\x12\x17\n" +
 	"\afrom_id\x18\x05 \x01(\x04R\x06fromId\x12'\n" +
 	"\x0ffrom_generation\x18\x06 \x01(\x04R\x0efromGeneration\x12\x18\n" +
-	"\acreated\x18\a \x01(\bR\acreated\"|\n" +
+	"\acreated\x18\a \x01(\bR\acreated\"\x96\x01\n" +
 	"\vListDeleted\x12\x12\n" +
 	"\x04path\x18\x01 \x03(\tR\x04path\x12\x14\n" +
 	"\x05limit\x18\x02 \x01(\rR\x05limit\x12(\n" +
 	"\x10after_deleted_ns\x18\x03 \x01(\x03R\x0eafterDeletedNs\x12\x19\n" +
-	"\bafter_id\x18\x04 \x01(\x04R\aafterId\"V\n" +
+	"\bafter_id\x18\x04 \x01(\x04R\aafterId\x12\x18\n" +
+	"\afolders\x18\x05 \x01(\bR\afolders\"V\n" +
 	"\x11ListDeletedResult\x12-\n" +
 	"\x05files\x18\x01 \x03(\v2\x17.flarefs.v1.DeletedFileR\x05files\x12\x12\n" +
-	"\x04more\x18\x02 \x01(\bR\x04more\"\x88\x01\n" +
+	"\x04more\x18\x02 \x01(\bR\x04more\"\xbf\x02\n" +
 	"\vDeletedFile\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x12\n" +
 	"\x04path\x18\x02 \x03(\tR\x04path\x12\x1d\n" +
 	"\n" +
 	"deleted_ns\x18\x03 \x01(\x03R\tdeletedNs\x126\n" +
-	"\x06newest\x18\x04 \x01(\v2\x1e.flarefs.v1.HistoricGenerationR\x06newest\"\x1d\n" +
+	"\x06newest\x18\x04 \x01(\v2\x1e.flarefs.v1.HistoricGenerationR\x06newest\x12!\n" +
+	"\tprincipal\x18\x05 \x01(\tH\x00R\tprincipal\x88\x01\x01\x12\x1b\n" +
+	"\x06device\x18\x06 \x01(\tH\x01R\x06device\x88\x01\x01\x12\x1d\n" +
+	"\amachine\x18\a \x01(\tH\x02R\amachine\x88\x01\x01\x121\n" +
+	"\x06folder\x18\b \x01(\v2\x19.flarefs.v1.DeletedFolderR\x06folderB\f\n" +
+	"\n" +
+	"_principalB\t\n" +
+	"\a_deviceB\n" +
+	"\n" +
+	"\b_machine\"m\n" +
+	"\rDeletedFolder\x12\x1e\n" +
+	"\n" +
+	"attributes\x18\x01 \x01(\rR\n" +
+	"attributes\x12\x1d\n" +
+	"\n" +
+	"created_ns\x18\x02 \x01(\x03R\tcreatedNs\x12\x1d\n" +
+	"\n" +
+	"written_ns\x18\x03 \x01(\x03R\twrittenNs\"3\n" +
+	"\rRestoreFolder\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x12\n" +
+	"\x04path\x18\x02 \x03(\tR\x04path\"K\n" +
+	"\x13RestoreFolderResult\x124\n" +
+	"\afolders\x18\x01 \x03(\v2\x1a.flarefs.v1.RestoredFolderR\afolders\"U\n" +
+	"\x0eRestoredFolder\x12'\n" +
+	"\x05entry\x18\x01 \x01(\v2\x11.flarefs.v1.EntryR\x05entry\x12\x1a\n" +
+	"\brecorded\x18\x02 \x01(\bR\brecorded\"\x1d\n" +
 	"\vListHolders\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\"A\n" +
 	"\x11ListHoldersResult\x12,\n" +
@@ -5137,7 +5575,7 @@ func file_flarefs_v1_flarefs_proto_rawDescGZIP() []byte {
 }
 
 var file_flarefs_v1_flarefs_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_flarefs_v1_flarefs_proto_msgTypes = make([]protoimpl.MessageInfo, 51)
+var file_flarefs_v1_flarefs_proto_msgTypes = make([]protoimpl.MessageInfo, 55)
 var file_flarefs_v1_flarefs_proto_goTypes = []any{
 	(ChangeKind)(0),               // 0: flarefs.v1.ChangeKind
 	(Code)(0),                     // 1: flarefs.v1.Code
@@ -5189,12 +5627,16 @@ var file_flarefs_v1_flarefs_proto_goTypes = []any{
 	(*ListDeleted)(nil),           // 47: flarefs.v1.ListDeleted
 	(*ListDeletedResult)(nil),     // 48: flarefs.v1.ListDeletedResult
 	(*DeletedFile)(nil),           // 49: flarefs.v1.DeletedFile
-	(*ListHolders)(nil),           // 50: flarefs.v1.ListHolders
-	(*ListHoldersResult)(nil),     // 51: flarefs.v1.ListHoldersResult
-	(*Renew)(nil),                 // 52: flarefs.v1.Renew
-	(*RenewResult)(nil),           // 53: flarefs.v1.RenewResult
-	(*Holder)(nil),                // 54: flarefs.v1.Holder
-	nil,                           // 55: flarefs.v1.TelemetrySettings.HeadersEntry
+	(*DeletedFolder)(nil),         // 50: flarefs.v1.DeletedFolder
+	(*RestoreFolder)(nil),         // 51: flarefs.v1.RestoreFolder
+	(*RestoreFolderResult)(nil),   // 52: flarefs.v1.RestoreFolderResult
+	(*RestoredFolder)(nil),        // 53: flarefs.v1.RestoredFolder
+	(*ListHolders)(nil),           // 54: flarefs.v1.ListHolders
+	(*ListHoldersResult)(nil),     // 55: flarefs.v1.ListHoldersResult
+	(*Renew)(nil),                 // 56: flarefs.v1.Renew
+	(*RenewResult)(nil),           // 57: flarefs.v1.RenewResult
+	(*Holder)(nil),                // 58: flarefs.v1.Holder
+	nil,                           // 59: flarefs.v1.TelemetrySettings.HeadersEntry
 }
 var file_flarefs_v1_flarefs_proto_depIdxs = []int32{
 	13, // 0: flarefs.v1.ClientMessage.hello:type_name -> flarefs.v1.Hello
@@ -5213,70 +5655,76 @@ var file_flarefs_v1_flarefs_proto_depIdxs = []int32{
 	43, // 13: flarefs.v1.ClientMessage.list_generations:type_name -> flarefs.v1.ListGenerations
 	46, // 14: flarefs.v1.ClientMessage.restore:type_name -> flarefs.v1.Restore
 	47, // 15: flarefs.v1.ClientMessage.list_deleted:type_name -> flarefs.v1.ListDeleted
-	50, // 16: flarefs.v1.ClientMessage.list_holders:type_name -> flarefs.v1.ListHolders
-	52, // 17: flarefs.v1.ClientMessage.renew:type_name -> flarefs.v1.Renew
+	54, // 16: flarefs.v1.ClientMessage.list_holders:type_name -> flarefs.v1.ListHolders
+	56, // 17: flarefs.v1.ClientMessage.renew:type_name -> flarefs.v1.Renew
 	26, // 18: flarefs.v1.ClientMessage.create_file:type_name -> flarefs.v1.CreateFile
-	11, // 19: flarefs.v1.ServerMessage.reply:type_name -> flarefs.v1.Reply
-	9,  // 20: flarefs.v1.ServerMessage.changes:type_name -> flarefs.v1.Changes
-	8,  // 21: flarefs.v1.ServerMessage.lost_chunks:type_name -> flarefs.v1.LostChunks
-	7,  // 22: flarefs.v1.ServerMessage.usage:type_name -> flarefs.v1.Usage
-	10, // 23: flarefs.v1.Changes.changes:type_name -> flarefs.v1.Change
-	0,  // 24: flarefs.v1.Change.kind:type_name -> flarefs.v1.ChangeKind
-	18, // 25: flarefs.v1.Change.entry:type_name -> flarefs.v1.Entry
-	18, // 26: flarefs.v1.Change.folder:type_name -> flarefs.v1.Entry
-	12, // 27: flarefs.v1.Reply.error:type_name -> flarefs.v1.Error
-	15, // 28: flarefs.v1.Reply.hello:type_name -> flarefs.v1.HelloResult
-	20, // 29: flarefs.v1.Reply.lookup:type_name -> flarefs.v1.LookupResult
-	22, // 30: flarefs.v1.Reply.read_dir:type_name -> flarefs.v1.ReadDirResult
-	25, // 31: flarefs.v1.Reply.open:type_name -> flarefs.v1.OpenResult
-	18, // 32: flarefs.v1.Reply.set_info:type_name -> flarefs.v1.Entry
-	28, // 33: flarefs.v1.Reply.release:type_name -> flarefs.v1.ReleaseResult
-	18, // 34: flarefs.v1.Reply.set_delete:type_name -> flarefs.v1.Entry
-	18, // 35: flarefs.v1.Reply.rename:type_name -> flarefs.v1.Entry
-	18, // 36: flarefs.v1.Reply.posix_rename:type_name -> flarefs.v1.Entry
-	33, // 37: flarefs.v1.Reply.unlink:type_name -> flarefs.v1.UnlinkResult
-	37, // 38: flarefs.v1.Reply.get_extents:type_name -> flarefs.v1.GetExtentsResult
-	39, // 39: flarefs.v1.Reply.missing_chunks:type_name -> flarefs.v1.MissingChunksResult
-	18, // 40: flarefs.v1.Reply.commit:type_name -> flarefs.v1.Entry
-	44, // 41: flarefs.v1.Reply.list_generations:type_name -> flarefs.v1.ListGenerationsResult
-	18, // 42: flarefs.v1.Reply.restore:type_name -> flarefs.v1.Entry
-	48, // 43: flarefs.v1.Reply.list_deleted:type_name -> flarefs.v1.ListDeletedResult
-	51, // 44: flarefs.v1.Reply.list_holders:type_name -> flarefs.v1.ListHoldersResult
-	53, // 45: flarefs.v1.Reply.renew:type_name -> flarefs.v1.RenewResult
-	18, // 46: flarefs.v1.Reply.create_file:type_name -> flarefs.v1.Entry
-	18, // 47: flarefs.v1.Reply.folders:type_name -> flarefs.v1.Entry
-	1,  // 48: flarefs.v1.Error.code:type_name -> flarefs.v1.Code
-	14, // 49: flarefs.v1.Hello.resume:type_name -> flarefs.v1.Resume
-	16, // 50: flarefs.v1.HelloResult.device_settings:type_name -> flarefs.v1.DeviceSettings
-	17, // 51: flarefs.v1.DeviceSettings.telemetry:type_name -> flarefs.v1.TelemetrySettings
-	55, // 52: flarefs.v1.TelemetrySettings.headers:type_name -> flarefs.v1.TelemetrySettings.HeadersEntry
-	2,  // 53: flarefs.v1.Entry.kind:type_name -> flarefs.v1.Kind
-	18, // 54: flarefs.v1.LookupResult.entry:type_name -> flarefs.v1.Entry
-	18, // 55: flarefs.v1.ReadDirResult.entries:type_name -> flarefs.v1.Entry
-	3,  // 56: flarefs.v1.Open.disposition:type_name -> flarefs.v1.Disposition
-	4,  // 57: flarefs.v1.Open.want:type_name -> flarefs.v1.Want
-	24, // 58: flarefs.v1.Open.access:type_name -> flarefs.v1.Access
-	24, // 59: flarefs.v1.Open.share:type_name -> flarefs.v1.Access
-	18, // 60: flarefs.v1.OpenResult.entry:type_name -> flarefs.v1.Entry
-	35, // 61: flarefs.v1.CreateFile.extents:type_name -> flarefs.v1.Extent
-	35, // 62: flarefs.v1.GetExtentsResult.extents:type_name -> flarefs.v1.Extent
-	41, // 63: flarefs.v1.GetExtentsResult.delta:type_name -> flarefs.v1.Delta
-	35, // 64: flarefs.v1.Commit.extents:type_name -> flarefs.v1.Extent
-	41, // 65: flarefs.v1.Commit.delta:type_name -> flarefs.v1.Delta
-	42, // 66: flarefs.v1.Delta.splices:type_name -> flarefs.v1.Splice
-	35, // 67: flarefs.v1.Splice.insert:type_name -> flarefs.v1.Extent
-	45, // 68: flarefs.v1.ListGenerationsResult.generations:type_name -> flarefs.v1.HistoricGeneration
-	49, // 69: flarefs.v1.ListDeletedResult.files:type_name -> flarefs.v1.DeletedFile
-	45, // 70: flarefs.v1.DeletedFile.newest:type_name -> flarefs.v1.HistoricGeneration
-	54, // 71: flarefs.v1.ListHoldersResult.holders:type_name -> flarefs.v1.Holder
-	7,  // 72: flarefs.v1.RenewResult.usage:type_name -> flarefs.v1.Usage
-	24, // 73: flarefs.v1.Holder.access:type_name -> flarefs.v1.Access
-	24, // 74: flarefs.v1.Holder.share:type_name -> flarefs.v1.Access
-	75, // [75:75] is the sub-list for method output_type
-	75, // [75:75] is the sub-list for method input_type
-	75, // [75:75] is the sub-list for extension type_name
-	75, // [75:75] is the sub-list for extension extendee
-	0,  // [0:75] is the sub-list for field type_name
+	51, // 19: flarefs.v1.ClientMessage.restore_folder:type_name -> flarefs.v1.RestoreFolder
+	11, // 20: flarefs.v1.ServerMessage.reply:type_name -> flarefs.v1.Reply
+	9,  // 21: flarefs.v1.ServerMessage.changes:type_name -> flarefs.v1.Changes
+	8,  // 22: flarefs.v1.ServerMessage.lost_chunks:type_name -> flarefs.v1.LostChunks
+	7,  // 23: flarefs.v1.ServerMessage.usage:type_name -> flarefs.v1.Usage
+	10, // 24: flarefs.v1.Changes.changes:type_name -> flarefs.v1.Change
+	0,  // 25: flarefs.v1.Change.kind:type_name -> flarefs.v1.ChangeKind
+	18, // 26: flarefs.v1.Change.entry:type_name -> flarefs.v1.Entry
+	18, // 27: flarefs.v1.Change.folder:type_name -> flarefs.v1.Entry
+	12, // 28: flarefs.v1.Reply.error:type_name -> flarefs.v1.Error
+	15, // 29: flarefs.v1.Reply.hello:type_name -> flarefs.v1.HelloResult
+	20, // 30: flarefs.v1.Reply.lookup:type_name -> flarefs.v1.LookupResult
+	22, // 31: flarefs.v1.Reply.read_dir:type_name -> flarefs.v1.ReadDirResult
+	25, // 32: flarefs.v1.Reply.open:type_name -> flarefs.v1.OpenResult
+	18, // 33: flarefs.v1.Reply.set_info:type_name -> flarefs.v1.Entry
+	28, // 34: flarefs.v1.Reply.release:type_name -> flarefs.v1.ReleaseResult
+	18, // 35: flarefs.v1.Reply.set_delete:type_name -> flarefs.v1.Entry
+	18, // 36: flarefs.v1.Reply.rename:type_name -> flarefs.v1.Entry
+	18, // 37: flarefs.v1.Reply.posix_rename:type_name -> flarefs.v1.Entry
+	33, // 38: flarefs.v1.Reply.unlink:type_name -> flarefs.v1.UnlinkResult
+	37, // 39: flarefs.v1.Reply.get_extents:type_name -> flarefs.v1.GetExtentsResult
+	39, // 40: flarefs.v1.Reply.missing_chunks:type_name -> flarefs.v1.MissingChunksResult
+	18, // 41: flarefs.v1.Reply.commit:type_name -> flarefs.v1.Entry
+	44, // 42: flarefs.v1.Reply.list_generations:type_name -> flarefs.v1.ListGenerationsResult
+	18, // 43: flarefs.v1.Reply.restore:type_name -> flarefs.v1.Entry
+	48, // 44: flarefs.v1.Reply.list_deleted:type_name -> flarefs.v1.ListDeletedResult
+	55, // 45: flarefs.v1.Reply.list_holders:type_name -> flarefs.v1.ListHoldersResult
+	57, // 46: flarefs.v1.Reply.renew:type_name -> flarefs.v1.RenewResult
+	18, // 47: flarefs.v1.Reply.create_file:type_name -> flarefs.v1.Entry
+	52, // 48: flarefs.v1.Reply.restore_folder:type_name -> flarefs.v1.RestoreFolderResult
+	18, // 49: flarefs.v1.Reply.folders:type_name -> flarefs.v1.Entry
+	1,  // 50: flarefs.v1.Error.code:type_name -> flarefs.v1.Code
+	14, // 51: flarefs.v1.Hello.resume:type_name -> flarefs.v1.Resume
+	16, // 52: flarefs.v1.HelloResult.device_settings:type_name -> flarefs.v1.DeviceSettings
+	17, // 53: flarefs.v1.DeviceSettings.telemetry:type_name -> flarefs.v1.TelemetrySettings
+	59, // 54: flarefs.v1.TelemetrySettings.headers:type_name -> flarefs.v1.TelemetrySettings.HeadersEntry
+	2,  // 55: flarefs.v1.Entry.kind:type_name -> flarefs.v1.Kind
+	18, // 56: flarefs.v1.LookupResult.entry:type_name -> flarefs.v1.Entry
+	18, // 57: flarefs.v1.ReadDirResult.entries:type_name -> flarefs.v1.Entry
+	3,  // 58: flarefs.v1.Open.disposition:type_name -> flarefs.v1.Disposition
+	4,  // 59: flarefs.v1.Open.want:type_name -> flarefs.v1.Want
+	24, // 60: flarefs.v1.Open.access:type_name -> flarefs.v1.Access
+	24, // 61: flarefs.v1.Open.share:type_name -> flarefs.v1.Access
+	18, // 62: flarefs.v1.OpenResult.entry:type_name -> flarefs.v1.Entry
+	35, // 63: flarefs.v1.CreateFile.extents:type_name -> flarefs.v1.Extent
+	35, // 64: flarefs.v1.GetExtentsResult.extents:type_name -> flarefs.v1.Extent
+	41, // 65: flarefs.v1.GetExtentsResult.delta:type_name -> flarefs.v1.Delta
+	35, // 66: flarefs.v1.Commit.extents:type_name -> flarefs.v1.Extent
+	41, // 67: flarefs.v1.Commit.delta:type_name -> flarefs.v1.Delta
+	42, // 68: flarefs.v1.Delta.splices:type_name -> flarefs.v1.Splice
+	35, // 69: flarefs.v1.Splice.insert:type_name -> flarefs.v1.Extent
+	45, // 70: flarefs.v1.ListGenerationsResult.generations:type_name -> flarefs.v1.HistoricGeneration
+	45, // 71: flarefs.v1.ListGenerationsResult.current:type_name -> flarefs.v1.HistoricGeneration
+	49, // 72: flarefs.v1.ListDeletedResult.files:type_name -> flarefs.v1.DeletedFile
+	45, // 73: flarefs.v1.DeletedFile.newest:type_name -> flarefs.v1.HistoricGeneration
+	50, // 74: flarefs.v1.DeletedFile.folder:type_name -> flarefs.v1.DeletedFolder
+	53, // 75: flarefs.v1.RestoreFolderResult.folders:type_name -> flarefs.v1.RestoredFolder
+	18, // 76: flarefs.v1.RestoredFolder.entry:type_name -> flarefs.v1.Entry
+	58, // 77: flarefs.v1.ListHoldersResult.holders:type_name -> flarefs.v1.Holder
+	7,  // 78: flarefs.v1.RenewResult.usage:type_name -> flarefs.v1.Usage
+	24, // 79: flarefs.v1.Holder.access:type_name -> flarefs.v1.Access
+	24, // 80: flarefs.v1.Holder.share:type_name -> flarefs.v1.Access
+	81, // [81:81] is the sub-list for method output_type
+	81, // [81:81] is the sub-list for method input_type
+	81, // [81:81] is the sub-list for extension type_name
+	81, // [81:81] is the sub-list for extension extendee
+	0,  // [0:81] is the sub-list for field type_name
 }
 
 func init() { file_flarefs_v1_flarefs_proto_init() }
@@ -5304,6 +5752,7 @@ func file_flarefs_v1_flarefs_proto_init() {
 		(*ClientMessage_ListHolders)(nil),
 		(*ClientMessage_Renew)(nil),
 		(*ClientMessage_CreateFile)(nil),
+		(*ClientMessage_RestoreFolder)(nil),
 	}
 	file_flarefs_v1_flarefs_proto_msgTypes[1].OneofWrappers = []any{
 		(*ServerMessage_Reply)(nil),
@@ -5333,22 +5782,25 @@ func file_flarefs_v1_flarefs_proto_init() {
 		(*Reply_ListHolders)(nil),
 		(*Reply_Renew)(nil),
 		(*Reply_CreateFile)(nil),
+		(*Reply_RestoreFolder)(nil),
 	}
 	file_flarefs_v1_flarefs_proto_msgTypes[8].OneofWrappers = []any{}
 	file_flarefs_v1_flarefs_proto_msgTypes[10].OneofWrappers = []any{}
 	file_flarefs_v1_flarefs_proto_msgTypes[12].OneofWrappers = []any{}
 	file_flarefs_v1_flarefs_proto_msgTypes[21].OneofWrappers = []any{}
 	file_flarefs_v1_flarefs_proto_msgTypes[29].OneofWrappers = []any{}
+	file_flarefs_v1_flarefs_proto_msgTypes[32].OneofWrappers = []any{}
 	file_flarefs_v1_flarefs_proto_msgTypes[35].OneofWrappers = []any{}
 	file_flarefs_v1_flarefs_proto_msgTypes[40].OneofWrappers = []any{}
-	file_flarefs_v1_flarefs_proto_msgTypes[48].OneofWrappers = []any{}
+	file_flarefs_v1_flarefs_proto_msgTypes[44].OneofWrappers = []any{}
+	file_flarefs_v1_flarefs_proto_msgTypes[52].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_flarefs_v1_flarefs_proto_rawDesc), len(file_flarefs_v1_flarefs_proto_rawDesc)),
 			NumEnums:      5,
-			NumMessages:   51,
+			NumMessages:   55,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

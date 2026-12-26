@@ -447,6 +447,74 @@ export const MIGRATIONS: readonly Migration[] = [
   (sql: SqlStorage): void => {
     sql.exec("ALTER TABLE history ADD COLUMN win_attrs INTEGER");
   },
+
+  // 27: When and who (ADR 0022, history.ts). A file's `became_ns` is when
+  // its current Generation became its content, on the object's clock, and
+  // `principal` and `device` are the Principal and Device of the Session
+  // that made it, beside step 12's `machine`. A `history` row keeps them
+  // with the Generation, and a `departed` row has those of the Session that
+  // deleted the file. A file that's Delete pending keeps the Session's that
+  // marked it in `deleting_principal`, `deleting_device` and
+  // `deleting_machine`, for its delete to record when it goes. Each is
+  // NULL where it isn't known, as for anything from before this step, and
+  // `device` for a Session that named no Device. A `names_left` row is a
+  // name a file left by a rename or a move: the file, the folder and the
+  // name, when, on the object's clock, and who. It's kept for 30 days, and
+  // its key starts with the time, so garbage collection removes the
+  // oldest without reading the rest, and a rename only adds a row. The key
+  // has the name too, as a file can leave more than one in the same moment. Adding
+  // the columns writes no row.
+  (sql: SqlStorage): void => {
+    for (const column of [
+      "became_ns INTEGER",
+      "principal TEXT",
+      "device TEXT",
+      "deleting_principal TEXT",
+      "deleting_device TEXT",
+      "deleting_machine TEXT",
+    ]) {
+      sql.exec(`ALTER TABLE inodes ADD COLUMN ${column}`);
+    }
+    for (const column of ["became_ns INTEGER", "principal TEXT", "device TEXT"]) {
+      sql.exec(`ALTER TABLE history ADD COLUMN ${column}`);
+    }
+    for (const column of ["principal TEXT", "device TEXT", "machine TEXT"]) {
+      sql.exec(`ALTER TABLE departed ADD COLUMN ${column}`);
+    }
+    sql.exec(`CREATE TABLE names_left (
+      left_ns   INTEGER NOT NULL,                 -- on the object's clock
+      ino       INTEGER NOT NULL,
+      parent    INTEGER NOT NULL,
+      name      TEXT    NOT NULL,
+      principal TEXT,
+      device    TEXT,
+      machine   TEXT,
+      PRIMARY KEY (left_ns, ino, parent, name)
+    ) WITHOUT ROWID`);
+  },
+
+  // 28: Deleted folders (ADR 0022, history.ts). A row is a folder that was
+  // deleted: its ID, the path it had from the root, as a `departed` row's,
+  // its attributes and its created and written times then, when it was
+  // deleted, on the object's clock, and who by, each NULL where it isn't
+  // known. A folder has no lineage, so its row is keyed by the path, as name
+  // keys (ADR 0011), and a later delete at the path replaces it. It's kept
+  // for 30 days. There's no index by time or by ID, as each would cost two
+  // more rows written for every folder: what reads by them reads the table.
+  (sql: SqlStorage): void => {
+    sql.exec(`CREATE TABLE departed_folders (
+      path_key   TEXT    PRIMARY KEY,
+      ino        INTEGER NOT NULL,
+      path       TEXT    NOT NULL,
+      win_attrs  INTEGER NOT NULL,
+      btime_ns   INTEGER NOT NULL,
+      mtime_ns   INTEGER NOT NULL,
+      deleted_ns INTEGER NOT NULL,
+      principal  TEXT,
+      device     TEXT,
+      machine    TEXT
+    ) WITHOUT ROWID`);
+  },
 ];
 
 /**

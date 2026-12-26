@@ -2,7 +2,7 @@
 
 How to mount a **Volume** from a FlareFS server and work with its files, on Linux and Windows. Your operator runs the server, as [deploying.md](deploying.md) describes, and gives you its address and the **Volume** IDs you may use. Terms in bold are in the repo's [GLOSSARY.md](../GLOSSARY.md).
 
-FlareFS is an experimental prototype, released as 0.x pre-releases.
+FlareFS is in beta, released as 0.x pre-releases. A 0.x release can still make breaking changes, and its client and server are released together, so keep copies of anything that matters.
 
 ## Installing
 
@@ -35,9 +35,16 @@ If you used an `http://` address on another machine with an earlier version, tre
 2. Change any `http://` address in the [config file](#options-and-the-config-file), then run `flarefs login https://<server>`.
 3. Ask your operator to revoke the old **Grant**. For a **Service account**, ask for a new key instead, and for the old one to be revoked.
 
-Mounts renew the sign-in by themselves while you have access. If the server stops renewing it, because the operator revoked it or your account was disabled, the mount unmounts and exits with an error saying to run `flarefs login` again.
+Mounts renew the sign-in by themselves while you have access. If the server stops renewing it, because the operator revoked it or your account was disabled, the mount stays up, **Signed out**, and its log says to run `flarefs login <server-url>`:
 
-`flarefs logout <server-url>` revokes the sign-in at the server and removes it. Mounts on this machine that use it stop at once. If the server can't be reached, the sign-in is still removed, with an error saying it wasn't revoked: then it lasts until it's unused for 30 days, or your operator revokes it.
+- Everything on it is refused with access denied ("Permission denied" on Linux), including files you read a moment ago or have open. On Linux, reading a file that was already open can say "Input/output error" instead, and a program that has a file on it mapped in memory, such as one run from it, can crash. Only the drive or mountpoint itself still shows, so it can still be mapped, but it can't be listed.
+- After you sign in again, the mount goes on by itself, with no need to mount it again. It looks for a new sign-in when something uses it, at most once every 5 seconds, so the first try or two may still be refused. Somebody else can sign in instead, and the mount is then theirs.
+- Changes a program couldn't save stay on your machine, and the mount saves them once you've signed in again, even if you've closed the file. If another machine changed the file meanwhile, or has it open for writing, they go to a **Conflicted copy**. If the client stops first, the next mount saves them as a **Recovered copy**. If the mount can't save them, such as when the **Volume** is full, they stay on your machine: once that's put right, save the file again, or restart the mount to have them saved as a **Recovered copy**.
+- Anything a program writes while the mount is **Signed out** is refused. So changes a program made to a file it has mapped in memory can be lost, even those from before the sign-in ended, if it hadn't flushed them, and it may not be told.
+
+A mount started with a sign-in the server refuses to renew comes up **Signed out** too. If the server renews the sign-in and still doesn't accept it, the mount exits, saying so. With no sign-in stored at all, it exits at once, saying to run `flarefs login`.
+
+`flarefs logout <server-url>` revokes the sign-in at the server and removes it. Mounts on this machine that use it stay up, **Signed out**, until you run `flarefs login` again. If the server can't be reached, the sign-in is still removed, with an error saying it wasn't revoked: mounts then go on until they next have to renew it, for up to an hour, and the sign-in itself lasts until it's unused for 30 days, or your operator revokes it.
 
 ## Mounting
 
@@ -63,9 +70,9 @@ Changes made on other machines show within about a second.
 A job with no person to sign in, such as a CI run or a script, mounts with a **Service account**'s key instead, which your operator issues ([operating.md](operating.md#service-accounts)). The key starts `flarefs_sa_` and names the account's **Device**, so every run, on any machine, is that **Device**, and a fresh CI runner doesn't make a new one each time.
 
 - Give the key in the `FLAREFS_SERVICE_KEY` environment variable, or in a file with `--service-key-file`. Never give it as an option's value on the command line, where other users can see it. `flarefs login` doesn't store keys.
-- `mount`, `history` and `holders` all take it, before a sign-in `flarefs login` stored.
+- `mount`, `history`, `holders` and `restore --to-volume` all take it, before a sign-in `flarefs login` stored.
 - Its cache goes in `flarefs/service/<device ID>` under the user cache folder, apart from a person's, unless `--cache-dir` on the command line names another. A `cache-dir` in the config file, which is a person's, doesn't apply.
-- When the server refuses the key, because it was revoked or has expired, or the account lacks the `client` scope, the command exits with status 77 and says to ask for a new key. A running mount unmounts within seconds of its key being revoked, unless files on it are in use on Linux: then, as when a sign-in ends, it keeps running until they're closed and `fusermount3 -u` unmounts it, and only then exits.
+- When the server refuses the key, because it was revoked or has expired, or the account lacks the `client` scope, the command exits with status 77 and says to ask for a new key. A running mount unmounts within seconds of its key being revoked, unless files on it are in use on Linux: then it keeps running until they're closed and `fusermount3 -u` unmounts it, and only then exits.
 - A key just issued can be refused for a minute or so in other parts of Cloudflare's network, until they see it. A mount that starts in that time exits with status 77: start it again a minute later.
 
 In a CI job, with the key in the CI system's secrets:
@@ -174,27 +181,40 @@ The server keeps earlier versions of each file, its **Generations**:
 
 - every version for a day, then one an hour for 7 days, one a day for 30 days and one a week for 180 days;
 - always the 10 newest;
-- a deleted file's history for 30 days after the delete.
+- a deleted file's history for 30 days after the delete;
+- a record of each deleted folder for 30 days after the delete, with its attributes and times.
 
 An empty version is kept only when an empty file is deleted, so the deleted file can be restored. Each version is kept with the file's read-only, hidden and system attributes, from this release on.
+
+**Everyone on the Volume can see who changed a file.** Each version records when it was saved and who saved it: the account that signed in, and the **Device** and machine it was saved on. Each delete records who deleted the file or folder. Anyone who can read the file sees these for as long as its history is kept, and **Backups** keep them longer, encrypted. The names a file leaves by a rename or a move are kept for 30 days too, with who and when, but only **Backups** hold those so far: `flarefs history` doesn't show them. A change made from the web app records no **Device**. Versions and deletes from before this release show who and when as unknown.
 
 ```sh
 flarefs history <server-url> <volume ID> <path>
 ```
 
-lists the file's earlier versions, newest first, each with its size, when it was written and replaced, the machine that saved it, and an ID of the form `<id>:<generation>`. The path starts from the **Volume**'s root, with `/` or `\` between names. History follows the file's name: a file saved the way Office saves, by writing a new file and renaming it over the old one within 15 seconds, keeps its history.
+lists the file's current version and its earlier ones, newest first, each with its size, when it was written, saved and replaced, who saved it and on which machine, and an ID of the form `<id>:<generation>`. The path starts from the **Volume**'s root, with `/` or `\` between names. History follows the file's name: a file saved the way Office saves, by writing a new file and renaming it over the old one within 15 seconds, keeps its history.
 
 - `--restore <id>:<generation>` makes that version the file's newest. The content it replaces joins the history, so a restore can be undone. It's refused while someone else has the file open in a way that denies writing.
 - `--restore <id>:<generation> --beside` puts that version in a new file beside it instead, named `<name> (restored <id>-<generation>)<extension>`, and leaves the file as it is.
 - Either way, the file gets the version's created and written times back, so sorting a folder by date still shows when the work was done. A new file also gets its read-only, hidden and system attributes, where the history has them. A restore over a file that's there leaves its attributes as they are.
 
-To find and restore deleted files:
+To find and restore deleted files and folders:
 
 ```sh
 flarefs history <server-url> <volume ID> --deleted <folder>
 ```
 
-lists the deleted files at or under that folder (`/` for the whole **Volume**) whose history is still kept, newest first, empty files included. `--restore <id>` as well restores a file's newest kept version to the path it had, recreating any folders that have gone, and is refused if that name is taken. The file gets its history back, and its times and attributes, as above. With `--beside` too, it goes into a new file beside that path instead. A file emptied before it was deleted restores its last content. Deleted folders aren't listed: a restore recreates those a file was in, but not empty ones (#674).
+lists the deleted files at or under that folder (`/` for the whole **Volume**) whose history is still kept, empty files included, and the deleted folders, newest first. A folder shows `folder` in place of a size. `--restore <id>` as well restores a file's newest kept version to the path it had, recreating any folders that have gone, and is refused if that name is taken. The file gets its history back, and its times and attributes, as above. With `--beside` too, it goes into a new file beside that path instead. A file emptied before it was deleted restores its last content.
+
+A deleted folder's ID restores that folder to the path it had, with its attributes and its created and written times:
+
+- **Nothing that was in it comes back.** Restore the files by their own IDs. So this is for empty folders, such as those in a project template.
+- It's refused if anything has the folder's name, and `--beside` is refused, as it would only make an empty folder with another name.
+- Only the latest delete at each path is listed. Deleting a folder again at the same path replaces the earlier record, so programs that keep making and deleting a folder don't fill the list.
+- The written time is the one the folder had when it was deleted. Deleting what was in it moved that time, so for a folder that wasn't empty, it's about when its contents went.
+- Making anything in a folder moves its written time, as always. So a folder keeps the time it had only until the next file is restored into it.
+
+Folders recreated on the way to a restored file or folder get their attributes and times back in the same way. One whose delete isn't recorded, as from before this release, comes back as a plain new folder, and one that's already there isn't changed.
 
 ### History in scripts: `--json`
 
@@ -208,26 +228,32 @@ A file's versions, the current one first:
 | `current` | `true` for the file's current version, `false` for earlier ones |
 | `size` | In bytes |
 | `created`, `written` | The file's times in that version |
+| `saved` | When it became the file's current version, by the server's clock |
 | `superseded` | When a save, a rename or a delete replaced it. The current version has none. |
-| `machine` | The machine that saved it, if known. The current version doesn't have it. |
+| `principal` | Who saved it: the email they signed in with, or `svc:<name>` for a **Service account** |
+| `device` | The ID of the **Device** it was saved on. A save from the web app has none. |
+| `machine` | The machine that saved it |
 | `name` | The file's name in that version, if it had one |
 
-Deleted files, with `--deleted`:
+Deleted files and folders, with `--deleted`:
 
 | Field | Value |
 |---|---|
-| `id` | The deleted file's ID, as `--restore` takes it with `--deleted` |
+| `id` | The deleted file's or folder's ID, as `--restore` takes it with `--deleted` |
+| `kind` | `"file"` or `"folder"` |
 | `path` | The path it had |
 | `deleted` | When it was deleted |
-| `generation` | Its newest kept version, which a restore brings back |
-| `size`, `created`, `written`, `machine` | That version's, as above |
+| `deleted_by` | Who deleted it, as an object with `principal`, `device` and `machine` as above |
+| `generation` | A file's newest kept version, which a restore brings back. A folder has none. |
+| `size`, `created`, `written`, `saved`, `principal`, `device`, `machine` | That version's, as above. A folder has only `created` and `written`, the times it had when it was deleted. |
 
 A restore, with `--restore`, once it's done:
 
 | Field | Value |
 |---|---|
-| `id` | The deleted file's ID. Only with `--deleted`. |
-| `generation` | The version restored |
+| `id` | The deleted file's or folder's ID. Only with `--deleted`. |
+| `kind` | `"file"` or `"folder"`. Only with `--deleted`. |
+| `generation` | The version restored. A folder has none. |
 | `path` | Where it was restored to. For a file that's there, the path keeps the upper and lower case you gave it in. |
 
 - Times are RFC 3339 in UTC, always with nine decimals, such as `"2026-12-24T09:30:00.123000000Z"`, so they sort and compare as text. To compare one with a moment, leave the `Z` off the moment, as below.
@@ -239,13 +265,13 @@ For example, to restore the spreadsheets deleted from `Projects` since 09:00 UTC
 
 ```sh
 flarefs history <server-url> <volume ID> --deleted /Projects --json > deleted.jsonl &&
-  jq -r 'select(.deleted >= "2026-12-24T09:00:00" and (.path | endswith(".xlsx"))) | .id, .path' deleted.jsonl |
+  jq -r 'select(.kind == "file" and .deleted >= "2026-12-24T09:00:00" and (.path | endswith(".xlsx"))) | .id, .path' deleted.jsonl |
     while read -r id && IFS= read -r path; do
       flarefs history <server-url> <volume ID> --deleted "$path" --restore "$id" --json
     done
 ```
 
-If the **Volume** is rolled back, discard any listing made before it and list again, as an ID can then belong to another file. Giving `--deleted` the file's own path, not the folder's, makes restoring the wrong file less likely, as the ID is then looked for only at or under that path.
+If the **Volume** is rolled back, discard any listing made before it and list again, as an ID can then belong to another file or folder. Giving `--deleted` the file's own path, not the folder's, makes restoring the wrong one less likely, as the ID is then looked for only at or under that path.
 
 Each restore prints its line. One that's refused, such as when a file has the name again, prints its error, and the loop carries on.
 
@@ -253,9 +279,9 @@ Each restore prints its line. One that's refused, such as when a file has the na
 
 ## Files FlareFS isn't suited for
 
-FlareFS is built for documents. Some large files that applications rewrite in place work correctly, but slowly. A write fetches only the chunks around what it changes, and each **Commit** reads and hashes only the chunks around what changed, unless more than half the file changed (#89, ADR 0038). But each **Commit** still sends the server the whole file's list of chunks, which grows with the file (#372). Use them from one machine at a time (ADR 0009):
+FlareFS is built for documents. Some large files that applications rewrite in place work correctly, but slowly. A write fetches only the chunks around what it changes, and each **Commit** reads and hashes only the chunks around what changed, unless more than half the file changed (#89, ADR 0038). Each **Commit** also sends only what changed in the file's list of chunks (ADR 0039). It sends the whole list only where it has to, such as for a new file, one mostly rewritten, or the first **Commit** after a reconnect that couldn't catch up. But each **Commit** uploads every chunk a change touches, about 256 KiB each however small the change, and the application waits for that each time it flushes. Use them from one machine at a time (ADR 0009):
 
-- **Disk images** (VM disks and the like): here be dragons. A busy virtual machine writes all over its disk, and each **Commit** of an image tens of GiB in size sends a list of tens of thousands of chunks. Keep them off a **Volume**.
+- **Disk images** (VM disks and the like): here be dragons. A busy virtual machine writes all over its disk, so each **Commit** can have a great many chunks to upload. Keep them off a **Volume**.
 - **Databases used in place**, such as SQLite, Access, or MYOB and QuickBooks company files in single-user mode: they work from one machine, and a busy one commits often. Only one machine at a time can open one for writing (ADR 0043). On the second, Access says the file is in use, and SQLite opens it read-only, so its first write fails with "attempt to write a readonly database". Close it on one machine before opening it on another. A database kept open on the second machine keeps showing it as it was when it was opened, so quit and reopen it there to see the first machine's changes. Even a fresh read of a database another machine has open for writing isn't reliable: it can fail, or show it as it was at an earlier save. For a read you can rely on, close it on the other machine first.
 
   **For SQLite, use [WAL mode](https://www.sqlite.org/wal.html)** if the application allows it. With 60 ms of delay to the server, a small transaction took about 170 ms rather than the default mode's 560 ms, both with `synchronous` at `FULL`. Now and then one takes longer, up to a few seconds, while SQLite copies the changes into the database. All of this was tested on Linux, and not on Windows.
@@ -336,10 +362,11 @@ To go back to an earlier version, unmount, then copy `device-id` into the defaul
 
 | What you see | What it means |
 |---|---|
-| A mount or `history` exits with status 77, saying the service key was refused | The key was revoked or has expired, or its account lacks the `client` scope. Ask your operator for a new key. |
+| A mount, `history`, `holders` or `restore --to-volume` exits with status 77, saying the service key was refused | The key was revoked or has expired, or its account lacks the `client` scope. Ask your operator for a new key. |
 | A command exits with status 78, saying the server URL must start with `https://` | The address, in the command or the config file, is an `http://` one on another machine. Change it to `https://`: see [Signing in](#signing-in). |
 | A mount or a save fails saying the server redirected | The client follows no redirects, as they'd take your credentials along. Check that the address is the server's own. If it is, ask your operator, as something in front of the server is redirecting. |
-| A mount or `history` says to run `flarefs login` | There's no sign-in for that server on this machine, or the server stopped renewing it. Run `flarefs login <server-url>`. |
+| A mount, `history`, `holders` or `restore --to-volume` says to run `flarefs login` | There's no sign-in for that server on this machine, or the server stopped renewing it. Run `flarefs login <server-url>`. |
+| Everything on the **Volume** is suddenly refused with access denied, or a drive maps but can't be opened | The mount may be **Signed out**: its log then says `signed out`. Run `flarefs login <server-url>`, and try again a few seconds later. See [Signing in](#signing-in). |
 | The mount fails saying access is refused (403) or the **Volume** isn't found (404) | Your email isn't on that **Volume**'s list, or the ID is wrong. Ask your operator. |
 | The mount fails saying the server needs upgrading | The server is older than the client. Ask your operator. |
 | The mount fails saying another mount of the **Volume** is using the cache folder | The **Volume** is already mounted on this machine with the same `--cache-dir`. Use that mount, unmount it, or give the second its own `--cache-dir`. |
@@ -385,10 +412,10 @@ Keep the key itself out of files you commit, as you would a password. A key with
 | `list_folder` | A folder's files and folders, 200 a call, without going into subfolders. |
 | `get_info` | A file's size, times and **Generation**, and whether it's **Locked**, by a **Share mode** that refuses others' writes or by being open for writing (ADR 0043), and by whose email. |
 | `read_file` | A file's content. |
-| `list_history` | A file's earlier **Generations**, as `flarefs history` lists them. |
+| `list_history` | A file's earlier **Generations**, as `flarefs history` lists them, with when each was saved and by whom. |
 | `read_generation` | One earlier **Generation**'s content. |
-| `diff_generations` | What changed between two **Generations** of a text file, as a unified diff: by default the current content against the **Generation** before. |
-| `list_deleted` | Deleted files whose history is still kept. |
+| `diff_generations` | What changed between two **Generations** of a text file, as a unified diff: by default the current content against the **Generation** before. Its header says when each was saved and by whom. |
+| `list_deleted` | Deleted files whose history is still kept, and who deleted each. |
 
 Content comes back as text if it's UTF-8, or UTF-16 with a byte order mark as Windows often writes it (regedit's exports, Windows PowerShell's output), up to 256 KiB a call, which the agent pages through, or as an image for PNG, JPEG, GIF and WebP up to 5 MiB.
 

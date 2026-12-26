@@ -33,7 +33,7 @@ The spike's code was removed once it had served its purpose; it's in git history
 
 ## (B) and (C): Office on two VMs
 
-Two Windows 11 VMs (`DESKTOP-H9GR271` and `WIN-8ETSG6CMD0O`), signed in to Office as different people, with the spike server on the host. The scenarios used documents in the 50-file `\Explorer test` folder. The server's log is `results/office-scenarios-server.log`, and the full write-up is [#16's comment](https://github.com/andrewheberle/flarefs/issues/16#issuecomment-7367908183).
+Two Windows 11 VMs (`WINPC2` and `WINPC1`), signed in to Office as different people, with the spike server on the host. The scenarios used documents in the 50-file `\Explorer test` folder. The server's log is `results/office-scenarios-server.log`, and the full write-up is [#16's comment](https://github.com/andrewheberle/flarefs/issues/16#issuecomment-7367908183).
 
 | Scenario | Word | Excel | PowerPoint | Notes |
 |---|---|---|---|---|

@@ -413,7 +413,7 @@ jobs:
       matrix:
         include:
           - tests: mounts
-            run: TestTwoMounts|TestKill|TestDrop|TestClose|TestChanges|TestNotifications|TestOtherAccounts|TestLauncher|TestVolumeSize|TestTraceHasNames
+            run: TestTwoMounts|TestKill|TestDrop|TestClose|TestChanges|TestNotifications|TestOtherAccounts|TestLauncher|TestSignedOut|TestVolumeSize|TestTraceHasNames
             tags: integration
           - tests: share checks
             run: TestShareModes|TestRenameAndDelete|TestPlainDelete
