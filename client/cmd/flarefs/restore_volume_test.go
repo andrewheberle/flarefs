@@ -11,18 +11,23 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/xml"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/andrewheberle/flarefs/client/internal/backup"
 	"github.com/andrewheberle/flarefs/client/internal/data"
@@ -147,6 +152,8 @@ type rollbackVolume struct {
 	after func(call *flarefsv1.ClientMessage)
 	// rollsBack is whether the Volume is rolled back when the connection drops.
 	rollsBack bool
+	// env is more environment variables for the restore.
+	env map[string]string
 
 	mu sync.Mutex
 	// nextID is behind the IDs of both files and Handles, which a Rollback
@@ -462,7 +469,9 @@ var restoredFiles = map[string]string{"a.txt": "what a held", "b.txt": "what b h
 // what it printed to stdout.
 func (v *rollbackVolume) restoreAll(ctx context.Context, dir string, master []byte, flags ...string) (string, error) {
 	var out, notes bytes.Buffer
-	env := keyEnv(map[string]string{masterKeyEnv: base64.StdEncoding.EncodeToString(master)}, nil, &notes)
+	vars := map[string]string{masterKeyEnv: base64.StdEncoding.EncodeToString(master)}
+	maps.Copy(vars, v.env)
+	env := keyEnv(vars, nil, &notes)
 	env.stdout = &out
 	env.newDialer = func(mountConfig) session.Dialer { return v }
 	env.newFetcher = func(mountConfig, func(bool), data.PassSource, *slog.Logger) chunkClient { return v }
@@ -616,4 +625,82 @@ func TestRestoreToVolumeInterrupted(t *testing.T) {
 			})
 		})
 	}
+}
+
+// bucketOf serves the files in dir as the objects of a bucket. A request for
+// a chunk that hold returns true for gets no answer.
+func bucketOf(t *testing.T, dir string, hold func() bool) *httptest.Server {
+	t.Helper()
+	type object struct {
+		Key          string
+		Size         int
+		LastModified time.Time
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if name := strings.TrimPrefix(r.URL.Path, "/backups/"); name != "" {
+			if strings.HasPrefix(name, "chunks/") && hold() {
+				<-r.Context().Done()
+				return
+			}
+			http.ServeFileFS(w, r, os.DirFS(dir), name)
+			return
+		}
+		var page struct {
+			XMLName  xml.Name `xml:"ListBucketResult"`
+			Contents []object
+		}
+		if err := fs.WalkDir(os.DirFS(dir), ".", func(name string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasPrefix(name, r.URL.Query().Get("prefix")) {
+				return err
+			}
+			info, err := d.Info()
+			if err != nil {
+				return err
+			}
+			page.Contents = append(page.Contents, object{Key: name, Size: int(info.Size()), LastModified: info.ModTime().UTC()})
+			return nil
+		}); err != nil {
+			t.Error(err)
+		}
+		b, err := xml.Marshal(page)
+		if err != nil {
+			t.Error(err)
+		}
+		_, _ = w.Write(b)
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+// TestRestoreFromABucketStopsAtARollback has the Volume rolled back while a
+// bucket doesn't answer for a chunk, which the restore would otherwise go on
+// asking for.
+func TestRestoreFromABucketStopsAtARollback(t *testing.T) {
+	master := bytes.Repeat([]byte{8}, 32)
+	var held atomic.Bool
+	holding := make(chan struct{})
+	bucket := bucketOf(t, backUp(t, master, restoredFiles), func() bool {
+		if held.Swap(true) {
+			return false
+		}
+		close(holding)
+		return true
+	})
+	v := newRollbackVolume(t)
+	v.rollsBack = true
+	v.env = bucketEnv(map[string]string{s3EndpointEnv: bucket.URL})
+	v.before = func(c *volumeConn, m *flarefsv1.ClientMessage) bool {
+		if c.n > 1 || m.GetCommit() == nil {
+			return false
+		}
+		<-holding // The other file's chunk.
+		return v.drop(true)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	out, err := v.restoreAll(ctx, "s3://backups", master, "--concurrency", "2", "--temp-dir", t.TempDir())
+	if ctx.Err() != nil {
+		t.Error("the restore went on waiting for the bucket")
+	}
+	v.wantStopped(out, err, saysRolledBack)
 }

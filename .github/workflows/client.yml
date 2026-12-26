@@ -29,6 +29,10 @@ env:
   # release will.
   # renovate: datasource=github-releases depName=goreleaser/goreleaser
   GORELEASER_VERSION: v2.20.7
+  # versitygw's version, and the SHA-256 of its Linux x86_64 archive, from
+  # the release's asset digest. Update both together, by hand.
+  VERSITYGW_VERSION: v1.12.0
+  VERSITYGW_SHA256: 15b44981a0e50e3c96eaa44c416b396a12122fe3f625e71f2db1c26cf36d508e
 
 jobs:
   changes:
@@ -367,6 +371,15 @@ jobs:
       - name: Vet with the integration and bench tags
         working-directory: client
         run: go vet -tags integration,bench ./internal/integration/
+      # An S3-compatible server, for the tests of Backups in buckets (#224).
+      # It's checked against the digest of its GitHub release's asset.
+      - name: Download versitygw
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/versitygw.tar.gz" "https://github.com/versity/versitygw/releases/download/$VERSITYGW_VERSION/versitygw_${VERSITYGW_VERSION}_Linux_x86_64.tar.gz"
+          echo "$VERSITYGW_SHA256  $RUNNER_TEMP/versitygw.tar.gz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/versitygw"
+          tar -xzf "$RUNNER_TEMP/versitygw.tar.gz" -C "$RUNNER_TEMP/versitygw" --strip-components=1
+          echo "FLAREFS_VERSITYGW=$RUNNER_TEMP/versitygw/versitygw" >> "$GITHUB_ENV"
       - name: Integration tests
         working-directory: client
         run: go test -tags integration -count=1 -v ./internal/integration/

@@ -232,7 +232,7 @@ func TestPruneKeepsAnUnfinishedSnapshot(t *testing.T) {
 	f.interrupt()
 	_, fetched := f.server.took()
 	keys := f.files("keys/*")
-	if err := f.onDisk().keepKey(wrappedKey{KeyID: f.server.keyID, MasterKeyID: "newer"}); err != nil {
+	if err := f.onDisk().keepKey(t.Context(), wrappedKey{KeyID: f.server.keyID, MasterKeyID: "newer"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -459,14 +459,14 @@ func TestPruneCleansUp(t *testing.T) {
 	f.mustRun()
 	d := f.onDisk()
 	stray, sealed := chunkOf("stray")
-	if err := d.writeChunk(stray, sealed); err != nil {
+	if err := d.writeChunk(t.Context(), checksum{name: stray}, sealed); err != nil {
 		t.Fatal(err)
 	}
 	gone, _ := chunkOf("gone")
-	if err := d.addSums("20260101T000000Z", []checksum{{name: gone}, {name: stray}}); err != nil {
+	if err := d.addSums(t.Context(), "20260101T000000Z", []checksum{{name: gone}, {name: stray}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.writeBytes([]byte("records"), snapshotsDir, "20260101T000000Z"+recordsSuffix); err != nil {
+	if err := d.writeBytes(t.Context(), []byte("records"), snapshotsDir+"/"+"20260101T000000Z"+recordsSuffix); err != nil {
 		t.Fatal(err)
 	}
 	other := filepath.Join(f.dir, chunksDir, "README")
@@ -600,10 +600,10 @@ func TestPruneStops(t *testing.T) {
 		g := newSealedFixture(t)
 		g.mustRun()
 		if at == "records" {
-			if err := g.onDisk().writeBytes(nil, snapshotsDir, "20260101T000000Z"+recordsSuffix); err != nil {
+			if err := g.onDisk().writeBytes(t.Context(), nil, snapshotsDir+"/"+"20260101T000000Z"+recordsSuffix); err != nil {
 				t.Fatal(err)
 			}
-			if err := g.onDisk().writeBytes(nil, snapshotsDir, "20260102T000000Z"+recordsSuffix); err != nil {
+			if err := g.onDisk().writeBytes(t.Context(), nil, snapshotsDir+"/"+"20260102T000000Z"+recordsSuffix); err != nil {
 				t.Fatal(err)
 			}
 		} else {

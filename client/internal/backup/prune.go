@@ -84,10 +84,10 @@ func Prune(ctx context.Context, cfg PruneConfig) (_ Pruned, err error) {
 	p := &prune{cfg: cfg, reader: r, oldKeys: map[string]bool{}, reported: time.Now()}
 	if !cfg.DryRun {
 		// The run's own lock, as a run counts on the chunks it found.
-		if p.folder, err = openFolder(cfg.Folder, r.id.Volume, cfg.Logger); err != nil {
+		if p.backup, err = openFolder(ctx, cfg.Folder, r.id.Volume, cfg.Logger); err != nil {
 			return Pruned{}, err
 		}
-		defer p.folder.close()
+		defer p.backup.close(ctx)
 	}
 	err = p.run(ctx)
 	span.SetAttributes(attribute.Int("flarefs.snapshots", p.done.Deleted), attribute.Int("flarefs.chunks", p.done.Chunks), attribute.Int64("flarefs.bytes", p.done.Bytes))
@@ -101,8 +101,8 @@ func Prune(ctx context.Context, cfg PruneConfig) (_ Pruned, err error) {
 type prune struct {
 	cfg    PruneConfig
 	reader *Reader
-	// folder is nil in a dry run.
-	folder *folder
+	// backup is nil in a dry run. It's always a folder on this machine.
+	backup *writer
 
 	// chunks are those the folder has, in order, and needed those that a
 	// snapshot that stays needs.
@@ -134,7 +134,7 @@ func (p *prune) run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if p.chunks, err = p.reader.listChunks(ctx); err != nil {
+	if p.chunks, _, err = p.reader.listChunks(ctx); err != nil {
 		return err
 	}
 	p.needed, p.missing = newBitset(len(p.chunks)), map[chunkName]bool{}
@@ -271,9 +271,9 @@ func (p *prune) snapshots(ctx context.Context, staying, going []manifest) error 
 			return fmt.Errorf("a snapshot couldn't be deleted, so no chunks were: %w", err)
 		}
 	}
-	if p.folder != nil {
+	if p.backup != nil {
 		// So that a power cut can't bring one back without its chunks.
-		if err := syncDir(p.folder.path(snapshotsDir)); err != nil {
+		if err := syncDir(p.backup.folder.path(snapshotsDir)); err != nil {
 			return err
 		}
 	}
@@ -328,10 +328,10 @@ func (p *prune) unneeded(ctx context.Context) error {
 			p.cfg.Logger.Info("deleting chunks", slog.Int("deleted", p.done.Chunks), slog.Int64("bytes", p.done.Bytes), slog.Int("left", p.done.Left))
 		}
 	}
-	if p.folder == nil {
+	if p.backup == nil {
 		return nil
 	}
-	return p.folder.dropSums(ctx, func(name chunkName) bool {
+	return p.backup.dropSums(ctx, func(name chunkName) bool {
 		i, found := slices.BinarySearchFunc(p.chunks, name, compareNames)
 		return (found && gone.has(i)) || (!found && !p.missing[name])
 	}, p.leave)
@@ -350,25 +350,28 @@ func (p *prune) keys(ctx context.Context, staying, going []manifest) error {
 			last, newest = m.ID, m.MasterKeyID
 		}
 	}
-	has := func(id string) bool {
-		_, err := fs.Stat(p.reader.files, path.Join(keysDir, id+".json"))
-		return plainID.MatchString(id) && err == nil
+	files, err := fs.ReadDir(p.reader.files, keysDir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("listing the wrapped keys: %w", err)
 	}
-	if !has(newest) {
+	if len(wrappings(files, newest)) == 0 {
 		return nil // The older ones may be all there is.
 	}
 	for _, m := range going {
 		id := m.MasterKeyID
-		if id == newest || !has(id) || p.oldKeys[id] || slices.ContainsFunc(staying, func(s manifest) bool { return s.MasterKeyID == id }) {
+		if id == newest || p.oldKeys[id] || slices.ContainsFunc(staying, func(s manifest) bool { return s.MasterKeyID == id }) {
 			continue
 		}
 		p.oldKeys[id] = true
-		gone, err := p.delete(ctx, keysDir, id+".json")
-		if err != nil {
-			return err
-		}
-		if gone {
-			p.done.Keys++
+		// A copy of a bucket can have several.
+		for _, name := range wrappings(files, id) {
+			gone, err := p.delete(ctx, keysDir, name)
+			if err != nil {
+				return err
+			}
+			if gone {
+				p.done.Keys++
+			}
 		}
 	}
 	return nil
@@ -380,10 +383,10 @@ func (p *prune) delete(ctx context.Context, elem ...string) (gone bool, err erro
 	if err := ctx.Err(); err != nil {
 		return false, fmt.Errorf("deleting files: %w", err)
 	}
-	if p.folder == nil {
+	if p.backup == nil {
 		return true, nil
 	}
-	err = p.cfg.remove(p.folder.path(elem...))
+	err = p.cfg.remove(p.backup.folder.path(elem...))
 	if err == nil || errors.Is(err, fs.ErrNotExist) {
 		return true, nil
 	}

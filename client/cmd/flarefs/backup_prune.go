@@ -93,6 +93,9 @@ func newPruneConfig(args []string, flags backupPruneFlags, env environment) (bac
 	if args[0] == "" {
 		return backup.PruneConfig{}, errors.New("the folder is empty")
 	}
+	if isBucket(args[0]) {
+		return backup.PruneConfig{}, errors.New("a Backup in a bucket can't be pruned yet: only one in a folder on this machine can")
+	}
 	if flags.daily < 0 || flags.daily > maxKeepDaily {
 		return backup.PruneConfig{}, fmt.Errorf("--keep-daily must be 0 to %d, not %d", maxKeepDaily, flags.daily)
 	}

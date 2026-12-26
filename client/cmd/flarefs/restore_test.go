@@ -48,7 +48,7 @@ func TestNewRestoreConfig(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if cfg.folder != "/backups/dev" || !slices.Equal(cfg.files.path, []string{"Docs", "a"}) || cfg.files.snapshot != list.snapshot || cfg.toFolder != "/out" || !cfg.dryRun {
+			if cfg.place.folder != "/backups/dev" || !slices.Equal(cfg.files.path, []string{"Docs", "a"}) || cfg.files.snapshot != list.snapshot || cfg.toFolder != "/out" || !cfg.dryRun {
 				t.Errorf("config %+v", cfg)
 			}
 		})

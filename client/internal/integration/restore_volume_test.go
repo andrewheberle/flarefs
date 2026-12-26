@@ -34,24 +34,7 @@ const (
 // TestRestoreToVolume backs a Volume up, changes it, and puts files back from
 // the Backup, reading each through a mount.
 func TestRestoreToVolume(t *testing.T) {
-	issue := func(name, scope string) string {
-		t.Helper()
-		var issued struct {
-			Key struct {
-				Key string `json:"key"`
-			} `json:"key"`
-		}
-		b := admin(t.Context(), t, http.MethodPost, "service-accounts", map[string]any{"name": name, "scopes": []string{scope}, "days": 1}, http.StatusCreated)
-		if err := json.Unmarshal(b, &issued); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() {
-			// Not t.Context, which has ended by the time a cleanup runs.
-			admin(context.Background(), t, http.MethodDelete, "service-accounts/"+name, nil, http.StatusOK)
-		})
-		return issued.Key.Key
-	}
-	backupKey := issue(backupAccount, "backup")
+	backupKey := issueKey(t, backupAccount, "backup")
 
 	// Straight to the server: it moves a lot of data, and how it fares on a
 	// slow link isn't what's tested.
@@ -162,7 +145,7 @@ func TestRestoreToVolume(t *testing.T) {
 	// there's no such Volume.
 	to := []string{"/Docs", "--server", "http://" + server, "--volume", restoredVolume}
 	toVolume(77, []string{"FLAREFS_SERVICE_KEY=" + backupKey}, to...)
-	if out := toVolume(1, []string{"FLAREFS_SERVICE_KEY=" + issue(serviceAccount, "client")}, to...); !strings.Contains(out, "404") {
+	if out := toVolume(1, []string{"FLAREFS_SERVICE_KEY=" + issueKey(t, serviceAccount, "client")}, to...); !strings.Contains(out, "404") {
 		t.Errorf("an account that isn't on the users list got\n%s", out)
 	}
 	if out := toVolume(1, []string{"FLAREFS_SERVICE_KEY=" + backupKey}, "/Docs", "--server", "http://"+server); !strings.Contains(out, "needs --server and --volume") {

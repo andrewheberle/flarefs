@@ -25,6 +25,8 @@ type backupVerifyCommand struct {
 
 // backupVerifyFlags holds the command's flags as given.
 type backupVerifyFlags struct {
+	bucketFlags
+
 	masterKeyFile string
 	snapshot      string
 	read          bool
@@ -32,7 +34,7 @@ type backupVerifyFlags struct {
 
 // backupVerifyConfig is a validated request.
 type backupVerifyConfig struct {
-	folder   string
+	place    backupPlace
 	snapshot string
 	read     bool
 	// master is nil to check without opening anything.
@@ -52,7 +54,7 @@ func newBackupVerifyCommand(env environment) *backupVerifyCommand {
 				"It prints every problem on a line of its own, after the ID of the snapshot it's in. "+
 				"A chunk that was missing when a snapshot was taken counts, as that snapshot can't be restored whole.\n\n"+
 				"It needs no server, changes nothing in the folder, and can run during a Backup.\n\n"+
-				"Exits with 0 if it finds no problems, 65 if it finds any, and 1 if it can't check, such as with the wrong master key."),
+				"Exits with 0 if it finds no problems, 65 if it finds any, and 1 if it can't check, such as with the wrong master key."+bucketHelp),
 			simplecommand.WithArgs(cobra.ExactArgs(1)),
 		),
 		env: env,
@@ -66,6 +68,7 @@ func (c *backupVerifyCommand) Init(cd *simplecobra.Commandeer) error {
 	}
 	cd.CobraCommand.Use = "verify <folder> [flags]"
 	flags := cd.CobraCommand.Flags()
+	c.flags.addPlace(flags)
 	flags.StringVar(&c.flags.masterKeyFile, "master-key-file", "", "read the master key from this file instead of "+masterKeyEnv)
 	flags.StringVar(&c.flags.snapshot, "snapshot", "", "check only the finished snapshot with this ID (default: all of them)")
 	flags.BoolVar(&c.flags.read, "read", false, "read every chunk too, and check it against its checksum")
@@ -78,9 +81,9 @@ func (c *backupVerifyCommand) Run(ctx context.Context, _ *simplecobra.Commandeer
 	if err != nil {
 		return err
 	}
-	r, err := backup.Open(ctx, cfg.folder, slog.New(slog.NewTextHandler(c.env.stderr, nil)))
+	r, err := cfg.place.open(ctx, slog.New(slog.NewTextHandler(c.env.stderr, nil)))
 	if err != nil {
-		return fmt.Errorf("opening the Backup: %w", err)
+		return err
 	}
 	done, err := r.Verify(ctx, backup.VerifyConfig{
 		Snapshot: cfg.snapshot, Read: cfg.read, Master: cfg.master,
@@ -105,10 +108,11 @@ func newBackupVerifyConfig(args []string, flags backupVerifyFlags, env environme
 	if len(args) != 1 {
 		return backupVerifyConfig{}, fmt.Errorf("want <folder>, got %d arguments", len(args))
 	}
-	if args[0] == "" {
-		return backupVerifyConfig{}, errors.New("the folder is empty")
+	place, err := flags.place(args[0], env)
+	if err != nil {
+		return backupVerifyConfig{}, err
 	}
-	cfg := backupVerifyConfig{folder: args[0], snapshot: flags.snapshot, read: flags.read}
+	cfg := backupVerifyConfig{place: place, snapshot: flags.snapshot, read: flags.read}
 	if flags.masterKeyFile == "" && strings.TrimSpace(env.getenv(masterKeyEnv)) == "" {
 		return cfg, nil
 	}

@@ -94,6 +94,8 @@ type verification struct {
 
 	// chunks are those the folder has, in order.
 	chunks []chunkName
+	// sizes are what a bucket's listing says of them, or nil for a folder.
+	sizes []int64
 	// summed is which of them have a checksum.
 	summed bitset
 	// sums are their checksums, if they're to be read. moreSums has the rest
@@ -186,7 +188,8 @@ func (v *verification) choose(ctx context.Context, found foundSnapshots) ([]mani
 
 // key checks the Volume's key as the newest master key wraps it, which is
 // the one that opens every snapshot (ADR 0028), and unwraps it if there's a
-// master key. Another master key than that is an error.
+// master key. One whole copy is enough. Another master key than that is an
+// error.
 func (v *verification) key(found foundSnapshots) error {
 	all := found.all()
 	if len(all) == 0 {
@@ -196,17 +199,15 @@ func (v *verification) key(found foundSnapshots) error {
 	if v.cfg.Master != nil && v.cfg.Master.ID() != newest.MasterKeyID {
 		return fmt.Errorf("the Backup needs the master key with the ID %s, and the one given has the ID %s", newest.MasterKeyID, v.cfg.Master.ID())
 	}
-	name := path.Join(keysDir, newest.MasterKeyID+".json")
-	b, err := fs.ReadFile(v.reader.files, name)
-	if err != nil {
+	var err error
+	v.cipher, err = v.reader.openKey(newest.MasterKeyID, v.cfg.Master)
+	switch {
+	case errors.Is(err, errStore):
+		return fmt.Errorf("reading the Volume's wrapped key: %w", err)
+	case errors.Is(err, fs.ErrNotExist):
 		return v.report("", fmt.Sprintf("no snapshot can be restored, as the Volume's wrapped key can't be read: %v", err))
-	}
-	w, err := v.reader.parseWrappedKey(b)
-	if err == nil && v.cfg.Master != nil {
-		v.cipher, err = v.cfg.Master.unwrap(w)
-	}
-	if err != nil {
-		return v.report("", fmt.Sprintf("no snapshot can be restored with %s: %v", name, err))
+	case err != nil:
+		return v.report("", fmt.Sprintf("no snapshot can be restored with %v", err))
 	}
 	return nil
 }
@@ -214,7 +215,7 @@ func (v *verification) key(found foundSnapshots) error {
 // list finds the chunks the folder has, and their checksums.
 func (v *verification) list(ctx context.Context) error {
 	var err error
-	if v.chunks, err = v.reader.listChunks(ctx); err != nil {
+	if v.chunks, v.sizes, err = v.reader.listChunks(ctx); err != nil {
 		return err
 	}
 	v.summed = newBitset(len(v.chunks))
@@ -252,6 +253,9 @@ func (v *verification) snapshot(ctx context.Context, m manifest) error {
 	records, err := c.scan(ctx, m)
 	if ctx.Err() != nil {
 		return fmt.Errorf("checking the snapshot %s: %w", m.ID, ctx.Err())
+	}
+	if errors.Is(err, errStore) {
+		return fmt.Errorf("checking the snapshot %s: %w", m.ID, err)
 	}
 	if err != nil {
 		return v.report(m.ID, fmt.Sprintf("its records can't be read: %v", err))
@@ -420,6 +424,8 @@ func (v *verification) content(ctx context.Context) error {
 func (v *verification) checkChunks(ctx context.Context, needed bitset) (damaged map[int]string, err error) {
 	ctx, span := tracing.Start(ctx, "backup verify chunks")
 	defer tracing.End(span, &err)
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 	toOpen := make(map[int][sha256.Size]byte, len(v.sample))
 	for _, s := range v.sample {
 		toOpen[s.chunk] = s.sum
@@ -439,7 +445,11 @@ func (v *verification) checkChunks(ctx context.Context, needed bitset) (damaged 
 				if sum, ok := toOpen[i]; ok {
 					open = &sum
 				}
-				size, problem := v.checkChunk(ctx, i, open)
+				size, problem, err := v.checkChunk(ctx, i, open)
+				if err != nil {
+					cancel(err)
+					return
+				}
 				mu.Lock()
 				finished++
 				if problem != "" {
@@ -471,52 +481,57 @@ feeding:
 	close(next)
 	workers.Wait()
 	if ctx.Err() != nil {
-		return nil, fmt.Errorf("checking the chunks: %w", ctx.Err())
+		return nil, fmt.Errorf("checking the chunks: %w", context.Cause(ctx))
 	}
 	return damaged, nil
 }
 
 // checkChunk checks a chunk as far as was asked: its checksum, its size, and
 // with open, its content, which has that SHA-256. It returns how much it
-// read, and what's wrong, if anything is.
-func (v *verification) checkChunk(ctx context.Context, i int, open *[sha256.Size]byte) (read int64, problem string) {
+// read, and what's wrong, if anything is. An error is a bucket that can't be
+// read, which says nothing of the chunk.
+func (v *verification) checkChunk(ctx context.Context, i int, open *[sha256.Size]byte) (read int64, problem string, err error) {
 	name := v.chunks[i]
-	unread := func(err error) string {
-		if errors.Is(err, fs.ErrNotExist) {
-			return "went while the Backup was being checked"
+	unread := func(err error) (int64, string, error) {
+		if errors.Is(err, errStore) {
+			return 0, "", err
 		}
-		return fmt.Sprintf("can't be read: %v", err)
+		if errors.Is(err, fs.ErrNotExist) {
+			return 0, "went while the Backup was being checked", nil
+		}
+		return 0, fmt.Sprintf("can't be read: %v", err), nil
 	}
 	var size int64
 	var sealed []byte
 	if v.cfg.Read || open != nil {
-		var err error
 		if sealed, err = v.reader.readChunk(ctx, name); err != nil {
-			return 0, unread(err)
+			return unread(err)
 		}
 		size, read = int64(len(sealed)), int64(len(sealed))
 		if v.cfg.Read && v.summed.has(i) {
 			if sum := sha256.Sum256(sealed); sum != v.sums[i] && !slices.Contains(v.moreSums[i], sum) {
-				return read, "is damaged: it doesn't match its checksum"
+				return read, "is damaged: it doesn't match its checksum", nil
 			}
 		}
+	} else if v.sizes != nil {
+		size = v.sizes[i]
 	} else {
 		dir, file := chunkPath(name)
 		info, err := fs.Stat(v.reader.files, path.Join(chunksDir, dir, file))
 		if err != nil {
-			return 0, unread(err)
+			return unread(err)
 		}
 		size = info.Size()
 	}
 	if v.cipher != nil && v.lengths[i] != 0 && size != int64(v.lengths[i])+sealOverhead {
-		return read, "is damaged: it has the wrong size"
+		return read, "is damaged: it has the wrong size", nil
 	}
 	if open != nil {
 		if _, err := v.cipher.openChunk(*open, sealed); err != nil {
-			return read, fmt.Sprintf("can't be opened: %v", err)
+			return read, fmt.Sprintf("can't be opened: %v", err), nil
 		}
 	}
-	return read, ""
+	return read, "", nil
 }
 
 // report reports problems with a snapshot, or if id is empty, with what all
@@ -527,7 +542,11 @@ func (v *verification) report(id string, problems ...string) error {
 		return nil
 	}
 	if id != "" {
-		if _, err := fs.Stat(v.reader.files, path.Join(snapshotsDir, id+manifestSuffix)); errors.Is(err, fs.ErrNotExist) {
+		_, err := fs.Stat(v.reader.files, path.Join(snapshotsDir, id+manifestSuffix))
+		if errors.Is(err, errStore) {
+			return fmt.Errorf("looking for the snapshot %s: %w", id, err)
+		}
+		if errors.Is(err, fs.ErrNotExist) {
 			v.gone[id] = true
 			problems = []string{"it was removed while the Backup was being checked, as a prune does: check again"}
 		}

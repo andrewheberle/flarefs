@@ -35,12 +35,17 @@ const listTries = 3
 // on a read-only copy, and never stops a run. What it reads may go partway
 // through, which it returns as an error wrapping fs.ErrNotExist.
 type Reader struct {
-	// files is the Backup's folder. Any store of files can be one (#224), if
-	// those it opens can be read at an offset.
+	// files is the Backup's folder. Any store of files can be one, if those
+	// it opens can be read at an offset.
 	files fs.FS
-	dir   string
-	id    identity
-	log   *slog.Logger
+	// dir is that folder. It's empty for a bucket.
+	dir string
+	// bucket is set if files is a bucket's, and temp is then the folder for
+	// temporary files, or empty for the system's.
+	bucket bool
+	temp   string
+	id     identity
+	log    *slog.Logger
 }
 
 // Open opens the Backup in the folder at dir for reading.
@@ -51,22 +56,50 @@ func Open(ctx context.Context, dir string, log *slog.Logger) (*Reader, error) {
 	if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("the folder %s doesn't exist", dir)
 	}
-	return newReader(os.DirFS(dir), dir, log)
-}
-
-func newReader(files fs.FS, dir string, log *slog.Logger) (*Reader, error) {
-	b, err := fs.ReadFile(files, identityFile)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("the folder %s isn't a Backup: it has no %s", dir, identityFile)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("opening the folder: %w", err)
-	}
-	id, err := parseIdentity(b, dir)
+	r, err := newReader(os.DirFS(dir), "the folder "+dir, log)
 	if err != nil {
 		return nil, err
 	}
-	return &Reader{files: files, dir: dir, id: *id, log: log}, nil
+	r.dir = dir
+	return r, nil
+}
+
+// readersAtOnce is how many requests a Reader makes at once to list a bucket.
+const readersAtOnce = 8
+
+// OpenBucket opens the Backup in a bucket for reading. The Reader works until
+// ctx ends.
+func OpenBucket(ctx context.Context, b Bucket, log *slog.Logger) (*Reader, error) {
+	s, err := newBucket(b, readersAtOnce)
+	if err != nil {
+		return nil, err
+	}
+	return newBucketReader(ctx, s, b, log)
+}
+
+func newBucketReader(ctx context.Context, s store, b Bucket, log *slog.Logger) (*Reader, error) {
+	r, err := newReader(storeFS{ctx: ctx, store: s}, b.String(), log)
+	if err != nil {
+		return nil, err
+	}
+	r.bucket, r.temp = true, b.TempDir
+	return r, nil
+}
+
+// newReader returns a Reader of files, which are at where.
+func newReader(files fs.FS, where string, log *slog.Logger) (*Reader, error) {
+	b, err := fs.ReadFile(files, identityFile)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("%s isn't a Backup: it has no %s", where, identityFile)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("opening the Backup: %w", err)
+	}
+	id, err := parseIdentity(b, where)
+	if err != nil {
+		return nil, err
+	}
+	return &Reader{files: files, id: *id, log: log}, nil
 }
 
 // Volume returns the ID of the Volume the Backup is of, and the server it
@@ -202,8 +235,7 @@ func (r *Reader) choose(ctx context.Context, id string) (manifest, error) {
 // wrapped it, it's the same key (ADR 0028), so any that the folder still
 // has the wrapping of will do. An error names the newest's.
 func (r *Reader) unwrap(ctx context.Context, master MasterKey) (*volumeCipher, error) {
-	name := path.Join(keysDir, master.ID()+".json")
-	b, err := fs.ReadFile(r.files, name)
+	c, err := r.openKey(master.ID(), &master)
 	if errors.Is(err, fs.ErrNotExist) {
 		found, findErr := r.find(ctx)
 		if findErr != nil {
@@ -219,18 +251,88 @@ func (r *Reader) unwrap(ctx context.Context, master MasterKey) (*volumeCipher, e
 		}
 		// It's the right one. A run may have added the file since, after a
 		// rotation, as it does so before it writes the manifest.
-		if b, err = fs.ReadFile(r.files, name); errors.Is(err, fs.ErrNotExist) {
-			return nil, fmt.Errorf("the master key is the right one, but the Backup lacks the Volume's key that it wraps: %s is missing", name)
+		if c, err = r.openKey(master.ID(), &master); errors.Is(err, fs.ErrNotExist) {
+			return nil, fmt.Errorf("the master key is the right one, but the Backup lacks the Volume's key that it wraps: %w", err)
 		}
 	}
 	if err != nil {
-		return nil, fmt.Errorf("reading the Volume's wrapped key: %w", err)
+		return nil, fmt.Errorf("opening the Volume's wrapped key: %w", err)
+	}
+	return c, nil
+}
+
+// openKey returns the cipher for the Volume's key from the first of the master
+// key id's wrappings that master opens. Without master, it returns nil once one
+// looks whole. One that's damaged is only logged if another opens. The error
+// wraps fs.ErrNotExist if there's none.
+func (r *Reader) openKey(id string, master *MasterKey) (*volumeCipher, error) {
+	files, err := fs.ReadDir(r.files, keysDir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("listing %s: %w", keysDir, err)
+	}
+	names := wrappings(files, id)
+	if len(names) == 0 {
+		return nil, fmt.Errorf("%s: %w", path.Join(keysDir, id+keySuffix), fs.ErrNotExist)
+	}
+	var damaged []error
+	for _, name := range names {
+		name = path.Join(keysDir, name)
+		c, err := r.openWrapping(name, master)
+		if errors.Is(err, errStore) {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		if err == nil {
+			for _, err := range damaged {
+				r.log.Warn("a copy of the Volume's wrapped key can't be used: using another", slog.Any("err", err))
+			}
+			return c, nil
+		}
+		damaged = append(damaged, fmt.Errorf("%s: %w", name, err))
+	}
+	err = damaged[0]
+	for _, more := range damaged[1:] {
+		err = fmt.Errorf("%w; %w", err, more)
+	}
+	return nil, err
+}
+
+// openWrapping opens one file of keysDir, or only checks it without a master
+// key.
+func (r *Reader) openWrapping(name string, master *MasterKey) (*volumeCipher, error) {
+	b, err := fs.ReadFile(r.files, name)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // the caller says which file it is.
 	}
 	w, err := r.parseWrappedKey(b)
-	if err != nil {
+	if err != nil || master == nil {
 		return nil, err
 	}
 	return master.unwrap(w)
+}
+
+// wrappings returns the names of the files that hold the Volume's key as the
+// master key id wraps it, out of those in keysDir. The one that has only the
+// ID in its name is first, as it's usually the only one.
+func wrappings(files []fs.DirEntry, id string) []string {
+	var names []string
+	for _, file := range files {
+		rest, ok := strings.CutPrefix(file.Name(), id)
+		if ok {
+			rest, ok = strings.CutSuffix(rest, keySuffix)
+		}
+		if !ok {
+			continue
+		}
+		if rest == "" {
+			names = slices.Insert(names, 0, file.Name())
+			continue
+		}
+		sum, ok := strings.CutPrefix(rest, "-")
+		if b, err := hex.DecodeString(sum); ok && err == nil && len(b) == sha256.Size {
+			names = append(names, file.Name())
+		}
+	}
+	return names
 }
 
 // parseWrappedKey reads a file of keysDir, and checks what it can without the
@@ -249,37 +351,71 @@ func (r *Reader) parseWrappedKey(b []byte) (wrappedKey, error) {
 	return w, nil
 }
 
-// listChunks returns the names of the chunks the folder has, in order.
-func (r *Reader) listChunks(ctx context.Context) ([]chunkName, error) {
+// listChunks returns the names of the chunks the folder has, in order. sizes
+// has their sizes if it's a bucket, whose listing says, and otherwise it's
+// nil.
+func (r *Reader) listChunks(ctx context.Context) (chunks []chunkName, sizes []int64, err error) {
 	dirs, err := fs.ReadDir(r.files, chunksDir)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("listing the chunks: %w", err)
+		return nil, nil, fmt.Errorf("listing the chunks: %w", err)
 	}
-	var chunks []chunkName
-	for _, dir := range dirs {
-		if err := ctx.Err(); err != nil {
-			return nil, fmt.Errorf("listing the chunks: %w", err)
-		}
-		if !dir.IsDir() {
-			continue
-		}
-		files, err := fs.ReadDir(r.files, path.Join(chunksDir, dir.Name()))
+	dirs = slices.DeleteFunc(dirs, func(d fs.DirEntry) bool { return !d.IsDir() })
+	atOnce := 1
+	if r.bucket {
+		atOnce = readersAtOnce
+	}
+	type listed struct {
+		name chunkName
+		size int64
+	}
+	found := make([][]listed, len(dirs))
+	if err := eachOf(ctx, len(dirs), atOnce, func(_ context.Context, i int) error {
+		dir := dirs[i].Name()
+		files, err := fs.ReadDir(r.files, path.Join(chunksDir, dir))
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return nil, fmt.Errorf("listing the chunks: %w", err)
+			return err //nolint:wrapcheck // it's wrapped below.
 		}
 		for _, file := range files {
 			b, err := hex.DecodeString(file.Name())
 			if err != nil || len(b) != len(chunkName{}) || file.IsDir() {
 				continue
 			}
-			name := chunkName(b)
-			if in, as := chunkPath(name); in == dir.Name() && as == file.Name() {
-				chunks = append(chunks, name)
+			chunk := listed{name: chunkName(b)}
+			if in, as := chunkPath(chunk.name); in != dir || as != file.Name() {
+				continue
 			}
+			if r.bucket {
+				chunk.size = sizeOfEntry(file)
+			}
+			found[i] = append(found[i], chunk)
+		}
+		return nil
+	}); err != nil {
+		return nil, nil, fmt.Errorf("listing the chunks: %w", err)
+	}
+	all := slices.Concat(found...)
+	slices.SortFunc(all, func(a, b listed) int { return compareNames(a.name, b.name) })
+	chunks = make([]chunkName, len(all))
+	if r.bucket {
+		sizes = make([]int64, len(all))
+	}
+	for i, chunk := range all {
+		chunks[i] = chunk.name
+		if r.bucket {
+			sizes[i] = chunk.size
 		}
 	}
-	slices.SortFunc(chunks, compareNames)
-	return chunks, nil
+	return chunks, sizes, nil
+}
+
+// openRecords opens the records file of the snapshot id. In a bucket, it's a
+// temporary copy, as its records are read one by one.
+func (r *Reader) openRecords(ctx context.Context, id string) (fs.File, error) {
+	name := path.Join(snapshotsDir, id+recordsSuffix)
+	if s, ok := r.files.(storeFS); ok {
+		return copyToTemp(ctx, s.store, name, r.temp)
+	}
+	return r.files.Open(name) //nolint:wrapcheck // the caller says what it's of.
 }
 
 // Entry is a file or folder in a snapshot.
@@ -334,7 +470,7 @@ func (r *Reader) Snapshot(ctx context.Context, id string, master MasterKey) (_ *
 	if m.KeyID != r.id.KeyID {
 		return nil, fmt.Errorf("the snapshot %s is of another Volume, as its key is a different one", m.ID)
 	}
-	file, err := r.files.Open(path.Join(snapshotsDir, m.ID+recordsSuffix))
+	file, err := r.openRecords(ctx, m.ID)
 	if err != nil {
 		return nil, fmt.Errorf("opening the records of the snapshot %s: %w", m.ID, err)
 	}
@@ -537,7 +673,7 @@ func (s *Snapshot) Chunk(ctx context.Context, x Extent) (_ []byte, err error) {
 		return nil, fmt.Errorf("reading a chunk: %w", err)
 	}
 	dir, name := chunkPath(s.cipher.chunkName(x.SHA256))
-	file, err := s.files.Open(path.Join(chunksDir, dir, name))
+	file, err := within(ctx, s.files).Open(path.Join(chunksDir, dir, name))
 	if err != nil {
 		return nil, fmt.Errorf("opening a chunk: %w", err)
 	}
@@ -564,7 +700,7 @@ func (s *Snapshot) hasChunk(ctx context.Context, x Extent) error {
 		return fmt.Errorf("looking for a chunk: %w", err)
 	}
 	dir, name := chunkPath(s.cipher.chunkName(x.SHA256))
-	info, err := fs.Stat(s.files, path.Join(chunksDir, dir, name))
+	info, err := fs.Stat(within(ctx, s.files), path.Join(chunksDir, dir, name))
 	if err != nil {
 		return fmt.Errorf("looking for a chunk: %w", err)
 	}

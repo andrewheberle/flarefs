@@ -29,13 +29,15 @@ type backupListCommand struct {
 
 // backupListFlags holds the command's flags as given.
 type backupListFlags struct {
+	bucketFlags
+
 	masterKeyFile string
 	snapshot      string
 }
 
 // backupListConfig is a validated request.
 type backupListConfig struct {
-	folder string
+	place backupPlace
 	// files is nil to list the snapshots.
 	files *backupFilesConfig
 }
@@ -57,7 +59,7 @@ func newBackupListCommand(env environment) *backupListCommand {
 				"It's the newest complete snapshot unless --snapshot names another, and the command says which it used.\n\n"+
 				"The names are encrypted, so <path> needs the master key, from --master-key-file or else the "+masterKeyEnv+" environment variable. "+
 				"Use it where you work as the operator, and never on the machine that takes the daily Backup.\n\n"+
-				"It needs no server, changes nothing in the folder, and can run during a Backup."),
+				"It needs no server, changes nothing in the folder, and can run during a Backup."+bucketHelp),
 			simplecommand.WithArgs(cobra.RangeArgs(1, 2)),
 		),
 		env: env,
@@ -71,6 +73,7 @@ func (c *backupListCommand) Init(cd *simplecobra.Commandeer) error {
 	}
 	cd.CobraCommand.Use = "list <folder> [<path>] [flags]"
 	flags := cd.CobraCommand.Flags()
+	c.flags.addPlace(flags)
 	flags.StringVar(&c.flags.masterKeyFile, "master-key-file", "", "read the master key from this file instead of "+masterKeyEnv)
 	flags.StringVar(&c.flags.snapshot, "snapshot", "", "list the files of the snapshot with this ID (default: the newest complete one)")
 	return nil
@@ -82,9 +85,9 @@ func (c *backupListCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, 
 	if err != nil {
 		return err
 	}
-	r, err := backup.Open(ctx, cfg.folder, slog.New(slog.NewTextHandler(c.env.stderr, nil)))
+	r, err := cfg.place.open(ctx, slog.New(slog.NewTextHandler(c.env.stderr, nil)))
 	if err != nil {
-		return fmt.Errorf("opening the Backup: %w", err)
+		return err
 	}
 	if cfg.files == nil {
 		return listSnapshots(ctx, r, c.env.stdout)
@@ -98,10 +101,11 @@ func newBackupListConfig(args []string, flags backupListFlags, env environment) 
 	if len(args) < 1 || len(args) > 2 {
 		return backupListConfig{}, fmt.Errorf("want <folder> [<path>], got %d arguments", len(args))
 	}
-	if args[0] == "" {
-		return backupListConfig{}, errors.New("the folder is empty")
+	place, err := flags.place(args[0], env)
+	if err != nil {
+		return backupListConfig{}, err
 	}
-	cfg := backupListConfig{folder: args[0]}
+	cfg := backupListConfig{place: place}
 	if len(args) == 1 {
 		if flags.snapshot != "" {
 			return backupListConfig{}, errors.New("--snapshot needs a <path> to list, such as /")

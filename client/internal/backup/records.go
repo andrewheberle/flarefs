@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"slices"
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
@@ -64,13 +63,13 @@ type recordRef struct {
 // spool collects the records of an export, in the order they come, in a
 // temporary file.
 type spool struct {
-	f    *os.File
+	f    tempFile
 	w    *bufio.Writer
 	at   int64
 	refs []recordRef
 }
 
-func newSpool(f *os.File) *spool {
+func newSpool(f tempFile) *spool {
 	return &spool{f: f, w: bufio.NewWriterSize(f, 1<<20)}
 }
 
@@ -268,7 +267,9 @@ func scanRecords(ctx context.Context, f recordsFile, info recordsInfo, each func
 	sum := sha256.New()
 	in := &countingReader{r: bufio.NewReaderSize(io.TeeReader(f, sum), 1<<20)}
 	magic := make([]byte, len(recordsMagic))
-	if _, err := io.ReadFull(in, magic); err != nil || string(magic) != recordsMagic {
+	if _, err := io.ReadFull(in, magic); errors.Is(err, errStore) {
+		return nil, err //nolint:wrapcheck // the store says what failed.
+	} else if err != nil || string(magic) != recordsMagic {
 		return nil, errors.New("it isn't a file of records this client can read")
 	}
 	var records []recordRef
@@ -280,6 +281,9 @@ func scanRecords(ctx context.Context, f recordsFile, info recordsInfo, each func
 		length, err := binary.ReadUvarint(in)
 		if err == io.EOF {
 			break
+		}
+		if errors.Is(err, errStore) {
+			return nil, err //nolint:wrapcheck // as above.
 		}
 		if err != nil || length > maxRecord {
 			return nil, errors.New("it's damaged: a record's length can't be read")

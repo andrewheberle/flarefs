@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -206,7 +207,7 @@ func TestVerifyFindsDamage(t *testing.T) {
 			damage: func(t *testing.T, f *sealedFixture, _, second manifest) {
 				second.Chunks.Count++
 				second.Complete = false
-				if err := f.onDisk().writeJSON(second, snapshotsDir, second.ID+manifestSuffix); err != nil {
+				if err := f.onDisk().writeJSON(t.Context(), second, snapshotsDir+"/"+second.ID+manifestSuffix); err != nil {
 					t.Fatal(err)
 				}
 			},
@@ -216,7 +217,7 @@ func TestVerifyFindsDamage(t *testing.T) {
 			name: "another Volume's snapshot",
 			damage: func(t *testing.T, f *sealedFixture, first, _ manifest) {
 				first.KeyID = "other"
-				if err := f.onDisk().writeJSON(first, snapshotsDir, first.ID+manifestSuffix); err != nil {
+				if err := f.onDisk().writeJSON(t.Context(), first, snapshotsDir+"/"+first.ID+manifestSuffix); err != nil {
 					t.Fatal(err)
 				}
 			},
@@ -241,7 +242,7 @@ func TestVerifyFindsDamage(t *testing.T) {
 		{
 			name: "a wrapped key with nothing in it",
 			damage: func(t *testing.T, f *sealedFixture, _, _ manifest) {
-				if err := f.onDisk().keepKey(wrappedKey{KeyID: f.server.keyID, MasterKeyID: f.master.ID()}); err != nil {
+				if err := f.onDisk().keepKey(t.Context(), wrappedKey{KeyID: f.server.keyID, MasterKeyID: f.master.ID()}); err != nil {
 					t.Fatal(err)
 				}
 			},
@@ -251,7 +252,7 @@ func TestVerifyFindsDamage(t *testing.T) {
 			name: "a damaged wrapped key",
 			damage: func(t *testing.T, f *sealedFixture, _, _ manifest) {
 				w := wrappedKey{KeyID: f.server.keyID, MasterKeyID: f.master.ID(), Wrapped: flip(slices.Clone(f.server.wrapped))}
-				if err := f.onDisk().keepKey(w); err != nil {
+				if err := f.onDisk().keepKey(t.Context(), w); err != nil {
 					t.Fatal(err)
 				}
 			},
@@ -288,7 +289,10 @@ func TestVerifyFindsDamage(t *testing.T) {
 	}
 }
 
-func (f *fixture) onDisk() *folder { return &folder{dir: f.dir} }
+func (f *fixture) onDisk() *writer {
+	d := &folder{dir: f.dir}
+	return &writer{store: d, folder: d, where: f.dir, log: slog.New(slog.DiscardHandler)}
+}
 
 // rewriteRecords leaves out the records that drop picks, and has the
 // manifest agree, as if the server had never given them.
@@ -307,7 +311,7 @@ func (f *fixture) rewriteRecords(m manifest, drop func(recordRef) bool) {
 		f.t.Fatal(err)
 	}
 	// Its chunks are counted from what's left.
-	if err := d.writeBytes([]byte(b.String()), snapshotsDir, m.ID+recordsSuffix); err != nil {
+	if err := d.writeBytes(f.t.Context(), []byte(b.String()), snapshotsDir+"/"+m.ID+recordsSuffix); err != nil {
 		f.t.Fatal(err)
 	}
 	file, _, chunks, err := d.records(f.t.Context(), m)
@@ -316,7 +320,7 @@ func (f *fixture) rewriteRecords(m manifest, drop func(recordRef) bool) {
 	}
 	_ = file.Close()
 	m.Chunks.Count = len(chunks)
-	if err := d.writeJSON(m, snapshotsDir, m.ID+manifestSuffix); err != nil {
+	if err := d.writeJSON(f.t.Context(), m, snapshotsDir+"/"+m.ID+manifestSuffix); err != nil {
 		f.t.Fatal(err)
 	}
 }

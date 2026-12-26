@@ -22,6 +22,26 @@ const serviceAccount = "integration"
 // fails the test rather than hanging it.
 const adminTimeout = 30 * time.Second
 
+// issueKey makes a service account with one scope, which is deleted when the
+// test ends, and returns its key.
+func issueKey(t *testing.T, name, scope string) string {
+	t.Helper()
+	var issued struct {
+		Key struct {
+			Key string `json:"key"`
+		} `json:"key"`
+	}
+	b := admin(t.Context(), t, http.MethodPost, "service-accounts", map[string]any{"name": name, "scopes": []string{scope}, "days": 1}, http.StatusCreated)
+	if err := json.Unmarshal(b, &issued); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		// Not t.Context, which has ended by the time a cleanup runs.
+		admin(context.Background(), t, http.MethodDelete, "service-accounts/"+name, nil, http.StatusOK)
+	})
+	return issued.Key.Key
+}
+
 // admin calls the admin route at path with body, if it isn't nil, and
 // returns the answer's body, failing the test unless its status is want.
 func admin(ctx context.Context, t *testing.T, method, path string, body any, want int) []byte {

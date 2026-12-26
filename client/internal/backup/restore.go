@@ -116,10 +116,12 @@ func (s *Snapshot) Restore(ctx context.Context, at Found, cfg RestoreConfig) (_ 
 		return Restored{}, fmt.Errorf("opening the folder to restore to: %w", err)
 	}
 	defer func() { _ = root.Close() }()
-	if inside, err := isInside(root, s.dir); err != nil {
-		return Restored{}, err
-	} else if inside {
-		return Restored{}, fmt.Errorf("the folder %s is in the Backup itself: restore to another", cfg.To)
+	if s.dir != "" {
+		if inside, err := isInside(root, s.dir); err != nil {
+			return Restored{}, err
+		} else if inside {
+			return Restored{}, fmt.Errorf("the folder %s is in the Backup itself: restore to another", cfg.To)
+		}
 	}
 	if cfg.link == nil {
 		cfg.link = (*os.Root).Link
@@ -484,16 +486,20 @@ func (r *restore) publish(tmp, name string) error {
 }
 
 // unread returns the error for a file that the Backup can't give, which is
-// a reason to skip it, unless the restore is being stopped or the whole
-// snapshot has gone.
+// a reason to skip it, unless the restore is being stopped, a bucket can't be
+// read, or the whole snapshot has gone.
 func (w *walk) unread(ctx context.Context, err error) error {
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || errors.Is(err, errStore) {
 		return err
 	}
 	if !errors.Is(err, fs.ErrNotExist) {
 		return skipError{err}
 	}
-	if _, statErr := fs.Stat(w.s.files, path.Join(snapshotsDir, w.s.ID+manifestSuffix)); errors.Is(statErr, fs.ErrNotExist) {
+	_, statErr := fs.Stat(within(ctx, w.s.files), path.Join(snapshotsDir, w.s.ID+manifestSuffix))
+	if errors.Is(statErr, errStore) {
+		return fmt.Errorf("looking for the snapshot %s: %w", w.s.ID, statErr)
+	}
+	if errors.Is(statErr, fs.ErrNotExist) {
 		return fmt.Errorf("the snapshot %s was removed from the Backup during the restore: %w", w.s.ID, err)
 	}
 	return skipError{fmt.Errorf("the Backup lacks one of its chunks: %w", err)}

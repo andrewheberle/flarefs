@@ -56,7 +56,7 @@ func TestNewBackupListConfig(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if cfg.folder != "/backups/dev" || (cfg.files == nil) != (tt.wantPath == nil) {
+			if cfg.place.folder != "/backups/dev" || (cfg.files == nil) != (tt.wantPath == nil) {
 				t.Fatalf("config %+v", cfg)
 			}
 			if cfg.files != nil && (!slices.Equal(cfg.files.path, tt.wantPath) || cfg.files.snapshot != tt.flags.snapshot || cfg.files.master.ID() == "") {
