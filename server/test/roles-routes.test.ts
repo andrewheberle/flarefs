@@ -3,7 +3,7 @@ import { fromBinary } from "@bufbuild/protobuf";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ExportPageSchema } from "../src/gen/flarefs/v1/export_pb";
 import { Code, Disposition, Role, Want, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
-import { TOOLS } from "../src/mcp/tools";
+import { TOOLS, type ToolContext } from "../src/mcp/tools";
 import { CHUNK_PASS_HEADER } from "../src/pass";
 import { TEST_PRINCIPAL, connect, hello, restoreObjectVolumes, setObjectVolumes, type Call, type TestClient } from "./client";
 import { devAuth, issueKey } from "./key";
@@ -250,6 +250,20 @@ describe("a Viewer's agent", () => {
     // And an Editor may.
     const alice = (await signInMcp(provider)).access_token;
     expect((await call(alice, name, environment())).isError ?? false).toBe(false);
+  });
+
+  it("is refused an Editor's tools before a Session is opened", async () => {
+    const open = vi.fn(() => Promise.reject(new Error("opened a Session")));
+    const context: ToolContext = {
+      volumes: [{ id: "dev", label: "FlareFS dev", role: "viewer" }],
+      open,
+      read: () => Promise.reject(new Error("read a chunk")),
+      converter: null,
+    };
+    for (const tool of TOOLS.filter((t) => tools[t.name]?.may === false)) {
+      expect((await tool.run(context, tools[tool.name]?.args() ?? {})).isError, tool.name).toBe(true);
+    }
+    expect(open).not.toHaveBeenCalled();
   });
 
   it("reads the current content", async () => {
