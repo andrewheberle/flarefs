@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unsafe"
@@ -36,69 +37,10 @@ const launcherKey = `SOFTWARE\WOW6432Node\WinFsp\Services\flarefs`
 // account can't stop the mount, and disconnects. It stores the sign-in as
 // flarefs login would, for the user's Device, which the Launcher's child is.
 func TestLauncher(t *testing.T) {
-	if os.Getenv(launcherEnv) == "" {
-		t.Skipf("%s is unset: this test changes the machine's WinFsp Launcher registration and the user's stored sign-in", launcherEnv)
-	}
-	if !windows.GetCurrentProcessToken().IsElevated() {
-		t.Skip("registering with the WinFsp Launcher needs an elevated test")
-	}
-
-	registerLauncher(t)
-	server := "http://" + env.server
-	keepConfigFile(t)
-	// The log a Launcher child writes by default, from its own offset, so
-	// a log left by an earlier run doesn't count.
-	cacheDir, err := userdir.CacheDir()
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The Launcher's child dials the server the config file names, so its
-	// sign-in is stored for that address, and the server made the default,
-	// as flarefs login does.
+	logText := setUpLauncher(t)
 	storeSignIn(t, env.server, signedIn(t))
-	configDir, err := userdir.ConfigDir()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := config.SetServer(filepath.Join(configDir, "flarefs", "config.json"), server); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		flarefs(t, "", "logout", server)
-		forgetSignIn()
-	})
-	logPath := filepath.Join(cacheDir, "flarefs", "logs", volume+".log")
-	var logStart int64
-	if info, err := os.Stat(logPath); err == nil {
-		logStart = info.Size()
-	}
-	logText := func() string {
-		b, _ := os.ReadFile(logPath)
-		if int64(len(b)) < logStart {
-			return string(b)
-		}
-		return string(b[logStart:])
-	}
-	defer func() {
-		if t.Failed() {
-			t.Logf("--- the Launcher child's log, %s:\n%s", logPath, logText())
-		}
-	}()
-
-	_, drive, _ := newMountpoint(t)
 	unc := `\\flarefs\` + volume
-	if out, err := exec.Command("net", "use", drive, unc, "/persistent:no").CombinedOutput(); err != nil {
-		t.Fatalf("net use %s %s: %v\n%s", drive, unc, err, out)
-	}
-	mapped := true
-	t.Cleanup(func() {
-		if mapped {
-			_ = exec.Command("net", "use", drive, "/delete", "/y").Run()
-		}
-	})
-	eventually(t, 10*time.Second, "the mounted line in the log", func() bool {
-		return strings.Contains(logText(), "msg=mounted")
-	})
+	drive, unmap := mapDrive(t, unc, logText)
 
 	path := drive + `\launcher.txt`
 	want := randomBytes(100 << 10)
@@ -113,7 +55,7 @@ func TestLauncher(t *testing.T) {
 	}
 
 	other := newLocalUser(t)
-	err = as(t, other, func() error { return launcherStop("flarefs", volume) })
+	err := as(t, other, func() error { return launcherStop("flarefs", volume) })
 	if !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
 		t.Errorf("stopping the mount as another local user = %v, want access denied", err)
 	}
@@ -121,15 +63,133 @@ func TestLauncher(t *testing.T) {
 		t.Fatalf("%s is gone after another user tried to stop the mount", path)
 	}
 
-	if out, err := exec.Command("net", "use", drive, "/delete", "/y").CombinedOutput(); err != nil {
-		t.Fatalf("net use %s /delete: %v\n%s", drive, err, out)
-	}
-	mapped = false
+	unmap()
 	eventually(t, 10*time.Second, "the mount stopping cleanly", func() bool {
 		return strings.Contains(logText(), "msg=unmounted")
 	})
 	if _, err := os.Stat(drive + `\`); err == nil {
 		t.Errorf("%s is still there after net use /delete", drive)
+	}
+}
+
+// TestLauncherSignedOut maps the Volume through the WinFsp Launcher with a
+// stored sign-in the server refuses to renew: the drive is mapped all the
+// same, Signed out, which refuses to list it, and works once there's another
+// sign-in, with no reconnect of the drive (ADR 0044).
+func TestLauncherSignedOut(t *testing.T) {
+	logText := setUpLauncher(t)
+	storeSignIn(t, env.server, signedIn(t))
+	store, err := keyringStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	expire(t, store, env.server)
+	env.provider.refuse()
+	allow := sync.OnceFunc(env.provider.allow)
+	defer allow()
+	drive, _ := mapDrive(t, `\\flarefs\`+volume, logText)
+
+	if _, err := os.ReadDir(drive + `\`); !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("listing the drive while Signed out = %v, want access denied", err)
+	}
+	if !strings.Contains(logText(), "signed out") {
+		t.Error("the log doesn't say that the mount is Signed out")
+	}
+
+	allow()
+	forgetSignIn()
+	storeSignIn(t, env.server, signedIn(t))
+	eventually(t, 20*time.Second, "the drive working after a new sign-in", func() bool {
+		_, err := os.ReadDir(drive + `\`)
+		return err == nil
+	})
+	path, want := drive+`\launcher-signed-in.txt`, randomBytes(1000)
+	if err := writeFile(path, want); err != nil {
+		t.Fatalf("writing %s: %v", path, err)
+	}
+	if !contentIs(path, want) {
+		t.Errorf("%s doesn't hold what was written", path)
+	}
+}
+
+// setUpLauncher registers the client with the WinFsp Launcher, and makes the
+// harness's server the default, as flarefs login does. The Launcher's child
+// dials the server the config file names, so its sign-in is to be stored for
+// that address. It skips the test where it isn't to change the machine. It
+// returns a function that returns what the child has logged since.
+func setUpLauncher(t *testing.T) (logText func() string) {
+	t.Helper()
+	if os.Getenv(launcherEnv) == "" {
+		t.Skipf("%s is unset: this test changes the machine's WinFsp Launcher registration and the user's stored sign-in", launcherEnv)
+	}
+	if !windows.GetCurrentProcessToken().IsElevated() {
+		t.Skip("registering with the WinFsp Launcher needs an elevated test")
+	}
+
+	registerLauncher(t)
+	server := "http://" + env.server
+	keepConfigFile(t)
+	cacheDir, err := userdir.CacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	configDir, err := userdir.ConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := config.SetServer(filepath.Join(configDir, "flarefs", "config.json"), server); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		flarefs(t, "", "logout", server)
+		forgetSignIn()
+	})
+	// The log a Launcher child writes by default, from its own offset, so
+	// a log left by an earlier run doesn't count.
+	logPath := filepath.Join(cacheDir, "flarefs", "logs", volume+".log")
+	var logStart int64
+	if info, err := os.Stat(logPath); err == nil {
+		logStart = info.Size()
+	}
+	logText = func() string {
+		b, _ := os.ReadFile(logPath)
+		if int64(len(b)) < logStart {
+			return string(b)
+		}
+		return string(b[logStart:])
+	}
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("--- the Launcher child's log, %s:\n%s", logPath, logText())
+		}
+	})
+	return logText
+}
+
+// mapDrive maps unc to a free drive letter with net use, and waits for the
+// Launcher's child to say it's mounted. unmap disconnects it, as the test's
+// end does if it hasn't been.
+func mapDrive(t *testing.T, unc string, logText func() string) (drive string, unmap func()) {
+	t.Helper()
+	_, drive, _ = newMountpoint(t)
+	if out, err := exec.Command("net", "use", drive, unc, "/persistent:no").CombinedOutput(); err != nil {
+		t.Fatalf("net use %s %s: %v\n%s", drive, unc, err, out)
+	}
+	mapped := true
+	t.Cleanup(func() {
+		if mapped {
+			_ = exec.Command("net", "use", drive, "/delete", "/y").Run()
+		}
+	})
+	eventually(t, 10*time.Second, "the mounted line in the log", func() bool {
+		return strings.Contains(logText(), "msg=mounted")
+	})
+	return drive, func() {
+		t.Helper()
+		if out, err := exec.Command("net", "use", drive, "/delete", "/y").CombinedOutput(); err != nil {
+			t.Fatalf("net use %s /delete: %v\n%s", drive, err, out)
+		}
+		mapped = false
 	}
 }
 

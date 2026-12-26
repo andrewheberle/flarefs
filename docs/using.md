@@ -35,9 +35,16 @@ If you used an `http://` address on another machine with an earlier version, tre
 2. Change any `http://` address in the [config file](#options-and-the-config-file), then run `flarefs login https://<server>`.
 3. Ask your operator to revoke the old **Grant**. For a **Service account**, ask for a new key instead, and for the old one to be revoked.
 
-Mounts renew the sign-in by themselves while you have access. If the server stops renewing it, because the operator revoked it or your account was disabled, the mount unmounts and exits with an error saying to run `flarefs login` again.
+Mounts renew the sign-in by themselves while you have access. If the server stops renewing it, because the operator revoked it or your account was disabled, the mount stays up, **Signed out**, and its log says to run `flarefs login <server-url>`:
 
-`flarefs logout <server-url>` revokes the sign-in at the server and removes it. Mounts on this machine that use it stop at once. If the server can't be reached, the sign-in is still removed, with an error saying it wasn't revoked: then it lasts until it's unused for 30 days, or your operator revokes it.
+- Everything on it is refused with access denied ("Permission denied" on Linux), including files you read a moment ago or have open. On Linux, reading a file that was already open can say "Input/output error" instead, and a program that has a file on it mapped in memory, such as one run from it, can crash. Only the drive or mountpoint itself still shows, so it can still be mapped, but it can't be listed.
+- After you sign in again, the mount goes on by itself, with no need to mount it again. It looks for a new sign-in when something uses it, at most once every 5 seconds, so the first try or two may still be refused. Somebody else can sign in instead, and the mount is then theirs.
+- Changes a program couldn't save stay on your machine, and the mount saves them once you've signed in again, even if you've closed the file. If another machine changed the file meanwhile, or has it open for writing, they go to a **Conflicted copy**. If the client stops first, the next mount saves them as a **Recovered copy**. If the mount can't save them, such as when the **Volume** is full, they stay on your machine: once that's put right, save the file again, or restart the mount to have them saved as a **Recovered copy**.
+- Anything a program writes while the mount is **Signed out** is refused. So changes a program made to a file it has mapped in memory can be lost, even those from before the sign-in ended, if it hadn't flushed them, and it may not be told.
+
+A mount started with a sign-in the server refuses to renew comes up **Signed out** too. If the server renews the sign-in and still doesn't accept it, the mount exits, saying so. With no sign-in stored at all, it exits at once, saying to run `flarefs login`.
+
+`flarefs logout <server-url>` revokes the sign-in at the server and removes it. Mounts on this machine that use it stay up, **Signed out**, until you run `flarefs login` again. If the server can't be reached, the sign-in is still removed, with an error saying it wasn't revoked: mounts then go on until they next have to renew it, for up to an hour, and the sign-in itself lasts until it's unused for 30 days, or your operator revokes it.
 
 ## Mounting
 
@@ -65,7 +72,7 @@ A job with no person to sign in, such as a CI run or a script, mounts with a **S
 - Give the key in the `FLAREFS_SERVICE_KEY` environment variable, or in a file with `--service-key-file`. Never give it as an option's value on the command line, where other users can see it. `flarefs login` doesn't store keys.
 - `mount`, `history` and `holders` all take it, before a sign-in `flarefs login` stored.
 - Its cache goes in `flarefs/service/<device ID>` under the user cache folder, apart from a person's, unless `--cache-dir` on the command line names another. A `cache-dir` in the config file, which is a person's, doesn't apply.
-- When the server refuses the key, because it was revoked or has expired, or the account lacks the `client` scope, the command exits with status 77 and says to ask for a new key. A running mount unmounts within seconds of its key being revoked, unless files on it are in use on Linux: then, as when a sign-in ends, it keeps running until they're closed and `fusermount3 -u` unmounts it, and only then exits.
+- When the server refuses the key, because it was revoked or has expired, or the account lacks the `client` scope, the command exits with status 77 and says to ask for a new key. A running mount unmounts within seconds of its key being revoked, unless files on it are in use on Linux: then it keeps running until they're closed and `fusermount3 -u` unmounts it, and only then exits.
 - A key just issued can be refused for a minute or so in other parts of Cloudflare's network, until they see it. A mount that starts in that time exits with status 77: start it again a minute later.
 
 In a CI job, with the key in the CI system's secrets:
@@ -340,6 +347,7 @@ To go back to an earlier version, unmount, then copy `device-id` into the defaul
 | A command exits with status 78, saying the server URL must start with `https://` | The address, in the command or the config file, is an `http://` one on another machine. Change it to `https://`: see [Signing in](#signing-in). |
 | A mount or a save fails saying the server redirected | The client follows no redirects, as they'd take your credentials along. Check that the address is the server's own. If it is, ask your operator, as something in front of the server is redirecting. |
 | A mount or `history` says to run `flarefs login` | There's no sign-in for that server on this machine, or the server stopped renewing it. Run `flarefs login <server-url>`. |
+| Everything on the **Volume** is suddenly refused with access denied, or a drive maps but can't be opened | The mount may be **Signed out**: its log then says `signed out`. Run `flarefs login <server-url>`, and try again a few seconds later. See [Signing in](#signing-in). |
 | The mount fails saying access is refused (403) or the **Volume** isn't found (404) | Your email isn't on that **Volume**'s list, or the ID is wrong. Ask your operator. |
 | The mount fails saying the server needs upgrading | The server is older than the client. Ask your operator. |
 | The mount fails saying another mount of the **Volume** is using the cache folder | The **Volume** is already mounted on this machine with the same `--cache-dir`. Use that mount, unmount it, or give the second its own `--cache-dir`. |

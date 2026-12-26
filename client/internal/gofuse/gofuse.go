@@ -154,9 +154,11 @@ type rawFS struct {
 
 	nodes nodes
 
-	notesMu      sync.RWMutex
-	notes        chan note
-	notesClosed  bool
+	notesMu     sync.RWMutex
+	notes       chan note
+	notesClosed bool
+	// dropContent is set for the notifier to drop every open file's pages.
+	dropContent  atomic.Bool
 	notifierDone chan struct{}
 }
 
@@ -182,6 +184,8 @@ type note struct {
 	id     uint64
 	// attrs is set for an inode's attributes alone.
 	attrs bool
+	// drop is set for a note that only wakes the notifier.
+	drop bool
 }
 
 func (r *rawFS) Init(s *fuse.Server) { r.server = s }
@@ -358,12 +362,13 @@ func (r *rawFS) Release(_ <-chan struct{}, in *fuse.ReleaseIn) {
 		if f.unflushed.Load() {
 			if err := f.Flush(ctx); err != nil {
 				o.record(err)
-				// The commit has logged a full Volume and a Conflicted
-				// copy, which holds the changes. Any other error may come
-				// after the server took the changes, from saving the
-				// Working copy's state, so the message doesn't say they're
-				// unsaved. It may also name a file in the cache folder.
-				if !errors.Is(err, vfs.ErrNoSpace) && !errors.Is(err, vfs.ErrChangedElsewhere) {
+				// The commit has logged a full Volume, a Signed out mount
+				// and a Conflicted copy, which holds the changes. Any
+				// other error may come after the server took the changes,
+				// from saving the Working copy's state, so the message
+				// doesn't say they're unsaved. It may also name a file in
+				// the cache folder.
+				if !errors.Is(err, vfs.ErrNoSpace) && !errors.Is(err, vfs.ErrChangedElsewhere) && !errors.Is(err, vfs.ErrSignedOut) {
 					r.opts.Logger.Error("committing changes made through a mapping after the file was closed: any not committed are kept on this machine, for the file's next save or the next start",
 						slog.Uint64("id", id), logattr.Local("err", err))
 				}
@@ -417,6 +422,14 @@ func (r *rawFS) InvalidateAttributes(id uint64) {
 	r.queue(note{id: id, attrs: true})
 }
 
+// DropContent implements vfs.ContentDropper. Pages a program has mapped go
+// too, so it takes a SIGBUS if the FileSystem then refuses to read them.
+func (r *rawFS) DropContent() {
+	r.dropContent.Store(true)
+	// To wake the notifier. If the queue is full, it's awake.
+	r.queue(note{drop: true})
+}
+
 func (r *rawFS) queue(n note) {
 	r.notesMu.RLock()
 	defer r.notesMu.RUnlock()
@@ -437,6 +450,12 @@ func (r *rawFS) queue(n note) {
 func (r *rawFS) notifier() {
 	defer close(r.notifierDone)
 	for n := range r.notes {
+		if r.dropContent.Swap(false) {
+			r.dropPages()
+		}
+		if n.drop {
+			continue
+		}
 		var st fuse.Status
 		if n.entry {
 			st = r.server.EntryNotify(n.parent, n.name)
@@ -452,6 +471,22 @@ func (r *rawFS) notifier() {
 		// ENOENT means the kernel had nothing cached for it.
 		if st != fuse.OK && st != fuse.ENOENT {
 			r.opts.Logger.Debug("kernel invalidation failed", slog.String("status", st.String()))
+		}
+	}
+}
+
+// dropPages has the kernel forget the cached pages of every open file, each
+// version of one included.
+func (r *rawFS) dropPages() {
+	r.mu.Lock()
+	open := map[uint64]bool{}
+	for _, f := range r.files {
+		open[f.node] = true
+	}
+	r.mu.Unlock()
+	for node := range open {
+		if st := r.server.InodeNotify(node, 0, 0); st != fuse.OK && st != fuse.ENOENT {
+			r.opts.Logger.Warn("can't have the kernel forget what it has cached of an open file", slog.String("status", st.String()))
 		}
 	}
 }

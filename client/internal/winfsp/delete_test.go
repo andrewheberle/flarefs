@@ -16,6 +16,15 @@ const docPath = `\Docs\a.txt`
 type cleanups struct {
 	*fakeFS
 	did []cleanup
+	// infoErr, if set, is what GetInfo fails with.
+	infoErr error
+}
+
+func (c *cleanups) GetInfo(ctx context.Context, id uint64) (vfs.Entry, error) {
+	if c.infoErr != nil {
+		return vfs.Entry{}, c.infoErr
+	}
+	return c.fakeFS.GetInfo(ctx, id)
 }
 
 type cleanup struct {
@@ -184,6 +193,14 @@ func TestDelete(t *testing.T) {
 			setDelete(t, f, fc, true)
 			f.Cleanup(fc, docPath, cleanupDelete)
 		}, []cleanup{deleted}},
+		// Another Session may have called the delete off since, which can't
+		// be told, so the changes are to be saved.
+		{"signed out between the delete and the close", func(t *testing.T, f *FS) {
+			fc := openDoc(t, f, 0)
+			setDelete(t, f, fc, true)
+			f.fsys.(*cleanups).infoErr = vfs.ErrSignedOut
+			f.Cleanup(fc, docPath, cleanupDelete)
+		}, []cleanup{kept}},
 		// A view keeps the first open's Close from coming.
 		{"opened again after a delete the server refused", func(t *testing.T, f *FS) {
 			fc := openDoc(t, f, fileDeleteOnClose)

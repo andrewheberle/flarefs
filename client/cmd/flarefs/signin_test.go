@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -21,7 +20,6 @@ import (
 	"github.com/andrewheberle/flarefs/client/internal/oauth"
 	"github.com/andrewheberle/flarefs/client/internal/oauth/oauthtest"
 	"github.com/andrewheberle/flarefs/client/internal/session"
-	"github.com/andrewheberle/flarefs/client/internal/volume"
 )
 
 // addressWriter collects what a sign-in prints, and sends the first address
@@ -302,57 +300,6 @@ func (t tokenDialer) Dial(ctx context.Context) (session.Transport, error) {
 		return nil, err
 	}
 	return t.d.Dial(ctx)
-}
-
-func TestRunMountStopsWhenTheSignInIsRefused(t *testing.T) {
-	tests := []struct {
-		name string
-		// expiry is when the stored access token expires: past, so the
-		// Session's first dial renews it, or an hour away, so a 401 while
-		// mounted does.
-		expiry time.Duration
-	}{
-		{name: "at the first dial", expiry: -time.Minute},
-		{name: "while mounted", expiry: time.Hour},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			f := oauthtest.NewServer(t)
-			f.FailRefreshes("invalid_grant")
-			store := memStore{}
-			dir := t.TempDir()
-			storedSignIn(f, store, f.URL, time.Now().Add(tt.expiry))
-			env := signInEnv(t, dir, store, &bytes.Buffer{}, &bytes.Buffer{})
-			env.getenv = func(string) string { return "" }
-			env.newDialer = func(cfg mountConfig) session.Dialer {
-				return tokenDialer{tokens: sessionTokens{cfg.tokens}, d: &helloDialer{}}
-			}
-			served := false
-			env.serve = func(ctx context.Context, cfg mountConfig, _ *volume.Volume, _ *slog.Logger, _ opObserver) error {
-				served = true
-				// A chunk request refused with a 401.
-				if _, err := cfg.tokens.Refresh(ctx, "access-stored-0123456789abcdef0123456789"); !errors.Is(err, oauth.ErrRefused) {
-					t.Errorf("Refresh = %v, want ErrRefused", err)
-				}
-				select {
-				case <-ctx.Done():
-				case <-time.After(5 * time.Second):
-					t.Error("the mount wasn't stopped")
-				}
-				return nil
-			}
-			err := run(t.Context(), []string{"mount", f.URL, "home", "/mnt", "--cache-dir", filepath.Join(dir, "cache")}, env)
-			if !errors.Is(err, oauth.ErrRefused) || !strings.Contains(err.Error(), "run \"flarefs login "+f.URL+"\"") {
-				t.Errorf("mount = %v, want it to say to run flarefs login", err)
-			}
-			if served != (tt.expiry > 0) {
-				t.Errorf("served: %v", served)
-			}
-			if f.Refreshes() != 1 {
-				t.Errorf("%d refreshes, want 1", f.Refreshes())
-			}
-		})
-	}
 }
 
 func TestHistoryUsesStoredSignIn(t *testing.T) {

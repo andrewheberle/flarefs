@@ -23,5 +23,5 @@ A mount has to start unattended: from systemd, from Windows' "Reconnect at sign-
 ## Consequences
 
 - **`login` runs once per server per user,** before the first mount, and again only when the credential is revoked or, in Phase 3, the refresh token expires.
-- **A mount that finds no credential fails at once,** saying to run `flarefs login`. So does one that finds a shared token an earlier version stored, which the server no longer takes (#338). Unattended callers with no person to sign in mount with a **Service account**'s key instead (ADR 0036).
+- **A mount that finds no credential fails at once,** saying to run `flarefs login`. So does one that finds a shared token an earlier version stored, which the server no longer takes (#338). One whose credential the server refuses to renew, at the start or later, stays mounted instead, **Signed out**, until its user signs in again (ADR 0044). Unattended callers with no person to sign in mount with a **Service account**'s key instead (ADR 0036).
 - **Built in #258,** under #252.
