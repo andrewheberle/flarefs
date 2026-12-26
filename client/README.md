@@ -184,7 +184,7 @@ It needs these in the `release` environment, which only `v*` tags can use, and f
 | `APT_GPG_PRIVATE_KEY` | secret | The private key, from `gpg --armor --export-secret-keys`: for signing only, without a passphrase, and backed up |
 | `APT_GPG_KEY_ID` | variable | The key's fingerprint, without spaces |
 | `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | secrets | An R2 API token with **Object Read & Write** on the `packages` bucket only |
-| `R2_ACCOUNT_ID` | variable | The Cloudflare account that has the bucket |
+| `R2_ACCOUNT_ID` | secret | The ID of the Cloudflare account that has the bucket. As a variable it would show in the public logs |
 
 To change the key:
 

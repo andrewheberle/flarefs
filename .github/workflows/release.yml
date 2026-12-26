@@ -349,7 +349,7 @@ jobs:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID != '' }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY != '' }}
           APT_GPG_KEY_ID: ${{ vars.APT_GPG_KEY_ID != '' }}
-          R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID != '' }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID != '' }}
         run: |
           missing=0
           for name in APT_GPG_PRIVATE_KEY R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY APT_GPG_KEY_ID R2_ACCOUNT_ID; do
@@ -389,6 +389,6 @@ jobs:
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          ENDPOINT: https://${{ vars.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
+          ENDPOINT: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
           KEY: ${{ vars.APT_GPG_KEY_ID }}
         run: client/packaging/linux/publish-apt.sh "$ENDPOINT" packages "$KEY" client/packaging/linux/flarefs-apt.asc "$RUNNER_TEMP"/apt/*.deb
