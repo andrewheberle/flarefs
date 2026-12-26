@@ -21,7 +21,7 @@ Native clients share one bearer token, browsers sign in through Cloudflare Acces
   - The **Principal** is the ID token's `email`, in lower case, with `sub` recorded beside it.
   - A token with `email_verified: false` is refused. One without the claim is accepted, as Access leaves it out.
   - The config's issuer must match exactly, and Entra's multi-tenant issuers (`common`, `organizations`, `consumers`) are refused. In a multi-tenant Entra app, another tenant can set any email on its users ("nOAuth"). The provider's email field must be one its admins control, and the setup docs say so.
-- **Each Volume lists who may use it, for every client.** ADR 0026's per-**Volume** list applies to native clients and MCP too, checked at `Hello`, and becomes `users`. A **Volume** without a list is used by no one. Roles, such as read-only users, wait for Phase 3.
+- **Each Volume lists who may use it, for every client.** ADR 0026's per-**Volume** list applies to native clients and MCP too, checked at `Hello`, and becomes `users`. A **Volume** without a list is used by no one. ADR 0053 adds a second list, `viewers`, for those who only read.
 - **Clients, and what their tokens reach.**
   - `flarefs login` (ADR 0031) and the web app are pre-registered first-party clients. MCP clients register themselves.
   - Each token is for one resource: `/v1` for native clients, the web app's, or `/mcp`. An MCP token can't open a **Session** on `/v1`.

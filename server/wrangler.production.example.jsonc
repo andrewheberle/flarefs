@@ -42,8 +42,9 @@
   "vars": {
     // Step 6: each Volume's ID (1-63 lower-case letters, digits or dashes,
     // fixed once used), its label, and "users": the emails that may use it,
-    // or "*" for everyone who signs in. A Volume without a list is used by no
-    // one who signs in. Its object is created where its first request comes
+    // or "*" for everyone who signs in. An optional "viewers" list, of the same
+    // form, names those who may only read. A Volume without a list is used by
+    // no one who signs in. Its object is created where its first request comes
     // from (ADR 0003): make that request from near its users, or add a
     // "locationHint", such as "oc".
     "FLAREFS_VOLUMES": [{ "id": "main", "label": "FlareFS", "users": ["you@example.com"] }],

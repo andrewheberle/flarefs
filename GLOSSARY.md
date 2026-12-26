@@ -36,6 +36,18 @@ _Avoid_: User account, identity, login
 A **Principal** for a caller with no person to sign in, such as a scheduled **Backup**, a CI job or an agent, issued by the operator with a key and named `svc:<name>`.
 _Avoid_: Bot, robot user, API user
 
+**Role**:
+What a **Principal** may do on one **Volume**, by that **Volume**'s config: **Editor** or **Viewer**.
+_Avoid_: Permission, access level, scope (what a **Service account**'s key reaches)
+
+**Editor**:
+A **Principal** who can read and change everything on a **Volume**, its history included.
+_Avoid_: User, writer, member
+
+**Viewer**:
+A **Principal** who can read the current content of everything on a **Volume**, and can neither change it nor see its earlier **Generations** and deleted files.
+_Avoid_: Reader, read-only user, guest
+
 **Grant**:
 A **Principal**'s permission for one client (a **Device**, the web app or an MCP client) to act for them, which outlives that client's **Sessions** until it expires or is revoked.
 _Avoid_: Login, token, Session

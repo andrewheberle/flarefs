@@ -132,7 +132,8 @@ Then fill in, as its comments point out:
 - `FLAREFS_VOLUMES`: each **Volume**, with:
   - `id`: 1-63 lower-case letters, digits or dashes. Clients mount it by this ID, and it can't change later.
   - `label`: the name users see, up to 32 characters.
-  - `users`: the emails that may use it, or `["*"]` for everyone who signs in, and any **Service accounts**, as `svc:<name>`, which `"*"` doesn't include ([operating.md](operating.md#service-accounts)). A **Volume** without a list is used by no one who signs in.
+  - `users`: the emails that may use it, or `["*"]` for everyone who signs in, and any **Service accounts**, as `svc:<name>`, which `"*"` doesn't include ([operating.md](operating.md#service-accounts)). They can read and change everything. A **Volume** without `users` or `viewers` is used by no one who signs in.
+  - `viewers` (optional): those who may only read, with entries of the same form ([operating.md](operating.md#editors-and-viewers)).
   - `size` (optional): the **Volume size**, which caps its **Used space**, the total size of its live files (ADR 0037). Give it in bytes, or with a KiB, MiB, GiB or TiB suffix, such as `"500 GiB"`. Without one, the **Volume** is unlimited. Changing it is a deploy, and each **Session** gets the new size when it next connects. A size below what's used is accepted: the **Volume** is then full until users free space, but files can still shrink and be deleted.
 - `FLAREFS_OIDC`: `origin` is `https://` and `API_HOST`, and `provider` takes the issuer and client ID from step 5.
 
@@ -239,4 +240,4 @@ Cloudflare says `toMarkdown` is free for most formats, and names only images as 
 | Saving a file fails, and the master key report says `error` with "isn't bound to a Secrets Store secret" or "must be 32 random bytes in base64" | The master key isn't bound, or isn't the key from step 4: check the store ID and the secret's name in `secrets_store_secrets`. |
 | The provider refuses the sign-in with a redirect URI error | The registered URI must be exactly `https://<API_HOST>/oauth/callback`. |
 | The sign-in is refused after the provider | The ID token says `email_verified: false`, has no email, or comes from an Entra `common`, `organizations` or `consumers` issuer (step 5). |
-| Signed in, but a **Volume** isn't found | The email isn't in that **Volume**'s `users` list. Emails are compared in lower case. |
+| Signed in, but a **Volume** isn't found | The email isn't in that **Volume**'s `users` or `viewers` list. Emails are compared in lower case. |

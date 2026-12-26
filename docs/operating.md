@@ -21,15 +21,15 @@ Running a FlareFS server once it's deployed: new releases, **Volumes** and acces
 
 ## Adding a Volume
 
-Add it to `FLAREFS_VOLUMES` in `wrangler.production.jsonc`, with its `id`, `label` and `users` list, and deploy. Its Durable Object is created where its first request comes from (ADR 0003), so make the first mount from near its users, or give it a `locationHint` first.
+Add it to `FLAREFS_VOLUMES` in `wrangler.production.jsonc`, with its `id`, `label` and `users` list, and `viewers` if some should only read, and deploy. Its Durable Object is created where its first request comes from (ADR 0003), so make the first mount from near its users, or give it a `locationHint` first.
 
 ## Access and offboarding
 
-Who may use a **Volume** is its `users` list: emails, or `"*"` for everyone who signs in. Change the list and deploy.
+Who may use a **Volume** is its `users` list, and its `viewers` list for those who only read (Editors and Viewers, below): emails, or `"*"` for everyone who signs in. Change the lists and deploy.
 
-A change to the list applies to new **Sessions**, and to every chunk and web request, as soon as the Worker runs the new config. For a **Session** that's already open, it applies when the **Volume**'s object next wakes with the new config, or when the **Session** renews its sign-in, about hourly while in use. By Cloudflare's documentation, an object can take some minutes after a deploy to run the new config. An idle **Volume**'s object wakes for the next call, and applies the list before answering it. A **Service account**'s **Session** doesn't renew, so for one the change applies when the object wakes.
+Adding or removing someone applies to new **Sessions**, and to every chunk and web request, as soon as the Worker runs the new config. For a **Session** that's already open, it applies when the **Volume**'s object next wakes with the new config, or when the **Session** renews its sign-in, about hourly while in use. By Cloudflare's documentation, an object can take some minutes after a deploy to run the new config. An idle **Volume**'s object wakes for the next call, and applies the list before answering it. A **Service account**'s **Session** doesn't renew, so for one the change applies when the object wakes.
 
-The **Session**'s connection is then closed, and its client reconnects through the Worker. The mount of someone no longer on the list ends, and any locks it held are freed within 90 seconds. The mount of someone who's on it carries on with the files it has open. The web app reconnects too, but an upload under way there may have to be tried again.
+The **Session**'s connection is then closed, and its client reconnects through the Worker. The mount of someone no longer on either list ends, and any locks it held are freed within 90 seconds. The mount of someone who's on it carries on with the files it has open. The web app reconnects too, but an upload under way there may have to be tried again.
 
 To end someone's **Sessions** at once, revoke their **Grants** (below), or the **Service account** or its key, once the deploy has finished. That closes their open connections and frees those **Sessions**' locks at once. If a connection has already closed, as above or because it dropped, its locks are still freed within 90 seconds. Someone still on another **Volume**'s list then signs in again for it.
 
@@ -42,7 +42,7 @@ A mount renews its **Session**'s sign-in in place as its token is renewed (ADR 0
 To offboard someone:
 
 1. Disable them at the provider.
-2. Take them off every **Volume**'s `users` list, and deploy.
+2. Take them off every **Volume**'s `users` and `viewers` lists, and deploy.
 3. Revoke their **Grants** by their email, which closes all their **Sessions** at once. Don't rely on revoking by `device` for this, as they may have signed in under other **Device** IDs. Without step 1, they could sign in again. If they signed in within the last few minutes, list their **Grants** again a few minutes later, and revoke any that appear, as KV can take a minute or more to show a new one.
 
 The operator lists and revokes **Grants** with the admin token:
@@ -72,9 +72,33 @@ The answer counts the **Grants** revoked and the **Sessions** closed. Revoking b
 
 **Who changed what stays after they leave.** Each file's history records who saved each version and who deleted each file, by the email or `svc:<name>` they signed in with and the **Device** and machine they used, and keeps the names files leave by a rename or a move for 30 days, with who and when (#366). Everyone on the **Volume** who can read a file sees who saved its versions and who deleted it, through `flarefs history` and the MCP tools, for as long as the history is kept: 30 days after a delete, and for a file that's there, up to 180 days, except that its 10 newest earlier versions are kept however old they are. The names files left aren't shown there yet, but **Backups** hold them. Offboarding someone leaves their email in that history. **Backups** keep all of it for as long as their snapshots, encrypted. None of it goes into the logs.
 
+### Editors and Viewers
+
+Everyone on `users` is an **Editor**, who can read and change everything. Those on `viewers` are **Viewers**: they read the current content of everything on the **Volume**, from a mount, the web app or an agent, and change nothing. They can't see earlier **Generations** or deleted files either. The server refuses them, whatever client they use (ADR 0053).
+
+```jsonc
+{ "id": "main", "label": "Main", "users": ["alice@example.com"], "viewers": ["bob@example.com", "svc:nightly-backup"] }
+```
+
+- **A name beats `"*"`.** With `"users": ["*"]` and `"viewers": ["bob@example.com"]`, everyone who signs in is an Editor except Bob. With `"viewers": ["*"]`, everyone can read, and only those named in `users` can change anything.
+- **An entry in both lists is a config error,** and the Worker refuses every request until it's fixed. The log line names it.
+- **To change someone's role,** move their entry from one list to the other, and deploy. It applies to their open **Sessions** within minutes, once the **Volume**'s object runs the new config, and they needn't do anything. If the object can't read `FLAREFS_VOLUMES`, it refuses everyone's changes until a deploy corrects it.
+- **An Editor made a Viewer** keeps the files they have open, and any locks, until they close them, but can't save to them. Have them save and close their work first, as later saves are refused.
+- **A Viewer can lock a file.** Opening a document in a program that refuses others' writes keeps Editors from saving it until it's closed. `flarefs holders` shows who has it open.
+- **A Viewer's Service account can take a Backup,** with the `backup` scope. That's an exception, as a **Backup** includes the history. It's encrypted, and can't be read without the master key, so an account that only takes **Backups** is best as a Viewer.
+
+Making someone a Viewer doesn't take back what they've already read, and they can still see some of the past:
+
+- a file they have open stays at the version they opened, until they close it;
+- content they've read may still be in their **Device**'s cache;
+- whoever knows an old chunk's exact hash can download it while the history keeps it, and a client learns the hashes of the files it reads;
+- a deleted file that's still open somewhere can be read by whoever knows its ID.
+
+**Before adding the first `viewers`,** deploy the release that has them (Upgrading from older versions, below), and add the list in a second deploy. **Before going back to an older release,** know that it ignores `viewers`: Viewers lose access, but with `"*"` in `users`, everyone who signs in is an Editor again, so take `"*"` out first if that matters.
+
 ## Service accounts
 
-A CI job, a script or a scheduled **Backup** has no person to sign in, so it uses a **Service account** (ADR 0036): the **Principal** `svc:<name>`, with a key the operator issues. Name the account in each **Volume**'s `users` list that it should reach, as `"svc:<name>"`, and deploy; `"*"` doesn't include service accounts.
+A CI job, a script or a scheduled **Backup** has no person to sign in, so it uses a **Service account** (ADR 0036): the **Principal** `svc:<name>`, with a key the operator issues. Name the account in the `users` list of each **Volume** it should reach, or in `viewers` if it only reads, as `"svc:<name>"`, and deploy; `"*"` doesn't include service accounts in either.
 
 An account holds one or more scopes:
 
@@ -248,7 +272,7 @@ curl -X POST -H "$ADMIN" "https://$API_HOST/v1/admin/volumes/<volume ID>/rollbac
 ```
 
 - **What clients do:** every **Session** closes, and mounts reconnect by themselves. Files open at the time have to be opened again, and unsaved changes become **Recovered copies** ([using.md](using.md#saving-conflicts-and-recovered-copies)).
-- **What doesn't go back:** the **Volume**'s encryption key, each **Device**'s cache key, and revoked **Grants** and keys, so someone offboarded since stays out. The `users` list is the Worker's config, which a **Rollback** doesn't touch. **Device settings** do go back with the rest, so set them again if you changed them since the time you go back to.
+- **What doesn't go back:** the **Volume**'s encryption key, each **Device**'s cache key, and revoked **Grants** and keys, so someone offboarded since stays out. The `users` and `viewers` lists are the Worker's config, which a **Rollback** doesn't touch. **Device settings** do go back with the rest, so set them again if you changed them since the time you go back to.
 - **Storage:** for 31 days after a **Rollback**, garbage collection deletes none of the **Volume**'s chunks, so that the undo finds every one. Replaced content takes up storage for that much longer.
 - **A 502** means the **Rollback** didn't begin, such as for a time before the **Volume** existed.
 - **A 500 with an `undo` bookmark** means the route couldn't confirm the **Rollback**. The **Volume** finishes it by itself within seconds, or when it's next used, and opens no **Session** until it has. Look for the log line `gave a rolled back Volume its new Incarnation`, and check the files.
@@ -298,7 +322,7 @@ A **Backup** is a copy of a **Volume** outside the account (ADR 0028), for losin
 
 A **Backup** holds each file's history as the **Volume** has it, with who saved each version and who deleted each file, and the names files left in the last 30 days, so it keeps those for as long as it keeps the snapshot, encrypted like the rest. A run after the first exports only what changed.
 
-1. Issue a **Service account** with the `backup` scope (above), and add `svc:<name>` to the **Volume**'s `users` list.
+1. Issue a **Service account** with the `backup` scope (above), and add `svc:<name>` to the **Volume**'s `viewers` list, or `users`. As a Viewer it can take a **Backup**, and never change the **Volume** (Editors and Viewers, above).
 2. On a machine outside Cloudflare, make a folder for this **Volume** alone. On a disk of its own, use a folder on the disk rather than where it's mounted: if the disk isn't mounted, the folder isn't there, and the run fails instead of filling the system disk.
 3. Run it, with the key in a file:
    ```sh
@@ -366,7 +390,7 @@ flarefs restore --master-key-file "$SECRETS_DIR/master-key-1" /mnt/backups/<volu
   A dry run stops in the same way, and says that what it found may be out of date. A **Rollback** in the last moments of a restore can go unnoticed, so after making one, check what a restore that was running at the time brought back.
 - **Only chunks the Volume lacks are uploaded.** For content the **Volume** still has, such as in its history, that's none.
 
-It signs in as `flarefs history` does, so the person, or the **Service account** with the `client` scope, has to be on the **Volume**'s `users` list, and a `backup` key won't do.
+It signs in as `flarefs history` does, so the person, or the **Service account** with the `client` scope, has to be on the **Volume**'s `users` list: a Viewer can't restore, and a `backup` key won't do.
 
 It restores to the **Volume** the **Backup** is of, on the server it was first taken from, unless `--volume` or `--server` names another. So it can fill a test **Volume** from a production **Backup**. The **Volume** must exist already, and gets an upload of each chunk it lacks, which for another **Volume** is usually all of them. It doesn't check that a **Volume** is the one that was backed up, so read the `Restoring to` line it prints before it starts, or do a dry run first.
 
@@ -691,4 +715,5 @@ What a deployment does before it deploys a release newer than the one it runs, o
   - **Check your Device settings** if you gave such a mount a set of its own: it no longer applies, and the mount takes the machine's set, or else the **Volume**'s (Device settings, above).
   - **The web app can change files now.** Everyone on a **Volume**'s `users` list can upload, rename, move and delete there, where before they could only download.
   - **Optional:** to get traces as well as logs, copy the `observability` block from `wrangler.production.example.jsonc` (Logs and traces, above, which says what they hold and cost).
+- **To the release that adds `viewers`:** deploy it with the config as it is, and add `viewers` in another deploy at least an hour later. A **Volume**'s object can run the old release for some minutes after a deploy, and would let a newly added Viewer change files.
 - **Any version:** a deployment made before the bucket lock was documented adds it as in deploying.md step 2.
