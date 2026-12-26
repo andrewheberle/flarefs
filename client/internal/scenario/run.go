@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -21,8 +22,8 @@ type Target interface {
 	// same folder of the Volume.
 	Dir(session string) string
 	// Counts returns session's running totals, or nil if the target has
-	// no metrics, as a plain folder hasn't.
-	Counts(ctx context.Context, session string) (Counts, error)
+	// no metrics, as a plain folder hasn't, and what it has in progress.
+	Counts(ctx context.Context, session string) (Counts, InFlight, error)
 	// Restart starts every Session again, keeping their folders: with an
 	// empty cache for a cold run, or with the cache it had if keep is set,
 	// for a kept one. A target that can't does nothing.
@@ -34,10 +35,10 @@ type Options struct {
 	// Repeat, if above zero, replaces the scenario's repeat count. The
 	// scenario's warmup still applies, keeping at least one run measured.
 	Repeat int
-	// Quiet is how long a target's counts must stay the same before an
-	// action counts as finished: long enough for what the client sends
-	// without waiting, such as a Release, to be answered, and for pushes
-	// to reach the other Session. Zero means DefaultQuiet.
+	// Quiet is how long a target's counts must stay the same, with nothing
+	// in progress, before an action counts as finished: long enough for
+	// what the client does next to begin, and for pushes to reach the other
+	// Session, which nothing in progress shows. Zero means DefaultQuiet.
 	Quiet time.Duration
 	// Gap is how long to wait before each action, once the counts have
 	// settled. Longer than the kernel caches names and attributes (1 s on
@@ -52,8 +53,8 @@ type Options struct {
 // trips from Perth.
 const DefaultQuiet = 300 * time.Millisecond
 
-// settleWithin is how long an action's counts may keep changing before the
-// run gives up on them.
+// settleWithin is how long an action's counts may keep changing, or what it
+// started stay in progress, before the run gives up on them.
 const settleWithin = 30 * time.Second
 
 // Result is what a Run measured.
@@ -458,19 +459,25 @@ func (r *run) closeAll() {
 	}
 }
 
-// settle waits until no Session's budgeted counts have changed for quiet,
-// and returns them, or nil if the target has no metrics.
+// settle waits until, for quiet, no Session has had anything in progress and
+// none's budgeted counts have changed, and returns the counts, or nil if the
+// target has no metrics.
 func settle(ctx context.Context, tgt Target, sessions []string, quiet time.Duration) (map[string]Counts, error) {
-	scrape := func() (map[string]Counts, error) {
-		all := map[string]Counts{}
+	// busy says what the Sessions have in progress, or is empty.
+	scrape := func() (all map[string]Counts, busy string, err error) {
+		all = map[string]Counts{}
+		var by []string
 		for _, s := range sessions {
-			c, err := tgt.Counts(ctx, s)
+			c, f, err := tgt.Counts(ctx, s)
 			if err != nil || c == nil {
-				return nil, err
+				return nil, "", err
 			}
 			all[s] = c
+			if f != (InFlight{}) {
+				by = append(by, fmt.Sprintf("Session %s: %s", s, f))
+			}
 		}
-		return all, nil
+		return all, strings.Join(by, "; "), nil
 	}
 	same := func(x, y map[string]Counts) bool {
 		for _, s := range sessions {
@@ -480,7 +487,7 @@ func settle(ctx context.Context, tgt Target, sessions []string, quiet time.Durat
 		}
 		return true
 	}
-	last, err := scrape()
+	last, _, err := scrape()
 	if last == nil || err != nil {
 		return nil, err
 	}
@@ -489,17 +496,20 @@ func settle(ctx context.Context, tgt Target, sessions []string, quiet time.Durat
 		if err := sleep(ctx, 25*time.Millisecond); err != nil {
 			return nil, err
 		}
-		cur, err := scrape()
+		cur, busy, err := scrape()
 		if err != nil {
 			return nil, err
 		}
 		switch {
-		case !same(cur, last):
+		case busy != "" || !same(cur, last):
 			last, stable = cur, time.Now()
 		case time.Since(stable) >= quiet:
 			return cur, nil
 		}
 		if time.Since(start) > settleWithin {
+			if busy != "" {
+				return nil, fmt.Errorf("still in progress after %s: %s", settleWithin, busy)
+			}
 			return nil, fmt.Errorf("the counts were still changing after %s", settleWithin)
 		}
 	}
@@ -513,7 +523,9 @@ type Folder string
 func (f Folder) Dir(string) string { return string(f) }
 
 // Counts returns nil: a plain folder has no metrics.
-func (Folder) Counts(context.Context, string) (Counts, error) { return nil, nil }
+func (Folder) Counts(context.Context, string) (Counts, InFlight, error) {
+	return nil, InFlight{}, nil
+}
 
 // Restart does nothing: a plain folder has no cache to empty.
 func (Folder) Restart(context.Context, bool) error { return nil }

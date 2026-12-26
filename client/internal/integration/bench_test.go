@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -172,6 +173,42 @@ func TestScenariosRetryQuotesTheLog(t *testing.T) {
 	const want = "a chunk transfer stalled or failed: session a tried 1 upload requests again\n  session a: " + line
 	if err := m.retries.Err(); err == nil || err.Error() != want {
 		t.Errorf("Err = %v, want %s", err, want)
+	}
+}
+
+// TestScenariosNeedWhatIsInProgress checks that a mount whose metrics don't
+// say what's in progress is an error, rather than counts that may miss a
+// late reply. Its name has CI run it with TestScenarios.
+func TestScenariosNeedWhatIsInProgress(t *testing.T) {
+	const counted = `flarefs_server_call_duration_seconds_count{call="release",outcome="ok"} 1` + "\n"
+	const inProgress = "flarefs_server_calls_in_flight 1\n" +
+		`flarefs_chunk_transfers_in_flight{direction="upload"} 0` + "\n" +
+		`flarefs_chunk_transfers_in_flight{direction="download"} 0` + "\n"
+	tests := []struct {
+		name, metrics string
+		wantErr       bool
+	}{
+		{"given", counted + inProgress, false},
+		{"missing", counted, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = fmt.Fprint(w, tt.metrics)
+			}))
+			t.Cleanup(srv.Close)
+			m := &mountsTarget{t: t, addrs: map[string]string{"a": srv.Listener.Addr().String()}}
+			c, f, err := m.Counts(t.Context(), "a")
+			if tt.wantErr {
+				if err == nil {
+					t.Errorf("Counts = %v, %v, want an error", c, f)
+				}
+				return
+			}
+			if err != nil || c["release"] != 1 || f.Calls != 1 {
+				t.Errorf("Counts = %v, %v, %v, want 1 release and 1 call in progress", c, f, err)
+			}
+		})
 	}
 }
 
@@ -415,11 +452,20 @@ func (m *mountsTarget) Dir(session string) string {
 	return m.mounts[session].path(m.folder)
 }
 
-func (m *mountsTarget) Counts(ctx context.Context, session string) (scenario.Counts, error) {
+func (m *mountsTarget) Counts(ctx context.Context, session string) (scenario.Counts, scenario.InFlight, error) {
 	m.mu.Lock()
 	addr := m.addrs[session]
 	m.mu.Unlock()
-	return scenario.Scrape(ctx, http.DefaultClient, "http://"+addr+"/metrics")
+	c, f, err := scenario.Scrape(ctx, http.DefaultClient, "http://"+addr+"/metrics")
+	if err != nil {
+		return nil, scenario.InFlight{}, err
+	}
+	// The harness built the client, so without these the counts could miss
+	// a late reply unnoticed.
+	if f == nil {
+		return nil, scenario.InFlight{}, errors.New("the mount's metrics don't say what's in progress")
+	}
+	return c, *f, nil
 }
 
 // Restart remounts every Session's mount, with an empty cache unless keep

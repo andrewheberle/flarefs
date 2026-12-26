@@ -18,15 +18,48 @@ flarefs_chunk_transfer_duration_seconds_count{direction="upload"} 3
 flarefs_chunk_transfer_duration_seconds_count{direction="download"} 0
 flarefs_session_changes_applied_total 4
 flarefs_fs_operation_duration_seconds_count{op="Write",outcome="ok"} 7
+flarefs_server_calls_in_flight 2
+flarefs_chunk_transfers_in_flight{direction="upload"} 5
+flarefs_chunk_transfers_in_flight{direction="download"} 0
 go_goroutines 12
 `
-	got, err := ParseMetrics(strings.NewReader(text))
+	got, inFlight, err := ParseMetrics(strings.NewReader(text))
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := Counts{"open": 3, "commit": 1, "upload": 3, "download": 0, "changes": 4, "fs/Write": 7}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("ParseMetrics = %v\nwant %v", got, want)
+	}
+	if want := (InFlight{Calls: 2, Uploads: 5}); inFlight == nil || *inFlight != want {
+		t.Errorf("in progress: %v, want %v", inFlight, want)
+	}
+}
+
+func TestParseMetricsWithoutInFlight(t *testing.T) {
+	const calls, up, down = "flarefs_server_calls_in_flight 0\n",
+		"flarefs_chunk_transfers_in_flight{direction=\"upload\"} 0\n",
+		"flarefs_chunk_transfers_in_flight{direction=\"download\"} 0\n"
+	tests := []struct {
+		name, text string
+		known      bool
+	}{
+		{"none", "flarefs_session_changes_applied_total 4\n", false},
+		{"all", calls + up + down, true},
+		{"no calls", up + down, false},
+		{"no uploads", calls + down, false},
+		{"no downloads", calls + up, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, inFlight, err := ParseMetrics(strings.NewReader(tt.text))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (inFlight != nil) != tt.known {
+				t.Errorf("in progress: %v, want known %v", inFlight, tt.known)
+			}
+		})
 	}
 }
 
@@ -36,7 +69,7 @@ func TestParseMetricsRefuses(t *testing.T) {
 		"flarefs_session_changes_applied_total many\n",
 		"flarefs_server_call_duration_seconds_count}call=\"open\"{ 1\n",
 	} {
-		if _, err := ParseMetrics(strings.NewReader(text)); err == nil {
+		if _, _, err := ParseMetrics(strings.NewReader(text)); err == nil {
 			t.Errorf("ParseMetrics(%q) succeeded", text)
 		}
 	}

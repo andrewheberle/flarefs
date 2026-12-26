@@ -49,12 +49,29 @@ func (c Counts) Budgeted() Counts {
 	return d
 }
 
-// Scrape reads a mount's metrics from url, its /metrics endpoint.
-func Scrape(ctx context.Context, client *http.Client, url string) (Counts, error) {
-	return scrape(ctx, client, url, counter)
+// InFlight is what a Session has in progress: server calls made and not yet
+// answered, and chunk transfers that haven't finished. Counts has them only
+// once they end.
+type InFlight struct {
+	Calls, Uploads, Downloads int64
 }
 
-func scrape(ctx context.Context, client *http.Client, url string, counter counters) (Counts, error) {
+func (f InFlight) String() string {
+	return fmt.Sprintf("server calls %d, chunk uploads %d, chunk downloads %d", f.Calls, f.Uploads, f.Downloads)
+}
+
+// Scrape reads a mount's metrics from url, its /metrics endpoint. What's in
+// progress is nil if the mount doesn't say, as an older client doesn't.
+func Scrape(ctx context.Context, client *http.Client, url string) (Counts, *InFlight, error) {
+	all, err := scrape(ctx, client, url, counter, inFlight)
+	if err != nil {
+		return nil, nil, err
+	}
+	return all[0], inFlightOf(all[1]), nil
+}
+
+// scrape returns the counts of each of sets.
+func scrape(ctx context.Context, client *http.Client, url string, sets ...counters) ([]Counts, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, fmt.Errorf("scraping metrics: %w", err)
@@ -67,7 +84,7 @@ func scrape(ctx context.Context, client *http.Client, url string, counter counte
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("scraping metrics from %s: %s", url, resp.Status)
 	}
-	return parseMetrics(resp.Body, counter)
+	return parseMetrics(resp.Body, sets...)
 }
 
 // counters says which counter each metric's samples go to, from their labels.
@@ -81,13 +98,40 @@ var counter = counters{
 	"flarefs_fs_operation_duration_seconds_count":   func(l map[string]string) string { return FSPrefix + l["op"] },
 }
 
-// ParseMetrics reads the counts from metrics in Prometheus's text format,
-// summing each counter's samples over the labels it doesn't keep, such as
-// a call's outcome.
-func ParseMetrics(r io.Reader) (Counts, error) { return parseMetrics(r, counter) }
+// inFlight is what InFlight holds. They're gauges, so they're kept apart from
+// Counts, which budgets and comparisons between runs are about.
+var inFlight = counters{
+	"flarefs_server_calls_in_flight":    func(map[string]string) string { return "calls" },
+	"flarefs_chunk_transfers_in_flight": func(l map[string]string) string { return l["direction"] },
+}
 
-func parseMetrics(r io.Reader, counter counters) (Counts, error) {
-	c := Counts{}
+// inFlightOf returns c, the counts of inFlight, or nil if any is missing.
+func inFlightOf(c Counts) *InFlight {
+	for _, k := range []string{"calls", "upload", "download"} {
+		if _, ok := c[k]; !ok {
+			return nil
+		}
+	}
+	return &InFlight{Calls: c["calls"], Uploads: c["upload"], Downloads: c["download"]}
+}
+
+// ParseMetrics reads the counts, and what's in progress, as Scrape does,
+// from metrics in Prometheus's text format. It sums each counter's samples
+// over the labels it doesn't keep, such as a call's outcome.
+func ParseMetrics(r io.Reader) (Counts, *InFlight, error) {
+	all, err := parseMetrics(r, counter, inFlight)
+	if err != nil {
+		return nil, nil, err
+	}
+	return all[0], inFlightOf(all[1]), nil
+}
+
+// parseMetrics returns the counts of each of sets.
+func parseMetrics(r io.Reader, sets ...counters) ([]Counts, error) {
+	all := make([]Counts, len(sets))
+	for i := range all {
+		all[i] = Counts{}
+	}
 	s := bufio.NewScanner(r)
 	s.Buffer(make([]byte, 64<<10), 1<<20)
 	for s.Scan() {
@@ -99,20 +143,22 @@ func parseMetrics(r io.Reader, counter counters) (Counts, error) {
 		if err != nil {
 			return nil, err
 		}
-		key, ok := counter[name]
-		if !ok {
-			continue
+		for i, set := range sets {
+			key, ok := set[name]
+			if !ok {
+				continue
+			}
+			v, err := strconv.ParseFloat(value, 64)
+			if err != nil {
+				return nil, fmt.Errorf("metric %s: %q isn't a number", name, value)
+			}
+			all[i][key(labels)] += int64(v)
 		}
-		v, err := strconv.ParseFloat(value, 64)
-		if err != nil {
-			return nil, fmt.Errorf("metric %s: %q isn't a number", name, value)
-		}
-		c[key(labels)] += int64(v)
 	}
 	if err := s.Err(); err != nil {
 		return nil, fmt.Errorf("reading metrics: %w", err)
 	}
-	return c, nil
+	return all, nil
 }
 
 // parseSample splits a sample line, name{label="value",...} value

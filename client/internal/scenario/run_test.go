@@ -13,7 +13,11 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"github.com/andrewheberle/flarefs/client/internal/metrics"
 )
 
 // TestScenariosMatchTheLocalFileSystem runs every embedded scenario for
@@ -49,8 +53,9 @@ type filesTarget struct {
 	restarts, kepts int
 }
 
-func (f *filesTarget) Counts(ctx context.Context, _ string) (Counts, error) {
-	return Scrape(ctx, http.DefaultClient, f.url)
+func (f *filesTarget) Counts(ctx context.Context, _ string) (Counts, InFlight, error) {
+	c, _, err := Scrape(ctx, http.DefaultClient, f.url)
+	return c, InFlight{}, err
 }
 
 func (f *filesTarget) Restart(_ context.Context, keep bool) error {
@@ -125,6 +130,112 @@ close h ok
 	if !strings.Contains(report.String(), "a: open 2, fs/Create 2") {
 		t.Errorf("the report lacks the counts:\n%s", report.String())
 	}
+}
+
+// releasesTarget is a plain folder where each new file sends a Release that
+// isn't waited for, as a close does, counted by the client's own metrics.
+type releasesTarget struct {
+	Folder
+	m *metrics.Metrics
+	// held is how long the server takes to answer the nth Release, or less
+	// than 0 for never.
+	held func(n int) time.Duration
+	sent int
+}
+
+func (r *releasesTarget) Call(context.Context, *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
+	return nil, errors.New("only Releases are sent")
+}
+
+func (r *releasesTarget) Send(context.Context, *flarefsv1.ClientMessage) (func(context.Context) (*flarefsv1.Reply, error), error) {
+	held := r.held(r.sent)
+	return func(ctx context.Context) (*flarefsv1.Reply, error) {
+		if held < 0 {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		return &flarefsv1.Reply{}, sleep(ctx, held)
+	}, nil
+}
+
+func (r *releasesTarget) Counts(ctx context.Context, _ string) (Counts, InFlight, error) {
+	files := 0
+	err := filepath.WalkDir(string(r.Folder), func(_ string, d fs.DirEntry, err error) error {
+		if err == nil && d.Type().IsRegular() {
+			files++
+		}
+		return err
+	})
+	if err != nil {
+		return nil, InFlight{}, err
+	}
+	for r.sent < files {
+		r.sent++
+		wait, err := r.m.Calls(r).Send(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Release{Release: &flarefsv1.Release{}}})
+		if err != nil {
+			return nil, InFlight{}, err
+		}
+		go func() { _, _ = wait(ctx) }()
+	}
+	rec := httptest.NewRecorder()
+	r.m.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	c, f, err := ParseMetrics(rec.Body)
+	if err == nil && f == nil {
+		err = errors.New("the metrics don't say what's in progress")
+	}
+	if err != nil {
+		return nil, InFlight{}, err
+	}
+	return c, *f, nil
+}
+
+const closes = "repeat 3\naction close\nseed x 1 ok\naction after\nstat x ok\n"
+
+func TestRunWaitsForALateReply(t *testing.T) {
+	sc, err := Parse(strings.NewReader(closes), "closes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		// Only run 2's reply is later than the quiet time.
+		tgt := &releasesTarget{Folder: Folder(t.TempDir()), m: metrics.New(), held: func(n int) time.Duration {
+			if n == 2 {
+				return 2 * DefaultQuiet
+			}
+			return 0
+		}}
+		r, err := Run(t.Context(), sc, tgt, Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]Counts{"close": {"release": 1}, "after": {}}
+		for _, a := range r.Actions {
+			if !reflect.DeepEqual(a.Counts["a"], want[a.Name]) || a.Varied != nil {
+				t.Errorf("%s: counts %v, want %v in every run, got %v", a.Name, a.Counts["a"], want[a.Name], a.PerRun)
+			}
+		}
+	})
+}
+
+func TestRunGivesUpOnWhatNeverFinishes(t *testing.T) {
+	sc, err := Parse(strings.NewReader(closes), "closes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		tgt := &releasesTarget{Folder: Folder(t.TempDir()), m: metrics.New(), held: func(int) time.Duration { return -1 }}
+		start := time.Now()
+		_, err := Run(ctx, sc, tgt, Options{})
+		const want = "still in progress after 30s: Session a: server calls 1, chunk uploads 0, chunk downloads 0"
+		if err == nil || err.Error() != want {
+			t.Errorf("Run = %v, want %q", err, want)
+		}
+		if took := time.Since(start); took < settleWithin || took > settleWithin+time.Second {
+			t.Errorf("gave up after %s, want %s", took, settleWithin)
+		}
+	})
 }
 
 func TestRunKeepsTheCache(t *testing.T) {

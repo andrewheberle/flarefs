@@ -30,8 +30,13 @@ func (m *mounts) Dir(session string) string {
 	return filepath.Join(m.cfg.mounts[session], m.cfg.folder, m.sc.Name)
 }
 
-func (m *mounts) Counts(ctx context.Context, session string) (scenario.Counts, error) {
-	return scenario.Scrape(ctx, m.client, m.cfg.metrics[session])
+func (m *mounts) Counts(ctx context.Context, session string) (scenario.Counts, scenario.InFlight, error) {
+	c, f, err := scenario.Scrape(ctx, m.client, m.cfg.metrics[session])
+	if f == nil {
+		// An older client: run has warned of it.
+		return c, scenario.InFlight{}, err
+	}
+	return c, *f, err
 }
 
 // Restart runs the restart command, then waits until each Session's mount
@@ -52,7 +57,7 @@ func (m *mounts) Restart(ctx context.Context, keep bool) error {
 	for _, s := range m.sc.Sessions {
 		for {
 			_, statErr := os.Stat(m.Dir(s))
-			_, scrapeErr := m.Counts(ctx, s)
+			_, _, scrapeErr := m.Counts(ctx, s)
 			if statErr == nil && scrapeErr == nil {
 				break
 			}

@@ -199,8 +199,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 
 	client := &http.Client{Timeout: 10 * time.Second}
 	for s, url := range cfg.metrics {
-		if _, err := scenario.Scrape(ctx, client, url); err != nil {
+		_, inFlight, err := scenario.Scrape(ctx, client, url)
+		if err != nil {
 			return fmt.Errorf("the mount of Session %s: %w", s, err)
+		}
+		if inFlight == nil {
+			_, _ = fmt.Fprintf(stderr, "flarefs-bench: warning: the mount of Session %s is of an older client, whose metrics don't say what's in progress, so its counts may miss late replies\n", s)
 		}
 	}
 	work := filepath.Join(cfg.mounts["a"], cfg.folder)
