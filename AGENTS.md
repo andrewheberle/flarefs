@@ -13,7 +13,7 @@ FlareFS is a multi-user file system on Cloudflare. A Go client (WinFsp on Window
 - `docs/spikes/`: what each finished spike found, with its raw results. See **Spikes** below.
 - `.claude/skills/`: the skills agents use to work on this repo. The rest of `.claude/` is local.
 
-In `client/`, `cmd/flarefs` holds the commands, and `internal/` the packages behind them: `volume` for a mounted **Volume**, `winfsp` and `gofuse` for each platform, `session`, `meta`, `data` and `work` for the connection, the caches and the **Working copies**, and `gen` for the generated code. In `server/src/`, `worker.ts` takes each request, `volume/` is the Durable Object, `mcp/` the MCP server, and `gen/` the generated code.
+In `client/`, `cmd/flarefs` holds the commands, and `internal/` the packages behind them. The main ones are `volume` (a mounted **Volume**), `winfsp` and `gofuse` (each platform's side of a mount), `session` (the connection), `meta` and `data` (the metadata and content caches), `work` (**Working copies**) and `gen` (the generated code). In `server/src/`, `worker.ts` takes each request, `volume/` is the Durable Object, `mcp/` the MCP server, and `gen/` the generated code.
 
 ## Checking a change
 

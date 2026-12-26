@@ -2,7 +2,7 @@
 
 How to mount a **Volume** from a FlareFS server and work with its files, on Linux and Windows. Your operator runs the server, as [deploying.md](deploying.md) describes, and gives you its address and the **Volume** IDs you may use. Terms in bold are in the repo's [GLOSSARY.md](../GLOSSARY.md).
 
-FlareFS is in **beta**, released as 0.x pre-releases. A 0.x release can still make breaking changes, and its client and server are released together, so keep copies of anything that matters.
+FlareFS is in beta, released as 0.x pre-releases. A 0.x release can still make breaking changes, and its client and server are released together, so keep copies of anything that matters.
 
 ## Installing
 
@@ -266,7 +266,7 @@ Each restore prints its line. One that's refused, such as when a file has the na
 
 ## Files FlareFS isn't suited for
 
-FlareFS is built for documents. Some large files that applications rewrite in place work correctly, but slowly. A write fetches only the chunks around what it changes, and each **Commit** reads and hashes only the chunks around what changed, unless more than half the file changed (#89, ADR 0038). Each **Commit** then sends the server only what changed in the file's list of chunks (ADR 0039), or the whole list where it can't, such as for a new file, one mostly rewritten, or the first **Commit** after a reconnect that couldn't catch up. But it still uploads every chunk a change touches, about 256 KiB each however small the change, and the application waits for that each time it flushes. Use them from one machine at a time (ADR 0009):
+FlareFS is built for documents. Some large files that applications rewrite in place work correctly, but slowly. A write fetches only the chunks around what it changes, and each **Commit** reads and hashes only the chunks around what changed, unless more than half the file changed (#89, ADR 0038). Each **Commit** also sends only what changed in the file's list of chunks (ADR 0039). It sends the whole list only where it has to, such as for a new file, one mostly rewritten, or the first **Commit** after a reconnect that couldn't catch up. But each **Commit** uploads every chunk a change touches, about 256 KiB each however small the change, and the application waits for that each time it flushes. Use them from one machine at a time (ADR 0009):
 
 - **Disk images** (VM disks and the like): here be dragons. A busy virtual machine writes all over its disk, so each **Commit** can have a great many chunks to upload. Keep them off a **Volume**.
 - **Databases used in place**, such as SQLite, Access, or MYOB and QuickBooks company files in single-user mode: they work from one machine, and a busy one commits often. Only one machine at a time can open one for writing (ADR 0043). On the second, Access says the file is in use, and SQLite opens it read-only, so its first write fails with "attempt to write a readonly database". Close it on one machine before opening it on another. A database kept open on the second machine keeps showing it as it was when it was opened, so quit and reopen it there to see the first machine's changes. Even a fresh read of a database another machine has open for writing isn't reliable: it can fail, or show it as it was at an earlier save. For a read you can rely on, close it on the other machine first.
