@@ -31,10 +31,11 @@ type versionedFS struct {
 	// newest is the latest Generation there has been an open of.
 	newest atomic.Uint64
 	// asked, if set, runs when an open of Generation gen is asked whether it's
-	// superseded. The others, if set, run once: when an open has its version
-	// but hasn't returned, and when a truncation by the file's ID is done.
-	asked                    func(gen uint64)
-	afterOpen, afterTruncate func()
+	// superseded. The others, if set, run once: when an open is asked for its
+	// version's attributes, when an open has its version but hasn't returned,
+	// and when a truncation by the file's ID is done.
+	asked                             func(gen uint64)
+	askedAt, afterOpen, afterTruncate func()
 }
 
 // once runs *f, if it's set, the first time.
@@ -51,10 +52,20 @@ func (f *versionedFS) Truncate(ctx context.Context, id uint64, size int64) error
 	return err
 }
 
+// versionedFile is an open of a versionedFS. Closed, it answers that it's
+// superseded, with the size from when it was opened. The real one does once its
+// Working copy is dropped, which is at the last close of the opens sharing it.
 type versionedFile struct {
 	*fakeFile
-	fsys *versionedFS
-	gen  uint64
+	fsys       *versionedFS
+	gen        uint64
+	openedSize uint64
+	closed     atomic.Bool
+}
+
+func (f *versionedFile) Close() error {
+	f.closed.Store(true)
+	return f.fakeFile.Close()
 }
 
 func (f *versionedFile) Version() any { return f.gen }
@@ -62,9 +73,14 @@ func (f *versionedFile) Superseded(gen uint64) bool {
 	if f.fsys.asked != nil {
 		f.fsys.asked(f.gen)
 	}
-	return f.gen < max(gen, f.fsys.newest.Load())
+	return f.closed.Load() || f.gen < max(gen, f.fsys.newest.Load())
 }
 func (f *versionedFile) At(e vfs.Entry) vfs.Entry {
+	once(&f.fsys.askedAt)
+	if f.closed.Load() {
+		e.Size = f.openedSize
+		return e
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	e.Size = uint64(len(f.buf))
@@ -91,7 +107,7 @@ func (f *versionedFS) version(id uint64, file vfs.File, err error) (vfs.File, er
 	}
 	runtime.Gosched() // others can open it before this open is known
 	once(&f.afterOpen)
-	return &versionedFile{ff, f, e.Generation}, nil
+	return &versionedFile{fakeFile: ff, fsys: f, gen: e.Generation, openedSize: uint64(len(ff.buf))}, nil
 }
 
 func (f *versionedFS) OpenRead(ctx context.Context, id uint64) (vfs.File, error) {
@@ -427,6 +443,125 @@ func TestAnOpenClosesAsTheNodeIsLeft(t *testing.T) {
 				t.Fatal("the newer version has the node of the older one, which is still open")
 			}
 			k.wantShows("the open that's left", first, b, "10 a, size 10")
+		})
+	}
+}
+
+// resize makes the file size bytes long through an open, as a program's
+// writes would.
+func (k *kernel) resize(node, fh, size uint64) {
+	k.t.Helper()
+	in := &fuse.SetAttrIn{SetAttrInCommon: fuse.SetAttrInCommon{InHeader: fuse.InHeader{NodeId: node}, Valid: fuse.FATTR_SIZE | fuse.FATTR_FH, Fh: fh, Size: size}}
+	if st := k.r.SetAttr(nil, in, &fuse.AttrOut{}); st != fuse.OK {
+		k.t.Fatalf("changing the size through the open = %v", st)
+	}
+}
+
+// size asks for the node's size as GetAttr gives it.
+func (k *kernel) size(node uint64) (uint64, fuse.Status) {
+	var out fuse.AttrOut
+	st := k.r.GetAttr(nil, &fuse.GetAttrIn{InHeader: fuse.InHeader{NodeId: node}}, &out)
+	return out.Size, st
+}
+
+// TestARequestRacesARelease saves a file, and has the release of the open it
+// was saved through come while another request asks that open whether it's
+// superseded. A program's close doesn't wait for the release, so its next
+// step can meet it. The open is closed by the time it answers, so it can't
+// have the kernel given the size from when it was opened: programs would read
+// the file as cut short, and append at its old end (#726).
+func TestARequestRacesARelease(t *testing.T) {
+	setattr := func(k *kernel, node uint64, in fuse.SetAttrInCommon) (uint64, fuse.Status) {
+		in.NodeId = node
+		var out fuse.AttrOut
+		st := k.r.SetAttr(nil, &fuse.SetAttrIn{SetAttrInCommon: in}, &out)
+		return out.Size, st
+	}
+	requests := []struct {
+		name string
+		send func(k *kernel, node uint64) (size uint64, st fuse.Status)
+		want uint64
+	}{
+		{"GetAttr", (*kernel).size, 25},
+		{"SetAttr of the times", func(k *kernel, node uint64) (uint64, fuse.Status) {
+			return setattr(k, node, fuse.SetAttrInCommon{Valid: fuse.FATTR_MTIME, Mtime: 1})
+		}, 25},
+		{"SetAttr of the size", func(k *kernel, node uint64) (uint64, fuse.Status) {
+			return setattr(k, node, fuse.SetAttrInCommon{Valid: fuse.FATTR_SIZE, Size: 5})
+		}, 5},
+		{"Open", func(k *kernel, node uint64) (uint64, fuse.Status) {
+			if _, st := k.tryOpen(node, syscall.O_RDONLY); st != fuse.OK {
+				return 0, st
+			}
+			return k.size(node)
+		}, 25},
+	}
+	for _, req := range requests {
+		for _, another := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, another open left=%t", req.name, another), func(t *testing.T) {
+				k := newKernel(t)
+				node := k.lookup()
+				fh := k.openWrite(node)
+				if another {
+					k.open(node)
+				}
+				k.resize(node, fh, 25)
+				k.flush(node, fh)
+				raced := false
+				k.fsys.asked = func(uint64) {
+					k.fsys.asked = nil
+					raced = true
+					k.close(node, fh)
+				}
+				if size, st := req.send(k, node); st != fuse.OK || size != req.want {
+					t.Errorf("%s = %v, size %d; want OK, %d", req.name, st, size, req.want)
+				}
+				if !raced {
+					t.Error("the open wasn't asked, so nothing raced")
+				}
+			})
+		}
+	}
+}
+
+// TestAnOlderOpenClosesAsItsSizeIsRead closes an open that is on an older
+// version once it has said so, before its version's size is read. That size is
+// then the one from when it was opened, so what's left decides: the version's
+// other open, the file, or nothing if the node was left to that open.
+func TestAnOlderOpenClosesAsItsSizeIsRead(t *testing.T) {
+	const opened, grown, now = 10, 15, 20
+	for _, tt := range []struct {
+		name          string
+		another, left bool
+		size          uint64
+		status        fuse.Status
+	}{
+		{name: "the file is what's left", size: now},
+		{name: "the version has another open", another: true, size: grown},
+		{name: "the node was left to it", left: true, status: stale},
+		{name: "the node was left to both", another: true, left: true, size: grown},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			k := newKernel(t)
+			node := k.lookup()
+			fh := k.open(node)
+			if tt.another {
+				k.resize(node, k.openWrite(node), grown)
+			}
+			k.fsys.saveElsewhere()
+			if tt.left && k.lookup() == node {
+				t.Fatal("the newer version has the older one's node")
+			}
+			if size, st := k.size(node); st != fuse.OK || size != opened {
+				t.Fatalf("GetAttr before the close = %v, size %d; want OK, %d", st, size, opened)
+			}
+			k.fsys.askedAt = func() { k.close(node, fh) }
+			if size, st := k.size(node); st != tt.status || size != tt.size {
+				t.Errorf("GetAttr as the open closes = %v, size %d; want %v, %d", st, size, tt.status, tt.size)
+			}
+			if k.fsys.askedAt != nil {
+				t.Error("the open wasn't asked for its size, so nothing raced")
+			}
 		})
 	}
 }
