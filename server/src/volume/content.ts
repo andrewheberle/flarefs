@@ -153,11 +153,12 @@ export function generations(sql: SqlStorage, id: number): HistoricGeneration[] {
 /**
  * Returns file `id`'s current Generation, described as {@link generations}
  * describes an earlier one, with a superseded time of 0, or `null` if no
- * file has the ID, as for a deleted file's.
+ * file with a name has the ID, as for a deleted file's, though it's still
+ * open.
  */
 export function currentOf(sql: SqlStorage, id: number): HistoricGeneration | null {
   const entry = entriesById(sql, [id]).get(id);
-  if (entry?.kind !== Kind.FILE) {
+  if (entry?.kind !== Kind.FILE || entry.parent === 0) {
     return null;
   }
   const { becameNs, by } = currentGeneration(sql, entry.id);

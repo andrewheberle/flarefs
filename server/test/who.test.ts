@@ -128,6 +128,18 @@ describe("when and who for each Generation", () => {
     expect(result).toEqual({ becameNs: NOW + 20n, by });
   });
 
+  it("gives no current Generation for a file deleted while open", async () => {
+    const result = await inVolume((sql) => {
+      const a = sessionFor(sql, ANA);
+      const file = openAt(sql, a, ["doc"], NOW);
+      save(sql, a, file, 1, NOW);
+      unlink(sql, { session: a, folder: ROOT, name: "doc", isFolder: false }, NOW + 10n);
+      return { current: currentOf(sql, file.entry.id), deleted: deletedFiles(sql, { prefix: [], limit: 0, afterDeletedNs: 0n, afterId: 0 }).files.map((f) => f.id) };
+    });
+    expect(result.deleted).toHaveLength(1);
+    expect(result.current).toBeNull();
+  });
+
   it("shows Generations from before the change as unknown, after a Volume migrates", async () => {
     const result = await inVolume(async (sql, storage) => {
       await storage.deleteAll();

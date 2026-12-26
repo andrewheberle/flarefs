@@ -164,7 +164,7 @@ export function exportPage(sql: SqlStorage, from: ExportFrom, now: bigint, limit
     if (to === null) {
       finished = true;
       // Past the limits, but only by a few hours' names.
-      for (const record of lastNames(sql, at)) {
+      for (const record of lastNames(sql, at, now)) {
         page.add(record);
       }
       break;
@@ -340,10 +340,18 @@ function hoursOfNames(sql: SqlStorage, from: bigint, to: bigint): number[] {
  * before, or an earlier one did. Every export gives it, so the Backup's
  * snapshot drops the names that have expired since the last.
  */
-function* lastNames(sql: SqlStorage, at: Position): Generator<PlainRecord> {
+function* lastNames(sql: SqlStorage, at: Position, now: bigint): Generator<PlainRecord> {
   const kept = BigInt(at.start.ns) - NAMES_LEFT_KEPT_NS;
   const settled = settledHour(at) * HOUR_NS;
+  // Garbage collection may have expired names left before then since the
+  // export began, moving the records of the hours they were in after it gave
+  // them, so it gives those hours again. Those before them have none left.
+  const expired = now - NAMES_LEFT_KEPT_NS;
+  const hours = new Set(expired > kept ? hoursOfNames(sql, kept, (expired / HOUR_NS + 1n) * HOUR_NS) : []);
   for (const hour of hoursOfNames(sql, settled > kept ? settled : kept, BigInt(Number.MAX_SAFE_INTEGER) * HOUR_NS)) {
+    hours.add(hour);
+  }
+  for (const hour of [...hours].sort((a, b) => a - b)) {
     const parts = namesParts(sql, hour, kept);
     for (let part = 0; part < parts; part++) {
       yield namesRecord(sql, hour, kept, part);

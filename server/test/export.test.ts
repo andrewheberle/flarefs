@@ -10,7 +10,7 @@ import { commit, restore } from "../src/volume/content";
 import { EXPORT_KEPT_NS, EXPORT_LIMITS, exportPage, type ExportFrom, type ExportLimits, type PlainRecord } from "../src/volume/export";
 import { moveExtents, pagesNamed, readExtents, removeExtents, type Extent } from "../src/volume/extents";
 import { Phase } from "../src/volume/gc";
-import { NAMES_LEFT_KEPT_NS, expireBatch } from "../src/volume/history";
+import { NAMES_LEFT_KEPT_NS, expireBatch, expireNamesLeft } from "../src/volume/history";
 import { VolumeObject } from "../src/volume/object";
 import { PageSweep } from "../src/volume/pages";
 import { putSettings } from "../src/volume/settings";
@@ -409,6 +409,31 @@ describe("an export", () => {
       // An export since one that old starts over, and the Backup's copy of an expired hour goes.
       exportAll(sql, destination, FULL, () => NOW + 2n * HOUR + NAMES_LEFT_KEPT_NS);
       expect(contentsOf(destination.prune()).names.map((n) => n[3])).toEqual(["renamed"]);
+    });
+  });
+
+  it("gives the oldest hour's names again at its end, once garbage collection has expired some of them part way", async () => {
+    await inVolume((sql) => {
+      // The oldest hour kept: 1,001 names, so two records.
+      const start = NOW + NAMES_LEFT_KEPT_NS;
+      sql.exec(
+        `WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1001)
+         INSERT INTO names_left (left_ns, ino, parent, name) SELECT CAST(? AS INTEGER) + i, 1000 + i, 1, 'x' FROM n`,
+        NOW.toString(),
+      );
+      const destination = new Destination();
+      let now = start;
+      let trimmed = false;
+      exportAll(sql, destination, FULL, () => now, { ...ONE_PAGE, records: 1 }, () => {
+        if (!trimmed && destination.pages.at(-1)?.some((l) => l.startsWith("names left"))) {
+          // A run started a moment after the export did expires the first.
+          now = start + 2n;
+          expect(expireNamesLeft(sql, now - NAMES_LEFT_KEPT_NS, 100)).toBe(1);
+          trimmed = true;
+        }
+      });
+      expect(trimmed).toBe(true);
+      expect(contentsOf(destination.prune()).names).toEqual(contentsIn(sql, start).names);
     });
   });
 
