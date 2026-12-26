@@ -2,7 +2,7 @@
 
 How to mount a **Volume** from a FlareFS server and work with its files, on Linux and Windows. Your operator runs the server, as [deploying.md](deploying.md) describes, and gives you its address and the **Volume** IDs you may use. Terms in bold are in the repo's [GLOSSARY.md](../GLOSSARY.md).
 
-FlareFS is an experimental prototype, released as 0.x pre-releases.
+FlareFS is in beta, released as 0.x pre-releases. A 0.x release can still make breaking changes, and its client and server are released together, so keep copies of anything that matters.
 
 ## Installing
 
@@ -70,7 +70,7 @@ Changes made on other machines show within about a second.
 A job with no person to sign in, such as a CI run or a script, mounts with a **Service account**'s key instead, which your operator issues ([operating.md](operating.md#service-accounts)). The key starts `flarefs_sa_` and names the account's **Device**, so every run, on any machine, is that **Device**, and a fresh CI runner doesn't make a new one each time.
 
 - Give the key in the `FLAREFS_SERVICE_KEY` environment variable, or in a file with `--service-key-file`. Never give it as an option's value on the command line, where other users can see it. `flarefs login` doesn't store keys.
-- `mount`, `history` and `holders` all take it, before a sign-in `flarefs login` stored.
+- `mount`, `history`, `holders` and `restore --to-volume` all take it, before a sign-in `flarefs login` stored.
 - Its cache goes in `flarefs/service/<device ID>` under the user cache folder, apart from a person's, unless `--cache-dir` on the command line names another. A `cache-dir` in the config file, which is a person's, doesn't apply.
 - When the server refuses the key, because it was revoked or has expired, or the account lacks the `client` scope, the command exits with status 77 and says to ask for a new key. A running mount unmounts within seconds of its key being revoked, unless files on it are in use on Linux: then it keeps running until they're closed and `fusermount3 -u` unmounts it, and only then exits.
 - A key just issued can be refused for a minute or so in other parts of Cloudflare's network, until they see it. A mount that starts in that time exits with status 77: start it again a minute later.
@@ -266,9 +266,9 @@ Each restore prints its line. One that's refused, such as when a file has the na
 
 ## Files FlareFS isn't suited for
 
-FlareFS is built for documents. Some large files that applications rewrite in place work correctly, but slowly. A write fetches only the chunks around what it changes, and each **Commit** reads and hashes only the chunks around what changed, unless more than half the file changed (#89, ADR 0038). But each **Commit** still sends the server the whole file's list of chunks, which grows with the file (#372). Use them from one machine at a time (ADR 0009):
+FlareFS is built for documents. Some large files that applications rewrite in place work correctly, but slowly. A write fetches only the chunks around what it changes, and each **Commit** reads and hashes only the chunks around what changed, unless more than half the file changed (#89, ADR 0038). Each **Commit** also sends only what changed in the file's list of chunks (ADR 0039). It sends the whole list only where it has to, such as for a new file, one mostly rewritten, or the first **Commit** after a reconnect that couldn't catch up. But each **Commit** uploads every chunk a change touches, about 256 KiB each however small the change, and the application waits for that each time it flushes. Use them from one machine at a time (ADR 0009):
 
-- **Disk images** (VM disks and the like): here be dragons. A busy virtual machine writes all over its disk, and each **Commit** of an image tens of GiB in size sends a list of tens of thousands of chunks. Keep them off a **Volume**.
+- **Disk images** (VM disks and the like): here be dragons. A busy virtual machine writes all over its disk, so each **Commit** can have a great many chunks to upload. Keep them off a **Volume**.
 - **Databases used in place**, such as SQLite, Access, or MYOB and QuickBooks company files in single-user mode: they work from one machine, and a busy one commits often. Only one machine at a time can open one for writing (ADR 0043). On the second, Access says the file is in use, and SQLite opens it read-only, so its first write fails with "attempt to write a readonly database". Close it on one machine before opening it on another. A database kept open on the second machine keeps showing it as it was when it was opened, so quit and reopen it there to see the first machine's changes. Even a fresh read of a database another machine has open for writing isn't reliable: it can fail, or show it as it was at an earlier save. For a read you can rely on, close it on the other machine first.
 
   **For SQLite, use [WAL mode](https://www.sqlite.org/wal.html)** if the application allows it. With 60 ms of delay to the server, a small transaction took about 170 ms rather than the default mode's 560 ms, both with `synchronous` at `FULL`. Now and then one takes longer, up to a few seconds, while SQLite copies the changes into the database. All of this was tested on Linux, and not on Windows.
@@ -349,10 +349,10 @@ To go back to an earlier version, unmount, then copy `device-id` into the defaul
 
 | What you see | What it means |
 |---|---|
-| A mount or `history` exits with status 77, saying the service key was refused | The key was revoked or has expired, or its account lacks the `client` scope. Ask your operator for a new key. |
+| A mount, `history`, `holders` or `restore --to-volume` exits with status 77, saying the service key was refused | The key was revoked or has expired, or its account lacks the `client` scope. Ask your operator for a new key. |
 | A command exits with status 78, saying the server URL must start with `https://` | The address, in the command or the config file, is an `http://` one on another machine. Change it to `https://`: see [Signing in](#signing-in). |
 | A mount or a save fails saying the server redirected | The client follows no redirects, as they'd take your credentials along. Check that the address is the server's own. If it is, ask your operator, as something in front of the server is redirecting. |
-| A mount or `history` says to run `flarefs login` | There's no sign-in for that server on this machine, or the server stopped renewing it. Run `flarefs login <server-url>`. |
+| A mount, `history`, `holders` or `restore --to-volume` says to run `flarefs login` | There's no sign-in for that server on this machine, or the server stopped renewing it. Run `flarefs login <server-url>`. |
 | Everything on the **Volume** is suddenly refused with access denied, or a drive maps but can't be opened | The mount may be **Signed out**: its log then says `signed out`. Run `flarefs login <server-url>`, and try again a few seconds later. See [Signing in](#signing-in). |
 | The mount fails saying access is refused (403) or the **Volume** isn't found (404) | Your email isn't on that **Volume**'s list, or the ID is wrong. Ask your operator. |
 | The mount fails saying the server needs upgrading | The server is older than the client. Ask your operator. |

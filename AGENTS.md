@@ -13,7 +13,7 @@ FlareFS is a multi-user file system on Cloudflare. A Go client (WinFsp on Window
 - `docs/spikes/`: what each finished spike found, with its raw results. See **Spikes** below.
 - `.claude/skills/`: the skills agents use to work on this repo. The rest of `.claude/` is local.
 
-`client/` so far holds `cmd/flarefs` and the generated code. Its planned internals, and the server's, are in design review §6.
+In `client/`, `cmd/flarefs` holds the commands, and `internal/` the packages behind them. The main ones are `volume` (a mounted **Volume**), `winfsp` and `gofuse` (each platform's side of a mount), `session` (the connection), `meta` and `data` (the metadata and content caches), `work` (**Working copies**) and `gen` (the generated code). In `server/src/`, `worker.ts` takes each request, `volume/` is the Durable Object, `mcp/` the MCP server, and `gen/` the generated code.
 
 ## Checking a change
 
@@ -135,7 +135,7 @@ These apply to both packages, except where they name the Worker or workerd. In `
 - Attribution in commit messages and PR descriptions is the `Co-Authored-By:` trailer (commits) and the "Generated with Claude Code" line (PRs) only. Leave out Claude session links: no `Claude-Session:` trailer and no `claude.ai/code/session_…` URL.
 - Releases:
   - release-please (`release-please-config.json`, `.release-please-manifest.json`) keeps a `chore(release): vX.Y.Z` PR open, with the version bump and the `CHANGELOG.md` entry derived from the conventional commits on `main`. One version covers `client/`, `server/` and `proto/`.
-  - Merging the release PR creates the `vX.Y.Z` tag and a draft GitHub release. The release PR stays unmerged until the release workflow exists (#51).
+  - Merging the release PR creates the `vX.Y.Z` tag and a draft GitHub release.
   - release-please owns `CHANGELOG.md` and `.release-please-manifest.json`. Leave them to it.
   - Tags come only from release-please. Never create, delete, move or force-push one; fix forward with a new version instead.
 

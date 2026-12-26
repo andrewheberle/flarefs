@@ -1,4 +1,4 @@
-Commit-size probes against the deployed Worker (flarefs.shrewhome.net), from Perth, 2026-12-04.
+Commit-size probes against the deployed Worker (<deployment>), from Perth, 2026-12-04.
 One 1 MiB chunk repeated; times include sending the message over a ~53 Mbit/s home uplink.
 
 MAX_EXTENTS 400,000 (the build from main):

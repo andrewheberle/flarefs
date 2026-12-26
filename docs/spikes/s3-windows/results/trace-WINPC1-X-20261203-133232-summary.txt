@@ -1,4 +1,4 @@
-== .\trace-WIN-8ETSG6CMD0O-X-20261203-133232.csv (machine WIN-8ETSG6CMD0O, session WIN-8ETSG6CMD0O-X)
+== .\trace-WINPC1-X-20261203-133232.csv (machine WINPC1, session WINPC1-X)
 
 (before first mark)
   63 callbacks, 24 server calls, callback time 1628.5 ms, elapsed 1473.0 ms
