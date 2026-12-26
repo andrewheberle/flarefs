@@ -2312,6 +2312,54 @@ func TestSizeAsASaveFinishes(t *testing.T) {
 	}
 }
 
+// TestTimesAsADoubtSettles is TestSizeAsASaveFinishes for a save that landed
+// with its reply lost, and times set after it. The next save finds that it
+// landed, and sets those times, at the Generation the request had already
+// read. The request answers with them (#817).
+func TestTimesAsADoubtSettles(t *testing.T) {
+	held := testTime.Add(-time.Hour)
+	for _, r := range sizeRequests() {
+		t.Run(r.name, func(t *testing.T) {
+			s := newServer()
+			fsys := newWriteFS(t, s, t.TempDir())
+			h, err := fsys.OpenWrite(t.Context(), 3, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = h.Close() }()
+			mustWrite(t, h, strings.Repeat("x", 100), 0)
+			losing(fsys, s, lose{"commit", true, nil}, lose{"get_extents", false, errPastReconnect})
+			if err := h.Flush(t.Context()); err == nil {
+				t.Fatal("the first save succeeded, though its reply was lost")
+			}
+			if _, err := fsys.SetInfo(t.Context(), 3, vfs.Info{Written: &held}); err != nil {
+				t.Fatal(err)
+			}
+			s.mu.Lock()
+			fetches := 0
+			s.afterReadDir = func() {
+				switch fetches++; {
+				case fetches < 3:
+					fsys.Apply(nil)
+				case fetches == 3:
+					if err := h.Flush(t.Context()); err != nil {
+						t.Errorf("Flush: %v", err)
+					}
+				}
+			}
+			s.mu.Unlock()
+			fsys.Stale(3)
+			e, err := r.ask(t.Context(), fsys)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if e.Size != 100 || !e.Written.Equal(held) {
+				t.Errorf("size %d, written %v: want 100, %v, as set since", e.Size, e.Written, held)
+			}
+		})
+	}
+}
+
 // TestSizeDuringSaves asks for a file's size over and over while a program
 // makes it longer and saves it. Each answer is a size the file had while it
 // was asked for (#817).

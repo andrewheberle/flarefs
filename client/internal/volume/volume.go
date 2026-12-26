@@ -297,7 +297,7 @@ func (f *FS) overlay(e vfs.Entry) (_ vfs.Entry, dropped bool) {
 	}
 	v, unsaved := f.unsaved(e.ID)
 	now, ok := f.CachedInfo(e.ID)
-	if ok && now.Generation > e.Generation {
+	if ok && now.Generation >= e.Generation {
 		// Where the caller found the file stays.
 		now.Parent, now.Name = e.Parent, e.Name
 		e = now
