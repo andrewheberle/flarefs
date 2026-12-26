@@ -355,7 +355,11 @@ func (c *client) do(ctx context.Context, r request) (answer, error) {
 			}
 		}
 		if giveUp {
-			return answer{}, fmt.Errorf("gave up after %d tries: %w", attempt, err)
+			tries := "tries"
+			if attempt == 1 {
+				tries = "try"
+			}
+			return answer{}, fmt.Errorf("gave up after %d %s: %w", attempt, tries, err)
 		}
 		// Up to 20% less, so downloads failing together don't retry in step.
 		if err := sleep(ctx, wait-time.Duration(rand.Int64N(int64(wait)/5+1))); err != nil {
