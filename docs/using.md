@@ -265,13 +265,13 @@ For example, to restore the spreadsheets deleted from `Projects` since 09:00 UTC
 
 ```sh
 flarefs history <server-url> <volume ID> --deleted /Projects --json > deleted.jsonl &&
-  jq -r 'select(.deleted >= "2026-12-24T09:00:00" and (.path | endswith(".xlsx"))) | .id, .path' deleted.jsonl |
+  jq -r 'select(.kind == "file" and .deleted >= "2026-12-24T09:00:00" and (.path | endswith(".xlsx"))) | .id, .path' deleted.jsonl |
     while read -r id && IFS= read -r path; do
       flarefs history <server-url> <volume ID> --deleted "$path" --restore "$id" --json
     done
 ```
 
-If the **Volume** is rolled back, discard any listing made before it and list again, as an ID can then belong to another file. Giving `--deleted` the file's own path, not the folder's, makes restoring the wrong file less likely, as the ID is then looked for only at or under that path.
+If the **Volume** is rolled back, discard any listing made before it and list again, as an ID can then belong to another file or folder. Giving `--deleted` the file's own path, not the folder's, makes restoring the wrong one less likely, as the ID is then looked for only at or under that path.
 
 Each restore prints its line. One that's refused, such as when a file has the name again, prints its error, and the loop carries on.
 

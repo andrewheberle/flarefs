@@ -509,8 +509,9 @@ func runDeleted(ctx context.Context, c caller, cfg historyConfig, out io.Writer)
 	var folderErr error
 	if parent != nil {
 		// Making the file moved the time the folder has just got back, and so
-		// did removing it, if the restore was refused.
-		if folderErr = setWritten(context.WithoutCancel(ctx), c, parent); folderErr != nil {
+		// did removing it, if the restore was refused. ctx ends at a Rollback,
+		// after which the folder's ID may be another's.
+		if folderErr = setWritten(ctx, c, parent); folderErr != nil {
 			folderErr = fmt.Errorf("setting the written time of the folder %s: %w", strings.Join(target[:len(target)-1], "/"), folderErr)
 		}
 	}

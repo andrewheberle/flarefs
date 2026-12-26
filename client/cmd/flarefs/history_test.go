@@ -658,6 +658,46 @@ func TestHistoryRestoresAFileIntoARestoredFolder(t *testing.T) {
 	}
 }
 
+// stoppingServer ends the command as the call named at arrives, as openSession
+// does for a Rollback, and like a Session, makes no call once its context ends.
+type stoppingServer struct {
+	*historyServer
+	at   string
+	stop context.CancelCauseFunc
+}
+
+func (s *stoppingServer) Call(ctx context.Context, msg *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
+	if session.CallKind(msg) == s.at {
+		s.stop(errRolledBack)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return s.historyServer.Call(ctx, msg)
+}
+
+// TestHistoryLeavesAFoldersTimeAfterARollback checks that the ID of a folder
+// from before a Rollback, which may now be another's, isn't used after it.
+func TestHistoryLeavesAFoldersTimeAfterARollback(t *testing.T) {
+	for _, at := range []string{"open", "restore"} {
+		t.Run(at, func(t *testing.T) {
+			ctx, stop := context.WithCancelCause(context.Background())
+			defer stop(nil)
+			s := &stoppingServer{at: at, stop: stop, historyServer: &historyServer{
+				deleted:         deletedFiles()[2:],
+				restoredFolders: []*flarefsv1.RestoredFolder{{Entry: &flarefsv1.Entry{Id: 51, WrittenNs: 51e9}, Recorded: true}},
+			}}
+			err := rolledBack(ctx, runHistory(ctx, s, historyConfig{deleted: &deletedConfig{restore: 12}}, &bytes.Buffer{}))
+			if !errors.Is(err, errRolledBack) {
+				t.Errorf("err = %v, want %v", err, errRolledBack)
+			}
+			if got := s.kinds(); !slices.Contains(got, "restore_folder") || slices.Contains(got, "set_info") {
+				t.Errorf("calls %v, want a restore_folder and no set_info", got)
+			}
+		})
+	}
+}
+
 func TestNewHistoryConfigDeleted(t *testing.T) {
 	valid := []string{"https://flarefs.example.com", "home"}
 	tests := []struct {
