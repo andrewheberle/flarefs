@@ -215,7 +215,7 @@ func (m *mountSession) look() {
 	signOuts := m.fsys.SignOuts()
 	ok, err := m.tokens.CheckStored(m.ctx)
 	if err != nil {
-		m.log.Warn("still signed out: can't look for a new sign-in", slog.Any("err", err))
+		m.log.Warn("still signed out: can't look for a new sign-in", logattr.Local("err", err))
 	}
 	if !ok {
 		return

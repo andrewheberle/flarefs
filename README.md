@@ -66,7 +66,7 @@ A multi-user file system on Cloudflare Workers, Durable Objects and R2, which Wi
 | Metrics and logs pushed over OTLP | ✅ | `--metrics` and `--logs`, or the **Volume**'s **Device settings** |
 | Telemetry settings managed per **Volume** | ✅ | **Device settings** the operator sets for every **Device** or for one, which a machine's own flags override (ADR 0029) |
 | A size per **Volume**, with free space shown on every client | ✅ | Counted in the bytes of live files (ADR 0037) |
-| A tray app showing each mount's state, and signing the user back in | 🚧 | [#444](https://github.com/andrewheberle/flarefs/issues/444) (ADR 0044); today an ended sign-in is only in the mount's log, and the mount unmounts |
+| A tray app showing each mount's state, and signing the user back in | 🚧 | [#444](https://github.com/andrewheberle/flarefs/issues/444) (ADR 0044); today an ended sign-in is only in the mount's log, and the mount refuses every call until the user signs in again |
 
 [What works](#what-works) and [Known limitations](#known-limitations) give the detail, and the [Roadmap](#roadmap) gives the order of what's planned.
 

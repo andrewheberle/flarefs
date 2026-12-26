@@ -39,7 +39,7 @@ Mounts renew the sign-in by themselves while you have access. If the server stop
 
 - Everything on it is refused with access denied ("Permission denied" on Linux), including files you read a moment ago. Only the drive or mountpoint itself still shows, so it can still be mapped, but it can't be listed.
 - After you sign in again, the mount goes on by itself, with no need to mount it again. It looks for a new sign-in when something uses it, at most once every 5 seconds, so the first try or two may still be refused. Somebody else can sign in instead, and the mount is then theirs.
-- Changes a program couldn't save stay on your machine, and the mount saves them once you've signed in again, even if you've closed the file. If another machine changed the file meanwhile, or has it open for writing, they go to a **Conflicted copy**. If the client stops first, the next mount saves them as a **Recovered copy**.
+- Changes a program couldn't save stay on your machine, and the mount saves them once you've signed in again, even if you've closed the file. If another machine changed the file meanwhile, or has it open for writing, they go to a **Conflicted copy**. If the client stops first, the next mount saves them as a **Recovered copy**. That's what was written before: anything a program writes while the mount is **Signed out** is refused.
 
 A mount started with a sign-in the server refuses comes up **Signed out** too. With no sign-in stored at all, it exits at once, saying to run `flarefs login`.
 

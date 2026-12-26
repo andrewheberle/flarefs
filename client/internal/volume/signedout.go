@@ -55,15 +55,21 @@ type unsavedCopy struct {
 func (v *Volume) SignOut() {
 	v.signIn.mu.Lock()
 	defer v.signIn.mu.Unlock()
-	v.signIn.ended.Add(1)
+	// In this order, for begin: once ended counts it, out is set.
 	v.signIn.out.Store(true)
+	v.signIn.ended.Add(1)
 }
 
 // SignedOut reports whether the mount is Signed out.
 func (v *Volume) SignedOut() bool { return v.signIn.out.Load() }
 
-// SignOuts counts the calls to SignOut, for SignIn.
-func (v *Volume) SignOuts() uint64 { return v.signIn.ended.Load() }
+// SignOuts counts the calls to SignOut, for SignIn. It waits for one under
+// way.
+func (v *Volume) SignOuts() uint64 {
+	v.signIn.mu.Lock()
+	defer v.signIn.mu.Unlock()
+	return v.signIn.ended.Load()
+}
 
 // SignIn lets calls through again, once the Session for a new sign-in is
 // open and Reconnected has been called for it, and saves in the background
@@ -106,12 +112,19 @@ type op struct {
 	ended uint64
 }
 
+// newOp returns a call on e that begins now, whether or not the mount is
+// Signed out.
+func (v *Volume) newOp(e *era) op { return op{era: e, v: v, ended: v.signIn.ended.Load()} }
+
 // begin starts a call on e, or refuses it if the mount is Signed out.
 func (v *Volume) begin(ctx context.Context, e *era) (op, error) {
+	// Before asking whether it's signed in, so a sign-in that ends in between
+	// is one that ended during the call.
+	o := v.newOp(e)
 	if err := v.signedIn(ctx); err != nil {
 		return op{}, err
 	}
-	return op{era: e, v: v, ended: v.SignOuts()}, nil
+	return o, nil
 }
 
 // failed returns err, or why it is if that's a Rollback or the sign-in's end
@@ -121,7 +134,7 @@ func (o op) failed(err error) error { return o.signedOut(o.era.failed(err)) }
 // signedOut is failed for the sign-in's end alone.
 func (o op) signedOut(err error) error {
 	var r *session.RefusalError
-	if err == nil || o.v.SignOuts() == o.ended || errors.Is(err, vfs.ErrRolledBack) ||
+	if err == nil || o.v.signIn.ended.Load() == o.ended || errors.Is(err, vfs.ErrRolledBack) ||
 		errors.Is(err, vfs.ErrChangedElsewhere) || errors.Is(err, io.EOF) || errors.As(err, &r) {
 		return err
 	}
@@ -219,7 +232,7 @@ func (v *Volume) saveUnsaved() {
 		v.signIn.mu.Unlock()
 		again := false
 		for c, u := range left {
-			o := op{era: u.e, v: v, ended: v.SignOuts()}
+			o := v.newOp(u.e)
 			if v.SignedOut() {
 				return
 			}
@@ -237,7 +250,7 @@ func (v *Volume) saveUnsaved() {
 					tracing.LogPath("file", u.path), slog.Any("err", err))
 			}
 			v.signIn.mu.Lock()
-			if v.SignOuts() == o.ended { // or it may have been noted again
+			if v.signIn.ended.Load() == o.ended { // or it may have been noted again
 				delete(v.signIn.unsaved, c)
 			}
 			v.signIn.mu.Unlock()

@@ -409,6 +409,30 @@ func TestSignedOutSaveLogged(t *testing.T) {
 	}
 }
 
+// TestSignedOutLateWriteLogged checks that a write refused while Signed out
+// says so in the log, once, if it comes through a view of a file its program
+// has closed, as nothing else says that it's lost (ADR 0047).
+func TestSignedOutLateWriteLogged(t *testing.T) {
+	so := newSigningOut(t)
+	var log logBuffer
+	so.cur.Load().fs.log = slog.New(slog.NewTextHandler(&log, nil))
+	h := so.open(t, vfs.Access{Read: true, Write: true})
+	mustWrite(t, h, "mine", 0)
+	if err := h.Cleanup(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	so.end()
+	for range 2 {
+		if _, err := h.WriteAt(t.Context(), []byte("late"), 0); !errors.Is(err, vfs.ErrSignedOut) {
+			t.Fatalf("WriteAt = %v, want vfs.ErrSignedOut", err)
+		}
+	}
+	_ = h.Close()
+	if n := strings.Count(log.String(), "that's lost"); n != 1 {
+		t.Errorf("%d lines about the write, want 1:\n%s", n, log.String())
+	}
+}
+
 // TestSignedOutUnderLoad ends and resumes the sign-in while files are being
 // written, for the race detector, and checks that nothing written is lost.
 func TestSignedOutUnderLoad(t *testing.T) {

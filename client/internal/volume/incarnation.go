@@ -856,10 +856,15 @@ func (o *openedReader) ReadAt(ctx context.Context, p []byte, off int64) (int, er
 }
 
 // WriteAt implements vfs.File. A write that succeeds as the Volume is
-// rolled back is in the Working copy that's recovered.
+// rolled back is in the Working copy that's recovered. One refused as the
+// mount is Signed out is logged as the handle does, if it comes through a
+// view that has outlived the file's close.
 func (o *opened) WriteAt(ctx context.Context, p []byte, off int64) (int, error) {
 	call, err := o.begin(ctx)
 	if err != nil {
+		if h, ok := o.f.(*handle); ok && errors.Is(err, vfs.ErrSignedOut) && h.late() {
+			h.logLateWrite(ctx, err)
+		}
 		return 0, err
 	}
 	n, err := o.f.WriteAt(ctx, p, off)
@@ -881,7 +886,7 @@ func (o *opened) Truncate(ctx context.Context, size int64) error {
 // committed once it's signed in again.
 func (o *opened) Flush(ctx context.Context) error {
 	h, ok := o.f.(*handle)
-	call := op{era: o.e, v: o.v, ended: o.v.SignOuts()}
+	call := o.v.newOp(o.e)
 	if ok && h.unsaved() && !o.e.call.ended() {
 		var err error
 		if call, err = o.v.begin(ctx, o.e); err != nil {
@@ -964,7 +969,7 @@ func (o *openedHandle) Keep() { o.h.Keep() }
 // the Handle as the Session ended, and removed a file it held Delete pending.
 func (o *openedHandle) Cleanup(ctx context.Context, del bool) error {
 	h, ok := o.f.(*handle)
-	call := op{era: o.e, v: o.v, ended: o.v.SignOuts()}
+	call := o.v.newOp(o.e)
 	if ok && !del && h.unsaved() && !o.e.call.ended() {
 		var err error
 		if call, err = o.v.begin(ctx, o.e); err != nil {
