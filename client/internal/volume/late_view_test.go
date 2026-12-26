@@ -489,6 +489,7 @@ func TestLateWriteWhenTheReplacedFileIsKept(t *testing.T) {
 	v.s.mu.Lock()
 	v.s.handles[999] = 3
 	v.s.mu.Unlock()
+	v.s.holdElsewhere(3)
 	if err := v.replaceHere(viewPath, true); err != nil {
 		t.Fatal(err)
 	}
@@ -939,6 +940,7 @@ func TestLateWriteAfterADeleteIsCalledOff(t *testing.T) {
 			v.s.mu.Lock()
 			v.s.handles[999] = 3 // the other Session's
 			v.s.mu.Unlock()
+			v.s.holdElsewhere(3)
 			d := v.open(ntDelete)
 			if err := v.w.SetDelete(d, true); err != nil {
 				t.Fatal(err)

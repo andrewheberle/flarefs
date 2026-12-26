@@ -127,6 +127,11 @@ func (f *FS) Reconnected(resumed bool) {
 	offered := f.offered
 	f.offered = nil
 	f.rmu.Unlock()
+	if !resumed {
+		// The old Session's Handles stay for its grace (ADR 0040), and to
+		// the new one they're another Session's.
+		clear(f.soleHolder)
+	}
 	f.hmu.Unlock()
 
 	var mine []*handle

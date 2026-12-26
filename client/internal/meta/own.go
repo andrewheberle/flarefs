@@ -175,16 +175,17 @@ func (c *Cache) Renamed(e vfs.Entry) {
 	}
 }
 
-// Stale drops the entry with the ID, and the listing of the folder it's
-// in, so both are asked for again: for a change the server made without
-// saying, such as removing a Delete pending file when its last Handle went.
+// Stale drops the entry with the ID, so it's asked for again: for a change
+// the server made without saying, such as removing a Delete pending file
+// when its last Handle went. The listing of the folder it's in is kept, as
+// nothing else in it changed: a lookup of another name there is still
+// answered from the cache, and one of its name asks again (#509).
 func (c *Cache) Stale(id uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.epoch++
 	if n := c.nodes[id]; n != nil {
 		n.entry = nil
-		delete(c.dirs, n.parent)
 	}
 }
 
@@ -197,8 +198,46 @@ func (c *Cache) StaleIfDeletePending(id uint64) {
 	if n := c.nodes[id]; n != nil && n.entry != nil && n.entry.DeletePending {
 		c.epoch++
 		n.entry = nil
-		delete(c.dirs, n.parent)
 	}
+}
+
+// Deleted records that the server removed the file or folder with the ID, as
+// it does a Delete pending one at the release of its last Handle, without
+// telling the Session that released it. It goes by ID, not by name, as
+// another file may have taken the name since. It's for one this Session
+// alone held, so it knows the release was the last (#509); otherwise Stale
+// asks the server. It returns the folder the file was in, for StaleListing
+// if the release turns out not to have reached the server, and ok false if
+// the cache had nothing of it to remove.
+func (c *Cache) Deleted(id uint64) (folder uint64, ok bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n := c.nodes[id]
+	if n == nil || n.parent == 0 {
+		return 0, false // removed already, or the root
+	}
+	c.epoch++
+	folder = n.parent
+	if l := c.dirs[folder]; l != nil {
+		for key, x := range l.byKey {
+			if x == id {
+				delete(l.byKey, key)
+				l.order = slices.DeleteFunc(l.order, func(x uint64) bool { return x == id })
+				break
+			}
+		}
+	}
+	c.forget(id)
+	return folder, true
+}
+
+// StaleListing drops the listing of the folder with the ID, so it's asked
+// for again: what Deleted took from it may still be there.
+func (c *Cache) StaleListing(folder uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.epoch++
+	delete(c.dirs, folder)
 }
 
 // StaleFolder drops the listing of the folder at path, and the attributes

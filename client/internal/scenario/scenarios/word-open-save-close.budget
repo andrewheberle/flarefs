@@ -8,13 +8,11 @@ open windows a release 1
 open windows a upload 1
 save windows a commit 1
 save windows a open 5
-save windows a read_dir 2
 save windows a release 5
 save windows a rename 2
 save windows a set_delete 1
 save windows a set_info 1
 save windows a upload 1
 close windows a open 1
-close windows a read_dir 2
 close windows a release 2
 close windows a set_delete 1

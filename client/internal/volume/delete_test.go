@@ -3,7 +3,9 @@ package volume
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
+	"io/fs"
 	"slices"
 	"testing"
 
@@ -406,6 +408,183 @@ func TestCallsOfADeleteWhileOpenHere(t *testing.T) {
 				t.Errorf("calls %q at the last close, want %q", got, want)
 			}
 			d.gone()
+		})
+	}
+}
+
+// TestListingKeptAfterADelete checks that deleting a file leaves its folder's
+// listing cached (#509). With no other Session holding the file, its name
+// goes from the cache as its last close here releases it, with no call to
+// find that out. With one, the server keeps the file Delete pending, so only
+// its entry is asked for again.
+func TestListingKeptAfterADelete(t *testing.T) {
+	tests := []struct {
+		name          string
+		heldElsewhere bool
+		// calls are the calls a lookup of the deleted name makes after.
+		calls []string
+	}{
+		{"held here alone", false, nil},
+		{"held elsewhere too", true, []string{"read_dir"}},
+	}
+	for _, way := range waysToDelete {
+		for _, tt := range tests {
+			t.Run(way.name+", "+tt.name, func(t *testing.T) {
+				d := newDeletes(t)
+				ctx := t.Context()
+				if tt.heldElsewhere {
+					d.s.holdElsewhere(3)
+				}
+				a := d.openDeleter(winRead, way.options)
+				// Looked up before the Release is answered, as Word does.
+				holdReplies(t, d.s)
+				d.w.Cleanup(a, winPathA, winCleanupDelete)
+				d.w.Close(a)
+				before := len(d.s.callKinds())
+				if _, err := d.fsys.Lookup(ctx, 2, "b.txt"); !errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("Lookup(b.txt) = %v, want not found", err)
+				}
+				if got := d.s.callKinds()[before:]; len(got) != 0 {
+					t.Errorf("calls %q looking up another name, want none", got)
+				}
+				e, err := d.fsys.Lookup(ctx, 2, "a.txt")
+				switch {
+				case tt.heldElsewhere && (err != nil || !e.DeletePending):
+					t.Errorf("Lookup(a.txt) = %+v, %v; want it Delete pending", e, err)
+				case !tt.heldElsewhere && !errors.Is(err, fs.ErrNotExist):
+					t.Errorf("Lookup(a.txt) = %+v, %v; want not found", e, err)
+				}
+				if got := d.s.callKinds()[before:]; !slices.Equal(got, tt.calls) {
+					t.Errorf("calls %q looking up the deleted name, want %q", got, tt.calls)
+				}
+			})
+		}
+	}
+}
+
+// soleHolderOf reports whether fsys counts on holding every Handle on the
+// file id.
+func (f *FS) soleHolderOf(id uint64) bool {
+	f.hmu.Lock()
+	defer f.hmu.Unlock()
+	return f.soleHolder[id]
+}
+
+// TestSoleHolder checks when this Session counts on being the only one
+// with a Handle on a file it marked Delete pending (#509).
+func TestSoleHolder(t *testing.T) {
+	tests := []struct {
+		name          string
+		heldElsewhere bool
+		after         func(d *deletes, fc uintptr)
+		want          bool
+	}{
+		{"marked", false, func(*deletes, uintptr) {}, true},
+		{"marked while held elsewhere", true, func(*deletes, uintptr) {}, false},
+		{"unmarked", false, func(d *deletes, fc uintptr) { d.mark(fc, false) }, false},
+		{"after a reconnect that resumed the Session", false, func(d *deletes, _ uintptr) { d.fsys.Reconnected(true) }, true},
+		{"after a reconnect to a new Session", false, func(d *deletes, _ uintptr) { d.fsys.Reconnected(false) }, false},
+		{"once closed here", false, func(d *deletes, fc uintptr) {
+			d.w.Cleanup(fc, winPathA, winCleanupDelete)
+			d.w.Close(fc)
+		}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d := newDeletes(t)
+			if tt.heldElsewhere {
+				d.s.holdElsewhere(3)
+			}
+			fc := d.openDeleter(winRead, 0)
+			tt.after(d, fc)
+			if got := d.fsys.soleHolderOf(3); got != tt.want {
+				t.Errorf("soleHolderOf = %t, want %t", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestRemovedAtTheLastRelease checks that a file this Session alone holds,
+// deleted through one open here, stays in the cache, Delete pending, while
+// another open here still has it: the server keeps it until that goes.
+func TestRemovedAtTheLastRelease(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	ctx := t.Context()
+	deleter := vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen, Access: vfs.Access{Read: true, Delete: true}, Share: vfs.ShareAll}
+	_, first := mustOpen(t, fsys, deleter)
+	_, second := mustOpen(t, fsys, deleter)
+	if _, err := first.SetDelete(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Cleanup(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if e, err := fsys.Resolve(ctx, aPath); err != nil || !e.DeletePending {
+		t.Errorf("Resolve with an open left = %+v, %v: want it there, Delete pending", e, err)
+	}
+	if err := second.Cleanup(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	before := len(s.callKinds())
+	if _, err := fsys.Resolve(ctx, aPath); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("Resolve after the last release = %v, want not found", err)
+	}
+	// The root's entry may be fetched again, if the first Release's reply
+	// came while it was fetched before, but not the folder's listing.
+	if got := s.callKinds()[before:]; slices.Contains(got, "read_dir") {
+		t.Errorf("calls %q, want no ReadDir", got)
+	}
+}
+
+// TestDeletedFileListedAgain checks the cases where a file this Session
+// alone held isn't dropped from the cache at its last release, or is asked
+// for again after all: an Open under way could still add a Handle, or the
+// Release's reply didn't come, so it may not have reached the server, or a
+// new Session may have taken over from this one (#509).
+func TestDeletedFileListedAgain(t *testing.T) {
+	tests := []struct {
+		name string
+		// before runs ahead of the Cleanup, and returns what's to run once
+		// the lookups made before the reply are checked.
+		before func(d *deletes) (after func())
+		// calls are those a lookup of another name in the folder makes
+		// before the reply.
+		calls []string
+	}{
+		{"an Open under way", func(d *deletes) func() {
+			d.fsys.beginOpen()
+			return d.fsys.endOpen
+		}, nil},
+		{"the reply lost", func(d *deletes) func() {
+			hold := make(chan struct{})
+			d.s.mu.Lock()
+			d.s.holdReplies, d.s.replyErr = hold, session.ErrConnectionLost
+			d.s.mu.Unlock()
+			return func() { close(hold) }
+		}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d := newDeletes(t)
+			ctx := t.Context()
+			a := d.openDeleter(winRead, 0)
+			after := tt.before(d)
+			d.w.Cleanup(a, winPathA, winCleanupDelete)
+			d.w.Close(a)
+			before := len(d.s.callKinds())
+			if _, err := d.fsys.Lookup(ctx, 2, "b.txt"); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("Lookup(b.txt) = %v, want not found", err)
+			}
+			if got := d.s.callKinds()[before:]; !slices.Equal(got, tt.calls) {
+				t.Errorf("calls %q looking up another name, want %q", got, tt.calls)
+			}
+			after()
+			waitFor(t, func() bool {
+				before := len(d.s.callKinds())
+				_, err := d.fsys.Lookup(ctx, 2, "a.txt")
+				return errors.Is(err, fs.ErrNotExist) && slices.Contains(d.s.callKinds()[before:], "read_dir")
+			}, "a lookup of the deleted name to ask the server")
 		})
 	}
 }

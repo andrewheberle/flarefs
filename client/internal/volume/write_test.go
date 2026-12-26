@@ -42,8 +42,11 @@ type server struct {
 	handles map[uint64]uint64 // Handle -> file ID
 	// deleters are the Handles with delete access.
 	deleters map[uint64]bool
-	nextID   uint64
-	nextH    uint64
+	// heldElsewhere are the files another Session has a Handle on, by ID:
+	// one Delete pending stays at this Session's last release.
+	heldElsewhere map[uint64]bool
+	nextID        uint64
+	nextH         uint64
 	// hideMissing has the next MissingChunks report nothing missing.
 	hideMissing bool
 	// hideRemoved leaves out of replies which file a call removed.
@@ -344,6 +347,16 @@ func newServer() *server {
 	return s
 }
 
+// holdElsewhere has another Session hold a Handle on the file id.
+func (s *server) holdElsewhere(id uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.heldElsewhere == nil {
+		s.heldElsewhere = map[uint64]bool{}
+	}
+	s.heldElsewhere[id] = true
+}
+
 // put sets a file's content, as a Commit from elsewhere would, without
 // changing its Generation.
 func (s *server) put(id uint64, b []byte) {
@@ -590,7 +603,7 @@ func (s *server) answer(ctx context.Context, m *flarefsv1.ClientMessage) (*flare
 		delete(s.handles, c.Release.GetHandle())
 		delete(s.deleters, c.Release.GetHandle())
 		s.releases++
-		if f := s.files[id]; held && f != nil && (f.deletePending || f.parent == 0 && id != 1) && !slices.Contains(slices.Collect(maps.Values(s.handles)), id) {
+		if f := s.files[id]; held && f != nil && (f.deletePending || f.parent == 0 && id != 1) && !slices.Contains(slices.Collect(maps.Values(s.handles)), id) && !s.heldElsewhere[id] {
 			delete(s.files, id)
 		}
 		return &flarefsv1.Reply{Result: &flarefsv1.Reply_Release{Release: &flarefsv1.ReleaseResult{}}}, nil
@@ -640,8 +653,12 @@ func (s *server) answer(ctx context.Context, m *flarefsv1.ClientMessage) (*flare
 		if err := s.requireDelete(sd.GetHandle(), sd.GetId()); err != nil {
 			return nil, err
 		}
-		s.files[sd.GetId()].deletePending = sd.GetDeletePending()
-		return &flarefsv1.Reply{Result: &flarefsv1.Reply_SetDelete{SetDelete: s.entry(sd.GetId())}}, nil
+		f := s.files[sd.GetId()]
+		f.deletePending = sd.GetDeletePending()
+		return &flarefsv1.Reply{
+			Result:     &flarefsv1.Reply_SetDelete{SetDelete: s.entry(sd.GetId())},
+			SoleHolder: f.deletePending && !s.heldElsewhere[sd.GetId()],
+		}, nil
 	case *flarefsv1.ClientMessage_Rename:
 		r := c.Rename
 		if err := s.requireDelete(r.GetHandle(), r.GetId()); err != nil {
@@ -781,7 +798,7 @@ func (s *server) told(id uint64) uint64 {
 // while a Handle refers to it. s.mu is held.
 func (s *server) loseName(id uint64) {
 	s.files[id].parent, s.files[id].name = 0, ""
-	if !slices.Contains(slices.Collect(maps.Values(s.handles)), id) {
+	if !slices.Contains(slices.Collect(maps.Values(s.handles)), id) && !s.heldElsewhere[id] {
 		delete(s.files, id)
 	}
 }

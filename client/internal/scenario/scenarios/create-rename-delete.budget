@@ -18,4 +18,3 @@ delete linux a unlink 1
 delete windows a open 1
 delete windows a release 1
 delete windows a set_delete 1
-gone windows a read_dir 1

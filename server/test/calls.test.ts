@@ -248,6 +248,44 @@ describe("deletes and renames across Sessions", () => {
     expect(codeOf(gone)).toBe(Code.NOT_FOUND);
   });
 
+  describe("say whether a Session marking a file Delete pending holds every Handle on it", () => {
+    function openForDelete(path: string[]): Call {
+      return {
+        case: "open",
+        value: { path, disposition: Disposition.OPEN_IF, access: { delete: true }, share: { read: true, write: true, delete: true } },
+      };
+    }
+
+    it("when it alone has the file open, and not when it unmarks it", async () => {
+      const [a, b] = await sessions();
+      const path = [uniqueName()];
+      const f = openResult(await a.call(openForDelete(path)));
+      const second = openResult(await a.call(openForDelete(path)));
+      const marked = await a.call({ case: "setDelete", value: { id: f.id, handle: f.handle, deletePending: true } });
+      const again = await a.call({ case: "setDelete", value: { id: f.id, handle: second.handle, deletePending: true } });
+      const unmarked = await a.call({ case: "setDelete", value: { id: f.id, handle: f.handle, deletePending: false } });
+      a.close();
+      b.close();
+      expect(marked).toMatchObject({ soleHolder: true, result: { case: "setDelete", value: { deletePending: true } } });
+      expect(again.soleHolder).toBe(true);
+      expect(unmarked).toMatchObject({ soleHolder: false, result: { case: "setDelete", value: { deletePending: false } } });
+    });
+
+    it("not while another Session has it open", async () => {
+      const [a, b] = await sessions();
+      const path = [uniqueName()];
+      const f = openResult(await a.call(openForDelete(path)));
+      const other = openResult(await b.call(openForDelete(path)));
+      const marked = await a.call({ case: "setDelete", value: { id: f.id, handle: f.handle, deletePending: true } });
+      await b.call({ case: "release", value: { handle: other.handle } });
+      const after = await a.call({ case: "setDelete", value: { id: f.id, handle: f.handle, deletePending: true } });
+      a.close();
+      b.close();
+      expect(marked).toMatchObject({ soleHolder: false, result: { case: "setDelete", value: { deletePending: true } } });
+      expect(after.soleHolder).toBe(true);
+    });
+  });
+
   it("say which file a POSIX rename replaced", async () => {
     const [a, b] = await sessions();
     const [from, to] = [uniqueName(), uniqueName()];

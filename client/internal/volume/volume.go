@@ -140,6 +140,12 @@ type FS struct {
 	// came between an Open's reply and its handle being added.
 	opening      int
 	pushedDuring map[uint64]uint64
+	// soleHolder are the files this Session marked Delete pending while it
+	// held every Handle on them, by ID, so that the server removes them at
+	// its last release here. They're forgotten as the last handle to them
+	// here goes, at a SetDelete that unmarks them, and at a reconnect that
+	// doesn't resume the Session.
+	soleHolder map[uint64]bool
 
 	// refreshes tracks the refreshes of open files' extents that pushes
 	// started, for tests to wait for.
@@ -190,6 +196,7 @@ func New(c Caller, opts Options) *FS {
 		commits: map[uint64]int{},
 
 		pushedDuring: map[uint64]uint64{},
+		soleHolder:   map[uint64]bool{},
 
 		holdsCommits:  opts.HoldsCommits,
 		acceptsDeltas: opts.AcceptsDeltas,
@@ -554,6 +561,21 @@ func (f *FS) addHandle(h *handle, opened uint64) {
 	f.fenceLateOpen(h, opened)
 }
 
+// markSoleHolder records that this Session holds every Handle on the file
+// id, which a SetDelete has just marked Delete pending.
+func (f *FS) markSoleHolder(id uint64) {
+	f.hmu.Lock()
+	defer f.hmu.Unlock()
+	f.soleHolder[id] = true
+}
+
+// forgetSoleHolder forgets markSoleHolder's record of the file id.
+func (f *FS) forgetSoleHolder(id uint64) {
+	f.hmu.Lock()
+	defer f.hmu.Unlock()
+	delete(f.soleHolder, id)
+}
+
 // beginOpen notes an Open under way whose handle isn't added yet, from
 // before its call is sent, and returns the reconnect round it began in;
 // endOpen ends it, once the handle is added or the Open failed.
@@ -592,13 +614,21 @@ func (f *FS) committing(id uint64) bool {
 	return f.commits[id] > 0
 }
 
-func (f *FS) dropHandle(h *handle) {
+// dropHandle forgets h, and reports whether releasing its Handle removes its
+// file: this Session marked the file Delete pending while it held every
+// Handle on it, h is the last handle to it here, and no Open under way could
+// add another (#509). It's decided as h is dropped, so that of two handles
+// dropped at once, one is the last.
+func (f *FS) dropHandle(h *handle) (removes bool) {
 	f.hmu.Lock()
 	defer f.hmu.Unlock()
 	hs := slices.DeleteFunc(f.handles[h.id], func(x *handle) bool { return x == h })
 	if len(hs) == 0 {
+		removes = f.soleHolder[h.id] && f.opening == 0
 		delete(f.handles, h.id)
+		delete(f.soleHolder, h.id)
 	} else {
 		f.handles[h.id] = hs
 	}
+	return removes
 }
