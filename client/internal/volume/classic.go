@@ -36,11 +36,7 @@ var wants = map[vfs.Want]flarefsv1.Want{
 
 // Resolve implements vfs.Classic, with the size of a file being written.
 func (f *FS) Resolve(ctx context.Context, path []string) (vfs.Entry, error) {
-	e, err := f.Cache.Resolve(ctx, path)
-	if err != nil {
-		return e, err
-	}
-	return f.overlay(e), nil
+	return f.current(func() (vfs.Entry, error) { return f.Cache.Resolve(ctx, path) })
 }
 
 // Open implements vfs.Classic. An open that only finds what's there, and
@@ -138,7 +134,7 @@ func (f *FS) Open(ctx context.Context, req vfs.OpenRequest) (vfs.Entry, vfs.Hand
 	}
 	h := f.newHandle(ctx, e, r.GetHandle(), empty, o, opened, keptShareMode(req))
 	h.path = req.Path
-	return f.overlay(e), h, nil
+	return f.withWorkingCopy(e), h, nil
 }
 
 // skipsServer reports whether an open can be answered from the cache: it
@@ -216,7 +212,7 @@ func (h *handle) SetDelete(ctx context.Context, pending bool) (vfs.Entry, error)
 	if r == nil {
 		return vfs.Entry{}, errors.New("the server answered SetDelete with something else")
 	}
-	return h.fs.overlay(meta.EntryOf(r)), nil
+	return h.fs.withWorkingCopy(meta.EntryOf(r)), nil
 }
 
 // Rename implements vfs.Handle.
@@ -252,7 +248,7 @@ func (h *handle) Rename(ctx context.Context, to []string, replace bool) (vfs.Ent
 		_ = h.copy.SetPath(to)
 	}
 	h.fs.abandon(ctx, reply.GetRemoved())
-	return h.fs.overlay(e), nil
+	return h.fs.withWorkingCopy(e), nil
 }
 
 // Overwrite implements vfs.Handle. It opens the file again, overwriting
@@ -332,7 +328,7 @@ func (h *handle) Overwrite(ctx context.Context, supersede bool, attributes uint3
 		// registers its own.
 		h.fs.releaseQuietly(ctx, r.GetHandle())
 	}
-	return h.fs.overlay(e), nil
+	return h.fs.withWorkingCopy(e), nil
 }
 
 // through returns the Handle to make a call through, waiting while a
