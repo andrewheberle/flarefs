@@ -276,17 +276,69 @@ func TestRecord(t *testing.T) {
 	}
 }
 
+// extTests is the table of names and what they give, which the server's
+// loggedExtension test in server/test/logged-extension.test.ts repeats.
+var extTests = []struct{ path, want string }{
+	{"report.docx", ".docx"},
+	{"Report.DOCX", ".docx"},
+	{`dir.d\report`, ""},
+	{"dir.d/report", ""},
+	{"a/b/archive.tar.gz", ".gz"},
+	{"~$Report.docx", ".docx"},
+	{"Report.docx~RF1a2b3c.TMP", ".tmp"},
+	{"Dr. Smith payroll", ""},
+	{"Makefile (pc.corp.example's conflicted copy 2026-12-03 090507)", ""},
+	// A short part of a name can't be told from an extension.
+	{"payroll.smith", ".smith"},
+	{"payroll.abcdefghij", ".abcdefghij"},
+	{"payroll.abcdefghijk", ""},
+	{"trailing.", ""},
+	{".profile", ""},
+	{"", ""},
+	{"payroll.müller", ""},
+	{"Отчёт.Иванов", ""},
+	// The Kelvin sign lower-cases to an ASCII k.
+	{"photo.\u212Adc", ""},
+	{"app.vbox-extpac\u212A", ""},
+	{"x.appinstaller", ".appinstaller"},
+	{"x.application", ".application"},
+	{"x.atomdeleted", ".atomdeleted"},
+	{"x.c++", ".c++"},
+	{"x.code-workspace", ".code-workspace"},
+	{"x.disposition-notification", ".disposition-notification"},
+	{"x.fe_launch", ".fe_launch"},
+	{"x.flatpakrepo", ".flatpakrepo"},
+	{"x.H++", ".h++"},
+	{"x.json-patch", ".json-patch"},
+	{"x.mp+", ".mp+"},
+	{"x.n-gage", ".n-gage"},
+	{"x.raw-disk-image", ".raw-disk-image"},
+	{"x.sfd-hdstx", ".sfd-hdstx"},
+	{"x.vbox-extpack", ".vbox-extpack"},
+	{"x.WebManifest", ".webmanifest"},
+	{"x.x_b", ".x_b"},
+	{"x.x_t", ".x_t"},
+	{"app.sqlite-wal", ".sqlite-wal"},
+	{"app.db-SHM", ".db-shm"},
+	{"app.db-journal", ".db-journal"},
+	{"Report.docx~", ".docx~"},
+	{".~lock.Report.docx#", ".docx#"},
+	{"payroll.smith-wal", ".smith-wal"},
+	// A suffix after an ending that fails the first rule.
+	{"payroll.abcdefghijk-wal", ""},
+	{"Dr. Smith payroll~", ""},
+	{"x.-journal", ""},
+	{"x.~", ""},
+	{"x.webmanifest~", ""},
+	// Two suffixes together.
+	{"app.db-wal~", ""},
+	{"Report.docx~#", ""},
+	{"app.db-wal-shm", ""},
+	{"Report.docx~~", ""},
+}
+
 func TestExt(t *testing.T) {
-	tests := []struct{ path, want string }{
-		{"report.docx", ".docx"},
-		{"Report.DOCX", ".docx"},
-		{`dir.d\report`, ""},
-		{"dir.d/report", ""},
-		{"a/b/archive.tar.gz", ".gz"},
-		{".profile", ""},
-		{"", ""},
-		{"trailing.", "."},
-	}
+	tests := extTests
 	for _, tt := range tests {
 		t.Run(tt.path, func(t *testing.T) {
 			if got := ext(tt.path); got != tt.want {
