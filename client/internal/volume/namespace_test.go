@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io/fs"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -359,4 +360,123 @@ func errString(err error) string {
 		return "nil"
 	}
 	return err.Error()
+}
+
+// removals are the calls that take the name of Docs\a.txt: a delete, and a
+// POSIX rename of new.txt over it. now is what the name holds afterwards, or
+// empty if it's gone.
+var removals = []struct {
+	name, kind, now string
+	do              func(ctx context.Context, f *FS) error
+}{
+	{"deleted", "unlink", "", func(ctx context.Context, f *FS) error {
+		return f.Unlink(ctx, 2, "a.txt", false)
+	}},
+	{"replaced", "posix_rename", "new", func(ctx context.Context, f *FS) error {
+		_, err := f.Rename(ctx, 2, "new.txt", 2, "a.txt")
+		return err
+	}},
+}
+
+// newUnsaved is a file system on a server that has a new.txt beside a.txt,
+// and a.txt open here with changes not yet saved.
+func newUnsaved(t *testing.T) (*server, *FS, vfs.File) {
+	t.Helper()
+	s := newServer()
+	s.files[50] = &sfile{parent: 2, name: "new.txt", gen: 1, content: []byte("new")}
+	fsys := newWriteFS(t, s, t.TempDir())
+	f, err := fsys.OpenWrite(t.Context(), 3, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, f, "unsaved", 0)
+	return s, fsys, f
+}
+
+// TestClosedAsItsRemovalReturns has a program close a file once the reply to
+// the call that removes it has arrived, and before the call returns. Its
+// changes are given up by then, so nothing is saved, even where the save
+// would have gone to a Conflicted copy (#727).
+func TestClosedAsItsRemovalReturns(t *testing.T) {
+	for _, tt := range removals {
+		for _, save := range []struct {
+			name string
+			// before is what happens to the file before it's removed.
+			before func(s *server)
+		}{
+			{"nothing else happened", func(*server) {}},
+			{"another Session saved first", func(s *server) {
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				s.files[3].gen++
+			}},
+		} {
+			t.Run(tt.name+", "+save.name, func(t *testing.T) {
+				s, fsys, f := newUnsaved(t)
+				save.before(s)
+				p := &pushedBehind{server: s, kind: tt.kind}
+				fsys.call = p
+				closed := false
+				p.arm(func() bool {
+					closed = true
+					if err := errors.Join(f.Flush(t.Context()), f.Close()); err != nil {
+						t.Errorf("closing the file: %v", err)
+					}
+					return true
+				}, nil)
+				if err := tt.do(t.Context(), fsys); err != nil {
+					t.Fatal(err)
+				}
+				if !closed {
+					t.Fatal("the file wasn't closed during the call")
+				}
+				if got, _ := s.named(2, "a.txt"); got != tt.now {
+					t.Errorf("a.txt has %q, want %q", got, tt.now)
+				}
+				if got := s.copies(" (test-host's "); len(got) != 0 {
+					t.Errorf("the server has %q, want no Conflicted or Recovered copy", got)
+				}
+				if commits, uploads, _ := s.counts(); commits != 0 || uploads != 0 {
+					t.Errorf("%d Commits and %d uploads, want none", commits, uploads)
+				}
+				// One left here would be recovered at the next start.
+				if n := fsys.work.Len(); n != 0 {
+					t.Errorf("%d Working copies left, want none", n)
+				}
+			})
+		}
+	}
+}
+
+// refusing is the server, refusing every call of a kind.
+type refusing struct {
+	*server
+	kind string
+}
+
+func (r refusing) Call(ctx context.Context, m *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
+	if session.CallKind(m) == r.kind {
+		return nil, refusal(flarefsv1.Code_CODE_SHARING_VIOLATION)
+	}
+	return r.server.Call(ctx, m)
+}
+
+// TestRefusedRemovalKeepsUnsavedChanges checks that a file the server won't
+// remove keeps its unsaved changes, which its close then saves.
+func TestRefusedRemovalKeepsUnsavedChanges(t *testing.T) {
+	for _, tt := range removals {
+		t.Run(tt.name, func(t *testing.T) {
+			s, fsys, f := newUnsaved(t)
+			fsys.call = refusing{server: s, kind: tt.kind}
+			if err := tt.do(t.Context(), fsys); err == nil {
+				t.Fatal("the call went through, want it refused")
+			}
+			if err := errors.Join(f.Flush(t.Context()), f.Close()); err != nil {
+				t.Fatal(err)
+			}
+			if got, _ := s.named(2, "a.txt"); !strings.HasPrefix(got, "unsaved") {
+				t.Errorf("a.txt has %q, want the changes saved", got)
+			}
+		})
+	}
 }
