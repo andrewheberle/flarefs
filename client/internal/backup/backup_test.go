@@ -952,6 +952,48 @@ func TestLastTryIsCutShort(t *testing.T) {
 	})
 }
 
+// stalledBody never gives anything, until its request ends.
+type stalledBody struct{ ctx context.Context }
+
+func (b stalledBody) Read([]byte) (int, error) {
+	<-b.ctx.Done()
+	return 0, b.ctx.Err()
+}
+
+func (stalledBody) Close() error { return nil }
+
+// TestRefusalWhoseBodyStalls checks that a refusal is final once its status
+// arrives.
+func TestRefusalWhoseBodyStalls(t *testing.T) {
+	for _, tt := range []struct {
+		status int
+		want   string
+	}{
+		{http.StatusUnauthorized, ErrRefused.Error()},
+		{http.StatusForbidden, "the server answered 403"},
+		{http.StatusNotFound, "users list names the account"},
+	} {
+		t.Run(strconv.Itoa(tt.status), func(t *testing.T) {
+			f := newFixture(t)
+			synctest.Test(t, func(t *testing.T) {
+				f.t = t
+				n := &network{fault: func(_ int, r *http.Request) (*http.Response, error) {
+					return &http.Response{StatusCode: tt.status, Header: http.Header{}, Body: stalledBody{r.Context()}}, nil
+				}}
+				f.cfg.client = n.use
+				start := time.Now()
+				err := f.run()
+				if err == nil || !strings.Contains(err.Error(), tt.want) {
+					t.Errorf("err = %v, want one mentioning %q", err, tt.want)
+				}
+				if took := time.Since(start); took != 0 || n.requests != 1 {
+					t.Errorf("it took %v and %d requests, want it to fail at once", took, n.requests)
+				}
+			})
+		})
+	}
+}
+
 func TestServerReachedInTime(t *testing.T) {
 	for _, tt := range faults {
 		if tt.hangs || tt.reason == "" {

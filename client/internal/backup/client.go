@@ -158,7 +158,8 @@ type request struct {
 	limit int64
 }
 
-// answer is a response that was read whole.
+// answer is a response that was read whole, or only the status and headers of
+// one that refuses the request for good.
 type answer struct {
 	status int
 	header http.Header
@@ -410,6 +411,11 @@ func (c *client) try(ctx context.Context, r request, startBy time.Time) (answer,
 		return answer{}, causeOf(ctx, withoutURL(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= http.StatusBadRequest && !passing(resp.StatusCode) {
+		// It's final, and only its status is used, so a body that stalls or is
+		// cut short mustn't have it tried again.
+		return answer{status: resp.StatusCode, header: resp.Header}, nil
+	}
 	if !passing(resp.StatusCode) {
 		// The address is right. The first page can take longer than startFor
 		// to arrive on a slow line, or under a low rate limit.
