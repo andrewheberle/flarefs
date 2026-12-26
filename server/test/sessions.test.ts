@@ -134,7 +134,7 @@ describe("a Session", () => {
 
 describe("isValidMachine", () => {
   it.each([
-    { machine: "DESKTOP-H9GR271", ok: true },
+    { machine: "DESKTOP-EXAMPLE", ok: true },
     { machine: "m".repeat(255), ok: true },
     { machine: "", ok: false },
     { machine: "m".repeat(256), ok: false },
