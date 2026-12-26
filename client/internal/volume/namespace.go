@@ -106,7 +106,13 @@ func (f *FS) Mkdir(ctx context.Context, parent uint64, name string) (vfs.Entry, 
 func (f *FS) Unlink(ctx context.Context, parent uint64, name string, folder bool) error {
 	reply, err := f.callRecording(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Unlink{Unlink: &flarefsv1.Unlink{
 		Folder: parent, Name: name, IsFolder: folder,
-	}}}, func(*flarefsv1.Reply) { f.Removed(parent, name) })
+	}}}, func(reply *flarefsv1.Reply) {
+		f.Removed(parent, name)
+		// Now rather than once the call returns, or a save as the file is
+		// closed meanwhile could make a Conflicted copy (#727). abandon does
+		// the rest, which can block.
+		f.work.MarkGone(reply.GetRemoved())
+	})
 	if err != nil {
 		return fmt.Errorf("removing %s: %w", tracing.Quote(name), err)
 	}
@@ -148,6 +154,8 @@ func (f *FS) Rename(ctx context.Context, parent uint64, name string, newParent u
 	}}}, func(reply *flarefsv1.Reply) {
 		if r := reply.GetPosixRename(); r != nil {
 			f.Moved(parent, name, meta.EntryOf(r))
+			// Now, as in Unlink.
+			f.work.MarkGone(reply.GetRemoved())
 		}
 	})
 	if err != nil {
