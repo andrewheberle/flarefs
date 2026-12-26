@@ -1,5 +1,38 @@
 # Changelog
 
+## [0.11.0](https://github.com/andrewheberle/flarefs/compare/v0.10.0...v0.11.0) (2026-12-26)
+
+
+### Features
+
+* **client:** answer fallocate on Linux, for plain and KEEP_SIZE ranges ([#733](https://github.com/andrewheberle/flarefs/issues/733)) ([7e3915f](https://github.com/andrewheberle/flarefs/commit/7e3915f7a7d79db6e5b91d7614a2848b7c8a88a9))
+* **client:** keep Backups in S3-compatible buckets ([#725](https://github.com/andrewheberle/flarefs/issues/725)) ([266833c](https://github.com/andrewheberle/flarefs/commit/266833c1345c0d4a9fc0f0866c8f115efd5a5e78))
+* give each Volume read-only Viewers, held to it by the server ([#823](https://github.com/andrewheberle/flarefs/issues/823)) ([c3eb075](https://github.com/andrewheberle/flarefs/commit/c3eb0759d0b76cc5a51f062520168b466f481100))
+* record deleted folders, and restore them from history ([#790](https://github.com/andrewheberle/flarefs/issues/790)) ([a0d155f](https://github.com/andrewheberle/flarefs/commit/a0d155fe6f94bda0e8ecfc2eb6ea9216c56bd0ef))
+* record when and by whom each file changed, and the names files leave ([#769](https://github.com/andrewheberle/flarefs/issues/769)) ([71c561e](https://github.com/andrewheberle/flarefs/commit/71c561e35217c746f90153237051803d1d35212d))
+* **server:** read PDF, Word, Excel and OpenDocument text over MCP with Workers AI ([#761](https://github.com/andrewheberle/flarefs/issues/761)) ([dfb37cf](https://github.com/andrewheberle/flarefs/commit/dfb37cf545c0171078178cc8197548268a56b1e9))
+
+
+### Bug Fixes
+
+* **client:** answer reads of chunks that can't be cached, and make room on a full disk ([#750](https://github.com/andrewheberle/flarefs/issues/750)) ([9238c3d](https://github.com/andrewheberle/flarefs/commit/9238c3dff219d782c56440e7d33cf20c0356df30))
+* **client:** give up a removed file's unsaved changes as the reply arrives ([#786](https://github.com/andrewheberle/flarefs/issues/786)) ([79135e3](https://github.com/andrewheberle/flarefs/commit/79135e3b90814a077a75511e5f19684d16dcdaef))
+* **client:** keep a mount up, Signed out, when its sign-in ends ([#770](https://github.com/andrewheberle/flarefs/issues/770)) ([7a02902](https://github.com/andrewheberle/flarefs/commit/7a0290263d54de05ba6c7639358f0c3d3d4c07c4))
+* **client:** keep an open made during this machine's own save on the same version ([#757](https://github.com/andrewheberle/flarefs/issues/757)) ([493cab0](https://github.com/andrewheberle/flarefs/commit/493cab0ce5f18d02cba4f3765dd16d461fc4b234))
+* **client:** stop a Backup or repair that can't reach the server after 30 seconds, and say why it retries ([#780](https://github.com/andrewheberle/flarefs/issues/780)) ([febd693](https://github.com/andrewheberle/flarefs/commit/febd693164cb036a56cd1f9d9ed243a0935089c5))
+* **client:** stop a file just saved on Linux from reading as empty or losing its start to an append ([#808](https://github.com/andrewheberle/flarefs/issues/808)) ([83de711](https://github.com/andrewheberle/flarefs/commit/83de7111968d34753f37c5af61f6864bac8c7472))
+* **client:** stop the first write waiting for the Working copy's base to reach the disk ([#752](https://github.com/andrewheberle/flarefs/issues/752)) ([6a6c389](https://github.com/andrewheberle/flarefs/commit/6a6c389c040a8e5083a06e5e63034bce44f8d5d6))
+* **deps:** update dependency fflate to v0.8.3 [security] ([#798](https://github.com/andrewheberle/flarefs/issues/798)) ([f654b33](https://github.com/andrewheberle/flarefs/commit/f654b332f6cf1640f9983416ea97e8c1b8a1bb5b))
+* **deps:** update dependency jsdom to v31 ([#805](https://github.com/andrewheberle/flarefs/issues/805)) ([2e02b85](https://github.com/andrewheberle/flarefs/commit/2e02b854fe81eede617195f89f78faf15778d9b3))
+* **server:** stop accepting the old Chunk pass header ([#779](https://github.com/andrewheberle/flarefs/issues/779)) ([89c533e](https://github.com/andrewheberle/flarefs/commit/89c533e3706aa3a06f3cbdb7362b75428869e037))
+
+
+### Performance Improvements
+
+* **client:** bound the extents cache ([#785](https://github.com/andrewheberle/flarefs/issues/785)) ([36da1af](https://github.com/andrewheberle/flarefs/commit/36da1af8767b6feb11548db7397572f8788b77f1))
+* **client:** keep small files quick to open while a large file downloads ([#760](https://github.com/andrewheberle/flarefs/issues/760)) ([a35866b](https://github.com/andrewheberle/flarefs/commit/a35866bf3703440c355f5be95950aec02165ad4a))
+* keep the folder listing after this Session deletes a file on Windows ([#764](https://github.com/andrewheberle/flarefs/issues/764)) ([02767d3](https://github.com/andrewheberle/flarefs/commit/02767d37b4528119cde44187b846db0d33a87e12))
+
 ## [0.10.0](https://github.com/andrewheberle/flarefs/compare/v0.9.0...v0.10.0) (2026-12-25)
 
 
