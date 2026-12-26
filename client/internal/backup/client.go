@@ -10,11 +10,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/andrewheberle/flarefs/client/internal/data"
@@ -51,10 +54,22 @@ const (
 	retryFor     = 10 * time.Minute
 	firstBackoff = 500 * time.Millisecond
 	maxBackoff   = 30 * time.Second
+	// startFor is retryFor until the server has answered a request, as a
+	// wrong address never will. startMaxBackoff keeps the tries close enough
+	// together to notice a server that's back within it.
+	startFor        = 30 * time.Second
+	startMaxBackoff = 2 * time.Second
 	// stallAfter is how long a request may go without receiving anything
 	// before it's tried again. Without it, one lost connection would hold
 	// the folder's lock for good.
 	stallAfter = time.Minute
+	// warnEvery is how long after a warning that requests are failing the
+	// next one is logged, while they go on failing.
+	warnEvery = 5 * time.Minute
+	// calmAfter is how long without a failed try ends an outage, so the next
+	// failure is logged at once. It's longer than the wait between two
+	// failures of one request, which is at most stallAfter and maxBackoff.
+	calmAfter = 2 * time.Minute
 	// damagedTries is how often a chunk that doesn't match its checksum is
 	// downloaded, as the damage may be on the way.
 	damagedTries = 3
@@ -71,13 +86,48 @@ type client struct {
 	refused error
 	http    *http.Client
 	limit   *limiter
-	// retryFor, backoff and stall are the constants above, except in tests.
-	retryFor, backoff, stall time.Duration
+	log     *slog.Logger
+	// retryFor, startFor, backoff and stall are the constants above, except
+	// in tests.
+	retryFor, startFor, backoff, stall time.Duration
+
+	// answered is whether the headers of an answer have arrived, other than a
+	// 429 or 5xx.
+	answered atomic.Bool
+	outage   outage
+}
+
+// outage says which failed tries to log, as many requests can fail at once.
+type outage struct {
+	mu sync.Mutex
+	// failed is when a try last failed, and warned when one was last logged.
+	failed, warned time.Time
+}
+
+// shouldWarn notes a failed try, and reports whether to log it.
+func (o *outage) shouldWarn() bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	now := time.Now()
+	fresh := now.Sub(o.failed) >= calmAfter
+	o.failed = now
+	if !fresh && now.Sub(o.warned) < warnEvery {
+		return false
+	}
+	o.warned = now
+	return true
+}
+
+// over makes the next failed try one to log.
+func (o *outage) over() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.failed, o.warned = time.Time{}, time.Time{}
 }
 
 // newClient returns a client that makes up to conns requests at once, and
 // what closes its connections.
-func newClient(server *url.URL, volume, key string, conns int) (*client, func(), error) {
+func newClient(server *url.URL, volume, key string, conns int, log *slog.Logger) (*client, func(), error) {
 	transport, ok := http.DefaultTransport.(*http.Transport)
 	if !ok {
 		return nil, nil, errors.New("the default HTTP transport isn't one")
@@ -92,7 +142,8 @@ func newClient(server *url.URL, volume, key string, conns int) (*client, func(),
 			// could take the key elsewhere, or off HTTPS.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
-		retryFor: retryFor, backoff: firstBackoff, stall: stallAfter,
+		log:      log,
+		retryFor: retryFor, startFor: startFor, backoff: firstBackoff, stall: stallAfter,
 	}, transport.CloseIdleConnections, nil
 }
 
@@ -107,7 +158,8 @@ type request struct {
 	limit int64
 }
 
-// answer is a response that was read whole.
+// answer is a response that was read whole, or only the status and headers of
+// one that refuses the request for good.
 type answer struct {
 	status int
 	header http.Header
@@ -253,27 +305,60 @@ func (c *client) get(ctx context.Context, path string, query url.Values, limit i
 	return c.do(ctx, request{method: http.MethodGet, path: "/v1/volumes/" + c.volume + "/backup/" + path, query: query, limit: limit})
 }
 
+// errNoAnswer ends a try that's still waiting for the server's first answer
+// when the time for it is up.
+var errNoAnswer = errors.New("the server didn't answer in time")
+
 // do sends a request, and reads the answer. One that fails from the network,
-// or with a 429 or 5xx, is tried again with backoff for up to retryFor. A
-// 401 is final, as neither a service key nor the admin token can be renewed.
+// or with a 429 or 5xx, is tried again with backoff for up to retryFor, or
+// startFor if the server has answered none yet. Until then, a host that
+// doesn't exist is final. A 401 always is, as neither a service key nor the
+// admin token can be renewed.
 func (c *client) do(ctx context.Context, r request) (answer, error) {
 	wait := c.backoff
-	deadline := time.Now().Add(c.retryFor)
+	started := time.Now()
+	var last error
 	for attempt := 1; ; attempt++ {
-		a, err := c.try(ctx, r)
+		a, err := c.try(ctx, r, started.Add(c.startFor))
 		switch {
 		case ctx.Err() != nil:
 			return answer{}, ctx.Err()
 		case err != nil:
 		case a.status == http.StatusUnauthorized:
 			return answer{}, cmp.Or(c.refused, ErrRefused)
-		case a.status == http.StatusTooManyRequests || a.status >= 500:
+		case passing(a.status):
 			err = fmt.Errorf("the server answered %d %s", a.status, http.StatusText(a.status))
 		default:
 			return a, nil
 		}
-		if time.Now().Add(wait).After(deadline) {
-			return answer{}, fmt.Errorf("gave up after %d tries: %w", attempt, err)
+		if errors.Is(err, errNoAnswer) && last != nil {
+			// It may have had only a moment, so the try before it says more.
+			err = fmt.Errorf("%w, and the try before failed: %w", err, last)
+		}
+		last = err
+
+		limit := c.retryFor
+		if !c.answered.Load() {
+			if dns, ok := errors.AsType[*net.DNSError](err); ok && dns.IsNotFound {
+				return answer{}, fmt.Errorf("there's no host named %q: check the address", dns.Name)
+			}
+			limit, wait = min(limit, c.startFor), min(wait, startMaxBackoff)
+		}
+		giveUp := time.Since(started)+wait > limit
+		if c.outage.shouldWarn() {
+			if giveUp {
+				// The first try can take all the time there is.
+				c.log.Warn("a request to the server failed: giving up", slog.Any("err", err))
+			} else {
+				c.log.Warn("a request to the server failed: trying again", slog.Any("err", err), slog.Duration("for_up_to", limit))
+			}
+		}
+		if giveUp {
+			tries := "tries"
+			if attempt == 1 {
+				tries = "try"
+			}
+			return answer{}, fmt.Errorf("gave up after %d %s: %w", attempt, tries, err)
 		}
 		// Up to 20% less, so downloads failing together don't retry in step.
 		if err := sleep(ctx, wait-time.Duration(rand.Int64N(int64(wait)/5+1))); err != nil {
@@ -283,11 +368,24 @@ func (c *client) do(ctx context.Context, r request) (answer, error) {
 	}
 }
 
-func (c *client) try(ctx context.Context, r request) (answer, error) {
+// passing reports whether a request answered with status may succeed later.
+func passing(status int) bool {
+	return status == http.StatusTooManyRequests || status >= 500
+}
+
+// try sends a request once. If the server has answered none yet, it has until
+// startBy to begin an answer.
+func (c *client) try(ctx context.Context, r request, startBy time.Time) (answer, error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	stalled := time.AfterFunc(c.stall, func() { cancel(fmt.Errorf("nothing arrived for %s", c.stall)) })
 	defer stalled.Stop()
+	late := time.AfterFunc(time.Until(startBy), func() {
+		if !c.answered.Load() {
+			cancel(errNoAnswer)
+		}
+	})
+	defer late.Stop()
 
 	u := *c.server
 	u.Path = r.path
@@ -310,6 +408,17 @@ func (c *client) try(ctx context.Context, r request) (answer, error) {
 		return answer{}, causeOf(ctx, withoutURL(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
+	// The address is right, even if the body is then cut short. It also ends
+	// the wait for startBy, as the first page can take longer than startFor to
+	// arrive on a slow line, or under a low rate limit.
+	if !passing(resp.StatusCode) && !c.answered.Swap(true) {
+		c.outage.over()
+	}
+	if resp.StatusCode >= http.StatusBadRequest && !passing(resp.StatusCode) {
+		// It's final, and only its status is used, so a body that stalls or is
+		// cut short mustn't have it tried again.
+		return answer{status: resp.StatusCode, header: resp.Header}, nil
+	}
 	var body bytes.Buffer
 	buf := make([]byte, 32<<10)
 	for {
