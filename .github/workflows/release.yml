@@ -391,4 +391,4 @@ jobs:
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           ENDPOINT: https://${{ vars.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
           KEY: ${{ vars.APT_GPG_KEY_ID }}
-        run: client/packaging/linux/publish-apt.sh "$ENDPOINT" packages "$KEY" "$RUNNER_TEMP"/apt/*.deb
+        run: client/packaging/linux/publish-apt.sh "$ENDPOINT" packages "$KEY" client/packaging/linux/flarefs-apt.asc "$RUNNER_TEMP"/apt/*.deb

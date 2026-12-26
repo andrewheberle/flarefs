@@ -15,6 +15,7 @@ set -eu
 dist=${1:?usage: test-apt.sh <dist folder>}
 versitygw=${FLAREFS_VERSITYGW:?want the path of a versitygw}
 publish=$(dirname "$0")/publish-apt.sh
+real=$(dirname "$0")/flarefs-apt.asc
 s3=http://127.0.0.1:7070
 web=http://127.0.0.1:7071
 list=/etc/apt/sources.list.d/flarefs.list
@@ -79,7 +80,8 @@ repack "$third"
 publish() {
 	signer=$1
 	shift
-	"$publish" "$s3" packages "$signer" "$@"
+	gpg --batch --armor --export "$signer" >"$tmp/public.asc"
+	"$publish" "$s3" packages "$signer" "$tmp/public.asc" "$@"
 }
 # listed wants one version in the index of each architecture.
 listed() {
@@ -105,11 +107,19 @@ installed() {
 	[ "$got" = "$1" ] || fail "flarefs $got is installed, want $1"
 }
 
+echo "Publishing with a key that isn't the real repository's"
+if out=$("$publish" "$s3" packages "$key" "$real" "$dist"/flarefs_*.deb 2>&1); then
+	fail "it published with the wrong key: $out"
+fi
+echo "$out"
+echo "$out" | grep -qF "isn't the one in $real" || fail "it failed for another reason"
+[ -z "$(ls -A "$tmp/buckets/packages")" ] || fail "it uploaded something first"
+
 echo "Publishing $first"
 publish "$key" "$dist"/flarefs_*.deb
 listed "$first"
 
-echo "Installing it, with the commands in docs/using.md"
+echo "Installing it, with the commands in docs/using.md and the throwaway key"
 in_container apt-get -q update
 in_container apt-get -q install -y --no-install-recommends curl ca-certificates
 in_container install -d /etc/apt/keyrings

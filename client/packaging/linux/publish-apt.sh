@@ -1,8 +1,9 @@
 #!/bin/sh
 # Publishes a release's .deb packages, one for each architecture, to the apt
 # repository under flarefs/ in an S3 bucket, with deb-s3, which signs its
-# index. It uploads the public key beside it, as pubkey.gpg. release.yml runs
-# it for the real repository, and test-apt.sh for one on this machine.
+# index. It uploads the public key file beside it, as pubkey.gpg. release.yml
+# runs it for the real repository, whose public key is flarefs-apt.asc, and
+# test-apt.sh for one on this machine.
 #
 # The index lists only the newest version. If it already has a newer one than
 # the packages given, nothing changes, so an old release's job can be run
@@ -13,14 +14,15 @@
 # gpg's keyring must hold the signing key, without a passphrase. The bucket's
 # credentials are AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY.
 #
-# Usage: packaging/linux/publish-apt.sh <S3 endpoint> <bucket> <GPG key ID> <.deb>...
+# Usage: packaging/linux/publish-apt.sh <S3 endpoint> <bucket> <GPG key ID> <public key file> <.deb>...
 set -eu
 
-usage="usage: publish-apt.sh <S3 endpoint> <bucket> <GPG key ID> <.deb>..."
+usage="usage: publish-apt.sh <S3 endpoint> <bucket> <GPG key ID> <public key file> <.deb>..."
 endpoint=${1:?$usage}
 bucket=${2:?$usage}
 key=${3:?$usage}
-shift 3
+public=${4:?$usage}
+shift 4
 : "${1:?$usage}"
 prefix=flarefs
 
@@ -48,13 +50,16 @@ for deb in "$@"; do
 done
 
 # deb-s3 signs last, once it has replaced the package lists, and apt refuses
-# lists that don't match the signed index. So a key that can't sign has to
-# fail here, before anything is uploaded.
+# lists that don't match the signed index. So a key that can't sign, or that
+# isn't the one users have, has to fail here, before anything is uploaded.
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-echo test | gpg --batch --local-user "$key" --clearsign >/dev/null || fail "gpg can't sign with the key $key"
-gpg --batch --armor --export "$key" >"$tmp/pubkey.gpg"
-[ -s "$tmp/pubkey.gpg" ] || fail "gpg has no public key $key"
+echo test | gpg --batch --local-user "$key" --clearsign >"$tmp/signed" || fail "gpg can't sign with the key $key"
+# With a keyring that has only the public key file.
+mkdir -m 700 "$tmp/users"
+gpg --homedir "$tmp/users" --batch --quiet --import "$public"
+gpg --homedir "$tmp/users" --batch --quiet --verify "$tmp/signed" ||
+	fail "the signing key $key isn't the one in $public, which users have: $(gpg --batch --show-keys --with-colons "$public" | awk -F: '$1 == "fpr" { print $10 }')"
 
 # repo runs a deb-s3 command on the repository. With no ACL (nil), as R2 has
 # none.
@@ -80,7 +85,7 @@ for listed in $(awk '$1 == "flarefs" { print $2 }' "$tmp/list"); do
 done
 
 echo "Publishing $version"
-aws s3 cp "$tmp/pubkey.gpg" "s3://$bucket/$prefix/pubkey.gpg" --endpoint-url "$endpoint" --region auto
+aws s3 cp "$public" "s3://$bucket/$prefix/pubkey.gpg" --endpoint-url "$endpoint" --region auto
 # One upload for every package, so the index is signed once. It replaces the
 # version listed before, whose files stay in the bucket.
 repo upload --sign "$key" "$@"

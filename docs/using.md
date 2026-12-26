@@ -10,7 +10,7 @@ On **Debian and Ubuntu**, on amd64 or arm64, install the client from the apt rep
 
 ```sh
 sudo install -d -m 755 /etc/apt/keyrings
-sudo curl -fsSL https://packages.hebs.net.au/flarefs/pubkey.gpg -o /etc/apt/keyrings/flarefs.asc
+sudo curl -fsSL https://raw.githubusercontent.com/andrewheberle/flarefs/main/client/packaging/linux/flarefs-apt.asc -o /etc/apt/keyrings/flarefs.asc
 sudo chmod 644 /etc/apt/keyrings/flarefs.asc
 echo "deb [signed-by=/etc/apt/keyrings/flarefs.asc] https://packages.hebs.net.au/flarefs stable main" |
   sudo tee /etc/apt/sources.list.d/flarefs.list
@@ -18,7 +18,7 @@ sudo apt update
 sudo apt install flarefs
 ```
 
-The key goes in a file of its own, and `signed-by` has apt accept it for this repository only. After that, `sudo apt update && sudo apt upgrade` moves to each new release. The repository lists only the newest version: for an older one, download its `.deb`.
+The key comes from this repo, not from the server that has the packages. It goes in a file of its own, and `signed-by` has apt accept it for this repository only. After that, `sudo apt update && sudo apt upgrade` moves to each new release. The repository lists only the newest version: for an older one, download its `.deb`. If `apt update` says "Hash Sum mismatch", a release is being published: run it again a minute later.
 
 **An upgrade doesn't change a mount that's running.** It goes on with the old version until you restart it, so do that once nothing on it is in use:
 
