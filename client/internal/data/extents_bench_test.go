@@ -73,3 +73,39 @@ func BenchmarkExtentCacheHit(b *testing.B) {
 		}
 	}
 }
+
+// BenchmarkExtentCacheClosed sets aside the lists of many open files, in a
+// full cache, then closes them oldest first: each close then passes every
+// list put back before it. It reports the time each close takes.
+func BenchmarkExtentCacheClosed(b *testing.B) {
+	for _, open := range []int{100, 1_000, 10_000} {
+		b.Run(fmt.Sprintf("open=%d", open), func(b *testing.B) {
+			for b.Loop() {
+				b.StopTimer()
+				isOpen := make(map[uint64]bool, open)
+				x := NewExtentCache(nil, nil)
+				x.SetOpen(func(id uint64) bool { return isOpen[id] })
+				x.limit = 100_000 * listCost(1)
+				for id := range uint64(open) {
+					isOpen[id+1] = true
+					x.Put(id+1, Content{Generation: 1, Size: 1, Extents: make([]Extent, 1)})
+				}
+				// Fill the cache, which sets every open file's list aside.
+				for id := range uint64(100_000) {
+					x.Put(1<<32+id, Content{Generation: 1, Size: 1, Extents: make([]Extent, 1)})
+				}
+				b.StartTimer()
+				for id := range uint64(open) {
+					isOpen[id+1] = false
+					x.Closed(id + 1)
+				}
+				b.StopTimer()
+				if n := x.estimate(); n > x.limit {
+					b.Fatalf("estimated %d bytes with nothing open, past the limit of %d", n, x.limit)
+				}
+				b.StartTimer()
+			}
+			b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*open), "ns/close")
+		})
+	}
+}
