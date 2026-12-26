@@ -45,7 +45,7 @@ A **Principal** who can read and change everything on a **Volume**, its history 
 _Avoid_: User, writer, member
 
 **Viewer**:
-A **Principal** who can read the current content of everything on a **Volume**, and can neither change it nor see its earlier **Generations** and deleted files.
+A **Principal** who can read the current content of everything on a **Volume**, and can't change it, or see its earlier **Generations**, its deleted files or who saved what.
 _Avoid_: Reader, read-only user, guest
 
 **Grant**:

@@ -1937,7 +1937,8 @@ export class VolumeObject extends DurableObject<Env> {
                 value: {
                   generation: BigInt(content.generation),
                   size: BigInt(content.size),
-                  ...madeFields(content.made),
+                  // Only an Editor is told who saved a file (ADR 0053).
+                  ...(role === "editor" ? madeFields(content.made) : {}),
                   ...(content.kind === "whole"
                     ? { extents: content.extents }
                     : {

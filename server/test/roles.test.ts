@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Role as RoleName } from "../src/config";
-import { Code, Disposition, Role, Want, type Access, type ClientMessage, type HelloResult, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
+import { Code, Disposition, Role, Want, type Access, type ClientMessage, type GetExtentsResult, type HelloResult, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
 import { setSessionHeaders } from "../src/mcp/session";
 import { chunkCipher } from "../src/volume/cipher";
 import type { VolumeObject } from "../src/volume/object";
@@ -348,6 +348,56 @@ describe("a Viewer's calls (ADR 0053)", () => {
     expect(codeOf(await alice.client.call(write))).toBe("ok");
     alice.client.close();
     bob.client.close();
+  });
+});
+
+describe("who saved a file's current Generation", () => {
+  /** What a GetExtentsResult says of who saved the content, and when. */
+  const saver = ({ becameNs, principal, device, machine }: GetExtentsResult): unknown => ({ becameNs, principal, device, machine });
+  const UNTOLD = { becameNs: undefined, principal: undefined, device: undefined, machine: undefined };
+
+  it.each([
+    { reply: "a full list", sinceGeneration: 0n, delta: false },
+    { reply: "a delta", sinceGeneration: 1n, delta: true },
+  ])("is told to an Editor and not to a Viewer, with $reply", async ({ sinceGeneration, delta }) => {
+    const alice = await mount(ALICE);
+    const bob = await mount(BOB);
+    const file = await openFile(alice.client, "saved");
+    const chunks = await Promise.all(Array.from({ length: 9 }, newChunk));
+    await Promise.all(chunks.map(store));
+    const save = async (extents: Chunk[], baseGeneration: bigint): Promise<void> => {
+      const size = BigInt(extents.length * 100);
+      const value = { ...file, baseGeneration, size, extents: extents.map(({ sha256, length }) => ({ sha256, length })) };
+      resultOf(await alice.client.call({ case: "commit", value }), "commit");
+    };
+    await save(chunks.slice(0, 8), 0n);
+    await save([...chunks.slice(0, 7), ...chunks.slice(8)], 1n);
+    const ask = async ({ client }: Mounted): Promise<GetExtentsResult> => {
+      const result = resultOf(await client.call({ case: "getExtents", value: { id: file.id, sinceGeneration } }), "getExtents");
+      expect(result.delta !== undefined).toBe(delta);
+      return result;
+    };
+
+    listing(BOB_EDITS);
+    const told = await ask(bob);
+    expect(told.becameNs).toBeGreaterThan(0n);
+    expect(told).toMatchObject({ principal: ALICE, machine: ALICE });
+    listing(BOB_VIEWS);
+    const viewer = await ask(bob);
+    expect(saver(viewer)).toEqual(UNTOLD);
+    // The content is the same for both.
+    expect(viewer).toMatchObject({ generation: told.generation, size: told.size, extents: told.extents });
+    expect(viewer.delta).toEqual(told.delta);
+    expect(saver(await ask(alice))).toEqual(saver(told));
+  });
+
+  it("is told to no one while the object can't read its config", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const alice = await mount(ALICE);
+    const { file } = await fixture(alice.client);
+    setObjectVolumes("not JSON");
+    await restart();
+    expect(saver(resultOf(await alice.client.call({ case: "getExtents", value: { id: file.id } }), "getExtents"))).toEqual(UNTOLD);
   });
 });
 

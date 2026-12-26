@@ -3555,7 +3555,7 @@ type GetExtentsResult struct {
 	Delta *Delta `protobuf:"bytes,4,opt,name=delta,proto3" json:"delta,omitempty"`
 	// When the Generation became the file's content, on the server's clock,
 	// and the Principal, Device and machine of the Session that made it, as
-	// HistoricGeneration gives them.
+	// HistoricGeneration gives them. Unset for a Viewer (ADR 0053).
 	BecameNs      *int64  `protobuf:"varint,5,opt,name=became_ns,json=becameNs,proto3,oneof" json:"became_ns,omitempty"`
 	Principal     *string `protobuf:"bytes,6,opt,name=principal,proto3,oneof" json:"principal,omitempty"`
 	Device        *string `protobuf:"bytes,7,opt,name=device,proto3,oneof" json:"device,omitempty"`

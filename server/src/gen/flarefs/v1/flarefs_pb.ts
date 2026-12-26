@@ -1653,7 +1653,7 @@ export type GetExtentsResult = Message<"flarefs.v1.GetExtentsResult"> & {
   /**
    * When the Generation became the file's content, on the server's clock,
    * and the Principal, Device and machine of the Session that made it, as
-   * HistoricGeneration gives them.
+   * HistoricGeneration gives them. Unset for a Viewer (ADR 0053).
    *
    * @generated from field: optional int64 became_ns = 5;
    */

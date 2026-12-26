@@ -74,7 +74,7 @@ The answer counts the **Grants** revoked and the **Sessions** closed. Revoking b
 
 ### Editors and Viewers
 
-Everyone on `users` is an **Editor**, who can read and change everything. Those on `viewers` are **Viewers**: they read the current content of everything on the **Volume**, from a mount, the web app or an agent, and change nothing. They can't see earlier **Generations** or deleted files either. The server refuses them, whatever client they use (ADR 0053).
+Everyone on `users` is an **Editor**, who can read and change everything. Those on `viewers` are **Viewers**: they read the current content of everything on the **Volume**, from a mount, the web app or an agent, and change nothing. They can't see earlier **Generations**, deleted files, or who saved or deleted a file either, though they can see who has one open. The server refuses them, whatever client they use (ADR 0053).
 
 ```jsonc
 { "id": "main", "label": "Main", "users": ["alice@example.com"], "viewers": ["bob@example.com", "svc:nightly-backup"] }
@@ -85,7 +85,7 @@ Everyone on `users` is an **Editor**, who can read and change everything. Those 
 - **To change someone's role,** move their entry from one list to the other, and deploy. It applies to their open **Sessions** within minutes, once the **Volume**'s object runs the new config, and they needn't do anything. If the object can't read `FLAREFS_VOLUMES`, it refuses everyone's changes until a deploy corrects it.
 - **An Editor made a Viewer** keeps the files they have open, and any locks, until they close them, but the server refuses what they save. A program can go on writing to a file it has open, as that's kept on the **Device** first, so have them save and close their work before the change.
 - **A Viewer can lock a file.** Opening a document in a program that refuses others' writes keeps Editors from saving it until it's closed. `flarefs holders` shows who has it open.
-- **A Viewer's Service account can take a Backup,** with the `backup` scope. That's an exception, as a **Backup** includes the history. It's encrypted, and can't be read without the master key, so an account that only takes **Backups** is best as a Viewer.
+- **A Viewer's Service account can take a Backup,** with the `backup` scope. That's an exception, as a **Backup** includes the history, with who saved and deleted what. It's encrypted, and can't be read without the master key, so an account that only takes **Backups** is best as a Viewer.
 
 Making someone a Viewer doesn't take back what they've already read, and they can still see some of the past:
 
@@ -93,8 +93,7 @@ Making someone a Viewer doesn't take back what they've already read, and they ca
 - content they've read may still be in their **Device**'s cache;
 - whoever knows an old chunk's exact hash can download it while the history keeps it, and a client learns the hashes of the files it reads;
 - a deleted file that's still open somewhere can be read by whoever knows its ID;
-- a modified client can learn that something changed in the last 30 days, before they had access, and which parts of a file changed, but not old content, old names or who made those changes;
-- a client is told who saved a file's current version, when and on which machine, but not who saved earlier ones.
+- a modified client can learn that something changed in the last 30 days, before they had access, and which parts of a file changed, but not old content, old names or who made those changes.
 
 **Before adding the first `viewers`,** deploy v0.11.0 or later, and add the list in a second deploy at least an hour later (Upgrading from older versions, below).
 
