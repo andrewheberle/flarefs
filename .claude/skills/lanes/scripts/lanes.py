@@ -299,14 +299,16 @@ def over(usage, cfg, now):
     """The limit this PC is holding back for, or None. Past STOP it's the one that stops it altogether."""
     rows = [(kind, r["percent"], r["resets"], hold(kind, r, cfg, now)) for kind, r in (usage or {}).items() if r]
     stop = [(kind, percent, {"max": STOP, "resets": resets, "paced": False}) for kind, percent, resets, _ in rows if percent > STOP]
-    passed = stop or [(kind, percent, h) for kind, percent, _, h in rows if percent > h["max"]]
+    passed = [(kind, percent, h) for kind, percent, _, h in rows if percent > h["max"]]
+    # The pace holds back only building, so a limit that holds back more is the one to say, if there is one.
+    passed = stop or [p for p in passed if not p[2]["paced"]] or passed
     if not passed:
         return None
     # It carries on once it's within every limit again, so the one that takes longest is the one to wait for.
     kind, percent, h = max(passed, key=lambda p: p[2]["resets"] or dt.datetime.max.replace(tzinfo=dt.timezone.utc))
     name, until = LIMITS[kind][0], f" until {clock(h['resets'], now)}" if h["resets"] else ""
-    return {"limit": name, "percent": percent, "max": h["max"], "resets": h["resets"], "stop": bool(stop),
-            "why": f"starting {'no agent' if stop else 'nothing new'}{until}, as the {name} limit is at {percent}%{', ahead of its pace' if h['paced'] else ''}"}
+    return {"limit": name, "percent": percent, "max": h["max"], "resets": h["resets"], "stop": bool(stop), "paced": h["paced"],
+            "why": f"{'starting no agent' if stop else 'building nothing new' if h['paced'] else 'starting nothing new'}{until}, as the {name} limit is at {percent}%{', ahead of its pace' if h['paced'] else ''}"}
 
 
 def plan(snap, cfg, now, here=(), preparing=(), unpushed=None, usage=None):
@@ -429,9 +431,10 @@ def plan(snap, cfg, now, here=(), preparing=(), unpushed=None, usage=None):
             out["notes"].append(f"#{i['number']} has no triage label: {i['title']}")
 
     # The account's quota: past a limit, only the work this PC has gets finished, and past STOP only reviews are asked for.
+    # Ahead of the week's pace, it still prepares triage, which uses much less than building.
     out["quota"] = quota = over(usage, cfg, now)
     if quota:
-        keep = {"request-review"} if quota["stop"] else {"request-review", *verbs.values()}
+        keep = {"request-review"} if quota["stop"] else {"request-review", *verbs.values(), *(("prepare", "add-touches") if quota["paced"] else ())}
         out["held"] += [{"issue": a["issue"], "title": a["title"], "why": quota["why"]} for a in out["do"] if a["action"] == "start"]
         out["do"] = [a for a in out["do"] if a["action"] in keep]
     unread = [LIMITS[kind][0] for kind in LIMITS if usage is not None and not usage.get(kind)]
@@ -750,7 +753,7 @@ def main():
             s.add_argument("--" + number, type=int)
         s.add_argument("--max-session", type=percent, help="past this share of the account's 5-hour limit, start nothing new")
         s.add_argument("--max-week", type=percent, help="past this share of the account's weekly limit, start nothing new")
-        s.add_argument("--pace-from", type=percent, help="have --max-week rise through the week from this share at its start; 100 keeps it fixed")
+        s.add_argument("--pace-from", type=percent, help="build nothing new past a share of the weekly limit that rises from this to --max-week through the week; 100 turns it off")
         if name == "plan":
             s.add_argument("--json", action="store_true", help="for the lanes loop")
             s.add_argument("--skill", metavar="VERSION", help="the version in the SKILL.md this session follows, to hear if it has changed")
