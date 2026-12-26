@@ -92,7 +92,7 @@ func (r *Reader) Repair(ctx context.Context, cfg RepairConfig) (_ Repaired, err 
 	if cfg.Concurrency < 1 {
 		return Repaired{}, fmt.Errorf("the concurrency must be at least 1, not %d", cfg.Concurrency)
 	}
-	c, closeClient, err := newClient(cfg.Server, r.id.Volume, cfg.AdminToken, cfg.Concurrency)
+	c, closeClient, err := newClient(cfg.Server, r.id.Volume, cfg.AdminToken, cfg.Concurrency, r.log)
 	if err != nil {
 		return Repaired{}, err
 	}

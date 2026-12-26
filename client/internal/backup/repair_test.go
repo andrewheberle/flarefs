@@ -19,6 +19,7 @@ import (
 	"sync"
 	"testing"
 	"testing/fstest"
+	"testing/synctest"
 	"time"
 )
 
@@ -436,5 +437,72 @@ func TestSealedChunkRefuses(t *testing.T) {
 	cancel()
 	if _, err := r.sealedChunk(ctx, lostChunk{name: name}); !errors.Is(err, context.Canceled) {
 		t.Errorf("when cancelled: %v", err)
+	}
+}
+
+// repairOver repairs from the fixture's Backup over n, with the client's real
+// timings, and returns how long it took too.
+func (f *fixture) repairOver(server *url.URL, n *network) (Repaired, time.Duration, error) {
+	f.t.Helper()
+	r, err := Open(f.t.Context(), f.dir, f.cfg.Logger)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.log.Reset()
+	start := time.Now()
+	done, err := r.Repair(f.t.Context(), RepairConfig{Server: server, AdminToken: testAdminToken, Concurrency: 3, client: n.use})
+	return done, time.Since(start), err
+}
+
+func TestRepairServerNeverReached(t *testing.T) {
+	f := newFixture(t)
+	f.server.save("a", 1, "one")
+	f.mustRun()
+	server := &url.URL{Scheme: "https", Host: "flarefs.example.com"}
+	t.Run("a host that isn't found", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f.t = t
+			_, took, err := f.repairOver(server, &network{fault: during(0, forever, noSuchHost)})
+			if err == nil || !strings.Contains(err.Error(), `"flarefs.example.com"`) || took != 0 {
+				t.Errorf("err = %v after %v, want one naming the host at once", err, took)
+			}
+		})
+	})
+	for _, tt := range neverReached {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f.t = t
+				_, took, err := f.repairOver(server, &network{fault: during(0, forever, tt.fault)})
+				f.wantGaveUp(err, took, tt.want)
+			})
+		})
+	}
+}
+
+func TestRepairOutageAfterAnAnswer(t *testing.T) {
+	chunks := []string{"one", "two"}
+	for _, tt := range outages {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.server.save("a", 1, chunks...)
+			f.mustRun()
+			s := newRepairServer(t, chunks...)
+			synctest.Test(t, func(t *testing.T) {
+				f.t = t
+				down := during(0, 4*time.Minute, tt.fault)
+				done, _, err := f.repairOver(&url.URL{Scheme: "https", Host: "flarefs.example.com"}, &network{handler: s.serve, fault: func(n int, r *http.Request) (*http.Response, error) {
+					if n == 1 {
+						return nil, nil
+					}
+					return down(n, r)
+				}})
+				if err != nil || done.Repaired != len(chunks) {
+					t.Errorf("repaired %+v, %v; want both chunks", done, err)
+				}
+				if f.warnings() != 1 {
+					t.Errorf("%d warnings, want 1:\n%s", f.warnings(), f.log.String())
+				}
+			})
+		})
 	}
 }

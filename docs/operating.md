@@ -302,6 +302,8 @@ The first run copies every chunk, and can take days. Stop it when you like, as t
 - 78: the server URL isn't one the client can use, such as an `http://` one, or the systemd unit has no server or folder set.
 - 1: anything else, such as no connection, a full disk, a bucket that can't be used, or another run using the folder or bucket.
 
+**If the server can't be reached,** a run logs a warning with the reason, and tries again. One that hasn't had an answer yet gives up after 30 seconds, or at once if the server's host name isn't found, as a mistyped address never recovers. So a scheduled **Backup** that starts during an outage of over 30 seconds fails, and the next run catches up. Once the server has answered, a run outlasts an outage of up to about 10 minutes. `flarefs repair` does the same.
+
 **Keep the master key.** Nothing in the folder can be read or restored without it, so keep its copy outside Cloudflare, and not in the same folder. Someone with the folder alone can still see some of the **Volume**'s shape, such as how many files there are and their sizes, which ADR 0028 lists.
 
 **See what's in it** with `flarefs backup list <folder>`, which lists the snapshots, newest first, and needs no key. An incomplete one lacks some chunks, an unfinished one is still being copied, or was interrupted, and an unreadable one has a damaged manifest.

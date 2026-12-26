@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -23,7 +24,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
@@ -772,6 +775,317 @@ func TestRetries(t *testing.T) {
 	}
 }
 
+// fault is what a request meets on its way to the server. It returns nothing
+// if it gets there.
+type fault func(*http.Request) (*http.Response, error)
+
+func refusesConnection(*http.Request) (*http.Response, error) {
+	return nil, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
+}
+
+func noSuchHost(r *http.Request) (*http.Response, error) {
+	return nil, &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: r.URL.Hostname(), IsNotFound: true}}
+}
+
+func lookupFails(r *http.Request) (*http.Response, error) {
+	return nil, &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "server misbehaving", Name: r.URL.Hostname(), IsTemporary: true}}
+}
+
+func unavailable(*http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusServiceUnavailable, Header: http.Header{}, Body: http.NoBody}, nil
+}
+
+func neverAnswers(r *http.Request) (*http.Response, error) {
+	<-r.Context().Done()
+	return nil, r.Context().Err()
+}
+
+// network is a transport that takes requests to handler without a
+// connection, so a test in a synctest bubble can use the real timings.
+type network struct {
+	handler http.HandlerFunc
+	// fault is what the nth request meets, counted from 1.
+	fault func(n int, r *http.Request) (*http.Response, error)
+
+	mu       sync.Mutex
+	requests int
+}
+
+func (n *network) RoundTrip(r *http.Request) (*http.Response, error) {
+	n.mu.Lock()
+	n.requests++
+	count := n.requests
+	n.mu.Unlock()
+	if resp, err := n.fault(count, r); resp != nil || err != nil {
+		return resp, err
+	}
+	if r.Body == nil {
+		r.Body = http.NoBody
+	}
+	w := httptest.NewRecorder()
+	n.handler(w, r)
+	return w.Result(), nil
+}
+
+// use makes the client send its requests through n, with its real timings.
+func (n *network) use(c *client) { c.http.Transport = n }
+
+// during returns a fault that lasts from the time after to the time until,
+// both counted from now.
+func during(after, until time.Duration, f fault) func(int, *http.Request) (*http.Response, error) {
+	start := time.Now()
+	return func(_ int, r *http.Request) (*http.Response, error) {
+		if since := time.Since(start); since < after || since >= until {
+			return nil, nil
+		}
+		return f(r)
+	}
+}
+
+const forever = 1000 * time.Hour
+
+// neverReached are the faults that a run gives up on after 30 seconds, if the
+// server hasn't answered yet, with the reason it gives.
+var neverReached = []struct {
+	name  string
+	fault fault
+	want  string
+}{
+	{"a refused connection", refusesConnection, "connection refused"},
+	{"a 503", unavailable, "the server answered 503"},
+	{"a server that never answers", neverAnswers, "didn't answer in time"},
+	{"a lookup that fails for now", lookupFails, "server misbehaving"},
+}
+
+// outages are the faults that a run outlasts once the server has answered.
+var outages = []struct {
+	name  string
+	fault fault
+}{
+	{"a refused connection", refusesConnection},
+	{"a 503", unavailable},
+	{"a server that never answers", neverAnswers},
+	{"a host that isn't found", noSuchHost},
+}
+
+// wantGaveUp checks what a command that never reached the server did.
+func (f *fixture) wantGaveUp(err error, took time.Duration, reason string) {
+	f.t.Helper()
+	if err == nil || !strings.Contains(err.Error(), reason) || !strings.Contains(err.Error(), "gave up after") {
+		f.t.Errorf("err = %v, want it to give up, mentioning %q", err, reason)
+	}
+	if took < 25*time.Second || took > 30*time.Second {
+		f.t.Errorf("it gave up after %v, want about 30s", took)
+	}
+	log := f.log.String()
+	if f.warnings() != 1 || !strings.Contains(log, reason) {
+		f.t.Errorf("want one warning, mentioning %q:\n%s", reason, log)
+	}
+	if strings.Contains(log+err.Error(), testServiceKey) || strings.Contains(log+err.Error(), testAdminToken) {
+		f.t.Error("it shows the key")
+	}
+}
+
+// warnings counts the warnings logged of requests that failed.
+func (f *fixture) warnings() int {
+	return strings.Count(f.log.String(), "a request to the server failed")
+}
+
+func TestRunSaysWhatItBacksUp(t *testing.T) {
+	f := newFixture(t)
+	f.server.save("a", 1, "one")
+	f.mustRun()
+	first, _, _ := strings.Cut(f.log.String(), "\n")
+	if !strings.Contains(first, "level=INFO") || !strings.Contains(first, "server="+f.server.URL) || !strings.Contains(first, "volume=dev") {
+		t.Errorf("the first line logged is %q, want the server and the Volume", first)
+	}
+}
+
+func TestNoSuchHost(t *testing.T) {
+	f := newFixture(t)
+	synctest.Test(t, func(t *testing.T) {
+		f.t = t
+		f.cfg.Server = &url.URL{Scheme: "https", Host: "flarefs.example.com:8443"}
+		n := &network{fault: during(0, forever, noSuchHost)}
+		f.cfg.client = n.use
+		start := time.Now()
+		err := f.run()
+		if err == nil || !strings.Contains(err.Error(), `"flarefs.example.com"`) || !strings.Contains(err.Error(), "check the server's address") {
+			t.Errorf("err = %v, want it to name the host, and say to check the address", err)
+		}
+		if took := time.Since(start); took != 0 || n.requests != 1 {
+			t.Errorf("it took %v and %d requests, want it to fail at once", took, n.requests)
+		}
+	})
+}
+
+func TestServerNeverReached(t *testing.T) {
+	for _, tt := range neverReached {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t)
+			synctest.Test(t, func(t *testing.T) {
+				f.t = t
+				f.cfg.client = (&network{fault: during(0, forever, tt.fault)}).use
+				start := time.Now()
+				err := f.run()
+				f.wantGaveUp(err, time.Since(start), tt.want)
+			})
+		})
+	}
+}
+
+// TestLastTryIsCutShort checks that the reason holds what failed before the
+// server's time ran out.
+func TestLastTryIsCutShort(t *testing.T) {
+	f := newFixture(t)
+	synctest.Test(t, func(t *testing.T) {
+		f.t = t
+		f.cfg.client = (&network{fault: func(n int, r *http.Request) (*http.Response, error) {
+			if n == 1 {
+				return refusesConnection(r)
+			}
+			return neverAnswers(r)
+		}}).use
+		start := time.Now()
+		err := f.run()
+		f.wantGaveUp(err, time.Since(start), "connection refused")
+		if !strings.Contains(err.Error(), "didn't answer in time") {
+			t.Errorf("err = %v, want it to say the last try got no answer", err)
+		}
+	})
+}
+
+func TestServerReachedInTime(t *testing.T) {
+	for _, tt := range neverReached {
+		if tt.name == "a server that never answers" {
+			continue // Its first try takes all the time there is.
+		}
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.server.save("a", 1, "one")
+			synctest.Test(t, func(t *testing.T) {
+				f.t = t
+				f.cfg.client = (&network{handler: f.server.serve, fault: during(0, 25*time.Second, tt.fault)}).use
+				f.mustRun()
+				if f.warnings() != 1 {
+					t.Errorf("want one warning:\n%s", f.log.String())
+				}
+			})
+		})
+	}
+}
+
+// slowBody gives a byte every second, until its request ends.
+type slowBody struct {
+	ctx context.Context
+	r   *bytes.Reader
+}
+
+func (b slowBody) Read(p []byte) (int, error) {
+	if err := sleep(b.ctx, time.Second); err != nil {
+		return 0, err
+	}
+	return b.r.Read(p[:1])
+}
+
+func (slowBody) Close() error { return nil }
+
+// TestSlowFirstAnswer checks that the time for the first answer doesn't cut
+// off one that's still arriving.
+func TestSlowFirstAnswer(t *testing.T) {
+	f := newFixture(t)
+	f.server.save("a", 1, "one")
+	synctest.Test(t, func(t *testing.T) {
+		f.t = t
+		start := time.Now()
+		f.cfg.client = (&network{handler: f.server.serve, fault: func(n int, r *http.Request) (*http.Response, error) {
+			if n > 1 {
+				return nil, nil
+			}
+			w := httptest.NewRecorder()
+			f.server.serve(w, r)
+			resp := w.Result()
+			resp.Body = slowBody{ctx: r.Context(), r: bytes.NewReader(w.Body.Bytes())}
+			return resp, nil
+		}}).use
+		f.mustRun()
+		if took := time.Since(start); took <= 30*time.Second || f.warnings() != 0 {
+			t.Errorf("it took %v, want longer than the limit, and no warning:\n%s", took, f.log.String())
+		}
+	})
+}
+
+// TestOutageAfterAnAnswer has the server go away for 9 minutes after the
+// export, while 8 downloads are under way.
+func TestOutageAfterAnAnswer(t *testing.T) {
+	chunks := []string{"1", "2", "3", "4", "5", "6", "7", "8"}
+	for _, tt := range outages {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.server.save("a", 1, chunks...)
+			f.cfg.Concurrency = len(chunks)
+			synctest.Test(t, func(t *testing.T) {
+				f.t = t
+				down := during(0, 9*time.Minute, tt.fault)
+				f.cfg.client = (&network{handler: f.server.serve, fault: func(n int, r *http.Request) (*http.Response, error) {
+					// The first request fails too, which has a warning of its own.
+					if n == 1 {
+						return unavailable(r)
+					}
+					if n == 2 {
+						return nil, nil
+					}
+					return down(n, r)
+				}}).use
+				m := f.mustRun()
+				f.wantSnapshot(m, []string{"file a", "list a 1"}, chunks...)
+				// One for the first request, one as the outage starts, and one
+				// 5 minutes later.
+				if f.warnings() != 3 {
+					t.Errorf("%d warnings, want 3:\n%s", f.warnings(), f.log.String())
+				}
+			})
+		})
+	}
+}
+
+// TestOutagesApart checks that each of two outages is logged as it starts.
+func TestOutagesApart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var o outage
+		for i, tt := range []struct {
+			after time.Duration
+			want  bool
+		}{{0, true}, {time.Second, false}, {90 * time.Second, false}, {2 * time.Minute, true}, {time.Second, false}} {
+			time.Sleep(tt.after)
+			if got := o.warn(); got != tt.want {
+				t.Errorf("failure %d: warn() = %t, want %t", i, got, tt.want)
+			}
+		}
+	})
+}
+
+func TestInterruptedWhileRetrying(t *testing.T) {
+	for _, tt := range outages {
+		if tt.name == "a host that isn't found" {
+			continue // It isn't tried again.
+		}
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t)
+			synctest.Test(t, func(t *testing.T) {
+				f.cfg.client = (&network{fault: during(0, forever, tt.fault)}).use
+				ctx, cancel := context.WithCancel(t.Context())
+				time.AfterFunc(10*time.Second, cancel)
+				start := time.Now()
+				err := Run(ctx, f.cfg)
+				if took := time.Since(start); !errors.Is(err, context.Canceled) || took != 10*time.Second {
+					t.Errorf("it ended with %v after %v, want it to stop at once at 10s", err, took)
+				}
+			})
+		})
+	}
+}
+
 func TestRefusedKey(t *testing.T) {
 	f := newFixture(t)
 	f.cfg.ServiceKey = "flarefs_sa_revoked"
@@ -1467,7 +1781,7 @@ func TestRateLimitIsNotAStall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := &client{server: server, volume: "dev", http: s.Client(), limit: newLimiter(100 << 10), retryFor: time.Second, backoff: time.Millisecond, stall: 100 * time.Millisecond}
+	c := &client{server: server, volume: "dev", http: s.Client(), limit: newLimiter(100 << 10), retryFor: time.Second, startFor: time.Second, backoff: time.Millisecond, stall: 100 * time.Millisecond}
 	start := time.Now()
 	a, err := c.get(t.Context(), "export", nil, 1<<20)
 	if err != nil || len(a.body) != 60<<10 || requests != 1 {
@@ -1491,7 +1805,7 @@ func TestRateLimitCountsASmallAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := &client{server: server, volume: "dev", http: s.Client(), limit: newLimiter(4 << 10), retryFor: time.Second, backoff: time.Millisecond, stall: time.Second}
+	c := &client{server: server, volume: "dev", http: s.Client(), limit: newLimiter(4 << 10), retryFor: time.Second, startFor: time.Second, backoff: time.Millisecond, stall: time.Second}
 	start := time.Now()
 	if _, err := c.get(t.Context(), "export", nil, 1<<20); err != nil {
 		t.Fatal(err)

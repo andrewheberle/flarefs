@@ -106,7 +106,7 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	var err error
 	var closeClient func()
-	if r.client, closeClient, err = newClient(cfg.Server, cfg.Volume, cfg.ServiceKey, cfg.Concurrency); err != nil {
+	if r.client, closeClient, err = newClient(cfg.Server, cfg.Volume, cfg.ServiceKey, cfg.Concurrency, cfg.Logger); err != nil {
 		return err
 	}
 	defer closeClient()
@@ -114,6 +114,8 @@ func Run(ctx context.Context, cfg Config) error {
 	if cfg.client != nil {
 		cfg.client(r.client)
 	}
+
+	r.log.Info("taking a Backup", slog.String("server", cfg.Server.String()), slog.String("volume", cfg.Volume))
 
 	var running context.Context
 	if r.backup, running, err = openWriter(ctx, cfg); err != nil {
