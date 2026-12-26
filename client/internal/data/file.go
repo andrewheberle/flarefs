@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"sync"
+	"sync/atomic"
 )
 
 // Readahead is how many bytes past what it has read a sequential reader
@@ -73,6 +74,13 @@ type File struct {
 	// read is the offset just past the furthest byte a sequential run of
 	// reads has reached, 0 before any read.
 	read int64
+	// run counts the bytes that run has read, each once, but for those of a
+	// read that wasn't sequential and began it. Once large is set, it stops.
+	run int64
+	// skipped holds the ranges before read that the run hasn't read, in no
+	// order: reads can arrive out of order, so one may still fill them. It
+	// holds at most maxSkipped.
+	skipped []byteRange
 	// window is how many bytes past read the next sequential read fetches
 	// ahead.
 	window int64
@@ -81,6 +89,10 @@ type File struct {
 	fetched int64
 	// exact is set for a File that fetches nothing ahead of its reads.
 	exact bool
+	// large is set while LargeRun bytes have been read in a row, so
+	// readahead gives way to reads of other files. It's written with mu
+	// held, and the store reads it without.
+	large atomic.Bool
 }
 
 // NewFile returns a File reading content from the store.
@@ -96,6 +108,14 @@ func NewExactFile(store *Store, content Content) *File {
 	f := NewFile(store, content)
 	f.exact = true
 	return f
+}
+
+// key says which file this is, for the store to tell its reads from others'.
+func (f *File) key() fileKey {
+	if f.content.ID != 0 {
+		return fileKey{id: f.content.ID}
+	}
+	return fileKey{file: f}
 }
 
 // Content returns the content the File reads.
@@ -132,7 +152,7 @@ func (f *File) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
 		for ; wanted < len(ss) && wanted <= i+ReadFetchesAhead; wanted++ {
 			f.store.Want(ctx, f.content.Extents[ss[wanted].extent])
 		}
-		got, err := f.store.ReadAt(ctx, f.content.Extents[s.extent], p[n:n+int(s.to-s.from)], s.from)
+		got, err := f.store.readAt(ctx, f.key(), f.content.Extents[s.extent], p[n:n+int(s.to-s.from)], s.from)
 		n += got
 		if err != nil {
 			return n, err
@@ -142,6 +162,49 @@ func (f *File) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
 		return n, io.EOF
 	}
 	return n, nil
+}
+
+// byteRange is the bytes from from to to, exclusive.
+type byteRange struct{ from, to int64 }
+
+// maxSkipped is the most skipped ranges a File remembers. Past it, it forgets
+// the oldest, whose bytes then never count as read: a reader that skips so
+// often may go on being taken for one of a smaller file.
+const maxSkipped = 128
+
+// countRun adds the bytes of a sequential read r to run, but for those the run
+// has read already, and sets large once they come to LargeRun. The caller
+// holds f.mu, and hasn't yet moved f.read.
+func (f *File) countRun(r byteRange) {
+	if f.large.Load() {
+		return
+	}
+	// The skipped bytes it fills, leaving what's either side of it.
+	var left []byteRange
+	for _, s := range f.skipped {
+		from, to := max(s.from, r.from), min(s.to, r.to)
+		if from >= to {
+			left = append(left, s)
+			continue
+		}
+		f.run += to - from
+		if s.from < from {
+			left = append(left, byteRange{s.from, from})
+		}
+		if to < s.to {
+			left = append(left, byteRange{to, s.to})
+		}
+	}
+	// The bytes past the furthest read so far.
+	if r.from > f.read {
+		left = append(left, byteRange{f.read, r.from})
+	}
+	f.run += max(0, r.to-max(r.from, f.read))
+	f.skipped = left[max(0, len(left)-maxSkipped):]
+	if f.run >= LargeRun {
+		f.large.Store(true)
+		f.skipped = nil
+	}
 }
 
 // readahead prefetches the chunks holding the window's bytes past a
@@ -168,9 +231,14 @@ func (f *File) readahead(ctx context.Context, ss []span) {
 	sequential := readFrom >= f.read-f.window && readFrom <= max(f.fetched, f.read+f.window)
 	if !sequential {
 		f.read, f.window, f.fetched = readTo, Readahead, chunksTo
+		f.run, f.skipped = 0, nil
+		if f.large.Swap(false) {
+			f.store.ahead.recheckQueue() // Its chunks may have the higher limit now.
+		}
 		f.mu.Unlock()
 		return
 	}
+	f.countRun(byteRange{readFrom, readTo})
 	f.read = max(f.read, readTo)
 	f.fetched = max(f.fetched, chunksTo)
 	// The chunks holding the window's bytes that aren't fetched yet, up to
@@ -182,7 +250,7 @@ func (f *File) readahead(ctx context.Context, ss []span) {
 		to := min(f.content.locate(horizon-1), f.content.locate(f.read-1)+MaxReadaheadChunks)
 		for i := from; i <= to; i++ {
 			e := f.content.Extents[i]
-			if !f.store.Prefetch(ctx, e) {
+			if !f.store.prefetch(ctx, f.key(), &f.large, e) {
 				break
 			}
 			f.fetched = e.Offset + int64(e.Length)

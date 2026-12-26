@@ -30,6 +30,9 @@ type Extent struct {
 
 // Content is a file's content at one Generation.
 type Content struct {
+	// ID is the file's ID, or 0 if whoever made the Content didn't know it.
+	// An ExtentCache sets it on those it holds.
+	ID         uint64
 	Generation uint64
 	Size       int64
 	Extents    []Extent
@@ -181,6 +184,7 @@ func (x *ExtentCache) Get(ctx context.Context, id uint64) (Content, error) {
 		x.mu.Unlock()
 
 		a.c, a.err = x.fetch(ctx, id, held.Content, resets)
+		a.c.ID = id
 		x.mu.Lock()
 		if a.err == nil && x.epoch == epoch {
 			x.byID[id] = cachedContent{Content: a.c}
@@ -309,6 +313,7 @@ func (x *ExtentCache) Put(id uint64, c Content) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	x.epoch++
+	c.ID = id
 	x.byID[id] = cachedContent{Content: c}
 	delete(x.asking, id)
 }

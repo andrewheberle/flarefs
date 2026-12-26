@@ -40,7 +40,30 @@ const MaxTransfers = ReadaheadTransfers + 8
 // from 8 to 16 in flight from home, and nothing past 4 from the office
 // (#127), so it stops at 16, which is about 4.4 MiB of such chunks, rather
 // than grow while throughput rises.
+//
+// While a read of another file waits on a download, a large file's readahead
+// is held to YieldingTransfers (#671).
 const ReadaheadTransfers = 16
+
+// YieldingTransfers is how many downloads readahead may have running for a
+// large file, or for no file, to start another while a read of another file
+// waits on a download, and for YieldFor after (#671). That read has a
+// transfer of its own, but shares the link with readahead's: at 64 Mbit/s a
+// 200 KiB file took 271 ms beside 6 and 561 ms beside 16 (#647). So it's 6,
+// as ReadaheadTransfers was before #505. Downloads already running carry on,
+// as a chunk cancelled would be downloaded, and billed, twice.
+const YieldingTransfers = 6
+
+// YieldFor is how long after the last read of another file stopped waiting
+// readahead goes on giving way (#671). Someone opening one small file often
+// opens another, and without it readahead would fill the link again between
+// them.
+const YieldFor = time.Second
+
+// LargeRun is how many bytes of a file have to be read in a row before its
+// readahead gives way to reads of other files (#671). Someone may be waiting
+// for a smaller file, which is soon read, so it keeps the ReadaheadTransfers.
+const LargeRun = 8 << 20
 
 // ReadaheadQueue is the most chunks readahead may have asked for and not
 // yet fetched, across every file, counting the ReadaheadTransfers
@@ -110,9 +133,9 @@ type Store struct {
 	limit int64
 	log   *slog.Logger
 	slots chan struct{}
-	// ahead holds a place for each chunk readahead is fetching, of
+	// ahead gives a place to each chunk readahead is fetching, of
 	// ReadaheadTransfers.
-	ahead chan struct{}
+	ahead *readaheadGate
 	// queued holds a place for each chunk readahead has asked for and not
 	// yet fetched, of ReadaheadQueue.
 	queued chan struct{}
@@ -166,7 +189,9 @@ type openedChunk struct {
 // flight is one fetch or check of a chunk, which concurrent readers share.
 type flight struct {
 	done chan struct{}
-	err  error
+	// downloading is closed once the chunk has to be downloaded.
+	downloading chan struct{}
+	err         error
 	// b is the chunk if it couldn't be cached, for the readers waiting on
 	// it: it may leave memory before they read it.
 	b []byte
@@ -232,7 +257,7 @@ func OpenStore(ctx context.Context, dir string, limit int64, f Fetcher, logger *
 		limit:        limit,
 		log:          logger,
 		slots:        make(chan struct{}, MaxTransfers),
-		ahead:        make(chan struct{}, ReadaheadTransfers),
+		ahead:        newReadaheadGate(),
 		queued:       make(chan struct{}, ReadaheadQueue),
 		lru:          list.New(),
 		byName:       map[[32]byte]*list.Element{},
@@ -465,8 +490,14 @@ func (s *Store) index(ctx context.Context) error {
 
 // ReadAt reads the extent's chunk into p from offset off within it, fetching
 // the chunk first if it isn't cached. It reads len(p) bytes unless the chunk
-// ends first.
+// ends first. It doesn't say which file it reads, as a File's reads do, so
+// every large file's readahead gives way to it.
 func (s *Store) ReadAt(ctx context.Context, e Extent, p []byte, off int64) (int, error) {
+	return s.readAt(ctx, fileKey{}, e, p, off)
+}
+
+// readAt is ReadAt for a read of file.
+func (s *Store) readAt(ctx context.Context, file fileKey, e Extent, p []byte, off int64) (int, error) {
 	k, err := s.key()
 	if err != nil {
 		return 0, err
@@ -485,7 +516,7 @@ func (s *Store) ReadAt(ctx context.Context, e Extent, p []byte, off int64) (int,
 	// gone or no longer opens, is fetched again.
 	var unsealed bool
 	for range 2 {
-		b, downloaded, err := s.ensure(ctx, k, name, e, false)
+		b, downloaded, err := s.ensure(ctx, k, name, e, false, &file)
 		waited = waited || downloaded
 		if err != nil {
 			return 0, err
@@ -745,13 +776,22 @@ func (s *Store) Put(hash [32]byte, b []byte) error {
 }
 
 // Prefetch fetches the extent's chunk in the background, if it isn't cached,
-// once one of the ReadaheadTransfers places is free. The fetch carries on
-// after ctx ends, until Close, but is traced as part of its span.
+// once one of the ReadaheadTransfers places is free. As no reader is known to
+// want it, it gives way to any read waiting on a download, and for YieldFor
+// after: it then starts only with fewer than YieldingTransfers places taken.
+// The fetch carries on after ctx ends, until Close, but is traced as part of
+// its span.
 //
 // It reports whether the chunk is cached or on its way. It refuses, without
 // waiting, a chunk past the ReadaheadQueue already waiting or downloading,
 // and once the Store is closed.
 func (s *Store) Prefetch(ctx context.Context, e Extent) bool {
+	return s.prefetch(ctx, fileKey{}, nil, e)
+}
+
+// prefetch is Prefetch for file's readahead, which gives way to reads of other
+// files while large is set.
+func (s *Store) prefetch(ctx context.Context, file fileKey, large *atomic.Bool, e Extent) bool {
 	k, err := s.key()
 	if err != nil {
 		return false
@@ -767,22 +807,26 @@ func (s *Store) Prefetch(ctx context.Context, e Extent) bool {
 	default:
 		return false
 	}
+	// Asked for here rather than in the background, so chunks are fetched in
+	// the order they're asked for.
+	p := s.ahead.ask(file, large)
 	ok := s.goBackground(ctx, func(ctx context.Context) {
 		defer func() { <-s.queued }()
+		defer s.ahead.leave(p)
 		if s.cached(name) {
 			return
 		}
 		select {
-		case s.ahead <- struct{}{}:
+		case <-p.ready:
 		case <-ctx.Done():
 			return
 		}
-		defer func() { <-s.ahead }()
-		if _, _, err := s.ensure(ctx, k, name, e, true); err != nil {
+		if _, _, err := s.ensure(ctx, k, name, e, true, nil); err != nil {
 			s.log.DebugContext(ctx, "prefetching a chunk", logattr.Local("chunk", hex.EncodeToString(e.Hash[:])), logattr.Local("err", err))
 		}
 	})
 	if !ok {
+		s.ahead.leave(p)
 		<-s.queued
 	}
 	return ok
@@ -806,7 +850,7 @@ func (s *Store) Want(ctx context.Context, e Extent) {
 		if s.cached(name) {
 			return
 		}
-		if _, _, err := s.ensure(ctx, k, name, e, false); err != nil {
+		if _, _, err := s.ensure(ctx, k, name, e, false, nil); err != nil {
 			s.log.DebugContext(ctx, "fetching a wanted chunk", logattr.Local("chunk", hex.EncodeToString(e.Hash[:])), logattr.Local("err", err))
 		}
 	})
@@ -824,8 +868,10 @@ func (s *Store) cached(name [32]byte) bool {
 // disk and checked, and b is nil; or, if it couldn't be cached, b is its
 // bytes, which nothing may change. Readers of the same chunk share one
 // fetch, which carries on if they give up. readahead says readahead is
-// asking, which a fetch it starts records.
-func (s *Store) ensure(ctx context.Context, k *sealer, name [32]byte, e Extent, readahead bool) (b []byte, downloaded bool, err error) {
+// asking, which a fetch it starts records. reader is the file a read is
+// waiting to read, or nil if none is: readahead for other files gives way
+// while it waits on a download.
+func (s *Store) ensure(ctx context.Context, k *sealer, name [32]byte, e Extent, readahead bool, reader *fileKey) (b []byte, downloaded bool, err error) {
 	s.mu.Lock()
 	if el, ok := s.byName[name]; ok {
 		c := el.Value.(*chunk)
@@ -849,7 +895,7 @@ func (s *Store) ensure(ctx context.Context, k *sealer, name [32]byte, e Extent, 
 	}
 	fl, ok := s.flights[name]
 	if !ok {
-		fl = &flight{done: make(chan struct{}), readahead: readahead}
+		fl = &flight{done: make(chan struct{}), downloading: make(chan struct{}), readahead: readahead}
 		if !s.goBackground(ctx, func(ctx context.Context) { s.run(ctx, k, name, e, fl) }) {
 			s.mu.Unlock()
 			return nil, false, ErrClosed
@@ -857,6 +903,23 @@ func (s *Store) ensure(ctx context.Context, k *sealer, name [32]byte, e Extent, 
 		s.flights[name] = fl
 	}
 	s.mu.Unlock()
+	if reader != nil {
+		// Not while the flight only checks a cached copy, which takes none of
+		// the link.
+		select {
+		case <-fl.downloading:
+		case <-fl.done:
+		case <-ctx.Done():
+		}
+		// Asked again, as with several ready the select above picks any of
+		// them: a read that has nothing to wait for doesn't count.
+		select {
+		case <-fl.done:
+		case <-ctx.Done():
+		default:
+			defer s.ahead.reading(*reader)()
+		}
+	}
 	select {
 	case <-fl.done:
 		return fl.b, fl.downloaded, fl.err
@@ -871,6 +934,7 @@ func (s *Store) run(ctx context.Context, k *sealer, name [32]byte, e Extent, fl 
 	err := s.check(ctx, k, name, e)
 	if err != nil {
 		fl.downloaded = true
+		close(fl.downloading)
 		fl.b, err = s.download(ctx, k, name, e)
 		if err == nil && fl.readahead {
 			s.readaheads.Add(1)
