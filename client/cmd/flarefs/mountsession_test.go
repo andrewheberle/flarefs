@@ -369,3 +369,49 @@ func TestSignInChecks(t *testing.T) {
 		t.Errorf("mount = %v", err)
 	}
 }
+
+// TestSessionStatsAddUp checks that the counts of the Sessions before the
+// current one are added to its own, one counted after it was replaced
+// included, so that a metric never goes back.
+func TestSessionStatsAddUp(t *testing.T) {
+	open := func() (s *session.Session, reconnects func(want uint64)) {
+		var mu sync.Mutex
+		var last session.Transport
+		s, err := session.Open(t.Context(), session.Config{MinBackoff: time.Millisecond, Dialer: dialerFunc(func(ctx context.Context) (session.Transport, error) {
+			tr, err := (&helloDialer{}).Dial(ctx)
+			mu.Lock()
+			defer mu.Unlock()
+			last = tr
+			return tr, err
+		})})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.Close() })
+		return s, func(want uint64) {
+			t.Helper()
+			mu.Lock()
+			drop := last.(*helloTransport)
+			mu.Unlock()
+			drop.once.Do(func() { close(drop.closed) })
+			for deadline := time.Now().Add(10 * time.Second); s.Stats().Reconnects != want; time.Sleep(time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatalf("%d reconnects, want %d", s.Stats().Reconnects, want)
+				}
+			}
+		}
+	}
+	first, firstReconnects := open()
+	firstReconnects(1)
+	second, secondReconnects := open()
+	secondReconnects(1)
+	m := &mountSession{caller: &lazyCaller{}, past: []*session.Session{first}}
+	m.caller.s.Store(second)
+	if n := m.stats().Reconnects; n != 2 {
+		t.Errorf("%d reconnects over both Sessions, want 2", n)
+	}
+	firstReconnects(2)
+	if n := m.stats().Reconnects; n != 3 {
+		t.Errorf("%d reconnects after a late one of the first Session, want 3", n)
+	}
+}
