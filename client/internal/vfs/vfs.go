@@ -274,10 +274,12 @@ type Versioned interface {
 	// the open's version, given the file's Generation as it is now. It's
 	// true whatever gen is once there has been an open of a later version.
 	// It can wait for a save of this machine's that's under way, whose
-	// Generation gen may be.
+	// Generation gen may be. The answer means nothing once the open has
+	// closed, even if it was asked before: check that it's still open after.
 	Superseded(gen uint64) bool
 	// At returns e, the file as it is now, with the size and times it has in
-	// the open's version.
+	// the open's version. Like Superseded's, the answer means nothing once
+	// the open has closed.
 	At(e Entry) Entry
 }
 

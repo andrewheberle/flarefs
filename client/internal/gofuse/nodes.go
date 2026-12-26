@@ -98,11 +98,56 @@ func (n *nodes) state(node uint64) (open *openFile, left bool) {
 	return n.openLocked(node), n.left[node]
 }
 
+// has reports whether open is still one of the node's open files. Release
+// takes it off the node before it closes it, so what open said before this
+// was said while it was open.
+func (n *nodes) has(node uint64, open *openFile) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return slices.Contains(n.opens[node], open)
+}
+
 // older reports whether the node is of an older version than e, its file as
 // it is now. open is one of its open files, or nil.
+//
+// The kernel's close doesn't wait for the release, so open can close while
+// it's asked. It then says it's superseded, having no version any more, so
+// its answer doesn't count, and another open is asked (#726).
 func (n *nodes) older(node uint64, e vfs.Entry) (open *openFile, older bool) {
-	open, left := n.state(node)
-	return open, left || open != nil && superseded(open.File, e.Generation)
+	for {
+		open, left := n.state(node)
+		if open == nil {
+			return nil, left
+		}
+		// Asked without the lock, as it can wait for a save.
+		older := left || superseded(open.File, e.Generation)
+		if n.has(node, open) {
+			return open, older
+		}
+	}
+}
+
+// attributes returns e, the node's file as it is now, as the node shows it:
+// an older version has a size and times of its own. ok is false if that
+// version has gone, with the last of the opens the node was left to.
+func (n *nodes) attributes(node uint64, e vfs.Entry) (shown vfs.Entry, ok bool) {
+	for {
+		open, older := n.older(node, e)
+		if !older {
+			return e, true
+		}
+		if open == nil {
+			return e, false
+		}
+		v, ok := open.File.(vfs.Versioned)
+		if !ok {
+			return e, true
+		}
+		// As in older: once closed, it has the size from when it was opened.
+		if shown := v.At(e); n.has(node, open) {
+			return shown, true
+		}
+	}
 }
 
 // lookup returns the node of the file or folder e, for a reply that gives it
@@ -114,7 +159,6 @@ func (n *nodes) lookup(e vfs.Entry) uint64 {
 	}
 	for {
 		node := n.node(e.ID)
-		// Asked without the lock, as it can wait for a save.
 		open, older := n.older(node, e)
 		n.mu.Lock()
 		if n.nodeLocked(e.ID) != node {
@@ -192,7 +236,7 @@ func (n *nodes) open(node uint64, f *openFile) bool {
 			n.addLocked(node, f)
 			return true
 		}
-		// Asked without the lock, as in lookup.
+		// Asked without the lock, as in older.
 		n.mu.Unlock()
 		older := superseded(f.File, 0)
 		n.mu.Lock()

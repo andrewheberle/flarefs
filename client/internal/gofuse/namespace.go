@@ -23,7 +23,7 @@ func (r *rawFS) Open(cancel <-chan struct{}, in *fuse.OpenIn, out *fuse.OpenOut)
 	if open != nil && !older {
 		// Found out before it's opened, which can call the server.
 		if e, err := r.fsys.GetInfo(ctx, id); err == nil {
-			older = superseded(open.File, e.Generation)
+			_, older = r.nodes.older(in.NodeId, e)
 		}
 	}
 	if older {
@@ -217,8 +217,8 @@ func (r *rawFS) SetAttr(cancel <-chan struct{}, in *fuse.SetAttrIn, out *fuse.At
 		}
 	}
 	// Never ESTALE, by now: the kernel would make the change again.
-	open, older := r.nodes.older(in.NodeId, e)
-	return r.attrOut(out, e, open, older)
+	e, _ = r.nodes.attributes(in.NodeId, e)
+	return r.attrOut(out, e)
 }
 
 // toucher is a file system that can set a file's times as a change to
