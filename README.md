@@ -282,6 +282,18 @@ The design review's plan is in phases. Phases 0 and 1 (decisions and spikes) are
 
 Releases are on [GitHub Releases](https://github.com/andrewheberle/flarefs/releases), with the client for Linux and Windows on amd64 and arm64. Every 0.x release is a pre-release. The client needs a server to mount: [docs/deploying.md](docs/deploying.md) covers deploying the Worker to your own Cloudflare account, and [docs/operating.md](docs/operating.md) running it.
 
+- **Debian and Ubuntu:** from v0.11.0 on, add the apt repository, for amd64 and arm64, and `apt upgrade` then moves to each new release:
+
+  ```sh
+  sudo install -d -m 755 /etc/apt/keyrings
+  sudo curl -fsSL https://packages.hebs.net.au/flarefs/pubkey.gpg -o /etc/apt/keyrings/flarefs.asc
+  echo "deb [signed-by=/etc/apt/keyrings/flarefs.asc] https://packages.hebs.net.au/flarefs stable main" |
+    sudo tee /etc/apt/sources.list.d/flarefs.list
+  sudo apt update
+  sudo apt install flarefs
+  ```
+
+  It installs the same `.deb` as a release has, which you can still download and install by hand instead. The repository lists only the newest version.
 - **Linux:** install the `.deb` or `.rpm`, which puts `flarefs` in `/usr/bin`, pulls in `fuse3`, and installs systemd units that keep **Volumes** mounted, for a user or with a service key ([docs/using.md](docs/using.md)), and that take a daily **Backup** ([docs/operating.md](docs/operating.md#scheduling-backups)). None is enabled. Or unpack the `.tar.gz`, which has the units in `contrib/systemd`, and install FUSE 3 yourself.
 - **Windows:** install [WinFsp](https://winfsp.dev) first, such as with `winget install WinFsp.WinFsp`, then the `.msi` (amd64), which refuses to install without WinFsp. It puts `flarefs.exe` in `C:\Program Files\FlareFS`, adds that to the machine's `PATH`, and registers the client with the WinFsp Launcher, so "Map network drive" mounts **Volumes** and "Reconnect at sign-in" mounts them at each sign-in, as [client/contrib/windows](client/contrib/windows/README.md) describes from its step 3. An upgrade while **Volumes** are mounted replaces `flarefs.exe` at the next restart, so disconnect the drives first or restart afterwards. Uninstalling leaves each user's cache, config and stored token. On arm64, or without an installer, unpack the `.zip` instead and register the Launcher with the script in `client/contrib/windows`. `flarefs.exe` and the MSI are Authenticode-signed (ADR 0033).
 - **Container:** `ghcr.io/andrewheberle/flarefs`, in releases after v0.7.0, for unattended work such as **Backups** ([docs/operating.md](docs/operating.md#scheduling-backups)). It can't mount a **Volume** (ADR 0045).
