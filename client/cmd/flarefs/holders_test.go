@@ -184,7 +184,8 @@ type keptDialer struct {
 	lookups atomic.Int32
 	// held, if it's set, has the first connection leave lookups
 	// unanswered, and is sent on as each one arrives.
-	held  chan struct{}
+	held chan struct{}
+	// dials counts the connections made, to tell the first.
 	dials atomic.Int32
 }
 
@@ -193,7 +194,7 @@ func (d *keptDialer) Dial(ctx context.Context) (session.Transport, error) {
 	if err != nil {
 		return t, err
 	}
-	kt := &keptTransport{helloTransport: t.(*helloTransport), d: d, hold: d.held != nil && d.dials.Add(1) == 1}
+	kt := &keptTransport{helloTransport: t.(*helloTransport), kept: d, hold: d.held != nil && d.dials.Add(1) == 1}
 	d.made <- kt
 	return kt, nil
 }
@@ -201,7 +202,7 @@ func (d *keptDialer) Dial(ctx context.Context) (session.Transport, error) {
 // keptTransport is a keptDialer's connection.
 type keptTransport struct {
 	*helloTransport
-	d *keptDialer
+	kept *keptDialer
 	// hold is whether lookups go unanswered.
 	hold bool
 }
@@ -212,14 +213,14 @@ func (t *keptTransport) Write(ctx context.Context, b []byte) error {
 		return err
 	}
 	if m.GetLookup() != nil {
-		select {
-		case <-t.closed:
+		// A closed connection refuses the lookup, so it doesn't reach the
+		// server and isn't counted.
+		if t.isClosed() {
 			return errors.New("closed")
-		default:
 		}
-		t.d.lookups.Add(1)
+		t.kept.lookups.Add(1)
 		if t.hold {
-			t.d.held <- struct{}{}
+			t.kept.held <- struct{}{}
 			return nil
 		}
 	}

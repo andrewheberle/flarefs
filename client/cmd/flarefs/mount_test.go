@@ -172,10 +172,8 @@ func (t *helloTransport) Read(ctx context.Context) ([]byte, error) {
 // does, rather than answering it: a reply to a message sent after the drop
 // would let a call succeed on a connection that has gone.
 func (t *helloTransport) Write(_ context.Context, b []byte) error {
-	select {
-	case <-t.closed:
+	if t.isClosed() {
 		return errors.New("closed")
-	default:
 	}
 	var m flarefsv1.ClientMessage
 	if err := proto.Unmarshal(b, &m); err != nil {
@@ -206,6 +204,16 @@ func (t *helloTransport) Write(_ context.Context, b []byte) error {
 	}
 	t.replies <- reply
 	return nil
+}
+
+// isClosed is whether Close has been called.
+func (t *helloTransport) isClosed() bool {
+	select {
+	case <-t.closed:
+		return true
+	default:
+		return false
+	}
 }
 
 func (t *helloTransport) Ping(context.Context) error { return nil }
