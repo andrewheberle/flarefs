@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"maps"
@@ -1052,6 +1053,58 @@ func TestSlowFirstAnswer(t *testing.T) {
 			t.Errorf("it took %v, want longer than the limit, and no warning:\n%s", took, f.log.String())
 		}
 	})
+}
+
+// cutShort is a body that breaks before its end.
+type cutShort struct{ io.ReadCloser }
+
+func (b cutShort) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err == io.EOF {
+		err = io.ErrUnexpectedEOF
+	}
+	return n, err
+}
+
+// TestFirstAnswerCutShort checks that the server has answered once good
+// headers arrive: a body that breaks after the time for the first answer is
+// tried again, for as long as after any answer.
+func TestFirstAnswerCutShort(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		// broken is how long the server goes on cutting its answers short.
+		broken time.Duration
+		gaveUp bool
+	}{
+		{"once", time.Second, false},
+		{"for 8 minutes", 8 * time.Minute, false},
+		{"for good", forever, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.server.save("a", 1, "one")
+			synctest.Test(t, func(t *testing.T) {
+				f.t = t
+				start := time.Now()
+				f.cfg.client = (&network{handler: f.server.serve, fault: during(0, tt.broken, func(r *http.Request) (*http.Response, error) {
+					// 40 bytes, at one a second.
+					body := slowBody{ctx: r.Context(), r: bytes.NewReader(make([]byte, 40))}
+					return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: cutShort{body}}, nil
+				})}).use
+				if !tt.gaveUp {
+					f.mustRun()
+				} else if err := f.run(); err == nil || !strings.Contains(err.Error(), "unexpected EOF") {
+					t.Errorf("err = %v, want one saying the answer was cut short", err)
+				} else if took := time.Since(start); took < 9*time.Minute || took > 11*time.Minute {
+					t.Errorf("it gave up after %v, want about 10m", took)
+				}
+				first, _, _ := strings.Cut(f.log.String(), "for_up_to=")
+				if !strings.Contains(first, "trying again") || !strings.Contains(f.log.String(), "for_up_to=10m0s") {
+					t.Errorf("want a warning that it tries again for up to 10 minutes:\n%s", f.log.String())
+				}
+			})
+		})
+	}
 }
 
 // TestOutageAfterAnAnswer has the server go away for 9 minutes after the

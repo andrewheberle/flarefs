@@ -91,8 +91,8 @@ type client struct {
 	// in tests.
 	retryFor, startFor, backoff, stall time.Duration
 
-	// answered is whether the server has given an answer that isn't tried
-	// again.
+	// answered is whether the headers of an answer have arrived, other than a
+	// 429 or 5xx.
 	answered atomic.Bool
 	outage   outage
 }
@@ -329,9 +329,6 @@ func (c *client) do(ctx context.Context, r request) (answer, error) {
 		case passing(a.status):
 			err = fmt.Errorf("the server answered %d %s", a.status, http.StatusText(a.status))
 		default:
-			if !c.answered.Swap(true) {
-				c.outage.over()
-			}
 			return a, nil
 		}
 		if errors.Is(err, errNoAnswer) && last != nil {
@@ -411,15 +408,16 @@ func (c *client) try(ctx context.Context, r request, startBy time.Time) (answer,
 		return answer{}, causeOf(ctx, withoutURL(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
+	// The address is right, even if the body is then cut short. It also ends
+	// the wait for startBy, as the first page can take longer than startFor to
+	// arrive on a slow line, or under a low rate limit.
+	if !passing(resp.StatusCode) && !c.answered.Swap(true) {
+		c.outage.over()
+	}
 	if resp.StatusCode >= http.StatusBadRequest && !passing(resp.StatusCode) {
 		// It's final, and only its status is used, so a body that stalls or is
 		// cut short mustn't have it tried again.
 		return answer{status: resp.StatusCode, header: resp.Header}, nil
-	}
-	if !passing(resp.StatusCode) {
-		// The address is right. The first page can take longer than startFor
-		// to arrive on a slow line, or under a low rate limit.
-		late.Stop()
 	}
 	var body bytes.Buffer
 	buf := make([]byte, 32<<10)
