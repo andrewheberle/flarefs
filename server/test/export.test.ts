@@ -448,7 +448,7 @@ describe("an export", () => {
       expect(foldersHeld()[kept]).toEqual(["kept", "2", String(NOW), String(NOW), String(NOW + HOUR), "ana@example.com", "device-1", "desk-1"]);
 
       const newer = makeAndDelete("AGAIN", NOW + DAY);
-      restoreFolder(sql, { session: "a", id: Number(restored), path: [] }, NOW + DAY);
+      restoreFolder(sql, "a", { kind: "deleted", id: Number(restored) }, NOW + DAY);
       finished = exportAll(sql, destination, { kind: "since", finished }, () => NOW + 2n * DAY);
       expect(Object.keys(foldersHeld()).sort()).toEqual([kept, newer].sort());
 
@@ -729,7 +729,7 @@ describe("an export", () => {
         (): void => {
           const id = pick(sql.exec<{ ino: number }>("SELECT ino FROM departed_folders").toArray())?.ino;
           if (id !== undefined) {
-            restoreFolder(sql, { session: "a", id, path: [] }, now);
+            restoreFolder(sql, "a", { kind: "deleted", id }, now);
           }
         },
         (): void => void expireFolders(sql, now, 1 + random(3), now),

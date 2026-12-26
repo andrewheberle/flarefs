@@ -951,7 +951,7 @@ export function listDeleted(sql: SqlStorage, page: DeletedPage): { files: Delete
   // one file's or folder's, so no two rows compare equal.
   const where = (first: string): string => [first, ...conditions].join(" AND ");
   // A record without history yet, for a file a Handle keeps open, isn't listed.
-  const files = `SELECT lineage, ino, path, 0 AS win_attrs, NULL AS btime, NULL AS mtime, deleted_ns, principal, device, machine FROM departed
+  const files = `SELECT lineage, ino, path, 0 AS win_attrs, '0' AS btime, '0' AS mtime, deleted_ns, principal, device, machine FROM departed
     WHERE ${where("EXISTS (SELECT 1 FROM history h WHERE h.lineage = departed.lineage)")}`;
   const folders = `UNION ALL SELECT NULL, ino, path, win_attrs, CAST(btime_ns AS TEXT), CAST(mtime_ns AS TEXT), deleted_ns, principal, device, machine
     FROM departed_folders WHERE ${where("TRUE")}`;

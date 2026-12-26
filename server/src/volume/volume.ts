@@ -244,14 +244,10 @@ export function open(sql: SqlStorage, request: OpenRequest, now: bigint): OpenRe
   return { entry, created: true, handle: handleOn(entry.id) };
 }
 
-/** What {@link restoreFolder} is asked to do. */
-export interface RestoreFolderRequest {
-  readonly session: string;
-  /** The ID of the deleted folder to make again at its path, or 0 to make what's missing from {@link path}. */
-  readonly id: number;
-  /** With an ID of 0, the path of a folder from the root. */
-  readonly path: readonly string[];
-}
+/** What {@link restoreFolder} makes: the deleted folder with an ID, at its path, or the folders missing from a path. */
+export type FolderToRestore =
+  | { readonly kind: "deleted"; readonly id: number }
+  | { readonly kind: "missing"; readonly path: readonly string[] };
 
 /** A folder {@link restoreFolder} made. */
 export interface RestoredFolder {
@@ -271,16 +267,11 @@ export interface RestoredFolder {
  * has its name ({@link Code.EXISTS}), or as {@link open} does for a folder on
  * the way.
  */
-export function restoreFolder(sql: SqlStorage, request: RestoreFolderRequest, now: bigint): RestoredFolder[] {
-  const { session, id } = request;
-  const deleted = id === 0 ? null : deletedFolders(sql, [id]).get(id);
-  if (deleted === undefined) {
-    throw new Refusal(Code.NOT_FOUND, `no deleted folder with ID ${String(id)} is recorded`);
+export function restoreFolder(sql: SqlStorage, session: string, folder: FolderToRestore, now: bigint): RestoredFolder[] {
+  const path = folder.kind === "missing" ? folder.path : deletedFolders(sql, [folder.id]).get(folder.id)?.path;
+  if (path === undefined) {
+    throw new Refusal(Code.NOT_FOUND, "no delete of a folder with that ID is recorded");
   }
-  if (deleted !== null && request.path.length > 0) {
-    throw new Refusal(Code.INVALID_ARGUMENT, "give a deleted folder's ID or a path, not both");
-  }
-  const path = deleted?.path ?? request.path;
   checkPath(path);
   const made: { readonly id: number; readonly record: FolderRecord | null }[] = [];
   for (let depth = 1; depth <= path.length; depth++) {
@@ -292,7 +283,7 @@ export function restoreFolder(sql: SqlStorage, request: RestoreFolderRequest, no
       {
         session,
         path: at,
-        disposition: deleted !== null && last ? Disposition.CREATE : Disposition.OPEN_IF,
+        disposition: folder.kind === "deleted" && last ? Disposition.CREATE : Disposition.OPEN_IF,
         want: Want.FOLDER,
         attributes: record?.attributes ?? 0,
         access: 0, // So it registers no Handle.

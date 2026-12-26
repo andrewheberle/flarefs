@@ -1498,7 +1498,7 @@ describe("restoring deleted folders", () => {
   it("makes the folder and those missing above it, each with its attributes and times, and drops their records", async () => {
     const result = await inVolume((sql) => {
       const { b } = deleteTree(sql);
-      const made = restoreFolder(sql, { session: "a", id: b, path: [] }, LATER);
+      const made = restoreFolder(sql, "a", { kind: "deleted", id: b }, LATER);
       return { b, made, a: infoOf(sql, ["A"]), restored: infoOf(sql, ["A", "B"]), left: deletedFiles(sql, EVERYTHING).files.map((f) => f.path.join("/")) };
     });
     expect(result.a).toEqual(A);
@@ -1515,8 +1515,8 @@ describe("restoring deleted folders", () => {
       const plain = mkdir(sql, ["a"], NOW + seconds(50));
       setInfo(sql, { id: plain.id, createdNs: 7n }, NOW + seconds(50));
       const path = ["A", "B", "C", "New"];
-      const made = restoreFolder(sql, { session: "a", id: 0, path }, LATER);
-      const again = restoreFolder(sql, { session: "a", id: 0, path }, LATER);
+      const made = restoreFolder(sql, "a", { kind: "missing", path }, LATER);
+      const again = restoreFolder(sql, "a", { kind: "missing", path }, LATER);
       return { made, again, there: infoOf(sql, ["A"]), b: infoOf(sql, ["A", "B"]), c: infoOf(sql, ["A", "B", "C"]), plain: infoOf(sql, path) };
     });
     expect(result.made.map((m) => [m.entry.name, m.from !== null])).toEqual([["B", true], ["C", true], ["New", false]]);
@@ -1549,7 +1549,7 @@ describe("restoring deleted folders", () => {
       let refused: unknown;
       try {
         // As the object runs each call.
-        storage.transactionSync(() => restoreFolder(sql, { session: "a", id: id === null ? 9_999 : ids[id], path: [] }, LATER));
+        storage.transactionSync(() => restoreFolder(sql, "a", { kind: "deleted", id: id === null ? 9_999 : ids[id] }, LATER));
       } catch (err) {
         refused = err;
       }
@@ -1621,6 +1621,8 @@ describe("restoring deleted folders over a Session", () => {
     const { id } = await deleteFolder(a, folder, "Payroll");
     await a.call({ case: "open", value: { path: [folder, "payroll"], disposition: Disposition.CREATE, want: Want.FILE } });
     expect(resultOf(await a.call({ case: "restoreFolder", value: { id } }), "error").code).toBe(Code.EXISTS);
+    const both = await a.call({ case: "restoreFolder", value: { id, path: ["Docs"] } });
+    expect(resultOf(both, "error").code).toBe(Code.INVALID_ARGUMENT);
     const { files } = resultOf(await a.call({ case: "listDeleted", value: { path: [folder], folders: true } }), "listDeleted");
     expect(files.map((f) => f.id)).toEqual([id]);
     expect(JSON.stringify(log.mock.calls)).not.toContain("restored a folder");

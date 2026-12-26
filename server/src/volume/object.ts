@@ -139,6 +139,7 @@ import {
   rename,
   setDelete,
   restoreFolder,
+  type FolderToRestore,
   setInfo,
   unlink,
   type Entry,
@@ -2026,8 +2027,12 @@ export class VolumeObject extends DurableObject<Env> {
    */
   private restoreFolder(id: bigint, call: RestoreFolder, attachment: Attachment, session: string, now: bigint): Reply {
     const { sql } = this.ctx.storage;
-    const request = { session, id: toId(call.id), path: call.path };
-    const made = this.ctx.storage.transactionSync(() => restoreFolder(sql, request, now));
+    const deleted = toId(call.id);
+    if (deleted !== 0 && call.path.length > 0) {
+      throw new Refusal(Code.INVALID_ARGUMENT, "give a deleted folder's ID or a path, not both");
+    }
+    const folder: FolderToRestore = deleted === 0 ? { kind: "missing", path: call.path } : { kind: "deleted", id: deleted };
+    const made = this.ctx.storage.transactionSync(() => restoreFolder(sql, session, folder, now));
     for (const { entry, from } of made) {
       if (from !== null) {
         console.log({
@@ -2038,7 +2043,7 @@ export class VolumeObject extends DurableObject<Env> {
           machine: sessionBy(sql, session).machine,
           folder: entry.id,
           from,
-          asked: from === request.id,
+          asked: from === deleted,
         });
       }
     }

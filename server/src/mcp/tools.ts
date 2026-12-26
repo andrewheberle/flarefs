@@ -348,14 +348,18 @@ export const TOOLS: readonly Tool[] = [
           const next = page.more && last !== undefined ? writeCursor(scope, [last.deletedNs.toString(), last.id.toString()]) : null;
           return {
             content: json({
-              files: page.files.map((f) => ({
-                kind: f.folder === undefined ? "file" : "folder",
-                ...(f.folder === undefined ? { file_id: f.id.toString() } : {}),
-                path: joinPath(f.path),
-                deleted: isoTime(f.deletedNs),
-                ...byField("deleted_by", f),
-                ...(f.folder === undefined ? { size: Number(f.newest?.size ?? 0n), generation: Number(f.newest?.generation ?? 0n) } : {}),
-              })),
+              files: page.files.map((f) => {
+                const deleted = { path: joinPath(f.path), deleted: isoTime(f.deletedNs), ...byField("deleted_by", f) };
+                return f.folder === undefined
+                  ? {
+                      kind: "file",
+                      file_id: f.id.toString(),
+                      ...deleted,
+                      size: Number(f.newest?.size ?? 0n),
+                      generation: Number(f.newest?.generation ?? 0n),
+                    }
+                  : { kind: "folder", ...deleted };
+              }),
               ...(next === null ? {} : { next_cursor: next }),
             }),
             file: null,
