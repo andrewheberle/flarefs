@@ -91,7 +91,9 @@ func (s *slowServer) save(id uint64, changed int) []*flarefsv1.Change {
 }
 
 func (s *slowServer) Call(_ context.Context, m *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
-	time.Sleep(slowCall)
+	// Half the time each way, so a push can overtake an answer.
+	time.Sleep(slowCall / 2)
+	defer time.Sleep(slowCall / 2)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	switch call := m.GetCall().(type) {
