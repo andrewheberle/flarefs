@@ -492,6 +492,9 @@ func (v *Volume) SetInvalidator(inv vfs.Invalidator) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	v.inval = inv
+	v.signIn.mu.Lock()
+	v.signIn.dropper, _ = inv.(vfs.ContentDropper)
+	v.signIn.mu.Unlock()
 	v.tell(v.cur.Load())
 }
 
@@ -587,10 +590,12 @@ func (v *Volume) Lookup(ctx context.Context, parent uint64, name string) (vfs.En
 // mount is Signed out.
 func (v *Volume) GetInfo(ctx context.Context, id uint64) (vfs.Entry, error) {
 	if id == vfs.RootID {
-		if e, ok := v.signedOutRoot(ctx); ok {
-			return e, nil
-		}
+		return v.rootInfo(ctx, func() (vfs.Entry, error) { return v.getInfo(ctx, id) })
 	}
+	return v.getInfo(ctx, id)
+}
+
+func (v *Volume) getInfo(ctx context.Context, id uint64) (vfs.Entry, error) {
 	e, id, err := v.on(ctx, id)
 	if err != nil {
 		return vfs.Entry{}, err
@@ -730,10 +735,12 @@ func (v *Volume) Truncate(ctx context.Context, id uint64, size int64) error {
 // Signed out.
 func (v *Volume) Resolve(ctx context.Context, path []string) (vfs.Entry, error) {
 	if len(path) == 0 {
-		if e, ok := v.signedOutRoot(ctx); ok {
-			return e, nil
-		}
+		return v.rootInfo(ctx, func() (vfs.Entry, error) { return v.resolve(ctx, path) })
 	}
+	return v.resolve(ctx, path)
+}
+
+func (v *Volume) resolve(ctx context.Context, path []string) (vfs.Entry, error) {
 	e, err := v.begin(ctx, v.cur.Load())
 	if err != nil {
 		return vfs.Entry{}, err
@@ -745,11 +752,23 @@ func (v *Volume) Resolve(ctx context.Context, path []string) (vfs.Entry, error) 
 // Open implements vfs.Classic. The root can be opened even while the mount
 // is Signed out.
 func (v *Volume) Open(ctx context.Context, req vfs.OpenRequest) (vfs.Entry, vfs.Handle, error) {
-	if len(req.Path) == 0 {
+	if len(req.Path) > 0 {
+		return v.open(ctx, req)
+	}
+	if en, h, ok, err := v.openSignedOutRoot(ctx, req); ok {
+		return en, h, err
+	}
+	en, h, err := v.open(ctx, req)
+	if errors.Is(err, vfs.ErrSignedOut) {
+		// The sign-in ended meanwhile.
 		if en, h, ok, err := v.openSignedOutRoot(ctx, req); ok {
 			return en, h, err
 		}
 	}
+	return en, h, err
+}
+
+func (v *Volume) open(ctx context.Context, req vfs.OpenRequest) (vfs.Entry, vfs.Handle, error) {
 	e, err := v.begin(ctx, v.cur.Load())
 	if err != nil {
 		return vfs.Entry{}, nil, err
@@ -821,7 +840,10 @@ func (o *opened) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
 	if over := o.over(); over != nil {
 		return 0, over
 	}
-	return n, call.signedOut(err) // io.EOF stays bare, as io.ReaderAt says
+	if over := call.over(); over != nil {
+		return 0, over
+	}
+	return n, err // io.EOF stays bare, as io.ReaderAt says
 }
 
 // openedReader is opened for an open from Linux that only reads.
@@ -840,8 +862,11 @@ func (o *openedReader) ReadAt(ctx context.Context, p []byte, off int64) (int, er
 	}
 	if o.over() == nil {
 		n, followed, err := o.h.read(ctx, p, off)
+		if over := call.over(); over != nil {
+			return 0, over
+		}
 		if o.over() == nil {
-			return n, call.signedOut(err) // io.EOF stays bare, as io.ReaderAt says
+			return n, err // io.EOF stays bare, as io.ReaderAt says
 		}
 		// As opened's does, this throws the result away.
 		if followed {
@@ -850,7 +875,10 @@ func (o *openedReader) ReadAt(ctx context.Context, p []byte, off int64) (int, er
 	}
 	if content := o.h.asOpened(); content != nil {
 		n, err := content.ReadAt(ctx, p, off)
-		return n, call.signedOut(err)
+		if over := call.over(); over != nil {
+			return 0, over
+		}
+		return n, err
 	}
 	return 0, o.over()
 }

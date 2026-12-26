@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"log/slog"
 	"slices"
@@ -34,8 +33,10 @@ type signIn struct {
 	// mu guards the changes to the above, and unsaved.
 	mu sync.Mutex
 	// unsaved are the saves that failed because of it, by Working copy, for
-	// saveUnsaved.
-	unsaved map[*work.Copy]unsavedCopy
+	// saveUnsaved. A failure noted again has a new value.
+	unsaved map[*work.Copy]*unsavedCopy
+	// dropper has the kernel forget what it has cached, or is nil.
+	dropper vfs.ContentDropper
 	// saving is held by saveUnsaved, so two don't save the same one.
 	saving sync.Mutex
 	// since is when the Volume was mounted, for a root the cache lacks.
@@ -50,14 +51,18 @@ type unsavedCopy struct {
 	path []string
 }
 
-// SignOut makes every call fail with vfs.ErrSignedOut until SignIn. It
-// doesn't block.
+// SignOut makes every call fail with vfs.ErrSignedOut until SignIn, and has
+// the kernel forget the content it has cached of open files, which it would
+// go on answering reads from. It doesn't block.
 func (v *Volume) SignOut() {
 	v.signIn.mu.Lock()
 	defer v.signIn.mu.Unlock()
 	// In this order, for begin: once ended counts it, out is set.
 	v.signIn.out.Store(true)
 	v.signIn.ended.Add(1)
+	if v.signIn.dropper != nil {
+		v.signIn.dropper.DropContent()
+	}
 }
 
 // SignedOut reports whether the mount is Signed out.
@@ -135,12 +140,22 @@ func (o op) failed(err error) error { return o.signedOut(o.era.failed(err)) }
 func (o op) signedOut(err error) error {
 	var r *session.RefusalError
 	if err == nil || o.v.signIn.ended.Load() == o.ended || errors.Is(err, vfs.ErrRolledBack) ||
-		errors.Is(err, vfs.ErrChangedElsewhere) || errors.Is(err, io.EOF) || errors.As(err, &r) {
+		errors.Is(err, vfs.ErrChangedElsewhere) || errors.As(err, &r) {
 		return err
 	}
 	// Alone, as what err wraps, such as a lost connection, would be taken
 	// for the reason.
 	return fmt.Errorf("%w (%v)", vfs.ErrSignedOut, err)
+}
+
+// over returns vfs.ErrSignedOut if the sign-in has ended since the call
+// began, even if it succeeded, for a read, whose content is then not to be
+// given out.
+func (o op) over() error {
+	if o.v.signIn.ended.Load() == o.ended {
+		return nil
+	}
+	return fmt.Errorf("%w: during a read", vfs.ErrSignedOut)
 }
 
 // signedOutRoot returns the root's entry while the mount is Signed out: as
@@ -160,6 +175,21 @@ func (v *Volume) signedOutRoot(ctx context.Context) (_ vfs.Entry, ok bool) {
 	}
 	t := v.signIn.since
 	return vfs.Entry{ID: vfs.RootID, Folder: true, Created: t, Written: t, Changed: t}, true
+}
+
+// rootInfo returns the root's entry from get, or as signedOutRoot gives it if
+// the mount is Signed out, or is once get fails.
+func (v *Volume) rootInfo(ctx context.Context, get func() (vfs.Entry, error)) (vfs.Entry, error) {
+	if e, ok := v.signedOutRoot(ctx); ok {
+		return e, nil
+	}
+	e, err := get()
+	if errors.Is(err, vfs.ErrSignedOut) {
+		if e, ok := v.signedOutRoot(ctx); ok {
+			return e, nil
+		}
+	}
+	return e, err
 }
 
 // openSignedOutRoot answers req, an open of the root while the mount is
@@ -206,9 +236,9 @@ func (v *Volume) keepUnsaved(ctx context.Context, e *era, id uint64, c *work.Cop
 			slog.Uint64("id", id), tracing.LogPath("file", path))
 	}
 	if v.signIn.unsaved == nil {
-		v.signIn.unsaved = map[*work.Copy]unsavedCopy{}
+		v.signIn.unsaved = map[*work.Copy]*unsavedCopy{}
 	}
-	v.signIn.unsaved[c] = unsavedCopy{e: e, id: id, path: path}
+	v.signIn.unsaved[c] = &unsavedCopy{e: e, id: id, path: path}
 	if !v.SignedOut() && v.ctx.Err() == nil {
 		// Signed in again before this save failed.
 		v.wg.Go(v.saveUnsaved)
@@ -225,7 +255,7 @@ func (v *Volume) saveUnsaved() {
 	defer v.signIn.saving.Unlock()
 	for {
 		v.signIn.mu.Lock()
-		left := make(map[*work.Copy]unsavedCopy, len(v.signIn.unsaved))
+		left := make(map[*work.Copy]*unsavedCopy, len(v.signIn.unsaved))
 		for c, u := range v.signIn.unsaved {
 			left[c] = u
 		}
@@ -250,7 +280,7 @@ func (v *Volume) saveUnsaved() {
 					tracing.LogPath("file", u.path), slog.Any("err", err))
 			}
 			v.signIn.mu.Lock()
-			if v.signIn.ended.Load() == o.ended { // or it may have been noted again
+			if v.signIn.unsaved[c] == u { // and not noted again meanwhile
 				delete(v.signIn.unsaved, c)
 			}
 			v.signIn.mu.Unlock()

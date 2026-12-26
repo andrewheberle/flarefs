@@ -320,6 +320,14 @@ type ChangeObserver interface {
 	Changed(changes []Change)
 }
 
+// ContentDropper is an [Invalidator] whose kernel can go on answering reads
+// of an open file with content it has cached.
+type ContentDropper interface {
+	// DropContent has the kernel forget the content of every open file, so
+	// the next read of any reaches the FileSystem. It doesn't block.
+	DropContent()
+}
+
 // Invalidator is told when something an adapter's kernel may have cached
 // has changed elsewhere. Its methods must not block.
 type Invalidator interface {

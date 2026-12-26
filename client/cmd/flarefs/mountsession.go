@@ -54,8 +54,9 @@ type mountSession struct {
 	// checking is closed once the look under way has ended, and is nil when
 	// there's none.
 	checking chan struct{}
-	// past adds up the Sessions before the current one.
-	past session.Stats
+	// past are the Sessions before the current one, whose counts still
+	// matter, and can go up a little after they close.
+	past []*session.Session
 
 	// ready is set once setUp is done, and resumed once the mount has been
 	// signed in. Only start, and then the look under way, uses them.
@@ -91,7 +92,7 @@ func (m *mountSession) use(s *session.Session, signOuts uint64) (signedIn bool, 
 	}
 	m.mu.Lock()
 	if old := m.caller.s.Load(); old != nil {
-		m.past = addStats(m.past, old.Stats())
+		m.past = append(m.past, old)
 	}
 	// Before Reconnected, whose calls to register Handles again go at once.
 	m.caller.s.Store(s)
@@ -267,19 +268,17 @@ func (m *mountSession) close() *session.Session {
 func (m *mountSession) stats() session.Stats {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	s := m.caller.s.Load()
-	if s == nil {
-		return m.past
+	var now session.Stats
+	if s := m.caller.s.Load(); s != nil {
+		now = s.Stats()
 	}
-	return addStats(m.past, s.Stats())
-}
-
-// addStats returns now with the counts of past added.
-func addStats(past, now session.Stats) session.Stats {
-	now.Reconnects += past.Reconnects
-	now.Changes += past.Changes
-	now.Renewals.OK += past.Renewals.OK
-	now.Renewals.Refused += past.Renewals.Refused
-	now.Renewals.Expired += past.Renewals.Expired
+	for _, s := range m.past {
+		past := s.Stats()
+		now.Reconnects += past.Reconnects
+		now.Changes += past.Changes
+		now.Renewals.OK += past.Renewals.OK
+		now.Renewals.Refused += past.Renewals.Refused
+		now.Renewals.Expired += past.Renewals.Expired
+	}
 	return now
 }

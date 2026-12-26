@@ -5,6 +5,7 @@ package integration
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/url"
@@ -53,6 +54,16 @@ func TestSignedOut(t *testing.T) {
 			t.Fatal(err)
 		}
 
+		// The kernel has cached the content of a file that's open.
+		open, err := os.Open(m.path("read.bin"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = open.Close() }()
+		if _, err := io.Copy(io.Discard, open); err != nil {
+			t.Fatal(err)
+		}
+
 		revokeGrants(t, server)
 		if err := f.Sync(); !errors.Is(err, fs.ErrPermission) {
 			t.Errorf("saving a file once signed out = %v, want access denied", err)
@@ -60,6 +71,10 @@ func TestSignedOut(t *testing.T) {
 		// Windows reports no failure at a close.
 		_ = f.Close()
 		refusesAll(t, m, "read.bin")
+		eventually(t, 5*time.Second, "reads of a file already open being refused", func() bool {
+			_, err := open.ReadAt(make([]byte, 100), 0)
+			return errors.Is(err, fs.ErrPermission)
+		})
 
 		logIn(t, environ, server)
 		resumesAfterLogin(t, m)

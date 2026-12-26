@@ -205,6 +205,89 @@ func TestSignedOutRoot(t *testing.T) {
 	}
 }
 
+// TestRootAsTheSignInEnds checks that the root's attributes are answered even
+// if the sign-in ends during the call for them.
+func TestRootAsTheSignInEnds(t *testing.T) {
+	calls := map[string]func(v *Volume) (vfs.Entry, error){
+		"GetInfo": func(v *Volume) (vfs.Entry, error) { return v.GetInfo(t.Context(), vfs.RootID) },
+		"Resolve": func(v *Volume) (vfs.Entry, error) { return v.Resolve(t.Context(), nil) },
+		"Open": func(v *Volume) (vfs.Entry, error) {
+			e, h, err := v.Open(t.Context(), vfs.OpenRequest{Disposition: vfs.DispositionOpen, Want: vfs.WantFolder, Access: vfs.Access{Read: true, Delete: true}, Share: vfs.ShareAll})
+			if err == nil {
+				err = h.Close()
+			}
+			return e, err
+		},
+	}
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) {
+			var v *Volume
+			made := 0
+			s := newServer()
+			v = testVolumeOn(t, &interceptor{s, func(context.Context, *flarefsv1.ClientMessage) (bool, error) {
+				made++
+				v.SignOut()
+				return true, session.ErrClosed
+			}}, s, t.TempDir())
+			if e, err := call(v); err != nil || e.ID != vfs.RootID || !e.Folder {
+				t.Errorf("%s = %+v, %v; want the root", name, e, err)
+			}
+			if made == 0 {
+				t.Error("no call made, so the sign-in didn't end during it")
+			}
+		})
+	}
+}
+
+// TestReadAsTheSignInEnds checks that a read under way as the sign-in ends
+// gives out no content, though it could be read.
+func TestReadAsTheSignInEnds(t *testing.T) {
+	for _, writes := range []bool{false, true} {
+		t.Run(fmt.Sprintf("open for writing %t", writes), func(t *testing.T) {
+			so := newSigningOut(t)
+			id := find(t, so.Volume, "Docs", "a.txt").ID
+			f, err := so.OpenRead(t.Context(), id)
+			if writes {
+				f, err = so.OpenWrite(t.Context(), id, true)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = f.Close() }()
+			// The end comes once begin has let the read through: a read
+			// made while Signed out goes on if there's a new sign-in, which
+			// ends at once.
+			so.SignOut()
+			so.opts.CheckSignIn = func(context.Context, bool) {
+				so.SignIn(so.SignOuts())
+				so.signIn.ended.Add(1)
+			}
+			if n, err := f.ReadAt(t.Context(), make([]byte, 4), 0); n != 0 || !errors.Is(err, vfs.ErrSignedOut) {
+				t.Errorf("ReadAt = %d, %v; want vfs.ErrSignedOut", n, err)
+			}
+		})
+	}
+}
+
+// TestSignOutDropsContent checks that the kernel is told to forget what it
+// has cached of open files, once per sign-out.
+func TestSignOutDropsContent(t *testing.T) {
+	so := newSigningOut(t)
+	d := &dropper{Invalidator: &idRecorder{}}
+	so.SetInvalidator(d)
+	so.SignOut()
+	if d.drops != 1 {
+		t.Errorf("told %d times, want once", d.drops)
+	}
+}
+
+type dropper struct {
+	vfs.Invalidator
+	drops int
+}
+
+func (d *dropper) DropContent() { d.drops++ }
+
 // TestSignedOutLooksForASignIn checks that a call while Signed out looks for
 // a new sign-in, and goes on if there is one.
 func TestSignedOutLooksForASignIn(t *testing.T) {
@@ -390,6 +473,42 @@ func TestSaveCutShortByTheSignInsEnd(t *testing.T) {
 	if got, _ := so.s.content(3); got != "mineinal" {
 		t.Errorf("the file holds %q, want the save's", got)
 	}
+}
+
+// TestSaveNotedAgainMeanwhile checks that a failed save noted while an
+// earlier one of the same file is being saved in the background is saved
+// too, though the sign-in lasts.
+func TestSaveNotedAgainMeanwhile(t *testing.T) {
+	var so signingOut
+	so.s = newServer()
+	var h vfs.Handle
+	commits := 0
+	so.Volume = testVolumeOn(t, &interceptor{so.s, func(ctx context.Context, m *flarefsv1.ClientMessage) (bool, error) {
+		if m.GetCommit() == nil {
+			return false, nil
+		}
+		if commits++; commits == 1 {
+			// A Flush from before the sign-in ended fails only now, with
+			// more written, and this save fails too.
+			o := h.(*openedHandle)
+			_ = so.saveFailed(ctx, o.e, o.f.(*handle), vfs.ErrSignedOut)
+			return true, refusal(flarefsv1.Code_CODE_UNIMPLEMENTED)
+		}
+		return false, nil
+	}}, so.s, t.TempDir())
+	find(t, so.Volume, "Docs", "a.txt")
+	h = so.open(t, vfs.Access{Read: true, Write: true})
+	mustWrite(t, h, "mine", 0)
+	so.end()
+	if err := h.Flush(t.Context()); !errors.Is(err, vfs.ErrSignedOut) {
+		t.Fatalf("Flush = %v, want vfs.ErrSignedOut", err)
+	}
+	so.resume(t, false)
+	so.wg.Wait()
+	if got, _ := so.s.content(3); got != "mineinal" {
+		t.Errorf("the file holds %q, want the save's", got)
+	}
+	_ = h.Close()
 }
 
 // TestSignedOutSaveLogged checks that a save refused while Signed out says so

@@ -33,6 +33,8 @@ type fakeFS struct {
 	nextID   uint64
 	log      []string
 	writers  []*fakeFile
+	// readErr, if set, is what reads fail with.
+	readErr error
 }
 
 func newFakeFS() *fakeFS {
@@ -123,6 +125,12 @@ func (f *fakeFS) newFile(id uint64, writable bool) *fakeFile {
 func (f *fakeFile) ReadAt(_ context.Context, p []byte, off int64) (int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.fs.mu.Lock()
+	err := f.fs.readErr
+	f.fs.mu.Unlock()
+	if err != nil {
+		return 0, err
+	}
 	return bytes.NewReader(f.buf).ReadAt(p, off)
 }
 
@@ -371,6 +379,37 @@ func TestReopenSeesNewContent(t *testing.T) {
 			t.Fatalf("still %q, %v after the invalidation", got, err)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestDropContent checks that a file open as DropContent is called is read
+// from the FileSystem again, not from the kernel's cache.
+func TestDropContent(t *testing.T) {
+	f := newFakeFS()
+	dir, m := mount(t, f, time.Minute)
+	file, err := os.Open(filepath.Join(dir, "Report.docx"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+	got := make([]byte, 10)
+	if _, err := file.ReadAt(got, 0); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.readErr = vfs.ErrSignedOut
+	f.mu.Unlock()
+	if _, err := file.ReadAt(got, 0); err != nil {
+		t.Fatalf("the kernel didn't cache the content: %v", err)
+	}
+
+	m.Invalidator().(vfs.ContentDropper).DropContent()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := file.ReadAt(got, 0); errors.Is(err, fs.ErrPermission) {
+			break
+		} else if time.Now().After(deadline) {
+			t.Fatalf("reading after DropContent = %v, want access denied", err)
+		}
 	}
 }
 

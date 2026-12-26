@@ -193,14 +193,14 @@ func TestDelete(t *testing.T) {
 			setDelete(t, f, fc, true)
 			f.Cleanup(fc, docPath, cleanupDelete)
 		}, []cleanup{deleted}},
-		// The server deletes it as the Session ends, so its changes aren't
-		// to be saved.
+		// Another Session may have called the delete off since, which can't
+		// be told, so the changes are to be saved.
 		{"signed out between the delete and the close", func(t *testing.T, f *FS) {
 			fc := openDoc(t, f, 0)
 			setDelete(t, f, fc, true)
 			f.fsys.(*cleanups).infoErr = vfs.ErrSignedOut
 			f.Cleanup(fc, docPath, cleanupDelete)
-		}, []cleanup{deleted}},
+		}, []cleanup{kept}},
 		// A view keeps the first open's Close from coming.
 		{"opened again after a delete the server refused", func(t *testing.T, f *FS) {
 			fc := openDoc(t, f, fileDeleteOnClose)
