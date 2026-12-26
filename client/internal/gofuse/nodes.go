@@ -111,8 +111,9 @@ func (n *nodes) has(node uint64, open *openFile) bool {
 // it is now. open is one of its open files, or nil.
 //
 // The kernel's close doesn't wait for the release, so open can close while
-// it's asked. It then says it's superseded, having no version any more, so
-// its answer doesn't count, and another open is asked (#726).
+// it's asked. With its Working copy dropped, it says it's superseded even if
+// it was on the newest version. So its answer doesn't count, and it's worked
+// out again from the opens that are left (#726).
 func (n *nodes) older(node uint64, e vfs.Entry) (open *openFile, older bool) {
 	for {
 		open, left := n.state(node)
@@ -139,12 +140,12 @@ func (n *nodes) attributes(node uint64, e vfs.Entry) (shown vfs.Entry, ok bool) 
 		if open == nil {
 			return e, false
 		}
-		v, ok := open.File.(vfs.Versioned)
-		if !ok {
+		versioned, isVersioned := open.File.(vfs.Versioned)
+		if !isVersioned {
 			return e, true
 		}
 		// As in older: once closed, it has the size from when it was opened.
-		if shown := v.At(e); n.has(node, open) {
+		if shown = versioned.At(e); n.has(node, open) {
 			return shown, true
 		}
 	}

@@ -52,9 +52,9 @@ func (f *versionedFS) Truncate(ctx context.Context, id uint64, size int64) error
 	return err
 }
 
-// versionedFile is an open of a versionedFS. Closed, it answers as the real
-// one does once its Working copy is dropped: that it's superseded, with the
-// size from when it was opened.
+// versionedFile is an open of a versionedFS. Closed, it answers that it's
+// superseded, with the size from when it was opened. The real one does once its
+// Working copy is dropped, which is at the last close of the opens sharing it.
 type versionedFile struct {
 	*fakeFile
 	fsys       *versionedFS
@@ -447,16 +447,6 @@ func TestAnOpenClosesAsTheNodeIsLeft(t *testing.T) {
 	}
 }
 
-// openToWrite opens the node to read and write.
-func (k *kernel) openToWrite(node uint64) uint64 {
-	k.t.Helper()
-	fh, st := k.tryOpen(node, syscall.O_RDWR)
-	if st != fuse.OK {
-		k.t.Fatalf("Open(%#x) = %v", node, st)
-	}
-	return fh
-}
-
 // resize makes the file size bytes long through an open, as a program's
 // writes would.
 func (k *kernel) resize(node, fh, size uint64) {
@@ -464,14 +454,6 @@ func (k *kernel) resize(node, fh, size uint64) {
 	in := &fuse.SetAttrIn{SetAttrInCommon: fuse.SetAttrInCommon{InHeader: fuse.InHeader{NodeId: node}, Valid: fuse.FATTR_SIZE | fuse.FATTR_FH, Fh: fh, Size: size}}
 	if st := k.r.SetAttr(nil, in, &fuse.AttrOut{}); st != fuse.OK {
 		k.t.Fatalf("changing the size through the open = %v", st)
-	}
-}
-
-// save saves what was written through an open, as its close does.
-func (k *kernel) save(node, fh uint64) {
-	k.t.Helper()
-	if st := k.r.Flush(nil, &fuse.FlushIn{InHeader: fuse.InHeader{NodeId: node}, Fh: fh}); st != fuse.OK {
-		k.t.Fatalf("Flush = %v", st)
 	}
 }
 
@@ -519,12 +501,12 @@ func TestARequestRacesARelease(t *testing.T) {
 			t.Run(fmt.Sprintf("%s, another open left=%t", req.name, another), func(t *testing.T) {
 				k := newKernel(t)
 				node := k.lookup()
-				fh := k.openToWrite(node)
+				fh := k.openWrite(node)
 				if another {
 					k.open(node)
 				}
 				k.resize(node, fh, 25)
-				k.save(node, fh)
+				k.flush(node, fh)
 				raced := false
 				k.fsys.asked = func(uint64) {
 					k.fsys.asked = nil
@@ -564,7 +546,7 @@ func TestAnOlderOpenClosesAsItsSizeIsRead(t *testing.T) {
 			node := k.lookup()
 			fh := k.open(node)
 			if tt.another {
-				k.resize(node, k.openToWrite(node), grown)
+				k.resize(node, k.openWrite(node), grown)
 			}
 			k.fsys.saveElsewhere()
 			if tt.left && k.lookup() == node {
