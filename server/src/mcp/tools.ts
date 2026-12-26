@@ -3,6 +3,9 @@ import { nameKey } from "../volume/names";
 import { Refusal } from "../volume/refusal";
 import { MAX_IMAGE_BYTES, MAX_TEXT_BYTES, decodeText, formatSize, sniff, type TextEncoding } from "./content";
 import { diffLines, hunks, splitLines } from "./diff";
+import { CONVERSION_TIMEOUT_MS, MAX_CONVERTED_CHARS, convert, type Conversion, type DocumentConverter } from "./documents/convert";
+import { DOCUMENT_TYPES, FORMATS, identify, type DocumentFormat } from "./documents/identify";
+import { MAX_DOCUMENT_CHARS, prepare, renderDocument } from "./documents/render";
 import { ask, type ResultOf, type WorkerSession } from "./session";
 
 /**
@@ -22,6 +25,9 @@ export const MAX_DIFF_BYTES = 1024 * 1024;
 /** The most changed lines, deleted and inserted, a diff_generations call shows. */
 export const MAX_DIFF_CHANGES = 5000;
 
+/** The largest document converted: 5 MiB. */
+export const MAX_DOCUMENT_BYTES = 5 * 1024 * 1024;
+
 /** The most unchanged lines a diff_generations call shows around a change. */
 const MAX_DIFF_CONTEXT = 20;
 
@@ -39,6 +45,8 @@ export interface ToolContext {
   open(volume: ToolVolume): Promise<WorkerSession>;
   /** Reads chunk `hash` (lowercase hex) of `volume`, or `null` if it's missing. */
   read(volume: ToolVolume, hash: string): Promise<Uint8Array | null>;
+  /** Converts documents to Markdown with Workers AI, or `null` if the Worker has no AI binding, so documents are refused. */
+  readonly converter: DocumentConverter | null;
 }
 
 /** One piece of a tool's result, as MCP carries it. */
@@ -54,6 +62,18 @@ export interface ToolOutcome {
   readonly file: string | null;
   /** For the log: `ok`, or why the call failed, as a short code. */
   readonly result: string;
+  /** For the log: the document a call converted, by its format and sizes, and how long that took. Never its text, metadata or errors. */
+  readonly document: DocumentLog | null;
+}
+
+/** What a call's log line records of a document it converted. */
+export interface DocumentLog {
+  readonly format: DocumentFormat;
+  readonly bytes: number;
+  /** The characters of text the conversion gave. */
+  readonly chars: number;
+  /** How long the conversion took. */
+  readonly ms: number;
 }
 
 /** A tool, as the MCP server registers it. */
@@ -70,9 +90,14 @@ export interface Tool {
 export class ToolError extends Error {
   override readonly name = "ToolError";
 
+  /**
+   * @param document for the log: the document the call converted, if it
+   * got that far
+   */
   constructor(
     message: string,
     readonly result: string,
+    readonly document: DocumentLog | null = null,
   ) {
     super(message);
   }
@@ -82,6 +107,7 @@ export class ToolError extends Error {
 interface Answer {
   readonly content: ToolContent[];
   readonly file: number | bigint | null;
+  readonly document?: DocumentLog | null;
 }
 
 const VOLUME = { type: "string", description: "The Volume's ID, as list_volumes gives it." } as const;
@@ -94,16 +120,19 @@ const FILE_ID = {
   description: "A file's ID, as list_folder, list_history or list_deleted give it. Give this or path.",
 } as const;
 const CURSOR = { type: "string", description: "The next_cursor the previous page gave, to list the next one." } as const;
-const OFFSET = { type: "integer", minimum: 0, description: "For text: the byte to start reading at. 0 if not given." } as const;
+const OFFSET = {
+  type: "integer",
+  minimum: 0,
+  description: "For text: the byte to start reading at. For a document converted to Markdown: the character of its text to start at, as the note after the text gives. 0 if not given.",
+} as const;
 const LENGTH = {
   type: "integer",
   minimum: 4,
   maximum: MAX_TEXT_BYTES,
-  description: `For text: how many bytes to read, at most ${String(MAX_TEXT_BYTES)}, which is also the default.`,
+  description: `For text only: how many bytes to read, at most ${String(MAX_TEXT_BYTES)}, which is also the default. A document's text comes up to ${MAX_DOCUMENT_CHARS.toLocaleString("en")} characters a call, whatever this says.`,
 } as const;
 
-const CONTENT_RULES =
-  "Returns UTF-8 text, and UTF-16 text with a byte order mark, up to 256 KiB a call, with offset and length to page through more, and PNG, JPEG, GIF and WebP images up to 5 MiB. Other files, such as Office documents, PDFs and archives, are refused with their type and size.";
+const CONTENT_RULES = `Returns UTF-8 text, and UTF-16 text with a byte order mark, up to 256 KiB a call, with offset and length to page through more, and PNG, JPEG, GIF and WebP images up to 5 MiB. Where this server has reading documents turned on, it also returns the text of PDF, Word (.docx), Excel (.xlsx, .xlsm) and OpenDocument text (.odt) files of up to ${formatSize(MAX_DOCUMENT_BYTES)}, converted to Markdown by Workers AI, up to ${MAX_DOCUMENT_CHARS.toLocaleString("en")} characters a call: read on with offset, as the note after the text says. Other files, such as PowerPoint, older Office formats and archives, are refused with their type and size.`;
 
 /** The tools, in the order they're listed. */
 export const TOOLS: readonly Tool[] = [
@@ -218,7 +247,7 @@ export const TOOLS: readonly Tool[] = [
           const file = requireEntry(entry);
           return aboutFile(file.id, async () => {
             const content = await ask(session, { case: "getExtents", value: { id: file.id } });
-            return { content: await readContent(context, volume, content.extents, Number(content.size), a), file: file.id };
+            return { ...(await readContent(context, volume, content.extents, Number(content.size), a)), file: file.id };
           });
         }),
       ),
@@ -290,7 +319,7 @@ export const TOOLS: readonly Tool[] = [
               case: "getExtents",
               value: { id, fromId: from, fromGeneration: BigInt(generation) },
             });
-            return { content: await readContent(context, volume, content.extents, Number(content.size), a), file: id };
+            return { ...(await readContent(context, volume, content.extents, Number(content.size), a)), file: id };
           });
         }),
       ),
@@ -363,12 +392,18 @@ function schema(properties: Record<string, unknown>, required: readonly string[]
 async function outcome(body: () => Promise<Answer>): Promise<ToolOutcome> {
   try {
     const answer = await body();
-    return { content: answer.content, isError: false, file: answer.file === null ? null : String(answer.file), result: "ok" };
+    return {
+      content: answer.content,
+      isError: false,
+      file: answer.file === null ? null : String(answer.file),
+      result: "ok",
+      document: answer.document ?? null,
+    };
   } catch (thrown) {
     const file = thrown instanceof InFile ? String(thrown.file) : null;
     const err = thrown instanceof InFile ? thrown.cause : thrown;
     if (err instanceof ToolError) {
-      return failed(err.message, err.result, file);
+      return { ...failed(err.message, err.result, file), document: err.document };
     }
     if (err instanceof Refusal) {
       return failed(refusalMessage(err.code), Code[err.code].toLowerCase().replaceAll("_", "-"), file);
@@ -379,7 +414,7 @@ async function outcome(body: () => Promise<Answer>): Promise<ToolOutcome> {
 }
 
 function failed(message: string, result: string, file: string | null): ToolOutcome {
-  return { content: [{ type: "text", text: message }], isError: true, file, result };
+  return { content: [{ type: "text", text: message }], isError: true, file, result, document: null };
 }
 
 /** A failure of a call that had found its file, which the log line still names. */
@@ -760,9 +795,16 @@ function capitalise(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
+/** What a call returns of a file's content, and what its log line records of a document. */
+interface ReadContent {
+  readonly content: ToolContent[];
+  readonly document: DocumentLog | null;
+}
+
 /**
- * Reads a file's content for a call: an image whole, or a window of text,
- * reading only the chunks it needs, and refusing anything else.
+ * Reads a file's content for a call: an image whole, a window of text, or
+ * a window of a document's text, reading only the chunks it needs, and
+ * refusing anything else.
  */
 async function readContent(
   context: ToolContext,
@@ -770,9 +812,10 @@ async function readContent(
   extents: readonly Extent[],
   size: number,
   a: Readonly<Record<string, unknown>>,
-): Promise<ToolContent[]> {
+): Promise<ReadContent> {
+  const content = (c: ToolContent[]): ReadContent => ({ content: c, document: null });
   if (size === 0) {
-    return [{ type: "text", text: "" }, { type: "text", text: "[FlareFS: the file is empty]" }];
+    return content([{ type: "text", text: "" }, { type: "text", text: "[FlareFS: the file is empty]" }]);
   }
   // The type is read from the first chunk, which a window from the start
   // reads again, so each chunk is read from R2 once a call.
@@ -796,8 +839,11 @@ async function readContent(
           "too-large",
         );
       }
-      return [{ type: "image", data: (await read(0, size)).toBase64(), mimeType: sniffed.type }];
+      return content([{ type: "image", data: (await read(0, size)).toBase64(), mimeType: sniffed.type }]);
     case "binary":
+      if (DOCUMENT_TYPES.has(sniffed.type)) {
+        return readDocument(context, readChunk, extents, size, sniffed.type, a);
+      }
       throw new ToolError(refusedType(sniffed.type, size), "refused-type");
     case "maybe-text": {
       // The file's start says whether it's text, whatever window is asked
@@ -825,7 +871,7 @@ async function readContent(
                 text: `[FlareFS: bytes ${String(window.start)} to ${String(window.end)} of ${String(size)}${window.end < size ? `; read on with offset ${String(window.end)}` : ""}]`,
               },
             ];
-      return [{ type: "text", text: window.text }, ...note];
+      return content([{ type: "text", text: window.text }, ...note]);
     }
     default: {
       const unhandled: never = sniffed;
@@ -835,7 +881,164 @@ async function readContent(
 }
 
 function refusedType(type: string, size: number): string {
-  return `The file is ${type}, ${formatSize(size)}. Only UTF-8 text, UTF-16 text with a byte order mark, and PNG, JPEG, GIF and WebP images can be read.`;
+  return `The file is ${type}, ${formatSize(size)}. Only UTF-8 text, UTF-16 text with a byte order mark, PNG, JPEG, GIF and WebP images, and, where this server has reading documents turned on, PDF, Word (.docx), Excel (.xlsx, .xlsm) and OpenDocument text (.odt) files can be read.`;
+}
+
+/**
+ * Reads a document's text for a call, converting the whole file with
+ * Workers AI, and returning a window of it from the offset the call asks
+ * for. Nothing of it is kept, so each call converts it again (ADR 0023).
+ * What isn't a document the tools read is refused before anything is sent.
+ */
+async function readDocument(
+  context: ToolContext,
+  readChunk: (hash: string) => Promise<Uint8Array | null>,
+  extents: readonly Extent[],
+  size: number,
+  type: string,
+  a: Readonly<Record<string, unknown>>,
+): Promise<ReadContent> {
+  if (size > MAX_DOCUMENT_BYTES) {
+    // Before any of it is read, so named by its first bytes alone.
+    const exact = formatSize(size) === formatSize(MAX_DOCUMENT_BYTES) ? ` (${String(size)} bytes, over ${String(MAX_DOCUMENT_BYTES)})` : "";
+    throw new ToolError(
+      `The file is ${DOCUMENT_TYPES.get(type) ?? type}, ${formatSize(size)}${exact}, over the ${formatSize(MAX_DOCUMENT_BYTES)} a document's text can be read from.`,
+      "too-large",
+    );
+  }
+  const identified = await identify(type, size, (start, end) => readRange(readChunk, extents, start, end));
+  switch (identified.kind) {
+    case "other":
+      throw new ToolError(refusedType(identified.type, size), "refused-type");
+    case "encrypted":
+      throw new ToolError(`The file is ${identified.what} protected by a password, ${formatSize(size)}, so its text can't be read.`, "encrypted");
+    case "unread": {
+      const saveAs = identified.saveAs === null ? "" : ` Saved as ${identified.saveAs}, it can be.`;
+      throw new ToolError(`The file is ${identified.what}, ${formatSize(size)}, whose text FlareFS doesn't read.${saveAs}`, "refused-format");
+    }
+    case "document":
+      break;
+    default: {
+      const unhandled: never = identified;
+      throw new Error(`unhandled document ${JSON.stringify(unhandled)}`);
+    }
+  }
+  const format = identified.format;
+  const what = `${FORMATS[format].what}, ${formatSize(size)}`;
+  if (context.converter === null) {
+    throw new ToolError(
+      `The file is ${what}. This FlareFS server doesn't have reading documents turned on, so only text and images can be read.`,
+      "no-converter",
+    );
+  }
+  const offset = optionalInteger(a, "offset", 0) ?? 0;
+  const bytes = await readAll(readChunk, extents, size);
+  const began = Date.now();
+  const conversion = await convert(context.converter, bytes, format);
+  const log: DocumentLog = {
+    format,
+    bytes: size,
+    chars: conversion.kind === "ok" ? conversion.markdown.length : conversion.kind === "too-much-text" ? conversion.chars : 0,
+    ms: Date.now() - began,
+  };
+  const markdown = converted(conversion, format, what, bytes, log);
+  const rendered = renderDocument(prepare(markdown, format), format, size, offset);
+  if (rendered.kind === "bad-offset") {
+    throw new ToolError(rendered.message, "bad-arguments", log);
+  }
+  return {
+    content: [
+      { type: "text", text: rendered.text },
+      { type: "text", text: rendered.note },
+    ],
+    document: log,
+  };
+}
+
+/**
+ * A conversion's Markdown, or the refusal of one that failed, in words of
+ * ours, carrying `log` for the call's log line.
+ */
+function converted(conversion: Conversion, format: DocumentFormat, what: string, bytes: Uint8Array, log: DocumentLog): string {
+  switch (conversion.kind) {
+    case "ok":
+      return conversion.markdown;
+    case "error":
+      // A PDF names its encryption in its trailer; Office files protected by a password were refused before.
+      if (format === "pdf" && includesBytes(bytes, ENCRYPT)) {
+        throw new ToolError(`The file is ${what}, protected by a password, so its text can't be read.`, "encrypted", log);
+      }
+      throw new ToolError(`The file is ${what}, but it couldn't be converted: it may be damaged or protected by a password.`, "damaged", log);
+    case "timeout":
+      throw new ToolError(
+        `The file is ${what}. Workers AI didn't convert it within ${String(CONVERSION_TIMEOUT_MS / 1000)} seconds, so it was given up. Try again later.`,
+        "conversion-timeout",
+        log,
+      );
+    case "failed":
+      throw new ToolError(
+        `The file is ${what}. Workers AI failed to convert it: the file may be damaged, or Workers AI unavailable. Try again later.`,
+        "conversion-failed",
+        log,
+      );
+    case "malformed":
+      throw new ToolError(`The file is ${what}. Workers AI gave an answer FlareFS doesn't understand, so its text can't be read.`, "conversion-malformed", log);
+    case "too-much-text":
+      throw new ToolError(
+        `The file is ${what}, which converts to ${conversion.chars.toLocaleString("en")} characters, over the ${MAX_CONVERTED_CHARS.toLocaleString("en")} a document's text can be read from.`,
+        "too-much-text",
+        log,
+      );
+    default: {
+      const unhandled: never = conversion;
+      throw new Error(`unhandled conversion ${JSON.stringify(unhandled)}`);
+    }
+  }
+}
+
+/** The key a PDF's trailer names its encryption by. */
+const ENCRYPT = new TextEncoder().encode("/Encrypt");
+
+/** Reports whether `bytes` holds `needle`. */
+function includesBytes(bytes: Uint8Array, needle: Uint8Array): boolean {
+  const first = needle[0];
+  for (let at = bytes.indexOf(first ?? 0); at >= 0 && at + needle.length <= bytes.length; at = bytes.indexOf(first ?? 0, at + 1)) {
+    if (needle.every((b, i) => bytes[at + i] === b)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** How many chunks a whole file is read in at once. */
+const PARALLEL_CHUNKS = 4;
+
+/** Reads the whole of the content `extents` make up, a few chunks at a time. */
+async function readAll(
+  readChunk: (hash: string) => Promise<Uint8Array | null>,
+  extents: readonly Extent[],
+  size: number,
+): Promise<Uint8Array<ArrayBuffer>> {
+  const out = new Uint8Array(size);
+  const starts: number[] = [];
+  let offset = 0;
+  for (const extent of extents) {
+    starts.push(offset);
+    offset += extent.length;
+  }
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (next < extents.length) {
+      const i = next++;
+      const start = starts[i] ?? 0;
+      const extent = extents[i];
+      if (extent !== undefined && start < size) {
+        out.set(await readRange(readChunk, [extent], 0, Math.min(extent.length, size - start)), start);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(PARALLEL_CHUNKS, extents.length) }, worker));
+  return out;
 }
 
 /** Reads bytes `start` to `end` (exclusive) of the content `extents` make up, reading only the chunks they fall in. */

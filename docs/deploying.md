@@ -210,6 +210,23 @@ Browsers can use a file manager on a hostname of its own, signed in through the 
 
 The web hostname refuses every request while `FLAREFS_WEB` is set without `FLAREFS_OIDC`.
 
+## 12. Optional: agents read documents
+
+The MCP server's `read_file` and `read_generation` can return the text of PDF, Word (`.docx`), Excel (`.xlsx`, `.xlsm`) and OpenDocument text (`.odt`) files, converted to Markdown by Workers AI's `toMarkdown` (ADR 0035). It's off until the Worker has an AI binding: without one, agents are told that this server doesn't read documents, and everything else reads as before.
+
+**Documents then leave the Worker for Workers AI.** Each document an agent reads is sent whole to Workers AI on the same Cloudflare account, every time it's read, under a fixed name rather than its own. Cloudflare's [Workers AI data usage](https://developers.cloudflare.com/workers-ai/platform/data-usage/) page says it doesn't retain inputs or outputs after the request, doesn't use them to train models, and doesn't make them available to other customers. The text then goes to the agent's app, as any file it reads does. FlareFS stores none of it, and logs only each document's format, sizes and how long it took.
+
+1. In `wrangler.production.jsonc`, add back the `ai` block from the example: `"ai": { "binding": "AI" }`.
+2. Deploy:
+   ```sh
+   npx wrangler deploy --config wrangler.production.jsonc
+   ```
+3. Ask an agent to read a PDF or Word file on a **Volume**. The answer ends with a note that it was converted by Workers AI.
+
+To turn it off, delete the block and deploy again. `wrangler.jsonc` leaves it out, so `wrangler dev` and the tests need no Cloudflare account.
+
+Cloudflare says `toMarkdown` is free for most formats, and names only images as using paid models. FlareFS never sends it an image file, and in a test with real documents, some with pictures, no Neurons were used. If it ever charged, the first 10,000 Neurons a day are free, then $0.011 for 1,000 (README, "Estimated running cost").
+
 ## Troubleshooting
 
 | What you see | What it means |
