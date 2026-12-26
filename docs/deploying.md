@@ -2,7 +2,7 @@
 
 This guide sets up a FlareFS server on your own Cloudflare account, from nothing to a mounted **Volume**: a Worker on a custom domain, one Durable Object per **Volume**, file content in an R2 bucket, and users signing in through your identity provider. Terms in bold are in the repo's [GLOSSARY.md](../GLOSSARY.md). Once it runs, [operating.md](operating.md) covers new releases, adding **Volumes**, access, and rotating the master key.
 
-Deploys are made by hand from a release tag for now. A CI deploy is #204.
+Deploys are made by hand from a release tag. This repo's CI doesn't deploy the Worker (#204), and a guide to deploying it from a private repo of your own is planned (#677).
 
 ## Before you start
 

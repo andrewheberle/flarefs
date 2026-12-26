@@ -58,7 +58,12 @@ curl -X DELETE -H "$ADMIN" "https://$API_HOST/v1/admin/grants?principal=alice@ex
 curl -X DELETE -H "$ADMIN" "https://$API_HOST/v1/admin/grants?device=<device ID>"
 ```
 
-Every **Volume** refuses new **Sessions** with a revoked **Grant** from then on, even while KV, which is only eventually consistent, still shows its tokens. A revoked token can still fetch chunks for up to a minute.
+Every **Volume** refuses new **Sessions** with a revoked **Grant** from then on, even while KV, which is only eventually consistent, still shows its tokens. Uploads with it are refused at once too. Downloads can go on for a while, but only of chunks whose hashes the client already had from an open **Session**, so of nothing its user couldn't already read:
+
+- **With `FLAREFS_CHUNK_PASS_KEY` set,** for up to an hour, until the **Chunk pass** the client holds expires (ADR 0046).
+- **Without it,** for a minute or two, as for a **Service account**'s key (below).
+
+So when offboarding someone, step 2 matters as well as step 3: a **Volume** that no longer lists them refuses their pass as soon as the Worker runs the new config. A **Volume** whose list is `"*"` still takes it until it expires. If that hour matters, put a new `FLAREFS_CHUNK_PASS_KEY` ([deploying.md](deploying.md#7-set-the-secrets)), which ends every pass at once, and other people's mounts carry on with their sign-ins.
 
 The answer counts the **Grants** revoked and the **Sessions** closed. Revoking by `principal` alone, or by `device`, also closes **Sessions** whose **Grant** has expired, so it can close some when `revoked` is 0. It leaves **Service accounts**' **Sessions**, which are revoked as below. Revoking one `grant` closes only the **Sessions** it opened, and does nothing once it has expired, so use `device` or `principal` then.
 
@@ -95,7 +100,7 @@ curl -X DELETE -H "$ADMIN" "https://$API_HOST/v1/admin/service-accounts/ci/keys/
 curl -X DELETE -H "$ADMIN" "https://$API_HOST/v1/admin/service-accounts/ci"
 ```
 
-Revoking closes the **Sessions** the keys opened at once, and every **Volume** refuses new ones with them, as for a **Grant**. A revoked key can still fetch chunks for a minute or two: KV can take a minute or more to show the deletion everywhere, and each Worker trusts a key it has checked for up to a minute more. Each issue, new key and revocation writes one line to the Worker's logs, without the key. Nothing records when a key was last used; the Worker's logs show its requests.
+Revoking closes the **Sessions** the keys opened at once, and every **Volume** refuses new ones with them, as for a **Grant**. Uploads with them are refused at once too. A revoked key can still download chunks, or take an export if its scope is `backup`, for a minute or two, as it gets no **Chunk pass** (ADR 0046): KV can take a minute or more to show the deletion everywhere, and each Worker trusts a key it has checked for up to a minute more. Each issue, new key and revocation writes one line to the Worker's logs, without the key. Nothing records when a key was last used; the Worker's logs show its requests.
 
 ## Rotating the master key
 

@@ -7,8 +7,8 @@
 
 [![Client](https://github.com/andrewheberle/flarefs/actions/workflows/client.yml/badge.svg)](https://github.com/andrewheberle/flarefs/actions/workflows/client.yml)
 [![Server](https://github.com/andrewheberle/flarefs/actions/workflows/server.yml/badge.svg)](https://github.com/andrewheberle/flarefs/actions/workflows/server.yml)
-[![tag](https://img.shields.io/github/v/tag/andrewheberle/flarefs)](https://github.com/andrewheberle/flarefs/-/tags)
-[![GitHub License](https://img.shields.io/github/license/andrewheberle/flarefs)](https://github.com/andrewheberle/flarefs/-/blob/main/LICENSE)
+[![tag](https://img.shields.io/github/v/tag/andrewheberle/flarefs)](https://github.com/andrewheberle/flarefs/tags)
+[![GitHub License](https://img.shields.io/github/license/andrewheberle/flarefs)](https://github.com/andrewheberle/flarefs/blob/main/LICENSE)
 [![codecov](https://codecov.io/gh/andrewheberle/flarefs/graph/badge.svg?token=GH2YQ34EFV)](https://codecov.io/gh/andrewheberle/flarefs)
 
 
@@ -55,7 +55,7 @@ A multi-user file system on Cloudflare Workers, Durable Objects and R2, which Wi
 | **Access** | | |
 | Per-user sign-in through one identity provider | ✅ | The Worker's own OAuth server (ADR 0034), for `flarefs login`, the web app and agents |
 | Per-**Volume** lists of who may use it | ✅ | Each **Volume**'s `users` list, for every client that signs in |
-| Service accounts for mounts in CI, scripts and servers | ✅ | Keys the operator issues, scoped and expiring (ADR 0036), taken by `flarefs mount`, `flarefs history` and `flarefs holders` |
+| Service accounts for mounts in CI, scripts and servers | ✅ | Keys the operator issues, scoped and expiring (ADR 0036), taken by `flarefs mount`, `flarefs history`, `flarefs holders` and `flarefs restore --to-volume` |
 | Service accounts for agents | ✅ | Keys with the `mcp` scope, given to an MCP client as a bearer header |
 | Service accounts for backups | ✅ | Keys with the `backup` scope, which read a **Volume**'s encrypted export and chunks, and nothing else (ADR 0028) |
 | Agents signing in over OAuth | ✅ | The Worker's own OAuth server (ADR 0034), after a consent page for each new client |
@@ -178,7 +178,7 @@ Chunks are deleted at least 31 days after their last reference, and history keep
   - about 30 rows read, among them the extent pages around the change, and the rows of only the chunks it adds;
   - about 7 rows written: the **Generation**'s row and its index entry, the one or two extent pages that changed (ADR 0039), and the file's own;
   - about 65 KB of extent pages, kept for as long as history keeps the **Generation**. The schedule (ADR 0022) keeps about 110 of each file's, so the five files' pages come to about 40 MB. About as many **Generations** expire as are committed, each removing about 4 rows: its history row, its own row and index entry, and the page only it named;
-  - a message of about 125 bytes. The first **Commit** after a mount starts, or after a reconnect that clears the caches (ADR 0048), sends the whole list, 0.8 MB. WebSocket messages are billed by count, not size, so that costs the office's uplink rather than the bill.
+  - a message of about 125 bytes. The first **Commit** after a reconnect that clears the caches (ADR 0048) sends the whole list, 0.8 MB. WebSocket messages are billed by count, not size, so that costs the office's uplink rather than the bill.
 
   The chunks these **Commits** upload are in the 100 GB above.
 - Garbage collection runs daily. Each run reads every extent list once per slice of about 0.75M referenced chunks, which is 7 slices for 5M chunks, then every chunk row twice: once to mark and once to condemn and delete. It then reads every history row, about 0.3M, and removes each expired **Generation**'s history row and extent list, about 55k of each a month, as many as saves capture. Its last phase deletes the extent pages no **Generation** names any more, reading only the lists of more than one page, a few thousand rows.
@@ -261,7 +261,7 @@ The design review's plan is in phases. Phases 0 and 1 (decisions and spikes) are
 - **Telemetry:**
   - pushing the client's metrics over OTLP with `--metrics`, alongside the Prometheus endpoint ([#232](https://github.com/andrewheberle/flarefs/issues/232)), and its logs with `--logs`, alongside stderr ([#233](https://github.com/andrewheberle/flarefs/issues/233)), which are done;
   - **Volumes** giving their **Devices** telemetry settings ([#241](https://github.com/andrewheberle/flarefs/issues/241), ADR 0029): settings in `HelloResult` ([#242](https://github.com/andrewheberle/flarefs/issues/242)), admin routes to set them ([#243](https://github.com/andrewheberle/flarefs/issues/243)), and the client applying them from the first `Hello` ([#244](https://github.com/andrewheberle/flarefs/issues/244)), which are done.
-- **Releases:** deploying the Worker from CI on a release tag ([#204](https://github.com/andrewheberle/flarefs/issues/204)).
+- **Deploying:** a guide to deploying the Worker from a private repo of your own ([#677](https://github.com/andrewheberle/flarefs/issues/677)). This repo's CI won't deploy it ([#204](https://github.com/andrewheberle/flarefs/issues/204)).
 - **Web access** ([#209](https://github.com/andrewheberle/flarefs/issues/209), ADRs 0025 and 0026): a file manager in the browser, signed in through the Worker's own OAuth server (ADR 0034), in three slices. Sign in, browse and download ([#210](https://github.com/andrewheberle/flarefs/issues/210)) new folder, rename, move and delete ([#211](https://github.com/andrewheberle/flarefs/issues/211)), and uploads ([#212](https://github.com/andrewheberle/flarefs/issues/212)), which are all done.
 - **A tray app** ([#444](https://github.com/andrewheberle/flarefs/issues/444), ADR 0044), in order:
   1. a mount whose sign-in ends staying up, **Signed out**, until its user signs in again ([#445](https://github.com/andrewheberle/flarefs/issues/445)), which is done;
@@ -269,7 +269,7 @@ The design review's plan is in phases. Phases 0 and 1 (decisions and spikes) are
   3. `flarefs tray`, with each **Volume**'s state and Sign in, Open and Show log ([#447](https://github.com/andrewheberle/flarefs/issues/447)), then notifications ([#448](https://github.com/andrewheberle/flarefs/issues/448));
   4. starting it without a console window ([#449](https://github.com/andrewheberle/flarefs/issues/449)), and at sign-in, from the MSI ([#450](https://github.com/andrewheberle/flarefs/issues/450)) and the Linux packages ([#451](https://github.com/andrewheberle/flarefs/issues/451)).
 - **Large files written in place** ([#89](https://github.com/andrewheberle/flarefs/issues/89)): cutting only what changed, fetching only what the first write touches (ADR 0038), and sending and storing only the extents that changed ([#372](https://github.com/andrewheberle/flarefs/issues/372), ADR 0039) are done.
-- **Multi-user (Phase 3):** per-**Volume** lists of who may use it, keeping a dropped **Session**'s **Handles** for 90 s ([#414](https://github.com/andrewheberle/flarefs/issues/414), ADR 0040), and saving the changes of a file whose **Handle** is lost after that as a **Conflicted copy** ([#85](https://github.com/andrewheberle/flarefs/issues/85)) are done. So is catching up on the changes made while a client was disconnected ([#555](https://github.com/andrewheberle/flarefs/issues/555), ADR 0048), or unmounted ([#556](https://github.com/andrewheberle/flarefs/issues/556)). Still to come are per-**Volume** roles, which aren't broken into issues yet, and two follow-ups: a command that lists who has a file open ([#436](https://github.com/andrewheberle/flarefs/issues/436)), and showing when a file's holder is disconnected ([#457](https://github.com/andrewheberle/flarefs/issues/457)).
+- **Multi-user (Phase 3):** per-**Volume** lists of who may use it, keeping a dropped **Session**'s **Handles** for 90 s ([#414](https://github.com/andrewheberle/flarefs/issues/414), ADR 0040), and saving the changes of a file whose **Handle** is lost after that as a **Conflicted copy** ([#85](https://github.com/andrewheberle/flarefs/issues/85)) are done. So is catching up on the changes made while a client was disconnected ([#555](https://github.com/andrewheberle/flarefs/issues/555), ADR 0048), or unmounted ([#556](https://github.com/andrewheberle/flarefs/issues/556)). So is `flarefs holders`, which lists who has a file open ([#436](https://github.com/andrewheberle/flarefs/issues/436)). Still to come are per-**Volume** roles ([#666](https://github.com/andrewheberle/flarefs/issues/666)), starting with a read-only one on the server ([#771](https://github.com/andrewheberle/flarefs/issues/771)), in the mounts ([#772](https://github.com/andrewheberle/flarefs/issues/772)) and in the web app ([#773](https://github.com/andrewheberle/flarefs/issues/773)), and showing when a file's holder is disconnected ([#457](https://github.com/andrewheberle/flarefs/issues/457)).
 - **Being considered:**
   - asynchronous commits ([#129](https://github.com/andrewheberle/flarefs/issues/129), [#138](https://github.com/andrewheberle/flarefs/issues/138));
   - a shared chunk cache for an office ([#152](https://github.com/andrewheberle/flarefs/issues/152));

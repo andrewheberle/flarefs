@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Only the latest release gets security fixes, for both the client and the Worker. FlareFS is pre-1.0 and experimental, so a fix ships in a new release rather than being backported.
+Only the latest release gets security fixes, for both the client and the Worker. FlareFS is in beta and pre-1.0, so a fix ships in a new release rather than being backported. A 0.x release can still make breaking changes, so keep copies of anything that matters.
 
 ## Reporting a vulnerability
 
