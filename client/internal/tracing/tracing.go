@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/andrewheberle/flarefs/client/internal/telemetry"
 	"go.opentelemetry.io/otel/attribute"
@@ -239,8 +240,9 @@ func setName(span trace.Span, nameKey, extKey, name string) {
 
 // Quote formats a file's name or path for error text: quoted, as %q
 // would, if SetNames allowed names, and otherwise only its extension, as
-// "*.docx", or "*" for a name without one. name may be a path, with / or \
-// between its names.
+// "*.docx", or "*" for a name without one. Only what ext accepts as an
+// extension counts, so "Dr. Smith payroll" is "*". name may be a path,
+// with / or \ between its names.
 func Quote(name string) string {
 	if names.Load() {
 		return strconv.Quote(name)
@@ -251,10 +253,11 @@ func Quote(name string) string {
 // LogName is a log attribute for a file's name or path, under key: the
 // name if SetNames allowed names, and otherwise only its extension, as
 // "*.docx", or "*" for a name without one, as Quote writes them but
-// without the quotes. name may be a path, with / or \ between its names.
-// The value is worked out only when the line is written, so a line below
-// the logger's level costs nothing. Log attributes that are names or
-// paths go through LogName or LogPath, which a test of this module checks.
+// without the quotes. Only what ext accepts as an extension counts. name
+// may be a path, with / or \ between its names. The value is worked out
+// only when the line is written, so a line below the logger's level costs
+// nothing. Log attributes that are names or paths go through LogName or
+// LogPath, which a test of this module checks.
 func LogName(key, name string) slog.Attr {
 	return slog.Any(key, logName(name))
 }
@@ -276,14 +279,100 @@ func (n logName) LogValue() slog.Value {
 }
 
 // ext returns the extension of the last name in path, in lower case, with
-// its dot, or "" if it has none.
+// its dot, or "" if it has none. Only an ending that's clearly an extension
+// counts, so that the rest of an ordinary name, as in "Dr. Smith payroll",
+// stays out of spans, logs and error text. What follows the last dot, where
+// that isn't the name's first character, as in ".profile", is an extension
+// if it's all ASCII and, ignoring case:
+//
+//  1. 1 to 10 letters and digits, as "docx" or "gz"
+//  2. in namedExtensions, as "webmanifest" or "c++"
+//  3. one that passes 1, then "-wal", "-shm" or "-journal", SQLite's
+//     working files, as "sqlite-wal"
+//  4. one that passes 1, then a single "~" or "#", editors' backups and
+//     LibreOffice's lock file, as "docx~"
+//
+// A short part of a name, as in "payroll.smith", still passes. The server's
+// loggedExtension, in server/src/volume/object.ts, keeps the same rule, so
+// change both together.
 func ext(path string) string {
 	name := path[strings.LastIndexAny(path, `/\`)+1:]
 	i := strings.LastIndexByte(name, '.')
 	if i <= 0 {
 		return "" // none, or a name such as .profile
 	}
-	return strings.ToLower(name[i:])
+	ending := name[i+1:]
+	// Checked before lower-casing, which would turn the Kelvin sign into
+	// an ASCII k.
+	for j := 0; j < len(ending); j++ {
+		if ending[j] >= utf8.RuneSelf {
+			return ""
+		}
+	}
+	ending = strings.ToLower(ending)
+	if !isExtension(ending) {
+		return ""
+	}
+	return "." + ending
+}
+
+// namedExtensions are real extensions, in lower case and without their
+// dot, that the first of ext's rules hides: those in mime-db 1.54.0 and
+// shared-mime-info 2.4, and VS Code's code-workspace. The server's
+// NAMED_EXTENSIONS, in server/src/volume/object.ts, is the same list, so
+// change both together.
+var namedExtensions = map[string]bool{
+	"appinstaller":             true,
+	"application":              true,
+	"atomdeleted":              true,
+	"c++":                      true,
+	"code-workspace":           true,
+	"disposition-notification": true,
+	"fe_launch":                true,
+	"flatpakrepo":              true,
+	"h++":                      true,
+	"json-patch":               true,
+	"mp+":                      true,
+	"n-gage":                   true,
+	"raw-disk-image":           true,
+	"sfd-hdstx":                true,
+	"vbox-extpack":             true,
+	"webmanifest":              true,
+	"x_b":                      true,
+	"x_t":                      true,
+}
+
+// extensionSuffixes may follow an extension that passes ext's first rule:
+// SQLite's working files, editors' backups and LibreOffice's lock file.
+// The server's EXTENSION_SUFFIXES is the same list.
+var extensionSuffixes = []string{"-wal", "-shm", "-journal", "~", "#"}
+
+// isExtension says whether ending, in ASCII lower case and without its dot,
+// is an extension by ext's rules.
+func isExtension(ending string) bool {
+	if plainExtension(ending) || namedExtensions[ending] {
+		return true
+	}
+	for _, suffix := range extensionSuffixes {
+		if rest, ok := strings.CutSuffix(ending, suffix); ok && plainExtension(rest) {
+			return true
+		}
+	}
+	return false
+}
+
+// plainExtension says whether ending is 1 to 10 ASCII lower-case letters
+// and digits.
+func plainExtension(ending string) bool {
+	if len(ending) == 0 || len(ending) > 10 {
+		return false
+	}
+	for j := 0; j < len(ending); j++ {
+		if c := ending[j]; (c < 'a' || c > 'z') && (c < '0' || c > '9') {
+			return false
+		}
+	}
+	return true
 }
 
 // SetID records the ID of the file or folder a span is about.
