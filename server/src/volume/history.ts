@@ -56,6 +56,25 @@ export interface ChangedBy {
 /** A change nothing records the maker of. */
 export const UNKNOWN: ChangedBy = { principal: null, device: null, machine: null };
 
+/** A row's `principal`, `device` and `machine` as a {@link ChangedBy}. */
+function byOf(row: { principal: string | null; device: string | null; machine: string | null }): ChangedBy {
+  return { principal: row.principal, device: row.device, machine: row.machine };
+}
+
+/** A time read as text, or `null` where it isn't known. */
+function nsOrNull(text: string | null): bigint | null {
+  return text === null ? null : BigInt(text);
+}
+
+/** The known parts of `by`, as the optional fields of a message. */
+export function byFields(by: ChangedBy): { principal?: string; device?: string; machine?: string } {
+  return {
+    ...(by.principal === null ? {} : { principal: by.principal }),
+    ...(by.device === null ? {} : { device: by.device }),
+    ...(by.machine === null ? {} : { machine: by.machine }),
+  };
+}
+
 /** Returns who Session `session` acts for, or {@link UNKNOWN} if there's no such Session. */
 export function sessionBy(sql: SqlStorage, session: string): ChangedBy {
   return (
@@ -94,8 +113,8 @@ export function currentGeneration(sql: SqlStorage, ino: number): Made {
   return row === undefined
     ? { becameNs: null, by: UNKNOWN }
     : {
-        becameNs: row.became === null ? null : BigInt(row.became),
-        by: { principal: row.principal, device: row.device, machine: row.machine },
+        becameNs: nsOrNull(row.became),
+        by: byOf(row),
       };
 }
 
@@ -129,8 +148,9 @@ export function recordNameLeft(sql: SqlStorage, session: string, ino: number, pa
 export function expireNamesLeft(sql: SqlStorage, before: bigint, limit: number): number {
   return sql
     .exec(
-      `DELETE FROM names_left WHERE (left_ns, ino) IN
-         (SELECT left_ns, ino FROM names_left WHERE left_ns < CAST(? AS INTEGER) ORDER BY left_ns, ino LIMIT ?)
+      `DELETE FROM names_left WHERE (left_ns, ino, parent, name) IN
+         (SELECT left_ns, ino, parent, name FROM names_left WHERE left_ns < CAST(? AS INTEGER)
+          ORDER BY left_ns, ino, parent, name LIMIT ?)
        RETURNING ino`,
       before.toString(),
       limit,
@@ -167,7 +187,7 @@ export function listNamesLeft(sql: SqlStorage, from: bigint, to: bigint, offset 
     }>(
       `SELECT CAST(left_ns AS TEXT) AS left, ino, parent, name, principal, device, machine FROM names_left
        WHERE left_ns >= CAST(? AS INTEGER) AND left_ns < CAST(? AS INTEGER)
-       ORDER BY left_ns, ino LIMIT ? OFFSET ?`,
+       ORDER BY left_ns, ino, parent, name LIMIT ? OFFSET ?`,
       from.toString(),
       to.toString(),
       limit,
@@ -179,7 +199,7 @@ export function listNamesLeft(sql: SqlStorage, from: bigint, to: bigint, offset 
       id: row.ino,
       parent: row.parent,
       name: row.name,
-      by: { principal: row.principal, device: row.device, machine: row.machine },
+      by: byOf(row),
     }));
 }
 
@@ -365,7 +385,7 @@ export function listGenerations(sql: SqlStorage, lineage: number, limit = -1): H
       writtenNs: BigInt(row.mtime),
       changedNs: BigInt(row.ctime),
       supersededNs: BigInt(row.superseded),
-      becameNs: row.became === null ? null : BigInt(row.became),
+      becameNs: nsOrNull(row.became),
       machine: row.machine,
       principal: row.principal,
       device: row.device,
@@ -415,8 +435,8 @@ export function keptGeneration(sql: SqlStorage, lineage: number, from: number, g
         writtenNs: BigInt(row.mtime),
         attributes: row.win_attrs,
         made: {
-          becameNs: row.became === null ? null : BigInt(row.became),
-          by: { principal: row.principal, device: row.device, machine: row.machine },
+          becameNs: nsOrNull(row.became),
+          by: byOf(row),
         },
       };
 }
@@ -813,7 +833,7 @@ export function listDeleted(sql: SqlStorage, page: DeletedPage): { files: Delete
         id: row.ino,
         path: row.path.split("/"),
         deletedNs: BigInt(row.deleted),
-        deletedBy: { principal: row.principal, device: row.device, machine: row.machine },
+        deletedBy: byOf(row),
         newest,
       });
     }

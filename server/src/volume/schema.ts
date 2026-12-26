@@ -461,7 +461,8 @@ export const MIGRATIONS: readonly Migration[] = [
   // name a file left by a rename or a move: the file, the folder and the
   // name, when, on the object's clock, and who. It's kept for 30 days, and
   // its key starts with the time, so garbage collection removes the
-  // oldest without reading the rest, and a rename only adds a row. Adding
+  // oldest without reading the rest, and a rename only adds a row. The key
+  // has the name too, as a file can leave more than one in the same moment. Adding
   // the columns writes no row.
   (sql: SqlStorage): void => {
     for (const column of [
@@ -488,7 +489,7 @@ export const MIGRATIONS: readonly Migration[] = [
       principal TEXT,
       device    TEXT,
       machine   TEXT,
-      PRIMARY KEY (left_ns, ino)
+      PRIMARY KEY (left_ns, ino, parent, name)
     ) WITHOUT ROWID`);
   },
 ];

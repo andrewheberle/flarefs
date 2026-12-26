@@ -3,7 +3,7 @@ import { ExportedRecordSchema } from "../gen/flarefs/v1/export_pb";
 import { Kind } from "../gen/flarefs/v1/flarefs_pb";
 import { holdsAll, latestSeq } from "./changes";
 import { chunksNamed, storedList } from "./extents";
-import { NAMES_LEFT_KEPT_NS, listNamesLeft, type ChangedBy } from "./history";
+import { NAMES_LEFT_KEPT_NS, byFields, listNamesLeft } from "./history";
 import { incarnation } from "./incarnation";
 import { CHANGES_KEPT_NS } from "./sweep";
 
@@ -419,14 +419,6 @@ function namesKeptRecord(sql: SqlStorage, kept: bigint): PlainRecord {
   };
 }
 
-/** The fields of a record that say who made a change, each left unset where it isn't known. */
-function byFields(by: ChangedBy): { principal?: string; device?: string; machine?: string } {
-  return {
-    ...(by.principal === null ? {} : { principal: by.principal }),
-    ...(by.device === null ? {} : { device: by.device }),
-    ...(by.machine === null ? {} : { machine: by.machine }),
-  };
-}
 
 /** The lineages of both queries, each in ascending order, in that order and each once. */
 function* merged(a: Iterable<{ lineage: number }>, b: Iterable<{ lineage: number }>): Generator<number> {
@@ -776,6 +768,7 @@ function decode(text: string): Position | null {
 }
 
 function tableFrom(value: unknown): Position["table"] | undefined {
+  // A const assertion, not a cast: it keeps the literal's type for the union.
   const name = [...TABLES, "names since" as const].find((t) => t === field(value, "name"));
   const after = field(value, "after");
   if (name === undefined || !Array.isArray(after)) {

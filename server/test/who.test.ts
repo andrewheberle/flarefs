@@ -11,7 +11,7 @@ import { MIGRATIONS, migrate } from "../src/volume/schema";
 import { openSession } from "../src/volume/sessions";
 import { ALL, DELETE, READ, WRITE } from "../src/volume/share";
 import { sweepBatch, type SweepStore } from "../src/volume/sweep";
-import { ROOT, open, posixRename, release, rename, setDelete, unlink, type OpenResult } from "../src/volume/volume";
+import { ROOT, lookup, open, posixRename, release, rename, setDelete, unlink, type OpenResult } from "../src/volume/volume";
 
 const NS_PER_SECOND = 1_000_000_000n;
 const NOW = 1_800_000_000n * NS_PER_SECOND;
@@ -95,31 +95,37 @@ describe("when and who for each Generation", () => {
     expect(result.history.map(made)).toEqual([{ becameNs: NOW + 10n, by: BO }]);
   });
 
-  it("records an overwrite at Open, and a create with content", async () => {
+  it.each([
+    { what: "a Device", by: ANA },
+    { what: "no Device", by: BO },
+  ])("records an overwrite at Open, and a create with content, with $what", async ({ by }) => {
     const result = await inVolume((sql) => {
       const a = sessionFor(sql, ANA);
-      const b = sessionFor(sql, BO);
+      const b = sessionFor(sql, by);
       const id = write(sql, a, ["doc"], 1, NOW);
       const overwritten = openAt(sql, b, ["doc"], NOW + 10n, Disposition.OVERWRITE_IF);
       release(sql, b, overwritten.handle, NOW + 10n);
       const created = createFile(sql, { session: b, path: ["new"], size: 100, extents: [chunk(sql, 2)] }, NOW + 20n);
       return { overwrite: getExtents(sql, id).made, created: getExtents(sql, created.id).made };
     });
-    expect(result.overwrite).toEqual({ becameNs: NOW + 10n, by: BO });
-    expect(result.created).toEqual({ becameNs: NOW + 20n, by: BO });
+    expect(result.overwrite).toEqual({ becameNs: NOW + 10n, by });
+    expect(result.created).toEqual({ becameNs: NOW + 20n, by });
   });
 
-  it("records a restore as made by the Session that restored it, at the restore", async () => {
+  it.each([
+    { what: "a Device", by: ANA },
+    { what: "no Device", by: BO },
+  ])("records a restore as made by the Session that restored it, at the restore, with $what", async ({ by }) => {
     const result = await inVolume((sql) => {
-      const a = sessionFor(sql, ANA);
-      const b = sessionFor(sql, BO);
+      const a = sessionFor(sql, BO);
+      const b = sessionFor(sql, by);
       const id = write(sql, a, ["doc"], 1, NOW);
       write(sql, a, ["doc"], 2, NOW + 10n);
       const file = openAt(sql, b, ["doc"], NOW + 20n);
       restore(sql, { session: b, id, handle: file.handle, baseGeneration: 2, historyId: id, fromId: id, fromGeneration: 1 }, NOW + 20n);
       return getExtents(sql, id).made;
     });
-    expect(result).toEqual({ becameNs: NOW + 20n, by: BO });
+    expect(result).toEqual({ becameNs: NOW + 20n, by });
   });
 
   it("shows Generations from before the change as unknown, after a Volume migrates", async () => {
@@ -205,6 +211,17 @@ describe("the names files leave", () => {
     ]);
   });
 
+  it("are all kept when a file leaves several in the same moment", async () => {
+    const result = await inVolume((sql) => {
+      const a = sessionFor(sql, ANA);
+      const doc = openAt(sql, a, ["doc"], NOW);
+      rename(sql, { session: a, id: doc.entry.id, handle: doc.handle, to: ["b"], replace: false }, NOW);
+      rename(sql, { session: a, id: doc.entry.id, handle: doc.handle, to: ["c"], replace: false }, NOW);
+      return listNamesLeft(sql, 0n, NOW + DAY).map((n) => n.name);
+    });
+    expect(result.sort()).toEqual(["b", "doc"]);
+  });
+
   it("go 30 days after they were left, in garbage collection's daily run", async () => {
     const left = await inVolume(async (sql, storage) => {
       const a = sessionFor(sql, ANA);
@@ -223,6 +240,26 @@ describe("the names files leave", () => {
       return listNamesLeft(sql, 0n, NOW + 2n * NAMES_LEFT_KEPT_NS).map((n) => n.name);
     });
     expect(left).toEqual(["old"]);
+  });
+
+  it("leave an Office save's history as it was, with 100,000 kept", async () => {
+    const result = await inVolume((sql) => {
+      const a = sessionFor(sql, ANA);
+      sql.exec(
+        `WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100000)
+         INSERT INTO names_left (left_ns, ino, parent, name) SELECT CAST(? AS INTEGER) - i, 1000 + i, 1, 'x' FROM n`,
+        NOW.toString(),
+      );
+      write(sql, a, ["doc.docx"], 1, NOW);
+      // Word: the new content in a temporary file, the document renamed away,
+      // the temporary file renamed to its name, and the old one deleted.
+      write(sql, a, ["~WRL0001.tmp"], 2, NOW + 10n);
+      posixRename(sql, { session: a, folder: ROOT, name: "doc.docx", toFolder: ROOT, toName: "~WRL0002.tmp" }, NOW + 20n);
+      posixRename(sql, { session: a, folder: ROOT, name: "~WRL0001.tmp", toFolder: ROOT, toName: "doc.docx" }, NOW + 30n);
+      unlink(sql, { session: a, folder: ROOT, name: "~WRL0002.tmp", isFolder: false }, NOW + 40n);
+      return generations(sql, lookup(sql, ["doc.docx"]).entry.id).map(made);
+    });
+    expect(result).toEqual([{ becameNs: NOW, by: ANA }]);
   });
 
   it("make a rename read no more rows with 100,000 kept than with none", async () => {

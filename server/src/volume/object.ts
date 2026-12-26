@@ -51,7 +51,7 @@ import {
 } from "./content";
 import { deviceKey, isDeviceId } from "./devices";
 import { EXPORT_LIMITS, exportPage, type ExportFrom, type ExportLimits, type Exported } from "./export";
-import type { ChangedBy, HistoricGeneration, Made } from "./history";
+import { byFields, type HistoricGeneration, type Made } from "./history";
 import { incarnation, sameIncarnation } from "./incarnation";
 import { LIMITS, marking, nextRunAt, runBatch, startRun, type Limits, type Mark } from "./gc";
 import {
@@ -2830,14 +2830,6 @@ function toGenerationMessage(g: HistoricGeneration): HistoricGenerationMessage {
   });
 }
 
-/** The fields of a message that say who made a change, each left unset where it isn't known. */
-function byFields(by: ChangedBy): { principal?: string; device?: string; machine?: string } {
-  return {
-    ...(by.principal === null ? {} : { principal: by.principal }),
-    ...(by.device === null ? {} : { device: by.device }),
-    ...(by.machine === null ? {} : { machine: by.machine }),
-  };
-}
 
 /** The fields of a GetExtentsResult that say when its Generation became the file's content, and who made it. */
 function madeFields(made: Made): { becameNs?: bigint; principal?: string; device?: string; machine?: string } {
