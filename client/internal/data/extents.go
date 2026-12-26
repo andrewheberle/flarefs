@@ -230,7 +230,10 @@ func (x *ExtentCache) SetOpen(open func(id uint64) bool) {
 
 // Closed tells the cache that the file id may no longer be open, so its
 // list can go if room is needed, without waiting for another to be stored.
-// It may be called whether or not the file was open.
+// It may be called whether or not the file was open. A list set aside while
+// its file was open goes back among those that can be dropped only here, or
+// at its next use, so the caller tells it of every way a file stops being
+// open.
 func (x *ExtentCache) Closed(id uint64) {
 	x.mu.Lock()
 	defer x.mu.Unlock()

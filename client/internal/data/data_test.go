@@ -2146,10 +2146,8 @@ func TestExtentCacheStaysWithinItsLimit(t *testing.T) {
 		// kept is how many of the latest lists fit.
 		kept int
 	}{
-		// 176 bytes a list.
-		{name: "many small files", files: 10_000, extents: 1, limit: 176 * 100, kept: 100},
-		// 128 + 48*5000 = 240,128 bytes a list.
-		{name: "a few large files", files: 20, extents: 5000, limit: 1 << 20, kept: 4},
+		{name: "many small files", files: 10_000, extents: 1, limit: listCost(1) * 100, kept: 100},
+		{name: "a few large files", files: 20, extents: 5000, limit: 4 * listCost(5000), kept: 4},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -2210,7 +2208,7 @@ func TestExtentCacheDropsLeastRecentlyUsed(t *testing.T) {
 				f.results[id+1] = listOf(id+1, 1, 1)
 			}
 			x := NewExtentCache(f, nil)
-			x.limit = 3 * 176
+			x.limit = 3 * listCost(1)
 			for id := range uint64(3) {
 				mustGet(t, x, id+1)
 			}
@@ -2251,7 +2249,7 @@ func TestExtentCacheKeepsOpenFiles(t *testing.T) {
 	open.set(large, true)
 	x := NewExtentCache(f, nil)
 	x.SetOpen(open.open)
-	x.limit = 2 * 176
+	x.limit = 2 * listCost(1)
 	cached := func(id uint64) bool {
 		x.mu.Lock()
 		defer x.mu.Unlock()
@@ -2267,7 +2265,7 @@ func TestExtentCacheKeepsOpenFiles(t *testing.T) {
 		}
 	}
 	// The open files' lists count, and take all the room.
-	if n, want := x.estimate(), int64(176+128+48*1000); n != want {
+	if n, want := x.estimate(), listCost(1)+listCost(1000); n != want {
 		t.Errorf("the cache estimates %d bytes, want %d, the open files' lists", n, want)
 	}
 	if cached(19) {
@@ -2280,8 +2278,8 @@ func TestExtentCacheKeepsOpenFiles(t *testing.T) {
 	if cached(large) {
 		t.Error("the large file's list stayed once it was closed, past the limit")
 	}
-	if n := x.estimate(); n != 176 {
-		t.Errorf("the cache estimates %d bytes once the large file is closed, want 176, the small one's", n)
+	if n := x.estimate(); n != listCost(1) {
+		t.Errorf("the cache estimates %d bytes once the large file is closed, want %d, the small one's", n, listCost(1))
 	}
 	if !cached(small) {
 		t.Error("the open file's list went when another was closed")
@@ -2311,7 +2309,7 @@ func TestExtentCacheDroppedDuringCall(t *testing.T) {
 			return listOf(id, 3, gen.Add(1))
 		}}
 		x := NewExtentCache(g, nil)
-		x.limit = 176
+		x.limit = listCost(1)
 		close(g.gate)
 		mustGet(t, x, id)
 		x.Apply([]*flarefsv1.Change{{Id: id, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}})
@@ -2354,7 +2352,7 @@ func TestExtentCacheLimitRaces(t *testing.T) {
 	var open openSet
 	x := NewExtentCache(f, nil)
 	x.SetOpen(open.open)
-	x.limit = 10 * 176
+	x.limit = 10 * listCost(1)
 	var wg sync.WaitGroup
 	for w := range uint64(8) {
 		wg.Go(func() {

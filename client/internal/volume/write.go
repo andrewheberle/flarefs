@@ -207,18 +207,10 @@ func (f *FS) beginCommit(id uint64) {
 }
 
 func (f *FS) endCommit(id uint64) {
-	if f.endCommitLocked(id) {
-		f.extents.Closed(id)
-	}
-}
-
-// endCommitLocked is endCommit's work under f.hmu. It reports whether the
-// file's last Commit ended.
-func (f *FS) endCommitLocked(id uint64) (last bool) {
 	f.hmu.Lock()
-	defer f.hmu.Unlock()
 	if f.commits[id]--; f.commits[id] > 0 {
-		return false
+		f.hmu.Unlock()
+		return
 	}
 	delete(f.commits, id)
 	f.commitsDone.Broadcast()
@@ -227,7 +219,9 @@ func (f *FS) endCommitLocked(id uint64) (last bool) {
 	for _, h := range f.handles[id] {
 		h.settleForeign()
 	}
-	return true
+	f.hmu.Unlock()
+	// After f.hmu, as inUse says.
+	f.extents.Closed(id)
 }
 
 // settleIfIdle settles h as endCommit would, if this Session has no Commit

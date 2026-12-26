@@ -361,11 +361,12 @@ func TestDeltaIsTraced(t *testing.T) {
 }
 
 // fillExtents fills the extents cache past its limit with the lists of
-// other files, which drops every list nothing has open.
+// other files, which drops every list nothing has open. They take at least
+// 48 bytes an extent, and it stores twice the limit's worth, to be sure.
 func fillExtents(fsys *FS) {
 	const perList = 100_000
 	extents := make([]data.Extent, perList)
-	for i := range data.ExtentCacheLimit/(48*perList) + 1 {
+	for i := range 2 * data.ExtentCacheLimit / (48 * perList) {
 		fsys.extents.Put(1<<40+uint64(i), data.Content{Generation: 1, Extents: extents})
 	}
 }
