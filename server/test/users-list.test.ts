@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Code, Disposition, type HelloResult, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
+import { Code, Disposition, Role, type HelloResult, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
 import { serviceAccounts } from "../src/service";
 import { EXPIRED_CLOSE, RECONNECT_CLOSE, SESSION_GRACE_MS, type VolumeObject } from "../src/volume/object";
 import { TEST_PRINCIPAL, connect, hello, restoreObjectVolumes, setObjectVolumes, type TestClient } from "./client";
@@ -326,6 +326,56 @@ describe("a Session whose Principal is on the Volume's users list", () => {
       body: JSON.stringify({ session: reply.result.value.session }),
     });
     expect(response.status).toBe(200);
+    client.close();
+  });
+});
+
+describe("a Session whose Principal's role changes (ADR 0053)", () => {
+  const viewing = [{ id: "dev", label: "FlareFS dev", users: [TEST_PRINCIPAL], viewers: [ALICE] }];
+
+  it("is told of it as it renews, and stays open", async () => {
+    const who = await alice();
+    const a = await mount(who, [ALICE]);
+    expect(a.hello.role).toBe(Role.EDITOR);
+    const { name, handle } = await hold(a.client);
+
+    setObjectVolumes(viewing);
+    await hibernate();
+    const renewed = await a.client.call({ case: "renew", value: { credential: await who.renewed() } });
+    expect(renewed.result).toMatchObject({ case: "renew", value: { role: Role.VIEWER } });
+    await expectHeld(name);
+    expect(codeOf(await openForWriting(a.client, name))).toBe(Code.ACCESS_DENIED);
+
+    setObjectVolumes(listing([ALICE]));
+    await hibernate();
+    const again = await a.client.call({ case: "renew", value: { credential: await who.renewed() } });
+    expect(again.result).toMatchObject({ case: "renew", value: { role: Role.EDITOR } });
+    expect(codeOf(await openForWriting(a.client, name))).toBe("ok");
+    expect(codeOf(await a.client.call({ case: "release", value: { handle } }))).toBe("ok");
+    a.client.close();
+  });
+
+  it("is told of it as it renews from the web app", async () => {
+    const { browser } = await signInWeb(provider);
+    const client = await connect({ Origin: WEB_ORIGIN }, (request) =>
+      browser.fetch(`${WEB_ORIGIN}/v1/volumes/dev/session`, { headers: request.headers }),
+    );
+    const reply = await client.call({ case: "hello", value: { protocolVersion: 1, machine: "a browser", renewsSignIn: true } });
+    if (reply.result.case !== "hello") {
+      throw new Error("expected a HelloResult");
+    }
+    const { session } = reply.result.value;
+    const renew = async (): Promise<unknown> =>
+      (
+        await browser.fetch(`${WEB_ORIGIN}/v1/volumes/dev/session/renew`, {
+          method: "POST",
+          headers: { Origin: WEB_ORIGIN, "Content-Type": "application/json" },
+          body: JSON.stringify({ session }),
+        })
+      ).json();
+    expect(await renew()).toMatchObject({ role: "editor" });
+    setObjectVolumes(viewing);
+    expect(await renew()).toMatchObject({ role: "viewer" });
     client.close();
   });
 });

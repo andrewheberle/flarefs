@@ -150,6 +150,11 @@ export interface OpenRequest {
   readonly share: number;
   /** An open from Linux or macOS, whose Handle shares everything. */
   readonly posix: boolean;
+  /**
+   * Refuses to create anything, for anyone but an Editor (ADR 0053): a missing name is
+   * then {@link Code.ACCESS_DENIED} where it would have been made.
+   */
+  readonly existingOnly?: boolean;
 }
 
 /** The result of {@link open}. */
@@ -237,6 +242,9 @@ export function open(sql: SqlStorage, request: OpenRequest, now: bigint): OpenRe
   // Only the root has no name, and it always exists.
   if (name === undefined) {
     throw new Error("the root is missing");
+  }
+  if (request.existingOnly === true) {
+    throw new Refusal(Code.ACCESS_DENIED, "only an Editor can create anything on the Volume");
   }
   checkNotDeletePending(sql, parent.id);
   const kind = want === Want.FOLDER ? Kind.FOLDER : Kind.FILE;

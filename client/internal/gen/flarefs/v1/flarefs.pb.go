@@ -138,7 +138,8 @@ const (
 	// supersede a read-only file; the Handle the call is made through lacks the
 	// access it needs; or a classic rename would replace a folder, a read-only
 	// file or a file another Session has open, or move a folder with something
-	// inside it open in another Session (ADR 0007).
+	// inside it open in another Session (ADR 0007). Or the call is one that only
+	// an Editor may make, and the Principal is a Viewer (ADR 0053).
 	Code_CODE_ACCESS_DENIED Code = 15
 	// The file is Delete pending, so it can't be opened or renamed onto, and a
 	// folder that's Delete pending can't gain entries.
@@ -247,6 +248,62 @@ func (Code) EnumDescriptor() ([]byte, []int) {
 	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{1}
 }
 
+// What a Principal may do on a Volume (ADR 0053). It can change while a
+// Session is open: the client learns of it from its next RenewResult or
+// HelloResult, and the server refuses calls by the new one meanwhile.
+type Role int32
+
+const (
+	Role_ROLE_UNSPECIFIED Role = 0
+	// Reads and changes everything.
+	Role_ROLE_EDITOR Role = 1
+	// Reads the current content of everything, and changes nothing. Calls that
+	// change something, or read Generation history or deleted files, are
+	// refused with CODE_ACCESS_DENIED.
+	Role_ROLE_VIEWER Role = 2
+)
+
+// Enum value maps for Role.
+var (
+	Role_name = map[int32]string{
+		0: "ROLE_UNSPECIFIED",
+		1: "ROLE_EDITOR",
+		2: "ROLE_VIEWER",
+	}
+	Role_value = map[string]int32{
+		"ROLE_UNSPECIFIED": 0,
+		"ROLE_EDITOR":      1,
+		"ROLE_VIEWER":      2,
+	}
+)
+
+func (x Role) Enum() *Role {
+	p := new(Role)
+	*p = x
+	return p
+}
+
+func (x Role) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (Role) Descriptor() protoreflect.EnumDescriptor {
+	return file_flarefs_v1_flarefs_proto_enumTypes[2].Descriptor()
+}
+
+func (Role) Type() protoreflect.EnumType {
+	return &file_flarefs_v1_flarefs_proto_enumTypes[2]
+}
+
+func (x Role) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use Role.Descriptor instead.
+func (Role) EnumDescriptor() ([]byte, []int) {
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{2}
+}
+
 // Whether an entry is a file or a folder.
 type Kind int32
 
@@ -281,11 +338,11 @@ func (x Kind) String() string {
 }
 
 func (Kind) Descriptor() protoreflect.EnumDescriptor {
-	return file_flarefs_v1_flarefs_proto_enumTypes[2].Descriptor()
+	return file_flarefs_v1_flarefs_proto_enumTypes[3].Descriptor()
 }
 
 func (Kind) Type() protoreflect.EnumType {
-	return &file_flarefs_v1_flarefs_proto_enumTypes[2]
+	return &file_flarefs_v1_flarefs_proto_enumTypes[3]
 }
 
 func (x Kind) Number() protoreflect.EnumNumber {
@@ -294,7 +351,7 @@ func (x Kind) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use Kind.Descriptor instead.
 func (Kind) EnumDescriptor() ([]byte, []int) {
-	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{2}
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{3}
 }
 
 // What Open does when the name does or doesn't exist, as Windows defines it.
@@ -349,11 +406,11 @@ func (x Disposition) String() string {
 }
 
 func (Disposition) Descriptor() protoreflect.EnumDescriptor {
-	return file_flarefs_v1_flarefs_proto_enumTypes[3].Descriptor()
+	return file_flarefs_v1_flarefs_proto_enumTypes[4].Descriptor()
 }
 
 func (Disposition) Type() protoreflect.EnumType {
-	return &file_flarefs_v1_flarefs_proto_enumTypes[3]
+	return &file_flarefs_v1_flarefs_proto_enumTypes[4]
 }
 
 func (x Disposition) Number() protoreflect.EnumNumber {
@@ -362,7 +419,7 @@ func (x Disposition) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use Disposition.Descriptor instead.
 func (Disposition) EnumDescriptor() ([]byte, []int) {
-	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{3}
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{4}
 }
 
 // What Open's caller needs the entry to be.
@@ -400,11 +457,11 @@ func (x Want) String() string {
 }
 
 func (Want) Descriptor() protoreflect.EnumDescriptor {
-	return file_flarefs_v1_flarefs_proto_enumTypes[4].Descriptor()
+	return file_flarefs_v1_flarefs_proto_enumTypes[5].Descriptor()
 }
 
 func (Want) Type() protoreflect.EnumType {
-	return &file_flarefs_v1_flarefs_proto_enumTypes[4]
+	return &file_flarefs_v1_flarefs_proto_enumTypes[5]
 }
 
 func (x Want) Number() protoreflect.EnumNumber {
@@ -413,7 +470,7 @@ func (x Want) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use Want.Descriptor instead.
 func (Want) EnumDescriptor() ([]byte, []int) {
-	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{4}
+	return file_flarefs_v1_flarefs_proto_rawDescGZIP(), []int{5}
 }
 
 // Everything a client sends: one call, which the server answers with a Reply
@@ -1916,7 +1973,11 @@ type HelloResult struct {
 	// Incarnation has changed, the changes log no longer reaches back to it or
 	// never reached it, or too many changes were made since. The client clears
 	// its caches, whatever changes it was sent before this.
-	CachesStale   bool `protobuf:"varint,15,opt,name=caches_stale,json=cachesStale,proto3" json:"caches_stale,omitempty"`
+	CachesStale bool `protobuf:"varint,15,opt,name=caches_stale,json=cachesStale,proto3" json:"caches_stale,omitempty"`
+	// What the Session's Principal may do on the Volume (ADR 0053). The server
+	// enforces it whatever the client does. Unspecified from an older server,
+	// or one that can't tell just then: the client takes itself for an Editor.
+	Role          Role `protobuf:"varint,16,opt,name=role,proto3,enum=flarefs.v1.Role" json:"role,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2054,6 +2115,13 @@ func (x *HelloResult) GetCachesStale() bool {
 		return x.CachesStale
 	}
 	return false
+}
+
+func (x *HelloResult) GetRole() Role {
+	if x != nil {
+		return x.Role
+	}
+	return Role_ROLE_UNSPECIFIED
 }
 
 // Settings a Volume gives a Device at Hello (ADR 0029). A client ignores
@@ -4967,7 +5035,9 @@ type RenewResult struct {
 	CachesStale bool `protobuf:"varint,3,opt,name=caches_stale,json=cachesStale,proto3" json:"caches_stale,omitempty"`
 	// The Session's new Chunk pass, as HelloResult gives it, expiring with the
 	// renewed sign-in. Empty when the server issues none.
-	ChunkPass     string `protobuf:"bytes,4,opt,name=chunk_pass,json=chunkPass,proto3" json:"chunk_pass,omitempty"`
+	ChunkPass string `protobuf:"bytes,4,opt,name=chunk_pass,json=chunkPass,proto3" json:"chunk_pass,omitempty"`
+	// The Principal's role now, as HelloResult gives it.
+	Role          Role `protobuf:"varint,5,opt,name=role,proto3,enum=flarefs.v1.Role" json:"role,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -5028,6 +5098,13 @@ func (x *RenewResult) GetChunkPass() string {
 		return x.ChunkPass
 	}
 	return ""
+}
+
+func (x *RenewResult) GetRole() Role {
+	if x != nil {
+		return x.Role
+	}
+	return Role_ROLE_UNSPECIFIED
 }
 
 // One Handle on a file, and who holds it.
@@ -5210,7 +5287,7 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\asession\x18\x01 \x01(\tR\asession\x12\x16\n" +
 	"\x06secret\x18\x02 \x01(\fR\x06secret\x12\x18\n" +
 	"\ahandles\x18\x03 \x03(\x04R\ahandles\x12 \n" +
-	"\vincarnation\x18\x04 \x01(\fR\vincarnation\"\xa3\x04\n" +
+	"\vincarnation\x18\x04 \x01(\fR\vincarnation\"\xc9\x04\n" +
 	"\vHelloResult\x12\x18\n" +
 	"\asession\x18\x01 \x01(\tR\asession\x12!\n" +
 	"\fvolume_label\x18\x02 \x01(\tR\vvolumeLabel\x12#\n" +
@@ -5229,7 +5306,8 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"chunk_pass\x18\f \x01(\tR\tchunkPass\x12C\n" +
 	"\x0fdevice_settings\x18\r \x01(\v2\x1a.flarefs.v1.DeviceSettingsR\x0edeviceSettings\x12\x15\n" +
 	"\x03seq\x18\x0e \x01(\x04H\x02R\x03seq\x88\x01\x01\x12!\n" +
-	"\fcaches_stale\x18\x0f \x01(\bR\vcachesStaleB\a\n" +
+	"\fcaches_stale\x18\x0f \x01(\bR\vcachesStale\x12$\n" +
+	"\x04role\x18\x10 \x01(\x0e2\x10.flarefs.v1.RoleR\x04roleB\a\n" +
 	"\x05_sizeB\r\n" +
 	"\v_expires_msB\x06\n" +
 	"\x04_seq\"M\n" +
@@ -5494,14 +5572,15 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\x05Renew\x12\x1e\n" +
 	"\n" +
 	"credential\x18\x01 \x01(\tR\n" +
-	"credential\"\xab\x01\n" +
+	"credential\"\xd1\x01\n" +
 	"\vRenewResult\x12\"\n" +
 	"\n" +
 	"expires_ms\x18\x01 \x01(\x04H\x00R\texpiresMs\x88\x01\x01\x12'\n" +
 	"\x05usage\x18\x02 \x01(\v2\x11.flarefs.v1.UsageR\x05usage\x12!\n" +
 	"\fcaches_stale\x18\x03 \x01(\bR\vcachesStale\x12\x1d\n" +
 	"\n" +
-	"chunk_pass\x18\x04 \x01(\tR\tchunkPassB\r\n" +
+	"chunk_pass\x18\x04 \x01(\tR\tchunkPass\x12$\n" +
+	"\x04role\x18\x05 \x01(\x0e2\x10.flarefs.v1.RoleR\x04roleB\r\n" +
 	"\v_expires_ms\"\x96\x01\n" +
 	"\x06Holder\x12\x1c\n" +
 	"\tprincipal\x18\x01 \x01(\tR\tprincipal\x12\x18\n" +
@@ -5541,7 +5620,11 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\x15CODE_STALE_GENERATION\x10\x13\x12\x16\n" +
 	"\x12CODE_MISSING_CHUNK\x10\x14\x12\x11\n" +
 	"\rCODE_NO_SPACE\x10\x15\x12\x18\n" +
-	"\x14CODE_SIGN_IN_EXPIRED\x10\x16*<\n" +
+	"\x14CODE_SIGN_IN_EXPIRED\x10\x16*>\n" +
+	"\x04Role\x12\x14\n" +
+	"\x10ROLE_UNSPECIFIED\x10\x00\x12\x0f\n" +
+	"\vROLE_EDITOR\x10\x01\x12\x0f\n" +
+	"\vROLE_VIEWER\x10\x02*<\n" +
 	"\x04Kind\x12\x14\n" +
 	"\x10KIND_UNSPECIFIED\x10\x00\x12\r\n" +
 	"\tKIND_FILE\x10\x01\x12\x0f\n" +
@@ -5574,157 +5657,160 @@ func file_flarefs_v1_flarefs_proto_rawDescGZIP() []byte {
 	return file_flarefs_v1_flarefs_proto_rawDescData
 }
 
-var file_flarefs_v1_flarefs_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
+var file_flarefs_v1_flarefs_proto_enumTypes = make([]protoimpl.EnumInfo, 6)
 var file_flarefs_v1_flarefs_proto_msgTypes = make([]protoimpl.MessageInfo, 55)
 var file_flarefs_v1_flarefs_proto_goTypes = []any{
 	(ChangeKind)(0),               // 0: flarefs.v1.ChangeKind
 	(Code)(0),                     // 1: flarefs.v1.Code
-	(Kind)(0),                     // 2: flarefs.v1.Kind
-	(Disposition)(0),              // 3: flarefs.v1.Disposition
-	(Want)(0),                     // 4: flarefs.v1.Want
-	(*ClientMessage)(nil),         // 5: flarefs.v1.ClientMessage
-	(*ServerMessage)(nil),         // 6: flarefs.v1.ServerMessage
-	(*Usage)(nil),                 // 7: flarefs.v1.Usage
-	(*LostChunks)(nil),            // 8: flarefs.v1.LostChunks
-	(*Changes)(nil),               // 9: flarefs.v1.Changes
-	(*Change)(nil),                // 10: flarefs.v1.Change
-	(*Reply)(nil),                 // 11: flarefs.v1.Reply
-	(*Error)(nil),                 // 12: flarefs.v1.Error
-	(*Hello)(nil),                 // 13: flarefs.v1.Hello
-	(*Resume)(nil),                // 14: flarefs.v1.Resume
-	(*HelloResult)(nil),           // 15: flarefs.v1.HelloResult
-	(*DeviceSettings)(nil),        // 16: flarefs.v1.DeviceSettings
-	(*TelemetrySettings)(nil),     // 17: flarefs.v1.TelemetrySettings
-	(*Entry)(nil),                 // 18: flarefs.v1.Entry
-	(*Lookup)(nil),                // 19: flarefs.v1.Lookup
-	(*LookupResult)(nil),          // 20: flarefs.v1.LookupResult
-	(*ReadDir)(nil),               // 21: flarefs.v1.ReadDir
-	(*ReadDirResult)(nil),         // 22: flarefs.v1.ReadDirResult
-	(*Open)(nil),                  // 23: flarefs.v1.Open
-	(*Access)(nil),                // 24: flarefs.v1.Access
-	(*OpenResult)(nil),            // 25: flarefs.v1.OpenResult
-	(*CreateFile)(nil),            // 26: flarefs.v1.CreateFile
-	(*Release)(nil),               // 27: flarefs.v1.Release
-	(*ReleaseResult)(nil),         // 28: flarefs.v1.ReleaseResult
-	(*SetDelete)(nil),             // 29: flarefs.v1.SetDelete
-	(*Rename)(nil),                // 30: flarefs.v1.Rename
-	(*PosixRename)(nil),           // 31: flarefs.v1.PosixRename
-	(*Unlink)(nil),                // 32: flarefs.v1.Unlink
-	(*UnlinkResult)(nil),          // 33: flarefs.v1.UnlinkResult
-	(*SetInfo)(nil),               // 34: flarefs.v1.SetInfo
-	(*Extent)(nil),                // 35: flarefs.v1.Extent
-	(*GetExtents)(nil),            // 36: flarefs.v1.GetExtents
-	(*GetExtentsResult)(nil),      // 37: flarefs.v1.GetExtentsResult
-	(*MissingChunks)(nil),         // 38: flarefs.v1.MissingChunks
-	(*MissingChunksResult)(nil),   // 39: flarefs.v1.MissingChunksResult
-	(*Commit)(nil),                // 40: flarefs.v1.Commit
-	(*Delta)(nil),                 // 41: flarefs.v1.Delta
-	(*Splice)(nil),                // 42: flarefs.v1.Splice
-	(*ListGenerations)(nil),       // 43: flarefs.v1.ListGenerations
-	(*ListGenerationsResult)(nil), // 44: flarefs.v1.ListGenerationsResult
-	(*HistoricGeneration)(nil),    // 45: flarefs.v1.HistoricGeneration
-	(*Restore)(nil),               // 46: flarefs.v1.Restore
-	(*ListDeleted)(nil),           // 47: flarefs.v1.ListDeleted
-	(*ListDeletedResult)(nil),     // 48: flarefs.v1.ListDeletedResult
-	(*DeletedFile)(nil),           // 49: flarefs.v1.DeletedFile
-	(*DeletedFolder)(nil),         // 50: flarefs.v1.DeletedFolder
-	(*RestoreFolder)(nil),         // 51: flarefs.v1.RestoreFolder
-	(*RestoreFolderResult)(nil),   // 52: flarefs.v1.RestoreFolderResult
-	(*RestoredFolder)(nil),        // 53: flarefs.v1.RestoredFolder
-	(*ListHolders)(nil),           // 54: flarefs.v1.ListHolders
-	(*ListHoldersResult)(nil),     // 55: flarefs.v1.ListHoldersResult
-	(*Renew)(nil),                 // 56: flarefs.v1.Renew
-	(*RenewResult)(nil),           // 57: flarefs.v1.RenewResult
-	(*Holder)(nil),                // 58: flarefs.v1.Holder
-	nil,                           // 59: flarefs.v1.TelemetrySettings.HeadersEntry
+	(Role)(0),                     // 2: flarefs.v1.Role
+	(Kind)(0),                     // 3: flarefs.v1.Kind
+	(Disposition)(0),              // 4: flarefs.v1.Disposition
+	(Want)(0),                     // 5: flarefs.v1.Want
+	(*ClientMessage)(nil),         // 6: flarefs.v1.ClientMessage
+	(*ServerMessage)(nil),         // 7: flarefs.v1.ServerMessage
+	(*Usage)(nil),                 // 8: flarefs.v1.Usage
+	(*LostChunks)(nil),            // 9: flarefs.v1.LostChunks
+	(*Changes)(nil),               // 10: flarefs.v1.Changes
+	(*Change)(nil),                // 11: flarefs.v1.Change
+	(*Reply)(nil),                 // 12: flarefs.v1.Reply
+	(*Error)(nil),                 // 13: flarefs.v1.Error
+	(*Hello)(nil),                 // 14: flarefs.v1.Hello
+	(*Resume)(nil),                // 15: flarefs.v1.Resume
+	(*HelloResult)(nil),           // 16: flarefs.v1.HelloResult
+	(*DeviceSettings)(nil),        // 17: flarefs.v1.DeviceSettings
+	(*TelemetrySettings)(nil),     // 18: flarefs.v1.TelemetrySettings
+	(*Entry)(nil),                 // 19: flarefs.v1.Entry
+	(*Lookup)(nil),                // 20: flarefs.v1.Lookup
+	(*LookupResult)(nil),          // 21: flarefs.v1.LookupResult
+	(*ReadDir)(nil),               // 22: flarefs.v1.ReadDir
+	(*ReadDirResult)(nil),         // 23: flarefs.v1.ReadDirResult
+	(*Open)(nil),                  // 24: flarefs.v1.Open
+	(*Access)(nil),                // 25: flarefs.v1.Access
+	(*OpenResult)(nil),            // 26: flarefs.v1.OpenResult
+	(*CreateFile)(nil),            // 27: flarefs.v1.CreateFile
+	(*Release)(nil),               // 28: flarefs.v1.Release
+	(*ReleaseResult)(nil),         // 29: flarefs.v1.ReleaseResult
+	(*SetDelete)(nil),             // 30: flarefs.v1.SetDelete
+	(*Rename)(nil),                // 31: flarefs.v1.Rename
+	(*PosixRename)(nil),           // 32: flarefs.v1.PosixRename
+	(*Unlink)(nil),                // 33: flarefs.v1.Unlink
+	(*UnlinkResult)(nil),          // 34: flarefs.v1.UnlinkResult
+	(*SetInfo)(nil),               // 35: flarefs.v1.SetInfo
+	(*Extent)(nil),                // 36: flarefs.v1.Extent
+	(*GetExtents)(nil),            // 37: flarefs.v1.GetExtents
+	(*GetExtentsResult)(nil),      // 38: flarefs.v1.GetExtentsResult
+	(*MissingChunks)(nil),         // 39: flarefs.v1.MissingChunks
+	(*MissingChunksResult)(nil),   // 40: flarefs.v1.MissingChunksResult
+	(*Commit)(nil),                // 41: flarefs.v1.Commit
+	(*Delta)(nil),                 // 42: flarefs.v1.Delta
+	(*Splice)(nil),                // 43: flarefs.v1.Splice
+	(*ListGenerations)(nil),       // 44: flarefs.v1.ListGenerations
+	(*ListGenerationsResult)(nil), // 45: flarefs.v1.ListGenerationsResult
+	(*HistoricGeneration)(nil),    // 46: flarefs.v1.HistoricGeneration
+	(*Restore)(nil),               // 47: flarefs.v1.Restore
+	(*ListDeleted)(nil),           // 48: flarefs.v1.ListDeleted
+	(*ListDeletedResult)(nil),     // 49: flarefs.v1.ListDeletedResult
+	(*DeletedFile)(nil),           // 50: flarefs.v1.DeletedFile
+	(*DeletedFolder)(nil),         // 51: flarefs.v1.DeletedFolder
+	(*RestoreFolder)(nil),         // 52: flarefs.v1.RestoreFolder
+	(*RestoreFolderResult)(nil),   // 53: flarefs.v1.RestoreFolderResult
+	(*RestoredFolder)(nil),        // 54: flarefs.v1.RestoredFolder
+	(*ListHolders)(nil),           // 55: flarefs.v1.ListHolders
+	(*ListHoldersResult)(nil),     // 56: flarefs.v1.ListHoldersResult
+	(*Renew)(nil),                 // 57: flarefs.v1.Renew
+	(*RenewResult)(nil),           // 58: flarefs.v1.RenewResult
+	(*Holder)(nil),                // 59: flarefs.v1.Holder
+	nil,                           // 60: flarefs.v1.TelemetrySettings.HeadersEntry
 }
 var file_flarefs_v1_flarefs_proto_depIdxs = []int32{
-	13, // 0: flarefs.v1.ClientMessage.hello:type_name -> flarefs.v1.Hello
-	19, // 1: flarefs.v1.ClientMessage.lookup:type_name -> flarefs.v1.Lookup
-	21, // 2: flarefs.v1.ClientMessage.read_dir:type_name -> flarefs.v1.ReadDir
-	23, // 3: flarefs.v1.ClientMessage.open:type_name -> flarefs.v1.Open
-	34, // 4: flarefs.v1.ClientMessage.set_info:type_name -> flarefs.v1.SetInfo
-	27, // 5: flarefs.v1.ClientMessage.release:type_name -> flarefs.v1.Release
-	29, // 6: flarefs.v1.ClientMessage.set_delete:type_name -> flarefs.v1.SetDelete
-	30, // 7: flarefs.v1.ClientMessage.rename:type_name -> flarefs.v1.Rename
-	31, // 8: flarefs.v1.ClientMessage.posix_rename:type_name -> flarefs.v1.PosixRename
-	32, // 9: flarefs.v1.ClientMessage.unlink:type_name -> flarefs.v1.Unlink
-	36, // 10: flarefs.v1.ClientMessage.get_extents:type_name -> flarefs.v1.GetExtents
-	38, // 11: flarefs.v1.ClientMessage.missing_chunks:type_name -> flarefs.v1.MissingChunks
-	40, // 12: flarefs.v1.ClientMessage.commit:type_name -> flarefs.v1.Commit
-	43, // 13: flarefs.v1.ClientMessage.list_generations:type_name -> flarefs.v1.ListGenerations
-	46, // 14: flarefs.v1.ClientMessage.restore:type_name -> flarefs.v1.Restore
-	47, // 15: flarefs.v1.ClientMessage.list_deleted:type_name -> flarefs.v1.ListDeleted
-	54, // 16: flarefs.v1.ClientMessage.list_holders:type_name -> flarefs.v1.ListHolders
-	56, // 17: flarefs.v1.ClientMessage.renew:type_name -> flarefs.v1.Renew
-	26, // 18: flarefs.v1.ClientMessage.create_file:type_name -> flarefs.v1.CreateFile
-	51, // 19: flarefs.v1.ClientMessage.restore_folder:type_name -> flarefs.v1.RestoreFolder
-	11, // 20: flarefs.v1.ServerMessage.reply:type_name -> flarefs.v1.Reply
-	9,  // 21: flarefs.v1.ServerMessage.changes:type_name -> flarefs.v1.Changes
-	8,  // 22: flarefs.v1.ServerMessage.lost_chunks:type_name -> flarefs.v1.LostChunks
-	7,  // 23: flarefs.v1.ServerMessage.usage:type_name -> flarefs.v1.Usage
-	10, // 24: flarefs.v1.Changes.changes:type_name -> flarefs.v1.Change
+	14, // 0: flarefs.v1.ClientMessage.hello:type_name -> flarefs.v1.Hello
+	20, // 1: flarefs.v1.ClientMessage.lookup:type_name -> flarefs.v1.Lookup
+	22, // 2: flarefs.v1.ClientMessage.read_dir:type_name -> flarefs.v1.ReadDir
+	24, // 3: flarefs.v1.ClientMessage.open:type_name -> flarefs.v1.Open
+	35, // 4: flarefs.v1.ClientMessage.set_info:type_name -> flarefs.v1.SetInfo
+	28, // 5: flarefs.v1.ClientMessage.release:type_name -> flarefs.v1.Release
+	30, // 6: flarefs.v1.ClientMessage.set_delete:type_name -> flarefs.v1.SetDelete
+	31, // 7: flarefs.v1.ClientMessage.rename:type_name -> flarefs.v1.Rename
+	32, // 8: flarefs.v1.ClientMessage.posix_rename:type_name -> flarefs.v1.PosixRename
+	33, // 9: flarefs.v1.ClientMessage.unlink:type_name -> flarefs.v1.Unlink
+	37, // 10: flarefs.v1.ClientMessage.get_extents:type_name -> flarefs.v1.GetExtents
+	39, // 11: flarefs.v1.ClientMessage.missing_chunks:type_name -> flarefs.v1.MissingChunks
+	41, // 12: flarefs.v1.ClientMessage.commit:type_name -> flarefs.v1.Commit
+	44, // 13: flarefs.v1.ClientMessage.list_generations:type_name -> flarefs.v1.ListGenerations
+	47, // 14: flarefs.v1.ClientMessage.restore:type_name -> flarefs.v1.Restore
+	48, // 15: flarefs.v1.ClientMessage.list_deleted:type_name -> flarefs.v1.ListDeleted
+	55, // 16: flarefs.v1.ClientMessage.list_holders:type_name -> flarefs.v1.ListHolders
+	57, // 17: flarefs.v1.ClientMessage.renew:type_name -> flarefs.v1.Renew
+	27, // 18: flarefs.v1.ClientMessage.create_file:type_name -> flarefs.v1.CreateFile
+	52, // 19: flarefs.v1.ClientMessage.restore_folder:type_name -> flarefs.v1.RestoreFolder
+	12, // 20: flarefs.v1.ServerMessage.reply:type_name -> flarefs.v1.Reply
+	10, // 21: flarefs.v1.ServerMessage.changes:type_name -> flarefs.v1.Changes
+	9,  // 22: flarefs.v1.ServerMessage.lost_chunks:type_name -> flarefs.v1.LostChunks
+	8,  // 23: flarefs.v1.ServerMessage.usage:type_name -> flarefs.v1.Usage
+	11, // 24: flarefs.v1.Changes.changes:type_name -> flarefs.v1.Change
 	0,  // 25: flarefs.v1.Change.kind:type_name -> flarefs.v1.ChangeKind
-	18, // 26: flarefs.v1.Change.entry:type_name -> flarefs.v1.Entry
-	18, // 27: flarefs.v1.Change.folder:type_name -> flarefs.v1.Entry
-	12, // 28: flarefs.v1.Reply.error:type_name -> flarefs.v1.Error
-	15, // 29: flarefs.v1.Reply.hello:type_name -> flarefs.v1.HelloResult
-	20, // 30: flarefs.v1.Reply.lookup:type_name -> flarefs.v1.LookupResult
-	22, // 31: flarefs.v1.Reply.read_dir:type_name -> flarefs.v1.ReadDirResult
-	25, // 32: flarefs.v1.Reply.open:type_name -> flarefs.v1.OpenResult
-	18, // 33: flarefs.v1.Reply.set_info:type_name -> flarefs.v1.Entry
-	28, // 34: flarefs.v1.Reply.release:type_name -> flarefs.v1.ReleaseResult
-	18, // 35: flarefs.v1.Reply.set_delete:type_name -> flarefs.v1.Entry
-	18, // 36: flarefs.v1.Reply.rename:type_name -> flarefs.v1.Entry
-	18, // 37: flarefs.v1.Reply.posix_rename:type_name -> flarefs.v1.Entry
-	33, // 38: flarefs.v1.Reply.unlink:type_name -> flarefs.v1.UnlinkResult
-	37, // 39: flarefs.v1.Reply.get_extents:type_name -> flarefs.v1.GetExtentsResult
-	39, // 40: flarefs.v1.Reply.missing_chunks:type_name -> flarefs.v1.MissingChunksResult
-	18, // 41: flarefs.v1.Reply.commit:type_name -> flarefs.v1.Entry
-	44, // 42: flarefs.v1.Reply.list_generations:type_name -> flarefs.v1.ListGenerationsResult
-	18, // 43: flarefs.v1.Reply.restore:type_name -> flarefs.v1.Entry
-	48, // 44: flarefs.v1.Reply.list_deleted:type_name -> flarefs.v1.ListDeletedResult
-	55, // 45: flarefs.v1.Reply.list_holders:type_name -> flarefs.v1.ListHoldersResult
-	57, // 46: flarefs.v1.Reply.renew:type_name -> flarefs.v1.RenewResult
-	18, // 47: flarefs.v1.Reply.create_file:type_name -> flarefs.v1.Entry
-	52, // 48: flarefs.v1.Reply.restore_folder:type_name -> flarefs.v1.RestoreFolderResult
-	18, // 49: flarefs.v1.Reply.folders:type_name -> flarefs.v1.Entry
+	19, // 26: flarefs.v1.Change.entry:type_name -> flarefs.v1.Entry
+	19, // 27: flarefs.v1.Change.folder:type_name -> flarefs.v1.Entry
+	13, // 28: flarefs.v1.Reply.error:type_name -> flarefs.v1.Error
+	16, // 29: flarefs.v1.Reply.hello:type_name -> flarefs.v1.HelloResult
+	21, // 30: flarefs.v1.Reply.lookup:type_name -> flarefs.v1.LookupResult
+	23, // 31: flarefs.v1.Reply.read_dir:type_name -> flarefs.v1.ReadDirResult
+	26, // 32: flarefs.v1.Reply.open:type_name -> flarefs.v1.OpenResult
+	19, // 33: flarefs.v1.Reply.set_info:type_name -> flarefs.v1.Entry
+	29, // 34: flarefs.v1.Reply.release:type_name -> flarefs.v1.ReleaseResult
+	19, // 35: flarefs.v1.Reply.set_delete:type_name -> flarefs.v1.Entry
+	19, // 36: flarefs.v1.Reply.rename:type_name -> flarefs.v1.Entry
+	19, // 37: flarefs.v1.Reply.posix_rename:type_name -> flarefs.v1.Entry
+	34, // 38: flarefs.v1.Reply.unlink:type_name -> flarefs.v1.UnlinkResult
+	38, // 39: flarefs.v1.Reply.get_extents:type_name -> flarefs.v1.GetExtentsResult
+	40, // 40: flarefs.v1.Reply.missing_chunks:type_name -> flarefs.v1.MissingChunksResult
+	19, // 41: flarefs.v1.Reply.commit:type_name -> flarefs.v1.Entry
+	45, // 42: flarefs.v1.Reply.list_generations:type_name -> flarefs.v1.ListGenerationsResult
+	19, // 43: flarefs.v1.Reply.restore:type_name -> flarefs.v1.Entry
+	49, // 44: flarefs.v1.Reply.list_deleted:type_name -> flarefs.v1.ListDeletedResult
+	56, // 45: flarefs.v1.Reply.list_holders:type_name -> flarefs.v1.ListHoldersResult
+	58, // 46: flarefs.v1.Reply.renew:type_name -> flarefs.v1.RenewResult
+	19, // 47: flarefs.v1.Reply.create_file:type_name -> flarefs.v1.Entry
+	53, // 48: flarefs.v1.Reply.restore_folder:type_name -> flarefs.v1.RestoreFolderResult
+	19, // 49: flarefs.v1.Reply.folders:type_name -> flarefs.v1.Entry
 	1,  // 50: flarefs.v1.Error.code:type_name -> flarefs.v1.Code
-	14, // 51: flarefs.v1.Hello.resume:type_name -> flarefs.v1.Resume
-	16, // 52: flarefs.v1.HelloResult.device_settings:type_name -> flarefs.v1.DeviceSettings
-	17, // 53: flarefs.v1.DeviceSettings.telemetry:type_name -> flarefs.v1.TelemetrySettings
-	59, // 54: flarefs.v1.TelemetrySettings.headers:type_name -> flarefs.v1.TelemetrySettings.HeadersEntry
-	2,  // 55: flarefs.v1.Entry.kind:type_name -> flarefs.v1.Kind
-	18, // 56: flarefs.v1.LookupResult.entry:type_name -> flarefs.v1.Entry
-	18, // 57: flarefs.v1.ReadDirResult.entries:type_name -> flarefs.v1.Entry
-	3,  // 58: flarefs.v1.Open.disposition:type_name -> flarefs.v1.Disposition
-	4,  // 59: flarefs.v1.Open.want:type_name -> flarefs.v1.Want
-	24, // 60: flarefs.v1.Open.access:type_name -> flarefs.v1.Access
-	24, // 61: flarefs.v1.Open.share:type_name -> flarefs.v1.Access
-	18, // 62: flarefs.v1.OpenResult.entry:type_name -> flarefs.v1.Entry
-	35, // 63: flarefs.v1.CreateFile.extents:type_name -> flarefs.v1.Extent
-	35, // 64: flarefs.v1.GetExtentsResult.extents:type_name -> flarefs.v1.Extent
-	41, // 65: flarefs.v1.GetExtentsResult.delta:type_name -> flarefs.v1.Delta
-	35, // 66: flarefs.v1.Commit.extents:type_name -> flarefs.v1.Extent
-	41, // 67: flarefs.v1.Commit.delta:type_name -> flarefs.v1.Delta
-	42, // 68: flarefs.v1.Delta.splices:type_name -> flarefs.v1.Splice
-	35, // 69: flarefs.v1.Splice.insert:type_name -> flarefs.v1.Extent
-	45, // 70: flarefs.v1.ListGenerationsResult.generations:type_name -> flarefs.v1.HistoricGeneration
-	45, // 71: flarefs.v1.ListGenerationsResult.current:type_name -> flarefs.v1.HistoricGeneration
-	49, // 72: flarefs.v1.ListDeletedResult.files:type_name -> flarefs.v1.DeletedFile
-	45, // 73: flarefs.v1.DeletedFile.newest:type_name -> flarefs.v1.HistoricGeneration
-	50, // 74: flarefs.v1.DeletedFile.folder:type_name -> flarefs.v1.DeletedFolder
-	53, // 75: flarefs.v1.RestoreFolderResult.folders:type_name -> flarefs.v1.RestoredFolder
-	18, // 76: flarefs.v1.RestoredFolder.entry:type_name -> flarefs.v1.Entry
-	58, // 77: flarefs.v1.ListHoldersResult.holders:type_name -> flarefs.v1.Holder
-	7,  // 78: flarefs.v1.RenewResult.usage:type_name -> flarefs.v1.Usage
-	24, // 79: flarefs.v1.Holder.access:type_name -> flarefs.v1.Access
-	24, // 80: flarefs.v1.Holder.share:type_name -> flarefs.v1.Access
-	81, // [81:81] is the sub-list for method output_type
-	81, // [81:81] is the sub-list for method input_type
-	81, // [81:81] is the sub-list for extension type_name
-	81, // [81:81] is the sub-list for extension extendee
-	0,  // [0:81] is the sub-list for field type_name
+	15, // 51: flarefs.v1.Hello.resume:type_name -> flarefs.v1.Resume
+	17, // 52: flarefs.v1.HelloResult.device_settings:type_name -> flarefs.v1.DeviceSettings
+	2,  // 53: flarefs.v1.HelloResult.role:type_name -> flarefs.v1.Role
+	18, // 54: flarefs.v1.DeviceSettings.telemetry:type_name -> flarefs.v1.TelemetrySettings
+	60, // 55: flarefs.v1.TelemetrySettings.headers:type_name -> flarefs.v1.TelemetrySettings.HeadersEntry
+	3,  // 56: flarefs.v1.Entry.kind:type_name -> flarefs.v1.Kind
+	19, // 57: flarefs.v1.LookupResult.entry:type_name -> flarefs.v1.Entry
+	19, // 58: flarefs.v1.ReadDirResult.entries:type_name -> flarefs.v1.Entry
+	4,  // 59: flarefs.v1.Open.disposition:type_name -> flarefs.v1.Disposition
+	5,  // 60: flarefs.v1.Open.want:type_name -> flarefs.v1.Want
+	25, // 61: flarefs.v1.Open.access:type_name -> flarefs.v1.Access
+	25, // 62: flarefs.v1.Open.share:type_name -> flarefs.v1.Access
+	19, // 63: flarefs.v1.OpenResult.entry:type_name -> flarefs.v1.Entry
+	36, // 64: flarefs.v1.CreateFile.extents:type_name -> flarefs.v1.Extent
+	36, // 65: flarefs.v1.GetExtentsResult.extents:type_name -> flarefs.v1.Extent
+	42, // 66: flarefs.v1.GetExtentsResult.delta:type_name -> flarefs.v1.Delta
+	36, // 67: flarefs.v1.Commit.extents:type_name -> flarefs.v1.Extent
+	42, // 68: flarefs.v1.Commit.delta:type_name -> flarefs.v1.Delta
+	43, // 69: flarefs.v1.Delta.splices:type_name -> flarefs.v1.Splice
+	36, // 70: flarefs.v1.Splice.insert:type_name -> flarefs.v1.Extent
+	46, // 71: flarefs.v1.ListGenerationsResult.generations:type_name -> flarefs.v1.HistoricGeneration
+	46, // 72: flarefs.v1.ListGenerationsResult.current:type_name -> flarefs.v1.HistoricGeneration
+	50, // 73: flarefs.v1.ListDeletedResult.files:type_name -> flarefs.v1.DeletedFile
+	46, // 74: flarefs.v1.DeletedFile.newest:type_name -> flarefs.v1.HistoricGeneration
+	51, // 75: flarefs.v1.DeletedFile.folder:type_name -> flarefs.v1.DeletedFolder
+	54, // 76: flarefs.v1.RestoreFolderResult.folders:type_name -> flarefs.v1.RestoredFolder
+	19, // 77: flarefs.v1.RestoredFolder.entry:type_name -> flarefs.v1.Entry
+	59, // 78: flarefs.v1.ListHoldersResult.holders:type_name -> flarefs.v1.Holder
+	8,  // 79: flarefs.v1.RenewResult.usage:type_name -> flarefs.v1.Usage
+	2,  // 80: flarefs.v1.RenewResult.role:type_name -> flarefs.v1.Role
+	25, // 81: flarefs.v1.Holder.access:type_name -> flarefs.v1.Access
+	25, // 82: flarefs.v1.Holder.share:type_name -> flarefs.v1.Access
+	83, // [83:83] is the sub-list for method output_type
+	83, // [83:83] is the sub-list for method input_type
+	83, // [83:83] is the sub-list for extension type_name
+	83, // [83:83] is the sub-list for extension extendee
+	0,  // [0:83] is the sub-list for field type_name
 }
 
 func init() { file_flarefs_v1_flarefs_proto_init() }
@@ -5799,7 +5885,7 @@ func file_flarefs_v1_flarefs_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_flarefs_v1_flarefs_proto_rawDesc), len(file_flarefs_v1_flarefs_proto_rawDesc)),
-			NumEnums:      5,
+			NumEnums:      6,
 			NumMessages:   55,
 			NumExtensions: 0,
 			NumServices:   0,

@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ConfigError,
-  allowed,
   oauthSettings,
   parseAccessTokenTtl,
   parseSessionGrace,
@@ -9,6 +8,7 @@ import {
   parseOAuth,
   parseVolumes,
   parseWeb,
+  roleOf,
   warnRetiredToken,
   webOriginOf,
 } from "../src/config";
@@ -46,6 +46,16 @@ describe("parseVolumes", () => {
       name: "an empty users list",
       value: [{ id: "dev", label: "Dev", users: [] }],
       want: [{ id: "dev", label: "Dev", users: [] }],
+    },
+    {
+      name: "a viewers list without a users list, lower-casing its emails",
+      value: [{ id: "dev", label: "Dev", viewers: ["Bob@Example.com", "svc:nightly", "*"] }],
+      want: [{ id: "dev", label: "Dev", viewers: ["bob@example.com", "svc:nightly", "*"] }],
+    },
+    {
+      name: "a viewers list that names some of everyone",
+      value: [{ id: "dev", label: "Dev", users: ["*"], viewers: ["bob@example.com"] }],
+      want: [{ id: "dev", label: "Dev", users: ["*"], viewers: ["bob@example.com"] }],
     },
     {
       name: "a users list and a location hint",
@@ -120,6 +130,31 @@ describe("parseVolumes", () => {
   ])("refuses $name", ({ value }) => {
     expect(() => parseVolumes(value)).toThrow(ConfigError);
   });
+
+  it.each([
+    { name: "a viewers setting that isn't a list", lists: { viewers: "*" }, error: "FLAREFS_VOLUMES[0].viewers must be an array" },
+    { name: "a viewers entry that isn't an email", lists: { viewers: ["*", "bob"] }, error: "FLAREFS_VOLUMES[0].viewers[1] must be an email" },
+    { name: "a viewers entry that isn't a service account's name", lists: { viewers: ["svc:CI"] }, error: "FLAREFS_VOLUMES[0].viewers[0] must name a service account" },
+    {
+      name: "an email in both lists, in any case",
+      lists: { users: ["alice@example.com", "bob@example.com"], viewers: ["Bob@Example.com"] },
+      error: 'FLAREFS_VOLUMES[0].viewers[0], "bob@example.com", is also FLAREFS_VOLUMES[0].users[1]',
+    },
+    {
+      name: "a service account in both lists",
+      lists: { users: ["svc:ci"], viewers: ["*", "svc:ci"] },
+      error: 'FLAREFS_VOLUMES[0].viewers[1], "svc:ci", is also FLAREFS_VOLUMES[0].users[0]',
+    },
+    {
+      name: "everyone in both lists",
+      lists: { users: ["*"], viewers: ["*"] },
+      error: 'FLAREFS_VOLUMES[0].viewers[0], "*", is also FLAREFS_VOLUMES[0].users[0]',
+    },
+  ])("refuses $name, naming the entry", ({ lists, error }) => {
+    const parse = (): unknown => parseVolumes([{ id: "dev", label: "Dev", ...lists }]);
+    expect(parse).toThrow(ConfigError);
+    expect(parse).toThrow(error);
+  });
 });
 
 describe("warnRetiredToken", () => {
@@ -160,20 +195,28 @@ describe("parseAdminToken", () => {
   });
 });
 
-describe("allowed", () => {
+describe("roleOf", () => {
   it.each([
-    { name: "a Volume without a list", web: undefined, email: "alice@example.com", want: false },
-    { name: "an empty list", web: [], email: "alice@example.com", want: false },
-    { name: "everyone", web: ["*"], email: "anyone@example.com", want: true },
-    { name: "a listed email", web: ["alice@example.com"], email: "alice@example.com", want: true },
-    { name: "a listed email in another case", web: ["alice@example.com"], email: "Alice@Example.COM", want: true },
-    { name: "an email not listed", web: ["alice@example.com"], email: "bob@example.com", want: false },
-    { name: "a listed service account", web: ["svc:ci"], email: "svc:ci", want: true },
-    { name: "a service account not listed", web: ["svc:ci"], email: "svc:other", want: false },
-    { name: "a service account, with everyone", web: ["*"], email: "svc:ci", want: false },
-  ])("answers $want for $name", ({ web, email, want }) => {
-    const volume = web === undefined ? { id: "dev", label: "Dev" } : { id: "dev", label: "Dev", users: web };
-    expect(allowed(volume, email)).toBe(want);
+    { name: "a Volume without a list", users: undefined, email: "alice@example.com", want: null },
+    { name: "an empty list", users: [], email: "alice@example.com", want: null },
+    { name: "everyone", users: ["*"], email: "anyone@example.com", want: "editor" },
+    { name: "a listed email", users: ["alice@example.com"], email: "alice@example.com", want: "editor" },
+    { name: "a listed email in another case", users: ["alice@example.com"], email: "Alice@Example.COM", want: "editor" },
+    { name: "an email not listed", users: ["alice@example.com"], email: "bob@example.com", want: null },
+    { name: "a listed service account", users: ["svc:ci"], email: "svc:ci", want: "editor" },
+    { name: "a service account not listed", users: ["svc:ci"], email: "svc:other", want: null },
+    { name: "a service account, with everyone", users: ["*"], email: "svc:ci", want: null },
+    { name: "a Viewer, on a Volume without users", viewers: ["bob@example.com"], email: "bob@example.com", want: "viewer" },
+    { name: "a Viewer in another case", viewers: ["bob@example.com"], email: "Bob@Example.COM", want: "viewer" },
+    { name: "someone else, on a Volume with only viewers", viewers: ["bob@example.com"], email: "alice@example.com", want: null },
+    { name: "a Viewer by name, though everyone is an Editor", users: ["*"], viewers: ["bob@example.com"], email: "bob@example.com", want: "viewer" },
+    { name: "anyone else, when everyone is an Editor", users: ["*"], viewers: ["bob@example.com"], email: "alice@example.com", want: "editor" },
+    { name: "an Editor by name, though everyone is a Viewer", users: ["alice@example.com"], viewers: ["*"], email: "alice@example.com", want: "editor" },
+    { name: "anyone else, when everyone is a Viewer", users: ["alice@example.com"], viewers: ["*"], email: "bob@example.com", want: "viewer" },
+    { name: "a service account listed as a Viewer", users: ["*"], viewers: ["svc:ci"], email: "svc:ci", want: "viewer" },
+    { name: "a service account, when everyone is a Viewer", viewers: ["*"], email: "svc:ci", want: null },
+  ])("answers $want for $name", ({ users, viewers, email, want }) => {
+    expect(roleOf({ ...(users === undefined ? {} : { users }), ...(viewers === undefined ? {} : { viewers }) }, email)).toBe(want);
   });
 });
 

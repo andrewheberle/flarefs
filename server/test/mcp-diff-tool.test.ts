@@ -65,7 +65,7 @@ function racingVolume(commitAfter: number): ToolContext {
     },
     close: () => undefined,
   };
-  const volume = { id: "v", label: "V" };
+  const volume = { id: "v", label: "V", role: "editor" } as const;
   return {
     volumes: [volume],
     open: () => Promise.resolve(session),

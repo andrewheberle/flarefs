@@ -6,8 +6,8 @@ import {
   ClientMessageSchema,
   Code,
   EntrySchema,
-  type Access,
   ReplySchema,
+  Role as RoleMessage,
   ServerMessageSchema,
   type ClientMessage,
   type Commit,
@@ -25,7 +25,7 @@ import {
 } from "../gen/flarefs/v1/flarefs_pb";
 import type { MessageInitShape } from "@bufbuild/protobuf";
 import type { Principal } from "../auth";
-import { ConfigError, allowed, oauthSettings, parseSessionGrace, parseVolumes } from "../config";
+import { ConfigError, oauthSettings, parseSessionGrace, parseVolumes, roleOf, type Role } from "../config";
 import { GRANT_IDLE_TTL_S, authenticateToken } from "../oauth";
 import { holderOf, issueChunkPass, parseChunkPassKey } from "../pass";
 import { changesBetween, changesSince, lastSeq, latestSeq, reachesBack, type Change } from "./changes";
@@ -114,7 +114,8 @@ import { usedSpace, withinSize } from "./usage";
 import type { PageSweep } from "./pages";
 import { SERVICE_PREFIX, authenticateServiceKey, isServiceKey, revocationKeysOf } from "../service";
 import { annotate } from "../tracing";
-import { DELETE, READ, WRITE } from "./share";
+import { needs } from "./roles";
+import { DELETE, READ, WRITE, toBits } from "./share";
 import {
   MAX_LOST_PUSHED,
   SWEEP_LIMITS,
@@ -201,6 +202,11 @@ export const PRINCIPAL_HEADER = "X-FlareFS-Principal";
 export const VOLUME_LABEL_HEADER = "X-FlareFS-Volume-Label";
 /** The Volume size in bytes (ADR 0037), as decimal digits; absent for an unlimited Volume. */
 export const VOLUME_SIZE_HEADER = "X-FlareFS-Volume-Size";
+/**
+ * The {@link Role} the Worker's config gives the Principal (ADR 0053), which
+ * counts only while the object's own config doesn't list them.
+ */
+export const ROLE_HEADER = "X-FlareFS-Role";
 /** The Grant's own key, for a Session opened with an OAuth token (ADR 0034). */
 export const GRANT_HEADER = "X-FlareFS-Grant";
 /** The Device a `flarefs login` Grant is tied to, which the Session's Hello must name. */
@@ -222,11 +228,11 @@ export const TOOL_HEADER = "X-FlareFS-Tool";
 export const EXPIRED_CLOSE = 4401;
 
 /**
- * The close code for a WebSocket whose Principal isn't on the Volume's
- * `users` list in the object's own config (ADR 0041): "service restart",
- * after which a client reconnects. The object can have an older config than
- * the Worker for some minutes after a deploy, so the reconnect lets the
- * Worker's list decide.
+ * The close code for a WebSocket whose Principal is on neither of the
+ * Volume's lists, `users` and `viewers`, in the object's own config (ADR
+ * 0041): "service restart", after which a client reconnects. The object can
+ * have an older config than the Worker for some minutes after a deploy, so
+ * the reconnect lets the Worker's lists decide.
  */
 export const RECONNECT_CLOSE = 1012;
 
@@ -280,6 +286,12 @@ interface Attachment {
    * changes it reaches each Session as it reconnects.
    */
   readonly size: number | null;
+  /**
+   * The {@link Role} the Worker let the Principal in with, or `null` if it
+   * didn't say. Only {@link VolumeObject.roleNow} reads it, for a Principal
+   * the object's own config doesn't list yet.
+   */
+  readonly admittedAs: Role | null;
   /** Set by a successful Hello. */
   readonly session: string | null;
   /** The Grant's own key, if the Session was opened with an OAuth token, so revoking it closes the Session. */
@@ -389,6 +401,9 @@ export class VolumeObject extends DurableObject<Env> {
    */
   private readonly waiters = new Map<string, HeldCommit[]>();
 
+  /** What {@link roles} last read from the config, and the setting it read. */
+  private rolesRead: { readonly setting: unknown; readonly roles: Roles } | null = null;
+
   /** The held Commits' {@link HeldCommit.charge}s between them. */
   private heldExtents = 0;
 
@@ -496,14 +511,14 @@ export class VolumeObject extends DurableObject<Env> {
     // A Session whose WebSocket has gone without a close reaching us (a crash
     // or a deploy) gets a grace, as after a drop, so a deploy keeps every
     // open document's lock for its client to resume (ADR 0040). So does one
-    // whose Principal isn't on the Volume's users list (ADR 0041), as a
-    // deploy that changes the list needn't close its WebSocket.
+    // whose Principal is on neither of the Volume's lists (ADR 0041), as a
+    // deploy that changes them needn't close its WebSocket.
     const live = new Set<string>();
     const sockets = ctx.getWebSockets();
-    const listed = sockets.length === 0 ? null : this.usersCheck();
+    const roles = sockets.length === 0 ? null : this.roles();
     for (const ws of sockets) {
       const attachment = readAttachment(ws);
-      if (attachment !== null && listed !== null && !listed(attachment.principal)) {
+      if (attachment !== null && roles !== null && roles(attachment.principal) === null) {
         this.sendBack(ws, attachment);
       } else if (attachment?.session != null) {
         live.add(attachment.session);
@@ -587,6 +602,7 @@ export class VolumeObject extends DurableObject<Env> {
       principal,
       volumeLabel,
       size,
+      admittedAs: parseRole(request.headers.get(ROLE_HEADER)),
       session: null,
       grant: request.headers.get(GRANT_HEADER),
       device: request.headers.get(DEVICE_HEADER),
@@ -1260,27 +1276,48 @@ export class VolumeObject extends DurableObject<Env> {
   }
 
   /**
-   * Whether a Principal may use this Volume, by the object's own config, as
-   * the Worker checks it at an upgrade.
+   * The role each Principal has on this Volume by the object's own config
+   * (ADR 0053), as the Worker works it out at an upgrade. A deploy that
+   * changes the config restarts the object with the new one, so it's parsed
+   * once for each setting.
    *
-   * @returns the check, or `null` if the object can't tell, which is logged,
-   * as its config can't be read.
+   * @returns what gives a Principal's role, or `null` if the object can't
+   * tell, which is logged, as its config can't be read.
    */
-  private usersCheck(): ((principal: string) => boolean) | null {
+  private roles(): Roles | null {
+    const setting: unknown = Reflect.get(this.env, "FLAREFS_VOLUMES");
+    if (this.rolesRead !== null && this.rolesRead.setting === setting) {
+      return this.rolesRead.roles;
+    }
     const id = this.ctx.id.name;
     try {
       if (id === undefined) {
         throw new ConfigError("the object wasn't given its Volume's ID as its name");
       }
-      const volume = parseVolumes(Reflect.get(this.env, "FLAREFS_VOLUMES")).find((v) => v.id === id);
-      return (principal) => volume !== undefined && allowed(volume, principal);
+      const volume = parseVolumes(setting).find((v) => v.id === id);
+      const roles: Roles = (principal) => (volume === undefined ? null : roleOf(volume, principal));
+      this.rolesRead = { setting, roles };
+      return roles;
     } catch (err) {
       if (err instanceof ConfigError) {
-        console.error({ message: "can't check a Volume's users list: bad configuration", error: err.message });
+        console.error({ message: "can't check a Volume's users and viewers lists: bad configuration", error: err.message });
         return null;
       }
       throw err;
     }
+  }
+
+  /**
+   * The role `attachment`'s Principal has now (ADR 0053), or `null` if the
+   * object can't read its config, when nothing that needs an Editor is to be
+   * let through. The object's own config decides. The Worker can have a newer
+   * one for some minutes after a deploy, and let in someone this one doesn't
+   * list. The object then goes by the Worker's word, as it does for letting
+   * them in at all, until it wakes with the newer config or they renew.
+   */
+  private roleNow(attachment: Attachment): Role | null {
+    const roles = this.roles();
+    return roles === null ? null : (roles(attachment.principal) ?? attachment.admittedAs ?? "editor");
   }
 
   /**
@@ -1290,11 +1327,11 @@ export class VolumeObject extends DurableObject<Env> {
    * this, or with the constructor's own sweep.
    */
   private sendBack(ws: WebSocket, attachment: Attachment): void {
-    console.warn({ message: "closed a WebSocket whose Principal isn't on the Volume's users list", principal: attachment.principal, device: attachment.device });
+    console.warn({ message: "closed a WebSocket whose Principal is on neither the Volume's users list nor its viewers", principal: attachment.principal, device: attachment.device });
     this.sentBack.add(ws);
     ws.serializeAttachment({ ...attachment, session: null } satisfies Attachment);
     try {
-      ws.close(RECONNECT_CLOSE, "the Volume's users list may have changed: reconnect");
+      ws.close(RECONNECT_CLOSE, "the Volume's users may have changed: reconnect");
     } catch {
       // Already closing.
     }
@@ -1486,9 +1523,11 @@ export class VolumeObject extends DurableObject<Env> {
   }
 
   /**
-   * Sends every Session the chunks that are lost after a garbage collection
-   * run, so a client that holds any uploads them (ADR 0030). Nothing is sent
-   * if none are, nor if more are than {@link MAX_LOST_PUSHED}, when the
+   * Sends every Editor's Session the chunks that are lost after a garbage
+   * collection run, so a client that holds any uploads them (ADR 0030). A
+   * Viewer's isn't sent them, as it can't upload one, and with an earlier
+   * Generation's hash could read it once another client has (ADR 0053).
+   * Nothing is sent if none are, nor if more are than {@link MAX_LOST_PUSHED}, when the
    * Volume needs a restore from a Backup instead, which it logs. Nothing
    * records which Sessions were sent the list: the next run sends it again.
    */
@@ -1517,7 +1556,7 @@ export class VolumeObject extends DurableObject<Env> {
     let sessions = 0;
     for (const ws of this.ctx.getWebSockets()) {
       const attachment = readAttachment(ws);
-      if (attachment?.session == null || expired(attachment)) {
+      if (attachment?.session == null || expired(attachment) || this.roleNow(attachment) !== "editor") {
         continue;
       }
       try {
@@ -1627,6 +1666,12 @@ export class VolumeObject extends DurableObject<Env> {
       this.shut(held.ws, attachment, EXPIRED_CLOSE, "the sign-in's token expired: reconnect with a renewed one");
       return null;
     }
+    // Nor does one whose Principal has been made a Viewer meanwhile.
+    const role = attachment === null ? null : this.roleNow(attachment);
+    if (role !== "editor") {
+      sendReply(held.ws, refusal(held.id, Code.ACCESS_DENIED, editorOnly(role)));
+      return Code.ACCESS_DENIED;
+    }
     const { sql } = this.ctx.storage;
     const since = lastSeq(sql);
     let reply: Reply;
@@ -1720,6 +1765,11 @@ export class VolumeObject extends DurableObject<Env> {
     if (expired(attachment) && c.case !== "release") {
       return refusal(call.id, Code.SIGN_IN_EXPIRED, SIGN_IN_EXPIRED_DETAIL);
     }
+    // Before a Commit is held, or anything is changed or logged (ADR 0053).
+    const role = this.roleNow(attachment);
+    if (role !== "editor" && needs(c) === "editor") {
+      return refusal(call.id, Code.ACCESS_DENIED, editorOnly(role));
+    }
     const { id } = call;
     const { session } = attachment;
     const { sql } = this.ctx.storage;
@@ -1770,6 +1820,7 @@ export class VolumeObject extends DurableObject<Env> {
                 access: toBits(c.value.access),
                 share: toBits(c.value.share),
                 posix,
+                existingOnly: role !== "editor",
               },
               now,
             );
@@ -2173,9 +2224,9 @@ export class VolumeObject extends DurableObject<Env> {
    * messages wait until it's done. If the credential can't be checked, the
    * WebSocket is closed with 1011, and the client reconnects.
    *
-   * For a credential that could renew it, it also checks the Principal is on the Volume's `users` list, by
-   * the object's own config. If it isn't, the Session's connection is ended
-   * with {@link RECONNECT_CLOSE}, and it gets a grace, so a client the
+   * For a credential that could renew it, it also checks the Principal is on
+   * one of the Volume's lists, by the object's own config. If they aren't, the
+   * Session's connection is ended with {@link RECONNECT_CLOSE}, and it gets a grace, so a client the
    * Worker still lets in resumes it with its Handles. If the config can't be
    * read, the Session stays as it is, not renewed.
    */
@@ -2196,12 +2247,12 @@ export class VolumeObject extends DurableObject<Env> {
         return;
       }
       if (renewRefusal(this.ctx.storage.sql, attachment, principal) === null) {
-        const listed = this.usersCheck();
-        if (listed === null) {
-          sendReply(ws, refusal(id, Code.SIGN_IN_EXPIRED, "the server couldn't check the Volume's users list: renew the sign-in again later"));
+        const roles = this.roles();
+        if (roles === null) {
+          sendReply(ws, refusal(id, Code.SIGN_IN_EXPIRED, "the server couldn't check the Volume's lists of users: renew the sign-in again later"));
           return;
         }
-        if (!listed(attachment.principal)) {
+        if (roles(attachment.principal) === null) {
           this.drop(ws, false);
           this.sendBack(ws, attachment);
           return;
@@ -2293,6 +2344,7 @@ export class VolumeObject extends DurableObject<Env> {
       ...(principal.expires === undefined ? {} : { expiresMs: BigInt(principal.expires) }),
       usage: usage(attachment.size, usedSpace(this.ctx.storage.sql)),
       cachesStale: !caughtUp,
+      role: toRoleMessage(this.roleNow(attachment)),
     };
   }
 
@@ -2320,6 +2372,7 @@ export class VolumeObject extends DurableObject<Env> {
       kind: "renewed",
       expiresMs: result.expiresMs === undefined ? null : Number(result.expiresMs),
       cachesStale: result.cachesStale === true,
+      role: this.roleNow(attachment),
     };
   }
 
@@ -2484,6 +2537,7 @@ export class VolumeObject extends DurableObject<Env> {
           deviceSettings: helloSettings(this.ctx.storage.sql, device),
           seq: BigInt(latestSeq(this.ctx.storage.sql)),
           cachesStale: !caughtUp,
+          role: toRoleMessage(this.roleNow(updated)),
         },
       },
     });
@@ -2634,11 +2688,37 @@ export type WebRenewal =
       readonly expiresMs: number | null;
       /** Whether the changes withheld while it was expired couldn't all be pushed, so the app must reload what it shows. */
       readonly cachesStale: boolean;
+      /** The Principal's role now (ADR 0053), or `null` if the object can't tell. */
+      readonly role: Role | null;
     }
   /** No such Session, or another Principal's or Grant's: nothing was done. */
   | { readonly kind: "unknown" }
   /** The renewal was refused, and the Session closed with {@link EXPIRED_CLOSE}. */
   | { readonly kind: "refused" };
+
+/** Gives a Principal's {@link Role} on the Volume by one reading of the config, or `null` if it lists them nowhere. */
+type Roles = (principal: string) => Role | null;
+
+/** The detail of a call refused as it needs an Editor and the Principal's role is `role`, `null` if the object can't tell. */
+function editorOnly(role: "viewer" | null): string {
+  return role === null
+    ? "the server can't read its config, so can't tell whether you may do this: try again later"
+    : "you're a Viewer of this Volume, so you can only read its current content";
+}
+
+/** `role` as it's sent, unspecified if the object can't tell. */
+function toRoleMessage(role: Role | null): RoleMessage {
+  switch (role) {
+    case "editor":
+      return RoleMessage.EDITOR;
+    case "viewer":
+      return RoleMessage.VIEWER;
+    case null:
+      return RoleMessage.UNSPECIFIED;
+    default:
+      return role satisfies never;
+  }
+}
 
 /** The detail of a call refused with CODE_SIGN_IN_EXPIRED. */
 const SIGN_IN_EXPIRED_DETAIL = "the sign-in's token has expired: renew it, then send the call again";
@@ -2752,6 +2832,8 @@ function readAttachment(ws: WebSocket): Attachment | null {
   const volumeLabel: unknown = Reflect.get(value, "volumeLabel");
   // WebSockets accepted before Volume sizes existed have none: unlimited.
   const size: unknown = Reflect.get(value, "size") ?? null;
+  // WebSockets accepted before roles existed have none, nor does one from an older Worker.
+  const admittedAs = parseRole(Reflect.get(value, "admittedAs"));
   const session: unknown = Reflect.get(value, "session");
   // WebSockets accepted before Grants existed have none of these.
   const grant: unknown = Reflect.get(value, "grant") ?? null;
@@ -2779,7 +2861,7 @@ function readAttachment(ws: WebSocket): Attachment | null {
   ) {
     return null;
   }
-  return { principal, volumeLabel, size, session, grant, device, tool, expires, renews, withheldSince, unconfirmed };
+  return { principal, volumeLabel, size, admittedAs, session, grant, device, tool, expires, renews, withheldSince, unconfirmed };
 }
 
 /**
@@ -2792,6 +2874,11 @@ function parseSize(header: string | null): number | null | undefined {
   }
   const size = /^[0-9]+$/.test(header) ? Number(header) : Number.NaN;
   return Number.isSafeInteger(size) && size > 0 ? size : undefined;
+}
+
+/** Reads a {@link Role}, as the Worker's {@link ROLE_HEADER} or an attachment gives it, or `null` if there's none. */
+function parseRole(value: unknown): Role | null {
+  return value === "editor" || value === "viewer" ? value : null;
 }
 
 /** The Usage fields for a Session whose Volume size is `size`, with `used` bytes used. */
@@ -2927,18 +3014,9 @@ function nowNs(): bigint {
   return BigInt(Date.now()) * 1_000_000n;
 }
 
-/** Converts an {@link Access} to share.ts's bits. Unset is none. */
 /** The Access message for `bits`, the inverse of {@link toBits}. */
 function fromBits(bits: number): { read: boolean; write: boolean; delete: boolean } {
   return { read: (bits & READ) !== 0, write: (bits & WRITE) !== 0, delete: (bits & DELETE) !== 0 };
-}
-
-function toBits(access: Access | undefined): number {
-  return (
-    (access?.read === true ? READ : 0) |
-    (access?.write === true ? WRITE : 0) |
-    (access?.delete === true ? DELETE : 0)
-  );
 }
 
 /** The kinds of change pushed with the file's entry, when it still has a name. */

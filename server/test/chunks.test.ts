@@ -542,6 +542,7 @@ describe("serveChunk", () => {
     const response = await serveChunk(
       request,
       {
+        role: "editor",
         bucket: env.CHUNKS,
         cache: caches.default,
         keys: keyring("dev", () => dev().chunkKey()),
@@ -568,6 +569,7 @@ describe("serveChunk", () => {
     const response = await serveChunk(
       new Request(chunkUrl(hash), { method: "PUT", body: bytes, headers: { "Content-Length": String(bytes.byteLength) } }),
       {
+        role: "editor",
         bucket: env.CHUNKS,
         cache: caches.default,
         keys: keyring("dev", () => dev().chunkKey()),
@@ -593,6 +595,7 @@ describe("serveChunk", () => {
     const response = await serveChunk(
       new Request(chunkUrl(hash), { method: "PUT", body: bytes, headers: { "Content-Length": String(bytes.byteLength) } }),
       {
+        role: "editor",
         bucket: env.CHUNKS,
         cache: caches.default,
         keys: keyring(`no-key-${crypto.randomUUID()}`, () => Promise.reject(new Error("Durable Object reset"))),
@@ -615,6 +618,7 @@ describe("serveChunk", () => {
     const response = await serveChunk(
       new Request(chunkUrl(hash), { headers: AUTH }),
       {
+        role: "editor",
         // A stand-in that fails every read; it has only what a download calls.
         bucket: bucket as unknown as R2Bucket,
         cache: caches.default,
