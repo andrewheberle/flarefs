@@ -26,7 +26,7 @@ A multi-user file system on Cloudflare Workers, Durable Objects and R2, which Wi
 | Windows client, at a drive letter or UNC name | ✅ | Through WinFsp, installed separately |
 | Linux client | ✅ | Through FUSE 3 |
 | Web access in the browser | ✅ | Browse, download, upload, create folders, rename, move and delete, signed in through the Worker's own OAuth server |
-| Agents (MCP Access) | ✅ | Read-only, at `/mcp`, signed in through the Worker's own OAuth server, or with a service account's key. Text and images, and, where turned on, the text of PDF, Word, Excel and OpenDocument text files through Workers AI, which may lack some of a document |
+| Agents (MCP Access) | ✅ | Read-only, at `/mcp`, signed in through the Worker's own OAuth server, or with a service account's key. Agents can read text files and images. If the operator turns it on, they can also read PDF, Word, Excel and OpenDocument text files, which Workers AI converts to text. The conversion can miss parts of a document, such as comments and text in pictures ([docs/using.md](docs/using.md#agents-the-mcp-server)) |
 | Windows mount at sign-in, with "Map network drive" | ✅ | Through the WinFsp Launcher, registered by the MSI, or for the zip with [client/contrib/windows](client/contrib/windows/README.md) |
 | Windows installer (MSI) and code signing | ✅ | An amd64 MSI that needs WinFsp, and Authenticode-signed exes (ADR 0033) |
 | macOS | ➖ | Out of scope |
