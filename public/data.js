@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798274767707,
+  "lastUpdate": 1798274767964,
   "repoUrl": "https://github.com/andrewheberle/flarefs",
   "entries": {
     "scenarios-linux": [
@@ -81908,6 +81908,240 @@ window.BENCHMARK_DATA = {
             "name": "write-large-file-warm/close",
             "value": 61.9,
             "range": "p90 +0.9",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "29139614+renovate[bot]@users.noreply.github.com",
+            "name": "renovate[bot]",
+            "username": "renovate[bot]"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "2e02b854fe81eede617195f89f78faf15778d9b3",
+          "message": "fix(deps): update dependency jsdom to v31 (#805)\n\nCo-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
+          "timestamp": "2026-12-26T16:09:50+08:00",
+          "tree_id": "3d342e6136cbe1ac1b0bce9b3681bcb4431e0c13",
+          "url": "https://github.com/andrewheberle/flarefs/commit/2e02b854fe81eede617195f89f78faf15778d9b3"
+        },
+        "date": 1798274767905,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "value": 311,
+            "range": "p90 +13.9",
+            "unit": "ms",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "value": 114.3,
+            "range": "p90 +0.8",
+            "unit": "ms",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "value": 113.6,
+            "range": "p90 +3.6",
+            "unit": "ms",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "value": 5,
+            "range": "p90 +0.6",
+            "unit": "ms",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "list-during-write/open",
+            "value": 282,
+            "range": "p90 +3.5",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "list-during-write/list",
+            "value": 5,
+            "range": "p90 +0.6",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "list-folder/list",
+            "value": 166.1,
+            "range": "p90 +1.8",
+            "unit": "ms",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "value": 5,
+            "range": "p90 +0.5",
+            "unit": "ms",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "value": 109.3,
+            "range": "p90 +0.8",
+            "unit": "ms",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "value": 5,
+            "range": "p90 +0.4",
+            "unit": "ms",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "read-during-download/read",
+            "value": 1687.6,
+            "range": "p90 +136.0",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 3204.2,
+            "range": "p90 +146.8",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "value": 1031.5,
+            "range": "p90 +4.0",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "value": 370.4,
+            "range": "p90 +15.7",
+            "unit": "ms",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "value": 5,
+            "range": "p90 +0.1",
+            "unit": "ms",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "value": 426.9,
+            "range": "p90 +16.2",
+            "unit": "ms",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "value": 5,
+            "range": "p90 +1.2",
+            "unit": "ms",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "value": 370.1,
+            "range": "p90 +18.7",
+            "unit": "ms",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "value": 5,
+            "range": "p90 +0.4",
+            "unit": "ms",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "sharing-violation/refused",
+            "value": 56.5,
+            "range": "p90 +0.5",
+            "unit": "ms",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "sharing-violation/readonly",
+            "value": 194,
+            "range": "p90 +1.8",
+            "unit": "ms",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/open",
+            "value": 379,
+            "range": "p90 +74.5",
+            "unit": "ms",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/save",
+            "value": 718.9,
+            "range": "p90 +21.0",
+            "unit": "ms",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/close",
+            "value": 118.7,
+            "range": "p90 +1.6",
+            "unit": "ms",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "value": 281.8,
+            "range": "p90 +129.9",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 661.6,
+            "range": "p90 +9.9",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "value": 465.1,
+            "range": "p90 +19.3",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "value": 5,
+            "range": "p90 +0.1",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 119.1,
+            "range": "p90 +2.6",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 64.2,
+            "range": "p90 +29.4",
             "unit": "ms",
             "extra": "3 runs, kept cache"
           }
