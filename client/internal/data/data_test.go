@@ -2091,3 +2091,302 @@ func TestStoreCheckCutShortKeepsTheChunk(t *testing.T) {
 		t.Errorf("Has = %t, Damaged = %d; want the chunk kept", s.Has(hash), s.Stats().Damaged)
 	}
 }
+
+// listOf returns a GetExtentsResult of n one-byte extents, each named for
+// its file and place, at Generation gen.
+func listOf(id uint64, n int, gen uint64) *flarefsv1.GetExtentsResult {
+	r := &flarefsv1.GetExtentsResult{Generation: gen, Size: uint64(n)}
+	for i := range n {
+		h := sha256.Sum256(binary.AppendUvarint(binary.AppendUvarint(nil, id), uint64(i)))
+		r.Extents = append(r.Extents, &flarefsv1.Extent{Sha256: h[:], Length: 1})
+	}
+	return r
+}
+
+// openSet is a set of open files' IDs, for ExtentCache.SetOpen.
+type openSet struct {
+	mu  sync.Mutex
+	ids map[uint64]bool
+}
+
+func (o *openSet) set(id uint64, open bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.ids == nil {
+		o.ids = map[uint64]bool{}
+	}
+	o.ids[id] = open
+}
+
+func (o *openSet) open(id uint64) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.ids[id]
+}
+
+// mustGet gets the file's content, failing the test on an error.
+func mustGet(t testing.TB, x *ExtentCache, id uint64) Content {
+	t.Helper()
+	c, err := x.Get(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// TestExtentCacheStaysWithinItsLimit checks that the cache's estimate of
+// its size stays within its limit, whether it holds many small lists or a
+// few large ones, and that it keeps the latest.
+func TestExtentCacheStaysWithinItsLimit(t *testing.T) {
+	tests := []struct {
+		name    string
+		files   int
+		extents int
+		limit   int64
+		// kept is how many of the latest lists fit.
+		kept int
+	}{
+		// 176 bytes a list.
+		{name: "many small files", files: 10_000, extents: 1, limit: 176 * 100, kept: 100},
+		// 128 + 48*5000 = 240,128 bytes a list.
+		{name: "a few large files", files: 20, extents: 5000, limit: 1 << 20, kept: 4},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := &fakeCaller{results: map[uint64]*flarefsv1.GetExtentsResult{}}
+			for id := range uint64(tt.files) {
+				f.results[id+1] = listOf(id+1, tt.extents, 1)
+			}
+			x := NewExtentCache(f, nil)
+			x.limit = tt.limit
+			for id := range uint64(tt.files) {
+				if c := mustGet(t, x, id+1); len(c.Extents) != tt.extents {
+					t.Fatalf("%d extents, want %d", len(c.Extents), tt.extents)
+				}
+				if n := x.estimate(); n > tt.limit {
+					t.Fatalf("after %d files, the cache estimates it holds %d bytes, past its limit of %d", id+1, n, tt.limit)
+				}
+			}
+			for id := range uint64(tt.files) {
+				_, ok := x.Peek(id + 1)
+				if want := int(id) >= tt.files-tt.kept; ok != want {
+					t.Errorf("file %d of %d cached: %v, want %v", id+1, tt.files, ok, want)
+				}
+			}
+		})
+	}
+}
+
+// TestExtentCacheDropsLeastRecentlyUsed checks which list goes when the
+// cache is full: the one least recently read or stored. A push saying a
+// file changed isn't a use.
+func TestExtentCacheDropsLeastRecentlyUsed(t *testing.T) {
+	content := func(id uint64) []*flarefsv1.Change {
+		return []*flarefsv1.Change{{Id: id, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}}
+	}
+	tests := []struct {
+		name string
+		// between runs once files 1 to 3 are cached, before file 4 is.
+		between func(t *testing.T, x *ExtentCache)
+		dropped uint64
+	}{
+		{"none used since", func(*testing.T, *ExtentCache) {}, 1},
+		{"the first read again", func(t *testing.T, x *ExtentCache) { mustGet(t, x, 1) }, 2},
+		{"the first peeked at", func(_ *testing.T, x *ExtentCache) { x.Peek(1) }, 2},
+		{"the first stored again", func(_ *testing.T, x *ExtentCache) {
+			x.Put(1, Content{Generation: 2, Size: 1, Extents: []Extent{{Length: 1}}})
+		}, 2},
+		{"the first pushed", func(_ *testing.T, x *ExtentCache) { x.Apply(content(1)) }, 1},
+		{"the second pushed and read", func(t *testing.T, x *ExtentCache) {
+			x.Apply(content(2))
+			mustGet(t, x, 2)
+			mustGet(t, x, 1)
+		}, 3},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := &fakeCaller{results: map[uint64]*flarefsv1.GetExtentsResult{}}
+			for id := range uint64(4) {
+				f.results[id+1] = listOf(id+1, 1, 1)
+			}
+			x := NewExtentCache(f, nil)
+			x.limit = 3 * 176
+			for id := range uint64(3) {
+				mustGet(t, x, id+1)
+			}
+			tt.between(t, x)
+			mustGet(t, x, 4)
+			for id := range uint64(4) {
+				x.mu.Lock()
+				_, ok := x.byID[id+1]
+				x.mu.Unlock()
+				if ok == (id+1 == tt.dropped) {
+					t.Errorf("file %d cached: %v, want %v", id+1, ok, id+1 != tt.dropped)
+				}
+			}
+			calls := f.calls
+			mustGet(t, x, tt.dropped)
+			if f.calls != calls+1 || !slices.Equal(f.since[calls:], []uint64{0}) {
+				t.Errorf("reading the dropped list again asked since %v, want one call for the whole list", f.since[calls:])
+			}
+		})
+	}
+}
+
+// TestExtentCacheKeepsOpenFiles checks that an open file's list stays
+// however far past its limit the cache goes, and goes once the file is
+// closed and room is needed.
+func TestExtentCacheKeepsOpenFiles(t *testing.T) {
+	const small, large = 1, 2
+	f := &fakeCaller{results: map[uint64]*flarefsv1.GetExtentsResult{
+		small: listOf(small, 1, 1),
+		// Alone far past the limit.
+		large: listOf(large, 1000, 1),
+	}}
+	for id := uint64(10); id < 20; id++ {
+		f.results[id] = listOf(id, 1, 1)
+	}
+	var open openSet
+	open.set(small, true)
+	open.set(large, true)
+	x := NewExtentCache(f, nil)
+	x.SetOpen(open.open)
+	x.limit = 2 * 176
+	cached := func(id uint64) bool {
+		x.mu.Lock()
+		defer x.mu.Unlock()
+		_, ok := x.byID[id]
+		return ok
+	}
+	mustGet(t, x, small)
+	mustGet(t, x, large)
+	for id := uint64(10); id < 20; id++ {
+		mustGet(t, x, id)
+		if !cached(small) || !cached(large) {
+			t.Fatalf("after file %d, the open files' lists cached: %v and %v, want both", id, cached(small), cached(large))
+		}
+	}
+	// The open files' lists count, and take all the room.
+	if n, want := x.estimate(), int64(176+128+48*1000); n != want {
+		t.Errorf("the cache estimates %d bytes, want %d, the open files' lists", n, want)
+	}
+	if cached(19) {
+		t.Error("the latest closed file's list stayed, past the limit")
+	}
+
+	// Closing the large file makes room by dropping it at once.
+	open.set(large, false)
+	x.Closed(large)
+	if cached(large) {
+		t.Error("the large file's list stayed once it was closed, past the limit")
+	}
+	if n := x.estimate(); n != 176 {
+		t.Errorf("the cache estimates %d bytes once the large file is closed, want 176, the small one's", n)
+	}
+	if !cached(small) {
+		t.Error("the open file's list went when another was closed")
+	}
+
+	// Closed with room to spare, a list stays until room is needed.
+	open.set(small, false)
+	x.Closed(small)
+	if !cached(small) {
+		t.Error("the small file's list went once it was closed, with room to spare")
+	}
+	mustGet(t, x, 18)
+	mustGet(t, x, 17)
+	if cached(small) {
+		t.Error("the small file's list stayed once room was needed")
+	}
+}
+
+// TestExtentCacheDroppedDuringCall checks that a call under way when its
+// file's list is dropped still answers every Get waiting for it, with the
+// content it fetched.
+func TestExtentCacheDroppedDuringCall(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const id = 7
+		var gen atomic.Uint64
+		g := &gatedCaller{gate: make(chan struct{}), result: func() *flarefsv1.GetExtentsResult {
+			return listOf(id, 3, gen.Add(1))
+		}}
+		x := NewExtentCache(g, nil)
+		x.limit = 176
+		close(g.gate)
+		mustGet(t, x, id)
+		x.Apply([]*flarefsv1.Change{{Id: id, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}})
+		g.gate = make(chan struct{})
+		got := make(chan Content, 2)
+		for range 2 {
+			go func() {
+				c, err := x.Get(t.Context(), id)
+				if err != nil {
+					t.Error(err)
+				}
+				got <- c
+			}()
+		}
+		synctest.Wait()
+		// Another list takes the cache past its limit.
+		x.Put(8, Content{Generation: 1, Size: 3, Extents: make([]Extent, 3)})
+		if len(x.Held(id).Extents) > 0 {
+			t.Error("the list was still held after another took its room")
+		}
+		close(g.gate)
+		for range 2 {
+			if c := <-got; c.Generation != 2 || len(c.Extents) != 3 {
+				t.Errorf("Generation %d of %d extents, want Generation 2 of 3", c.Generation, len(c.Extents))
+			}
+		}
+		if n := g.calls.Load(); n != 2 {
+			t.Errorf("%d calls, want 2", n)
+		}
+	})
+}
+
+// TestExtentCacheLimitRaces reads, opens, closes and drops at once, for the
+// race detector.
+func TestExtentCacheLimitRaces(t *testing.T) {
+	f := &fakeCaller{results: map[uint64]*flarefsv1.GetExtentsResult{}}
+	for id := range uint64(50) {
+		f.results[id] = listOf(id, 1+int(id%4), 1)
+	}
+	var open openSet
+	x := NewExtentCache(f, nil)
+	x.SetOpen(open.open)
+	x.limit = 10 * 176
+	var wg sync.WaitGroup
+	for w := range uint64(8) {
+		wg.Go(func() {
+			for i := range uint64(500) {
+				id := (w*31 + i*7) % 50
+				switch i % 5 {
+				case 0:
+					open.set(id, true)
+				case 1:
+					open.set(id, false)
+					x.Closed(id)
+				case 2:
+					x.Apply([]*flarefsv1.Change{{Id: id, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}})
+				default:
+					if c, err := x.Get(t.Context(), id); err != nil {
+						t.Error(err)
+					} else if len(c.Extents) != 1+int(id%4) {
+						t.Errorf("file %d has %d extents, want %d", id, len(c.Extents), 1+id%4)
+					}
+				}
+				if i == 250 && w == 0 {
+					x.Reset()
+				}
+			}
+		})
+	}
+	wg.Wait()
+	for id := range uint64(50) {
+		open.set(id, false)
+		x.Closed(id)
+	}
+	if n := x.estimate(); n > x.limit {
+		t.Errorf("the cache estimates %d bytes with nothing open, past its limit of %d", n, x.limit)
+	}
+}

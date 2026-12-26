@@ -621,6 +621,36 @@ func TestLen(t *testing.T) {
 	}
 }
 
+// TestUnsaved checks which files have a Working copy with changes not yet
+// committed: written ones, open or not, until they're abandoned.
+func TestUnsaved(t *testing.T) {
+	d, err := openKeyed(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(d.Close)
+	clean, dirty, gone := d.Acquire(1), d.Acquire(2), d.Acquire(3)
+	for _, c := range []*Copy{clean, dirty, gone} {
+		if err := c.Fill(State{}, func(io.Writer) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []*Copy{dirty, gone} {
+		if _, err := c.WriteAt(t.Context(), []byte("x"), 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d.MarkGone(3)
+	for _, c := range []*Copy{clean, dirty, gone} {
+		d.Release(c)
+	}
+	for id, want := range map[uint64]bool{1: false, 2: true, 3: false, 4: false} {
+		if got := d.Unsaved(id); got != want {
+			t.Errorf("Unsaved(%d) = %v, want %v", id, got, want)
+		}
+	}
+}
+
 func TestHeldTimes(t *testing.T) {
 	at := func(s int64) time.Time { return time.Unix(s, 0) }
 	conflicted := fmt.Errorf("conflicted: %w", ErrSavedElsewhere)

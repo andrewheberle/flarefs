@@ -207,6 +207,7 @@ func New(c Caller, opts Options) *FS {
 		acceptsDeltas: opts.AcceptsDeltas,
 	}
 	f.commitsDone = sync.NewCond(&f.hmu)
+	f.extents.SetOpen(f.inUse)
 	if f.work != nil && f.chunks != nil {
 		f.work.SetSources(f.source, f.log)
 	}
@@ -619,6 +620,23 @@ func (f *FS) committing(id uint64) bool {
 	return f.commits[id] > 0
 }
 
+// inUse reports whether the file id is open here: it has a handle, a Commit
+// under way, or a Working copy with unsaved changes, which its next writer
+// commits. The extents cache keeps such a file's list, from which a Commit
+// sends only what changed (#703).
+//
+// The cache asks with its lock held, so the order is the extents cache's
+// lock, then f.hmu, then the Working copies' Dir's: nothing may call
+// f.extents while holding f.hmu or the Dir's lock. Where the answer may
+// change from true to false, as when the last handle is dropped or the last
+// Commit ends, f.extents.Closed is told, after f.hmu is released.
+func (f *FS) inUse(id uint64) bool {
+	f.hmu.Lock()
+	open := len(f.handles[id]) > 0 || f.commits[id] > 0
+	f.hmu.Unlock()
+	return open || f.work != nil && f.work.Unsaved(id)
+}
+
 // dropHandle forgets h, and reports whether releasing its Handle removes its
 // file: this Session marked the file Delete pending while it held every
 // Handle on it, h is the last handle to it here, and no Open under way could
@@ -626,14 +644,18 @@ func (f *FS) committing(id uint64) bool {
 // dropped at once, one is the last.
 func (f *FS) dropHandle(h *handle) (removes bool) {
 	f.hmu.Lock()
-	defer f.hmu.Unlock()
 	hs := slices.DeleteFunc(f.handles[h.id], func(x *handle) bool { return x == h })
-	if len(hs) == 0 {
+	last := len(hs) == 0
+	if last {
 		removes = f.soleHolder[h.id] && f.opening == 0
 		delete(f.handles, h.id)
 		delete(f.soleHolder, h.id)
 	} else {
 		f.handles[h.id] = hs
+	}
+	f.hmu.Unlock()
+	if last {
+		f.extents.Closed(h.id)
 	}
 	return removes
 }
