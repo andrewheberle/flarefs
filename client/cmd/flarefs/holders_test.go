@@ -8,11 +8,13 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/session"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
+	"google.golang.org/protobuf/proto"
 )
 
 // holdersServer answers the calls the holders command makes, for the entry
@@ -175,18 +177,53 @@ func TestNewHoldersConfig(t *testing.T) {
 }
 
 // keptDialer is a helloDialer that keeps the connections it makes, so a test
-// can drop them.
+// can drop them, and counts the lookups they're sent.
 type keptDialer struct {
 	helloDialer
-	made chan session.Transport
+	made    chan session.Transport
+	lookups atomic.Int32
+	// held, if it's set, has the first connection leave lookups
+	// unanswered, and is sent on as each one arrives.
+	held  chan struct{}
+	dials atomic.Int32
 }
 
 func (d *keptDialer) Dial(ctx context.Context) (session.Transport, error) {
 	t, err := d.helloDialer.Dial(ctx)
-	if err == nil {
-		d.made <- t
+	if err != nil {
+		return t, err
 	}
-	return t, err
+	kt := &keptTransport{helloTransport: t.(*helloTransport), d: d, hold: d.held != nil && d.dials.Add(1) == 1}
+	d.made <- kt
+	return kt, nil
+}
+
+// keptTransport is a keptDialer's connection.
+type keptTransport struct {
+	*helloTransport
+	d *keptDialer
+	// hold is whether lookups go unanswered.
+	hold bool
+}
+
+func (t *keptTransport) Write(ctx context.Context, b []byte) error {
+	var m flarefsv1.ClientMessage
+	if err := proto.Unmarshal(b, &m); err != nil {
+		return err
+	}
+	if m.GetLookup() != nil {
+		select {
+		case <-t.closed:
+			return errors.New("closed")
+		default:
+		}
+		t.d.lookups.Add(1)
+		if t.hold {
+			t.d.held <- struct{}{}
+			return nil
+		}
+	}
+	return t.helloTransport.Write(ctx, b)
 }
 
 // TestOpenSessionStopsAtARollback checks that a command's calls carry on over
@@ -195,13 +232,24 @@ func (d *keptDialer) Dial(ctx context.Context) (session.Transport, error) {
 func TestOpenSessionStopsAtARollback(t *testing.T) {
 	for _, tt := range []struct {
 		name, after string
-		want        error
+		// midCall is whether the connection drops after the lookup has
+		// reached the server, but before its answer, rather than before
+		// the lookup is sent.
+		midCall bool
+		want    error
+		// lookups is how many times the lookup reaches the server.
+		lookups int32
 	}{
-		{name: "the same Incarnation", after: "one"},
-		{name: "another Incarnation", after: "two", want: errRolledBack},
+		{name: "the same Incarnation", after: "one", lookups: 1},
+		{name: "another Incarnation", after: "two", want: errRolledBack, lookups: 0},
+		{name: "the same Incarnation, mid-call", after: "one", midCall: true, lookups: 2},
+		{name: "another Incarnation, mid-call", after: "two", midCall: true, want: errRolledBack, lookups: 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			d := &keptDialer{made: make(chan session.Transport, 10)}
+			if tt.midCall {
+				d.held = make(chan struct{}, 1)
+			}
 			d.incarnation.Store("one")
 			env := fakeEnv(true, &bytes.Buffer{})
 			env.newDialer = func(mountConfig) session.Dialer { return d }
@@ -213,12 +261,30 @@ func TestOpenSessionStopsAtARollback(t *testing.T) {
 			}
 			defer func() { _ = s.Close() }()
 
-			d.incarnation.Store(tt.after)
-			_ = (<-d.made).Close()
-			// A lookup is sent again on the next connection if this one's gone.
-			_, err = s.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Lookup{Lookup: &flarefsv1.Lookup{Path: []string{"a.txt"}}}})
-			if err := rolledBack(ctx, err); !errors.Is(err, tt.want) {
+			first := <-d.made
+			drop := func() {
+				d.incarnation.Store(tt.after)
+				_ = first.Close()
+			}
+			if !tt.midCall {
+				drop()
+			}
+			done := make(chan error, 1)
+			go func() {
+				// A lookup is sent again on the next connection if this
+				// one's gone, or goes before its answer.
+				_, err := s.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Lookup{Lookup: &flarefsv1.Lookup{Path: []string{"a.txt"}}}})
+				done <- err
+			}()
+			if tt.midCall {
+				<-d.held
+				drop()
+			}
+			if err := rolledBack(ctx, <-done); !errors.Is(err, tt.want) {
 				t.Errorf("after the drop, err = %v, want %v", err, tt.want)
+			}
+			if n := d.lookups.Load(); n != tt.lookups {
+				t.Errorf("the lookup reached the server %d times, want %d", n, tt.lookups)
 			}
 		})
 	}

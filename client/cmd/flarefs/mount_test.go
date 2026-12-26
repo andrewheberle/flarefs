@@ -168,7 +168,15 @@ func (t *helloTransport) Read(ctx context.Context) ([]byte, error) {
 	}
 }
 
+// Write refuses a message once the connection is closed, as a real one
+// does, rather than answering it: a reply to a message sent after the drop
+// would let a call succeed on a connection that has gone.
 func (t *helloTransport) Write(_ context.Context, b []byte) error {
+	select {
+	case <-t.closed:
+		return errors.New("closed")
+	default:
+	}
 	var m flarefsv1.ClientMessage
 	if err := proto.Unmarshal(b, &m); err != nil {
 		return err
