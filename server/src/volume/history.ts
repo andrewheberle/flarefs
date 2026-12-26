@@ -36,6 +36,148 @@ export const TUNNEL_NS = 15n * 1_000_000_000n;
 export const TUNNEL_KEPT_NS = 60n * 60n * 1_000_000_000n;
 
 /**
+ * Who made a change: the Principal, Device and machine of the Session that
+ * made it. Each is `null` where it isn't known, as for a change from before
+ * they were recorded, and the Device for a Session that named none, as the
+ * web app's doesn't.
+ */
+export interface ChangedBy {
+  readonly principal: string | null;
+  readonly device: string | null;
+  readonly machine: string | null;
+}
+
+/** A change nothing records the maker of. */
+export const UNKNOWN: ChangedBy = { principal: null, device: null, machine: null };
+
+/** Returns who Session `session` acts for, or {@link UNKNOWN} if there's no such Session. */
+export function sessionBy(sql: SqlStorage, session: string): ChangedBy {
+  return (
+    sql
+      .exec<{ principal: string; device: string | null; machine: string }>(
+        "SELECT principal, device, machine FROM sessions WHERE session = ?",
+        session,
+      )
+      .toArray()[0] ?? UNKNOWN
+  );
+}
+
+/**
+ * The assignment that makes a file's current Generation Session `?`'s, as
+ * of `CAST(? AS INTEGER)`, in an `UPDATE inodes SET`: first the Session's
+ * ID, then the time, in nanoseconds on the object's clock.
+ */
+export const MADE_BY = `(principal, device, machine) = (SELECT principal, device, machine FROM sessions WHERE session = ?),
+       became_ns = CAST(? AS INTEGER)`;
+
+/** When a Generation became a file's content, and who made it. */
+export interface Made {
+  /** On the object's clock, or `null` where that isn't known. */
+  readonly becameNs: bigint | null;
+  readonly by: ChangedBy;
+}
+
+/** Returns when file `ino`'s current Generation became its content, and who made it. */
+export function currentGeneration(sql: SqlStorage, ino: number): Made {
+  const row = sql
+    .exec<{ became: string | null; principal: string | null; device: string | null; machine: string | null }>(
+      "SELECT CAST(became_ns AS TEXT) AS became, principal, device, machine FROM inodes WHERE ino = ?",
+      ino,
+    )
+    .toArray()[0];
+  return row === undefined
+    ? { becameNs: null, by: UNKNOWN }
+    : {
+        becameNs: row.became === null ? null : BigInt(row.became),
+        by: { principal: row.principal, device: row.device, machine: row.machine },
+      };
+}
+
+/** How long a name a file left is kept: 30 days, as a deleted file's history is. */
+export const NAMES_LEFT_KEPT_NS = 30n * 24n * 60n * 60n * 1_000_000_000n;
+
+/**
+ * Records that file `ino` left `name` in folder `parent` at `now`, by a
+ * rename or a move that Session `session` made, for {@link NAMES_LEFT_KEPT_NS}.
+ * It only adds a row, however many are kept: the table's key starts with the time.
+ */
+export function recordNameLeft(sql: SqlStorage, session: string, ino: number, parent: number, name: string, now: bigint): void {
+  sql.exec(
+    `INSERT OR REPLACE INTO names_left (left_ns, ino, parent, name, principal, device, machine)
+     SELECT CAST(? AS INTEGER), ?, ?, ?, s.principal, s.device, s.machine
+     FROM (SELECT 1) LEFT JOIN sessions s ON s.session = ?`,
+    now.toString(),
+    ino,
+    parent,
+    name,
+    session,
+  );
+}
+
+/**
+ * Removes up to `limit` of the oldest names left before `before`, in the
+ * order of the table's key, so it reads only the rows it removes.
+ *
+ * @returns How many it removed.
+ */
+export function expireNamesLeft(sql: SqlStorage, before: bigint, limit: number): number {
+  return sql
+    .exec(
+      `DELETE FROM names_left WHERE (left_ns, ino) IN
+         (SELECT left_ns, ino FROM names_left WHERE left_ns < CAST(? AS INTEGER) ORDER BY left_ns, ino LIMIT ?)
+       RETURNING ino`,
+      before.toString(),
+      limit,
+    )
+    .toArray().length;
+}
+
+/** A name a file left, as {@link listNamesLeft} returns it. */
+export interface NameLeft {
+  /** On the object's clock. */
+  readonly leftNs: bigint;
+  /** The file's ID. */
+  readonly id: number;
+  /** The folder it was in. */
+  readonly parent: number;
+  readonly name: string;
+  readonly by: ChangedBy;
+}
+
+/**
+ * Returns the names left from `from` up to but not including `to`, oldest
+ * first, after the first `offset`, at most `limit` of them.
+ */
+export function listNamesLeft(sql: SqlStorage, from: bigint, to: bigint, offset = 0, limit = -1): NameLeft[] {
+  return sql
+    .exec<{
+      left: string;
+      ino: number;
+      parent: number;
+      name: string;
+      principal: string | null;
+      device: string | null;
+      machine: string | null;
+    }>(
+      `SELECT CAST(left_ns AS TEXT) AS left, ino, parent, name, principal, device, machine FROM names_left
+       WHERE left_ns >= CAST(? AS INTEGER) AND left_ns < CAST(? AS INTEGER)
+       ORDER BY left_ns, ino LIMIT ? OFFSET ?`,
+      from.toString(),
+      to.toString(),
+      limit,
+      offset,
+    )
+    .toArray()
+    .map((row) => ({
+      leftNs: BigInt(row.left),
+      id: row.ino,
+      parent: row.parent,
+      name: row.name,
+      by: { principal: row.principal, device: row.device, machine: row.machine },
+    }));
+}
+
+/**
  * Captures file `ino`'s current Generation in its history, as superseded
  * at `now`, with the file's attributes, unless it's already captured or
  * it's empty. An empty one is captured too when `deleted`, as the file is
@@ -49,14 +191,15 @@ export function capture(sql: SqlStorage, ino: number, now: bigint, deleted = fal
   // another file sharing its lineage.
   sql.exec(
     `INSERT OR IGNORE INTO history
-       (lineage, ino, generation, size, btime_ns, mtime_ns, ctime_ns, superseded_ns, machine, parent, name, win_attrs)
+       (lineage, ino, generation, size, btime_ns, mtime_ns, ctime_ns, superseded_ns, machine, parent, name, win_attrs,
+        became_ns, principal, device)
      SELECT l.lineage, i.ino, i.generation, i.size, i.btime_ns, i.mtime_ns, i.ctime_ns, CAST(? AS INTEGER),
        i.machine,
        COALESCE(d.parent, (SELECT h.parent FROM history h WHERE h.lineage = l.lineage AND h.ino = i.ino
                            ORDER BY h.superseded_ns DESC LIMIT 1)),
        COALESCE(d.name, (SELECT h.name FROM history h WHERE h.lineage = l.lineage AND h.ino = i.ino
                          ORDER BY h.superseded_ns DESC LIMIT 1)),
-       i.win_attrs
+       i.win_attrs, i.became_ns, i.principal, i.device
      FROM inodes i
      CROSS JOIN (SELECT COALESCE(lineage, ino) AS lineage FROM inodes WHERE ino = ?) l
      LEFT JOIN dirents d ON d.ino = i.ino
@@ -167,8 +310,14 @@ export interface HistoricGeneration {
   readonly changedNs: bigint;
   /** On the object's clock. */
   readonly supersededNs: bigint;
+  /** When it became the file's content, on the object's clock, or `null` where that isn't known. */
+  readonly becameNs: bigint | null;
   /** The machine whose Session committed it, or `null` where that isn't known. */
   readonly machine: string | null;
+  /** The Principal of the Session that made it, or `null` where that isn't known. */
+  readonly principal: string | null;
+  /** The Device of the Session that made it, or `null` where that isn't known or the Session had none. */
+  readonly device: string | null;
   /** The name the file had when it was superseded, or "" if it had none. */
   readonly name: string;
 }
@@ -187,11 +336,15 @@ export function listGenerations(sql: SqlStorage, lineage: number, limit = -1): H
       mtime: string;
       ctime: string;
       superseded: string;
+      became: string | null;
       machine: string | null;
+      principal: string | null;
+      device: string | null;
       name: string | null;
     }>(
       `SELECT ino, generation, size, CAST(btime_ns AS TEXT) AS btime, CAST(mtime_ns AS TEXT) AS mtime,
-         CAST(ctime_ns AS TEXT) AS ctime, CAST(superseded_ns AS TEXT) AS superseded, machine, name
+         CAST(ctime_ns AS TEXT) AS ctime, CAST(superseded_ns AS TEXT) AS superseded, CAST(became_ns AS TEXT) AS became,
+         machine, principal, device, name
        FROM history WHERE lineage = ?
        ORDER BY superseded_ns DESC, ino DESC, generation DESC LIMIT ?`,
       lineage,
@@ -206,7 +359,10 @@ export function listGenerations(sql: SqlStorage, lineage: number, limit = -1): H
       writtenNs: BigInt(row.mtime),
       changedNs: BigInt(row.ctime),
       supersededNs: BigInt(row.superseded),
+      becameNs: row.became === null ? null : BigInt(row.became),
       machine: row.machine,
+      principal: row.principal,
+      device: row.device,
       name: row.name ?? "",
     }));
 }
@@ -218,6 +374,7 @@ export interface KeptGeneration {
   readonly writtenNs: bigint;
   /** The file's Windows attributes when it was superseded, or `null` for a Generation captured before history kept them. */
   readonly attributes: number | null;
+  readonly made: Made;
 }
 
 /**
@@ -226,8 +383,18 @@ export interface KeptGeneration {
  */
 export function keptGeneration(sql: SqlStorage, lineage: number, from: number, generation: number): KeptGeneration | null {
   const row = sql
-    .exec<{ size: number; btime: string; mtime: string; win_attrs: number | null }>(
-      `SELECT size, CAST(btime_ns AS TEXT) AS btime, CAST(mtime_ns AS TEXT) AS mtime, win_attrs
+    .exec<{
+      size: number;
+      btime: string;
+      mtime: string;
+      win_attrs: number | null;
+      became: string | null;
+      principal: string | null;
+      device: string | null;
+      machine: string | null;
+    }>(
+      `SELECT size, CAST(btime_ns AS TEXT) AS btime, CAST(mtime_ns AS TEXT) AS mtime, win_attrs,
+         CAST(became_ns AS TEXT) AS became, principal, device, machine
        FROM history WHERE lineage = ? AND ino = ? AND generation = ?`,
       lineage,
       from,
@@ -236,7 +403,16 @@ export function keptGeneration(sql: SqlStorage, lineage: number, from: number, g
     .toArray()[0];
   return row === undefined
     ? null
-    : { size: row.size, createdNs: BigInt(row.btime), writtenNs: BigInt(row.mtime), attributes: row.win_attrs };
+    : {
+        size: row.size,
+        createdNs: BigInt(row.btime),
+        writtenNs: BigInt(row.mtime),
+        attributes: row.win_attrs,
+        made: {
+          becameNs: row.became === null ? null : BigInt(row.became),
+          by: { principal: row.principal, device: row.device, machine: row.machine },
+        },
+      };
 }
 
 const NS_PER_HOUR = 60n * 60n * 1_000_000_000n;
@@ -395,11 +571,13 @@ export interface Departure {
   readonly lineage: number;
   /** From the root, one name per level. */
   readonly path: readonly string[];
+  /** Who removed its name. */
+  readonly by: ChangedBy;
 }
 
-/** Returns where file `ino` is, as it's about to leave its name. */
-export function departing(sql: SqlStorage, ino: number): Departure {
-  return { ino, lineage: lineageOf(sql, ino), path: pathOf(sql, ino) };
+/** Returns where file `ino` is, as it's about to leave its name, removed by `by`. */
+export function departing(sql: SqlStorage, ino: number, by: ChangedBy): Departure {
+  return { ino, lineage: lineageOf(sql, ino), path: pathOf(sql, ino), by };
 }
 
 /**
@@ -415,7 +593,7 @@ export function depart(sql: SqlStorage, departure: Departure | null, now: bigint
   if (departure === null) {
     return;
   }
-  const { lineage, ino, path } = departure;
+  const { lineage, ino, path, by } = departure;
   const named =
     sql
       .exec(
@@ -442,13 +620,16 @@ export function depart(sql: SqlStorage, departure: Departure | null, now: bigint
     return;
   }
   sql.exec(
-    `INSERT OR REPLACE INTO departed (lineage, ino, path, path_key, deleted_ns)
-     VALUES (?, ?, ?, ?, CAST(? AS INTEGER))`,
+    `INSERT OR REPLACE INTO departed (lineage, ino, path, path_key, deleted_ns, principal, device, machine)
+     VALUES (?, ?, ?, ?, CAST(? AS INTEGER), ?, ?, ?)`,
     lineage,
     ino,
     path.join("/"),
     pathKey(path),
     now.toString(),
+    by.principal,
+    by.device,
+    by.machine,
   );
 }
 
@@ -565,6 +746,8 @@ export interface DeletedFile {
   readonly path: readonly string[];
   /** On the object's clock. */
   readonly deletedNs: bigint;
+  /** Who deleted it. */
+  readonly deletedBy: ChangedBy;
   /** The newest Generation its history keeps. */
   readonly newest: HistoricGeneration;
 }
@@ -600,8 +783,16 @@ export function listDeleted(sql: SqlStorage, page: DeletedPage): { files: Delete
     params.push(after, after, page.after.id);
   }
   const rows = sql
-    .exec<{ lineage: number; ino: number; path: string; deleted: string }>(
-      `SELECT lineage, ino, path, CAST(deleted_ns AS TEXT) AS deleted FROM departed
+    .exec<{
+      lineage: number;
+      ino: number;
+      path: string;
+      deleted: string;
+      principal: string | null;
+      device: string | null;
+      machine: string | null;
+    }>(
+      `SELECT lineage, ino, path, CAST(deleted_ns AS TEXT) AS deleted, principal, device, machine FROM departed
        WHERE ${conditions.join(" AND ")}
        ORDER BY deleted_ns DESC, ino DESC LIMIT ?`,
       ...params,
@@ -612,7 +803,13 @@ export function listDeleted(sql: SqlStorage, page: DeletedPage): { files: Delete
   for (const row of rows.slice(0, page.limit)) {
     const newest = listGenerations(sql, row.lineage, 1)[0];
     if (newest !== undefined) {
-      files.push({ id: row.ino, path: row.path.split("/"), deletedNs: BigInt(row.deleted), newest });
+      files.push({
+        id: row.ino,
+        path: row.path.split("/"),
+        deletedNs: BigInt(row.deleted),
+        deletedBy: { principal: row.principal, device: row.device, machine: row.machine },
+        newest,
+      });
     }
   }
   return { files, more: rows.length > page.limit };

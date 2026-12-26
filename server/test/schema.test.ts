@@ -78,7 +78,7 @@ describe("step 26, attributes in Generation history", () => {
       const applied = migrate(storage, MIGRATIONS);
       return { applied, kept: keptGeneration(storage.sql, 7, 7, 1) };
     });
-    expect(result).toEqual({ applied: 1, kept: { size: 100, createdNs: 1n, writtenNs: 2n, attributes: null } });
+    expect(result).toMatchObject({ applied: MIGRATIONS.length - 25, kept: { size: 100, createdNs: 1n, writtenNs: 2n, attributes: null } });
   });
 });
 

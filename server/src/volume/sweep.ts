@@ -1,7 +1,7 @@
 import { SEAL_OVERHEAD, toHex, type ChunkCipher } from "./cipher";
 import { ChunkState, LOCKED, chunkKey, markLost, sealedChunkKey } from "./chunks";
 import { SLICE_PREFIXES, GRACE_NS, MARGIN_NS, Phase, type Report } from "./gc";
-import { expireBatch, type ExpiryLimits } from "./history";
+import { NAMES_LEFT_KEPT_NS, expireBatch, expireNamesLeft, type ExpiryLimits } from "./history";
 import { PageSweep, type PageLimits } from "./pages";
 /**
  * Garbage collection's phases after the mark (ADR 0022): condemning and
@@ -30,8 +30,9 @@ import { PageSweep, type PageLimits } from "./pages";
  *   match their row, and marks those chunks lost if they're live (ADR 0030),
  *   and deletes objects without a row more than {@link ORPHAN_AGE_NS} old,
  *   past the bucket lock.
- * - **Trimming.** Rows of `changes` more than {@link CHANGES_KEPT_NS} old go.
- *   Then each file's history loses the earlier Generations its schedule no
+ * - **Trimming.** Rows of `changes` more than {@link CHANGES_KEPT_NS} old go,
+ *   and so do names files left more than 30 days ago (history.ts's
+ *   {@link NAMES_LEFT_KEPT_NS}). Then each file's history loses the earlier Generations its schedule no
  *   longer keeps (history.ts's expireBatch).
  * - **Collecting pages.** The extent pages no Generation names any more go
  *   (pages.ts). The next run's mark finds their chunks unreferenced.
@@ -1011,8 +1012,9 @@ async function listBatch(
 
 /**
  * Removes the `changes` rows more than {@link CHANGES_KEPT_NS} older than
- * the run's start from the oldest batch of rows, and moves on to expiring
- * Generation history once a batch finds a row new enough. Rows are written
+ * the run's start from the oldest batch of rows, and the names files left
+ * more than {@link NAMES_LEFT_KEPT_NS} before it, and moves on to expiring
+ * Generation history once a batch finds a row of each new enough. Rows are written
  * in the order of their times, so each batch reads only its own rows,
  * rather than the rest of the log, which has no index on time. A row whose
  * time went backwards is only kept until a later run.
@@ -1031,10 +1033,11 @@ function trimBatch(sql: SqlStorage, state: State, now: bigint, limits: SweepLimi
       (state.started - CHANGES_KEPT_NS).toString(),
     )
     .toArray().length;
+  const names = expireNamesLeft(sql, state.started - NAMES_LEFT_KEPT_NS, limits.trimRows);
   sql.exec("UPDATE gc SET trimmed = trimmed + ?, batches = batches + 1", trimmed);
-  // Done with `changes`: the same batch starts on the histories, which a
-  // Volume without many finishes at once, saving an alarm.
-  return trimmed < limits.trimRows ? expiryBatch(sql, 0, state, now, limits) : { pages: null };
+  // Done with `changes` and the names: the same batch starts on the
+  // histories, which a Volume without many finishes at once, saving an alarm.
+  return trimmed < limits.trimRows && names < limits.trimRows ? expiryBatch(sql, 0, state, now, limits) : { pages: null };
 }
 
 /**

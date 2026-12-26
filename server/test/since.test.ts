@@ -174,7 +174,8 @@ describe("GetExtents since a Generation", () => {
     expect(since).toMatchObject({ generation: 2n, size: sizeOf(CHANGED), extents: [], delta: { extents: 12_000 } });
     expect(plain(applied(BASE, since.delta?.splices ?? []))).toEqual(plain(CHANGED));
     const message = create(ServerMessageSchema, { kind: { case: "reply", value: { id: 1n, result: { case: "getExtents", value: since } } } });
-    expect(toBinary(ServerMessageSchema, message).byteLength).toBeLessThan(100);
+    // With when the Generation became the content, and who made it.
+    expect(toBinary(ServerMessageSchema, message).byteLength).toBeLessThan(150);
   });
 
   it("costs its budget for a 5 GiB file with one chunk changed", async () => {
@@ -194,8 +195,9 @@ describe("GetExtents since a Generation", () => {
         spy.mockRestore();
         return { rowsRead: cursors.reduce((n, cursor) => n + cursor.rowsRead, 0), content };
       };
-      expect(cost(0)).toMatchObject({ rowsRead: 21, content: { kind: "whole" } });
-      expect(cost(1)).toMatchObject({ rowsRead: 5, content: { kind: "delta" } });
+      // Each reads the file's row again, for when its Generation became its content and who made it.
+      expect(cost(0)).toMatchObject({ rowsRead: 22, content: { kind: "whole" } });
+      expect(cost(1)).toMatchObject({ rowsRead: 6, content: { kind: "delta" } });
     });
   });
 

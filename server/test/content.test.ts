@@ -405,7 +405,7 @@ describe("restore of a Generation of many pages", () => {
 describe("getExtents", () => {
   it("returns an empty new file at Generation 0", async () => {
     const content = await inVolume((sql) => getExtents(sql, writable(sql, ["f"]).entry.id));
-    expect(content).toEqual({ generation: 0, size: 0, extents: [] });
+    expect(content).toMatchObject({ generation: 0, size: 0, extents: [] });
   });
 
   it.each([
@@ -462,7 +462,7 @@ describe("truncating at Open", () => {
         return { reopened: reopened.entry, content, stored, stale, fresh };
       });
       expect(result.reopened).toMatchObject({ size: 0, generation: 2 });
-      expect(result.content).toEqual({ generation: 2, size: 0, extents: [] });
+      expect(result.content).toMatchObject({ generation: 2, size: 0, extents: [] });
       expect(result.stored).toBe(0);
       expect(result.stale).toBe(Code.STALE_GENERATION);
       expect(result.fresh).toMatchObject({ size: 1000, generation: 3 });

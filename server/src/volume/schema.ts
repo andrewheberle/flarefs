@@ -447,6 +447,50 @@ export const MIGRATIONS: readonly Migration[] = [
   (sql: SqlStorage): void => {
     sql.exec("ALTER TABLE history ADD COLUMN win_attrs INTEGER");
   },
+
+  // 27: When and who (ADR 0022, history.ts). A file's `became_ns` is when
+  // its current Generation became its content, on the object's clock, and
+  // `principal` and `device` are the Principal and Device of the Session
+  // that made it, beside step 12's `machine`. A `history` row keeps them
+  // with the Generation, and a `departed` row has those of the Session that
+  // deleted the file. A file that's Delete pending keeps the Session's that
+  // marked it in `deleting_principal`, `deleting_device` and
+  // `deleting_machine`, for its delete to record when it goes. Each is
+  // NULL where it isn't known, as for anything from before this step, and
+  // `device` for a Session that named no Device. A `names_left` row is a
+  // name a file left by a rename or a move: the file, the folder and the
+  // name, when, on the object's clock, and who. It's kept for 30 days, and
+  // its key starts with the time, so garbage collection removes the
+  // oldest without reading the rest, and a rename only adds a row. Adding
+  // the columns writes no row.
+  (sql: SqlStorage): void => {
+    for (const column of [
+      "became_ns INTEGER",
+      "principal TEXT",
+      "device TEXT",
+      "deleting_principal TEXT",
+      "deleting_device TEXT",
+      "deleting_machine TEXT",
+    ]) {
+      sql.exec(`ALTER TABLE inodes ADD COLUMN ${column}`);
+    }
+    for (const column of ["became_ns INTEGER", "principal TEXT", "device TEXT"]) {
+      sql.exec(`ALTER TABLE history ADD COLUMN ${column}`);
+    }
+    for (const column of ["principal TEXT", "device TEXT", "machine TEXT"]) {
+      sql.exec(`ALTER TABLE departed ADD COLUMN ${column}`);
+    }
+    sql.exec(`CREATE TABLE names_left (
+      left_ns   INTEGER NOT NULL,                 -- on the object's clock
+      ino       INTEGER NOT NULL,
+      parent    INTEGER NOT NULL,
+      name      TEXT    NOT NULL,
+      principal TEXT,
+      device    TEXT,
+      machine   TEXT,
+      PRIMARY KEY (left_ns, ino)
+    ) WITHOUT ROWID`);
+  },
 ];
 
 /**

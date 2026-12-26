@@ -344,48 +344,56 @@ func lookUpFile(ctx context.Context, c caller, path []string) (*flarefsv1.Entry,
 // historyTries is how many times findHistory looks before it gives up.
 const historyTries = 3
 
-// findHistory returns the file at path and the earlier Generations its history
-// keeps, newest first. They take a call each, so if the history already holds
-// the Generation the file was found at, the file changed in between, and it
-// looks again.
-func findHistory(ctx context.Context, c caller, path []string) (*flarefsv1.Entry, []*flarefsv1.HistoricGeneration, error) {
+// findHistory returns the file at path, the earlier Generations its history
+// keeps, newest first, and its current Generation as the history's call
+// gives it, which a server from before it gave one leaves nil. They take a
+// call each, so if the history already holds the Generation the file was
+// found at, the file changed in between, and it looks again.
+func findHistory(ctx context.Context, c caller, path []string) (*flarefsv1.Entry, []*flarefsv1.HistoricGeneration, *flarefsv1.HistoricGeneration, error) {
 	for range historyTries {
 		file, err := lookUpFile(ctx, c, path)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		reply, err := c.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_ListGenerations{ListGenerations: &flarefsv1.ListGenerations{Id: file.GetId()}}})
 		if err != nil {
-			return nil, nil, fmt.Errorf("listing the Generations: %w", err)
+			return nil, nil, nil, fmt.Errorf("listing the Generations: %w", err)
 		}
 		earlier := reply.GetListGenerations().GetGenerations()
 		// A later Generation counts too, as an empty one leaves no history when it's replaced.
-		if !slices.ContainsFunc(earlier, func(g *flarefsv1.HistoricGeneration) bool {
+		if slices.ContainsFunc(earlier, func(g *flarefsv1.HistoricGeneration) bool {
 			return g.GetId() == file.GetId() && g.GetGeneration() >= file.GetGeneration()
 		}) {
-			return file, earlier, nil
+			continue
 		}
+		current := reply.GetListGenerations().GetCurrent()
+		if current != nil && current.GetGeneration() != file.GetGeneration() {
+			continue
+		}
+		return file, earlier, current, nil
 	}
-	return nil, nil, fmt.Errorf("%s is being saved again and again, so its Generations can't be listed: try again later", strings.Join(path, "/"))
+	return nil, nil, nil, fmt.Errorf("%s is being saved again and again, so its Generations can't be listed: try again later", strings.Join(path, "/"))
 }
 
 // listHistory prints the current Generation of the file at path, then those
 // its history keeps, newest first.
 func listHistory(ctx context.Context, c caller, path []string, asJSON bool, out io.Writer) error {
-	file, earlier, err := findHistory(ctx, c, path)
+	file, earlier, current, err := findHistory(ctx, c, path)
 	if err != nil {
 		return err
 	}
 	if asJSON {
-		return printGenerationsJSON(out, file, earlier)
+		return printGenerationsJSON(out, file, current, earlier)
 	}
 	// The tabwriter buffers, and any error writing to out comes back from Flush.
 	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintln(w, "GENERATION\tSIZE\tWRITTEN\tSUPERSEDED\tMACHINE\tNAME")
-	_, _ = fmt.Fprintf(w, "%d:%d (current)\t%d\t%s\t\t\t%s\n", file.GetId(), file.GetGeneration(), file.GetSize(), localTime(file.GetWrittenNs()), file.GetName())
+	_, _ = fmt.Fprintln(w, "GENERATION\tSIZE\tWRITTEN\tSAVED\tSUPERSEDED\tBY\tMACHINE\tNAME")
+	_, _ = fmt.Fprintf(w, "%d:%d (current)\t%d\t%s\t%s\t\t%s\t%s\t%s\n", file.GetId(), file.GetGeneration(), file.GetSize(), localTime(file.GetWrittenNs()),
+		localTime(current.GetBecameNs()), current.GetPrincipal(), current.GetMachine(), file.GetName())
 	for _, g := range earlier {
-		_, _ = fmt.Fprintf(w, "%d:%d\t%d\t%s\t%s\t%s\t%s\n",
-			g.GetId(), g.GetGeneration(), g.GetSize(), localTime(g.GetWrittenNs()), localTime(g.GetSupersededNs()), g.GetMachine(), g.GetName())
+		_, _ = fmt.Fprintf(w, "%d:%d\t%d\t%s\t%s\t%s\t%s\t%s\t%s\n",
+			g.GetId(), g.GetGeneration(), g.GetSize(), localTime(g.GetWrittenNs()), localTime(g.GetBecameNs()), localTime(g.GetSupersededNs()),
+			g.GetPrincipal(), g.GetMachine(), g.GetName())
 	}
 	if err := w.Flush(); err != nil {
 		return fmt.Errorf("printing the Generations: %w", err)
@@ -504,10 +512,11 @@ func runDeleted(ctx context.Context, c caller, cfg historyConfig, out io.Writer)
 func listDeleted(ctx context.Context, c caller, prefix []string, out io.Writer) error {
 	// The tabwriter buffers, and any error writing to out comes back from Flush.
 	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintln(w, "ID\tDELETED\tSIZE\tWRITTEN\tPATH")
+	_, _ = fmt.Fprintln(w, "ID\tDELETED\tBY\tMACHINE\tSIZE\tWRITTEN\tPATH")
 	err := eachDeleted(ctx, c, prefix, func(f *flarefsv1.DeletedFile) bool {
 		n := f.GetNewest()
-		_, _ = fmt.Fprintf(w, "%d\t%s\t%d\t%s\t%s\n", f.GetId(), localTime(f.GetDeletedNs()), n.GetSize(), localTime(n.GetWrittenNs()), strings.Join(f.GetPath(), "/"))
+		_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%d\t%s\t%s\n", f.GetId(), localTime(f.GetDeletedNs()), f.GetPrincipal(), f.GetMachine(),
+			n.GetSize(), localTime(n.GetWrittenNs()), strings.Join(f.GetPath(), "/"))
 		return true
 	})
 	if err != nil {
@@ -529,11 +538,13 @@ func listDeletedJSON(ctx context.Context, c caller, prefix []string, out io.Writ
 			ID:         f.GetId(),
 			Path:       strings.Join(f.GetPath(), "/"),
 			Deleted:    jsonTime(f.GetDeletedNs()),
+			DeletedBy:  deletedBy(f),
 			Generation: generationRef{id: n.GetId(), generation: n.GetGeneration()}.String(),
 			Size:       n.GetSize(),
 			Created:    jsonTime(n.GetCreatedNs()),
 			Written:    jsonTime(n.GetWrittenNs()),
-			Machine:    n.GetMachine(),
+			Saved:      savedTime(n),
+			changedBy:  changedBy{Principal: n.GetPrincipal(), Device: n.GetDevice(), Machine: n.GetMachine()},
 		})
 		return printErr == nil
 	})
@@ -616,7 +627,9 @@ func localTime(ns int64) string {
 // The lines --json prints. Their field names are part of the command's
 // interface, listed in docs/using.md: adding one is fine, and renaming or
 // removing one breaks scripts. A value that isn't known is left out. Every
-// time a Generation or a deleted file has is known, so a time of 0 is 1970.
+// time a Generation or a deleted file has is known, so a time of 0 is 1970,
+// except when a Generation was saved, which isn't for one saved before the
+// server recorded it.
 
 // generationLine is one Generation of a file.
 type generationLine struct {
@@ -626,10 +639,20 @@ type generationLine struct {
 	Size       uint64 `json:"size"`
 	Created    string `json:"created"`
 	Written    string `json:"written"`
+	// Saved is when it became the file's content.
+	Saved string `json:"saved,omitempty"`
 	// Superseded is left out for the current Generation.
 	Superseded string `json:"superseded,omitempty"`
-	Machine    string `json:"machine,omitempty"`
-	Name       string `json:"name,omitempty"`
+	changedBy
+	Name string `json:"name,omitempty"`
+}
+
+// changedBy is who made a change: the Principal, Device and machine of the
+// Session that made it.
+type changedBy struct {
+	Principal string `json:"principal,omitempty"`
+	Device    string `json:"device,omitempty"`
+	Machine   string `json:"machine,omitempty"`
 }
 
 // deletedLine is one deleted file.
@@ -638,13 +661,16 @@ type deletedLine struct {
 	ID      uint64 `json:"id"`
 	Path    string `json:"path,omitempty"`
 	Deleted string `json:"deleted"`
+	// DeletedBy is who deleted it.
+	DeletedBy *changedBy `json:"deleted_by,omitempty"`
 	// Generation is the newest its history keeps, which a restore gives, and
 	// the fields after it are that Generation's.
 	Generation string `json:"generation"`
 	Size       uint64 `json:"size"`
 	Created    string `json:"created"`
 	Written    string `json:"written"`
-	Machine    string `json:"machine,omitempty"`
+	Saved      string `json:"saved,omitempty"`
+	changedBy
 }
 
 // restoredLine is the result of a restore.
@@ -657,15 +683,17 @@ type restoredLine struct {
 	Path string `json:"path"`
 }
 
-// printGenerationsJSON prints file's current Generation, then its earlier
-// ones, as JSON lines.
-func printGenerationsJSON(out io.Writer, file *flarefsv1.Entry, earlier []*flarefsv1.HistoricGeneration) error {
+// printGenerationsJSON prints file's current Generation, with what current
+// says of it, which can be nil, then its earlier ones, as JSON lines.
+func printGenerationsJSON(out io.Writer, file *flarefsv1.Entry, current *flarefsv1.HistoricGeneration, earlier []*flarefsv1.HistoricGeneration) error {
 	if err := printJSON(out, generationLine{
 		Generation: generationRef{id: file.GetId(), generation: file.GetGeneration()}.String(),
 		Current:    true,
 		Size:       file.GetSize(),
 		Created:    jsonTime(file.GetCreatedNs()),
 		Written:    jsonTime(file.GetWrittenNs()),
+		Saved:      savedTime(current),
+		changedBy:  changedBy{Principal: current.GetPrincipal(), Device: current.GetDevice(), Machine: current.GetMachine()},
 		Name:       file.GetName(),
 	}); err != nil {
 		return fmt.Errorf("printing the Generations: %w", err)
@@ -676,8 +704,9 @@ func printGenerationsJSON(out io.Writer, file *flarefsv1.Entry, earlier []*flare
 			Size:       g.GetSize(),
 			Created:    jsonTime(g.GetCreatedNs()),
 			Written:    jsonTime(g.GetWrittenNs()),
+			Saved:      savedTime(g),
 			Superseded: jsonTime(g.GetSupersededNs()),
-			Machine:    g.GetMachine(),
+			changedBy:  changedBy{Principal: g.GetPrincipal(), Device: g.GetDevice(), Machine: g.GetMachine()},
 			Name:       g.GetName(),
 		}); err != nil {
 			return fmt.Errorf("printing the Generations: %w", err)
@@ -715,4 +744,22 @@ func printJSON(out io.Writer, v any) error {
 // with nine decimals, so that times sort as text.
 func jsonTime(ns int64) string {
 	return time.Unix(0, ns).UTC().Format("2006-01-02T15:04:05.000000000Z07:00")
+}
+
+// deletedBy is who deleted f, or nil where that isn't known.
+func deletedBy(f *flarefsv1.DeletedFile) *changedBy {
+	by := changedBy{Principal: f.GetPrincipal(), Device: f.GetDevice(), Machine: f.GetMachine()}
+	if by == (changedBy{}) {
+		return nil
+	}
+	return &by
+}
+
+// savedTime formats when g became its file's content as jsonTime does, or
+// gives "" where that isn't known, or g is nil.
+func savedTime(g *flarefsv1.HistoricGeneration) string {
+	if g == nil || g.BecameNs == nil {
+		return ""
+	}
+	return jsonTime(g.GetBecameNs())
 }

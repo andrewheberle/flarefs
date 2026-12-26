@@ -653,7 +653,9 @@ describe("comparing Generations", () => {
     const result = await diff("diff.txt");
     expect(result.isError).not.toBe(true);
     const text = textOf(result);
-    expect(text).toMatch(/^--- generation 1 of file \d+, modified \S+Z, saved on writer\n\+\+\+ current content, generation 2 of file \d+, modified \S+Z\n/);
+    expect(text).toMatch(
+      /^--- generation 1 of file \d+, modified \S+Z, saved \S+Z by tests@example\.com\n\+\+\+ current content, generation 2 of file \d+, modified \S+Z, saved \S+Z by tests@example\.com\n/,
+    );
     expect(text).toContain("@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n three\n");
   });
 
