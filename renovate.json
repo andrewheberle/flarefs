@@ -11,6 +11,11 @@
       "description": "The MCP SDK's packages are released together and each pins the same version of @modelcontextprotocol/core, so updating one alone installs two copies of it",
       "matchPackageNames": ["@modelcontextprotocol/**"],
       "groupName": "MCP TypeScript SDK"
+    },
+    {
+      "description": "A spike's results hold for the versions it was tested with, so its dependencies stay as pinned",
+      "matchFileNames": ["spikes/**"],
+      "enabled": false
     }
   ]
 }
