@@ -31,10 +31,11 @@ type RetryCheck struct {
 // of them, which Err quotes. Call it once for each mount, before it's
 // unmounted.
 func (c *RetryCheck) Add(ctx context.Context, client *http.Client, session, url string, logged func() []string) error {
-	n, err := scrape(ctx, client, url, retried)
+	all, err := scrape(ctx, client, url, retried)
 	if err != nil {
 		return err
 	}
+	n := all[0]
 	// The mount serves the series from its start. Without it, the check
 	// would pass whatever happened.
 	if len(n) == 0 {

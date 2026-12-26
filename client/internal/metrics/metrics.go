@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/andrewheberle/flarefs/client/internal/buildinfo"
@@ -77,6 +78,9 @@ type Metrics struct {
 	transferRetries *prometheus.CounterVec
 	commits         *prometheus.HistogramVec
 	chunking        prometheus.Histogram
+	// callsInFlight and transfersInFlight count what has started and not
+	// yet been counted by calls and transfers.
+	callsInFlight, transfersInFlight *inFlight
 
 	// exemplarLabel is the label exemplars carry their trace ID in.
 	exemplarLabel string
@@ -143,6 +147,10 @@ func New(opts ...Option) *Metrics {
 			Buckets: Buckets,
 		}),
 	}
+	m.callsInFlight = newInFlight("server_calls_in_flight",
+		"Calls on the Session made and not yet answered, including any waiting for a reconnect.", "", []string{""}, m.calls)
+	m.transfersInFlight = newInFlight("chunk_transfers_in_flight",
+		"Chunk downloads and uploads that haven't finished, retries included.", "direction", []string{download, upload}, m.transfers)
 	for _, opt := range opts {
 		opt(m)
 	}
@@ -150,7 +158,7 @@ func New(opts ...Option) *Metrics {
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 		version.NewCollector(namespace),
-		m.fsOps, m.calls, m.refusals, m.transfers, m.transferBytes, m.transferRetries, m.commits, m.chunking,
+		m.fsOps, m.callsInFlight, m.refusals, m.transfersInFlight, m.transferBytes, m.transferRetries, m.commits, m.chunking,
 	)
 	for _, d := range []string{download, upload} {
 		m.transfers.WithLabelValues(d)
@@ -161,6 +169,60 @@ func New(opts ...Option) *Metrics {
 		m.commits.WithLabelValues(o)
 	}
 	return m
+}
+
+// inFlight is a gauge of what's in progress, collected together with the
+// metric that counts it once it ends. The gauge is read first, so a scrape
+// made as something ends shows it in progress or counted, never neither.
+// Collectors of their own would be read in any order.
+type inFlight struct {
+	desc    *prometheus.Desc
+	counted prometheus.Collector
+	// n is what's in progress, by the value of the gauge's label. The map
+	// doesn't change once made.
+	n map[string]*atomic.Int64
+	// labelled is whether the gauge has a label. Without one, n's only key
+	// is "".
+	labelled bool
+}
+
+func newInFlight(name, help, label string, values []string, counted prometheus.Collector) *inFlight {
+	g := &inFlight{counted: counted, n: map[string]*atomic.Int64{}, labelled: label != ""}
+	var labels []string
+	if g.labelled {
+		labels = []string{label}
+	}
+	g.desc = prometheus.NewDesc(prometheus.BuildFQName(namespace, "", name), help, labels, nil)
+	for _, v := range values {
+		g.n[v] = new(atomic.Int64)
+	}
+	return g
+}
+
+// begin notes that something with the label's value has started. Call end
+// once it has ended and been counted.
+func (g *inFlight) begin(value string) (end func()) {
+	n := g.n[value]
+	n.Add(1)
+	return func() { n.Add(-1) }
+}
+
+// Describe implements prometheus.Collector.
+func (g *inFlight) Describe(ch chan<- *prometheus.Desc) {
+	ch <- g.desc
+	g.counted.Describe(ch)
+}
+
+// Collect implements prometheus.Collector.
+func (g *inFlight) Collect(ch chan<- prometheus.Metric) {
+	for value, n := range g.n {
+		var labels []string
+		if g.labelled {
+			labels = []string{value}
+		}
+		ch <- prometheus.MustNewConstMetric(g.desc, prometheus.GaugeValue, float64(n.Load()), labels...)
+	}
+	g.counted.Collect(ch)
 }
 
 // setOnce guards setVersion.

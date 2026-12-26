@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/andrewheberle/flarefs/client/internal/buildinfo"
@@ -19,6 +22,8 @@ import (
 	"github.com/andrewheberle/flarefs/client/internal/session"
 	"github.com/andrewheberle/flarefs/client/internal/volume"
 	"github.com/andrewheberle/flarefs/client/internal/work"
+	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -31,6 +36,11 @@ func value(t *testing.T, m *Metrics, name string, labels map[string]string) (v f
 	if err != nil {
 		t.Fatalf("Gather: %v", err)
 	}
+	return valueIn(families, name, labels)
+}
+
+// valueIn is value, from what was gathered.
+func valueIn(families []*dto.MetricFamily, name string, labels map[string]string) (v float64, ok bool) {
 	for _, f := range families {
 		if f.GetName() != name {
 			continue
@@ -176,6 +186,181 @@ func TestTransfers(t *testing.T) {
 	wantValue(t, m, "flarefs_chunk_transfer_bytes_total", up, 5)
 	wantValue(t, m, "flarefs_chunk_transfer_retries_total", down, 0)
 	wantValue(t, m, "flarefs_chunk_transfer_retries_total", up, 1)
+}
+
+// held is a caller and a transferer whose calls and transfers end when their
+// context does, or with the error sent on end.
+type held struct{ end chan error }
+
+func (h held) wait(ctx context.Context) error {
+	select {
+	case err := <-h.end:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (h held) Call(ctx context.Context, _ *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
+	return &flarefsv1.Reply{}, h.wait(ctx)
+}
+
+func (h held) Send(context.Context, *flarefsv1.ClientMessage) (func(context.Context) (*flarefsv1.Reply, error), error) {
+	return func(ctx context.Context) (*flarefsv1.Reply, error) { return &flarefsv1.Reply{}, h.wait(ctx) }, nil
+}
+
+func (h held) Fetch(ctx context.Context, _ [32]byte) ([]byte, error)  { return nil, h.wait(ctx) }
+func (h held) Upload(ctx context.Context, _ [32]byte, _ []byte) error { return h.wait(ctx) }
+
+func TestInFlight(t *testing.T) {
+	const calls, transfers = "flarefs_server_calls_in_flight", "flarefs_chunk_transfers_in_flight"
+	down, up := map[string]string{"direction": "download"}, map[string]string{"direction": "upload"}
+	release := &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Release{Release: &flarefsv1.Release{}}}
+	kinds := []struct {
+		name   string
+		series string
+		labels map[string]string
+		do     func(ctx context.Context, t *testing.T, m *Metrics, h held) error
+	}{
+		{"Call", calls, nil, func(ctx context.Context, t *testing.T, m *Metrics, h held) error {
+			_, err := m.Calls(h).Call(ctx, release)
+			return err
+		}},
+		{"Send", calls, nil, func(ctx context.Context, t *testing.T, m *Metrics, h held) error {
+			wait, err := m.Calls(h).Send(ctx, release)
+			if err != nil {
+				return err
+			}
+			// From when it's sent, not from when it's waited for.
+			wantValue(t, m, calls, nil, 1)
+			_, err = wait(ctx)
+			return err
+		}},
+		{"Fetch", transfers, down, func(ctx context.Context, t *testing.T, m *Metrics, h held) error {
+			_, err := m.Transfers(h).Fetch(ctx, [32]byte{})
+			return err
+		}},
+		{"Upload", transfers, up, func(ctx context.Context, t *testing.T, m *Metrics, h held) error {
+			return m.Transfers(h).Upload(ctx, [32]byte{}, nil)
+		}},
+	}
+	ends := []struct {
+		name string
+		err  error
+	}{
+		{"answered", nil},
+		{"failed", errors.New("boom")},
+		{"refused", &session.RefusalError{Code: flarefsv1.Code_CODE_STALE_GENERATION}},
+		{"connection lost", session.ErrConnectionLost},
+		{"cancelled", context.Canceled},
+	}
+	all := []struct {
+		series string
+		labels map[string]string
+	}{{calls, nil}, {transfers, down}, {transfers, up}}
+	for _, k := range kinds {
+		for _, e := range ends {
+			t.Run(k.name+" "+e.name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					m, h := New(), held{end: make(chan error)}
+					ctx, cancel := context.WithCancel(t.Context())
+					defer cancel()
+					done := make(chan error, 1)
+					go func() { done <- k.do(ctx, t, m, h) }()
+					synctest.Wait()
+					for _, s := range all {
+						want := 0.0
+						if s.series == k.series && maps.Equal(s.labels, k.labels) {
+							want = 1
+						}
+						wantValue(t, m, s.series, s.labels, want)
+					}
+					if errors.Is(e.err, context.Canceled) {
+						cancel()
+					} else {
+						h.end <- e.err
+					}
+					if err := <-done; !errors.Is(err, e.err) {
+						t.Errorf("err = %v, want %v", err, e.err)
+					}
+					for _, s := range all {
+						wantValue(t, m, s.series, s.labels, 0)
+					}
+				})
+			})
+		}
+	}
+	t.Run("Send not sent", func(t *testing.T) {
+		m := New()
+		if _, err := m.Calls(fakeCaller{err: session.ErrDisconnected, notSent: true}).Send(t.Context(), release); err == nil {
+			t.Fatal("Send succeeded")
+		}
+		wantValue(t, m, calls, nil, 0)
+	})
+}
+
+// TestInFlightOrCounted checks that a scrape made as a call or transfer ends
+// shows it in progress or counted, never neither. It ends each between the
+// first series the scrape reads and the rest.
+func TestInFlightOrCounted(t *testing.T) {
+	release := &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Release{Release: &flarefsv1.Release{}}}
+	m, h := New(), held{end: make(chan error)}
+	tests := []struct {
+		name      string
+		do        func()
+		collector prometheus.Collector
+	}{
+		{"call", func() { _, _ = m.Calls(h).Call(t.Context(), release) }, m.callsInFlight},
+		{"upload", func() { _ = m.Transfers(h).Upload(t.Context(), [32]byte{}, nil) }, m.transfersInFlight},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// The first only makes the series.
+			for round := range 50 {
+				done := make(chan struct{})
+				go func() { defer close(done); tt.do() }()
+				if round == 0 {
+					h.end <- nil
+					<-done
+					continue
+				}
+				for !inProgress(tt.collector) {
+					runtime.Gosched()
+				}
+				// Unbuffered, so the collector is held at each series.
+				ch := make(chan prometheus.Metric)
+				go func() { defer close(ch); tt.collector.Collect(ch) }()
+				seen := 0.0
+				for metric := range ch {
+					var out dto.Metric
+					if err := metric.Write(&out); err != nil {
+						t.Fatal(err)
+					}
+					seen += out.GetGauge().GetValue() + float64(out.GetHistogram().GetSampleCount())
+					select {
+					case <-done:
+					case h.end <- nil:
+						<-done
+					}
+				}
+				if want := float64(round + 1); seen < want {
+					t.Fatalf("round %d: %v in progress or counted, want at least %v", round, seen, want)
+				}
+			}
+		})
+	}
+}
+
+// inProgress reports whether any gauge of c's is above 0.
+func inProgress(c prometheus.Collector) bool {
+	ch := make(chan prometheus.Metric)
+	go func() { defer close(ch); c.Collect(ch) }()
+	found := false
+	for metric := range ch {
+		var out dto.Metric
+		found = metric.Write(&out) == nil && out.GetGauge().GetValue() > 0 || found
+	}
+	return found
 }
 
 func TestObserveOp(t *testing.T) {

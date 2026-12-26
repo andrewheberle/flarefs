@@ -19,7 +19,9 @@ type Caller interface {
 }
 
 // Calls returns next, with each call's duration and outcome recorded, and
-// each refusal counted by its code.
+// each refusal counted by its code. A call is in flight until it's recorded,
+// so what Send returns must be called, and only once, even if its reply
+// isn't needed.
 func (m *Metrics) Calls(next Caller) Caller { return calls{next: next, m: m} }
 
 type calls struct {
@@ -28,6 +30,7 @@ type calls struct {
 }
 
 func (c calls) Call(ctx context.Context, msg *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
+	defer c.m.callsInFlight.begin("")()
 	start := time.Now()
 	reply, err := c.next.Call(ctx, msg)
 	c.record(ctx, msg, start, err)
@@ -36,13 +39,16 @@ func (c calls) Call(ctx context.Context, msg *flarefsv1.ClientMessage) (*flarefs
 
 // Send records the call when its reply arrives, or when it can't be sent.
 func (c calls) Send(ctx context.Context, msg *flarefsv1.ClientMessage) (func(context.Context) (*flarefsv1.Reply, error), error) {
+	end := c.m.callsInFlight.begin("")
 	start := time.Now()
 	wait, err := c.next.Send(ctx, msg)
 	if err != nil {
 		c.record(ctx, msg, start, err)
+		end()
 		return nil, err
 	}
 	return func(wctx context.Context) (*flarefsv1.Reply, error) {
+		defer end()
 		reply, err := wait(wctx)
 		c.record(ctx, msg, start, err)
 		return reply, err
@@ -91,6 +97,7 @@ type transfers struct {
 }
 
 func (t transfers) Fetch(ctx context.Context, hash [32]byte) ([]byte, error) {
+	defer t.m.transfersInFlight.begin(download)()
 	start := time.Now()
 	b, err := t.next.Fetch(ctx, hash)
 	t.m.observe(ctx, t.downTime, time.Since(start))
@@ -101,6 +108,7 @@ func (t transfers) Fetch(ctx context.Context, hash [32]byte) ([]byte, error) {
 }
 
 func (t transfers) Upload(ctx context.Context, hash [32]byte, chunk []byte) error {
+	defer t.m.transfersInFlight.begin(upload)()
 	start := time.Now()
 	err := t.next.Upload(ctx, hash, chunk)
 	t.m.observe(ctx, t.upTime, time.Since(start))

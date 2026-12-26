@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -154,6 +155,75 @@ func TestRunWithTwoSessions(t *testing.T) {
 		t.Errorf("no report:\n%s", out)
 	}
 	isEmpty(t, mount)
+}
+
+func TestRunWarnsOfAnOlderClient(t *testing.T) {
+	const inProgress = "flarefs_server_calls_in_flight 0\n" +
+		"flarefs_chunk_transfers_in_flight{direction=\"upload\"} 0\n" +
+		"flarefs_chunk_transfers_in_flight{direction=\"download\"} 0\n"
+	older := metricsServer(t, nil)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(inProgress))
+	}))
+	t.Cleanup(srv.Close)
+	tests := []struct {
+		name, a, b string
+		warned     []string // the Sessions
+	}{
+		{"both older", older, older, []string{"a", "b"}},
+		{"one older", srv.URL, older, []string{"b"}},
+		{"neither", srv.URL, srv.URL, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mount := t.TempDir()
+			var stdout, stderr bytes.Buffer
+			// Two scenarios, as each mount is warned of once.
+			err := run(t.Context(), append(append([]string{}, fast...), "-a", mount, "-a-metrics", tt.a, "-b", mount, "-b-metrics", tt.b,
+				"-run", "^(save-seen|create-rename-delete)$"), &stdout, &stderr)
+			if err != nil {
+				t.Fatalf("run = %v\n%s", err, stderr.String())
+			}
+			for _, name := range []string{"save-seen", "create-rename-delete"} {
+				if !strings.Contains(stdout.String(), name+" (warm cache, 1 measured runs)") {
+					t.Errorf("no report of %s:\n%s", name, stdout.String())
+				}
+			}
+			for _, s := range []string{"a", "b"} {
+				want := 0
+				if slices.Contains(tt.warned, s) {
+					want = 1
+				}
+				if got := strings.Count(stderr.String(), "warning: the mount of Session "+s+" "); got != want {
+					t.Errorf("%d warnings of Session %s's mount, want %d:\n%s", got, s, want, stderr.String())
+				}
+			}
+		})
+	}
+}
+
+func TestRunWarnsOfAnOlderClientAfterARestart(t *testing.T) {
+	mount := t.TempDir()
+	log := filepath.Join(t.TempDir(), "restarts")
+	// The restart command starts a client without the gauges.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if _, err := os.Stat(log); err == nil {
+			return
+		}
+		_, _ = w.Write([]byte("flarefs_server_calls_in_flight 0\n" +
+			"flarefs_chunk_transfers_in_flight{direction=\"upload\"} 0\n" +
+			"flarefs_chunk_transfers_in_flight{direction=\"download\"} 0\n"))
+	}))
+	t.Cleanup(srv.Close)
+	var stdout, stderr bytes.Buffer
+	err := run(t.Context(), append(append([]string{}, fast...), "-a", mount, "-a-metrics", srv.URL,
+		"-run", "^lookup-missing$", "-repeat", "2", "-restart", `echo restarted >> "`+log+`"`), &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("run = %v\n%s", err, stderr.String())
+	}
+	if got := strings.Count(stderr.String(), "warning: the mount of Session a "); got != 1 {
+		t.Errorf("%d warnings, want 1:\n%s", got, stderr.String())
+	}
 }
 
 func TestRunRefusesAnExistingFolder(t *testing.T) {

@@ -99,7 +99,7 @@ their action's background, are reported, but don't fail the run.
 	fs.StringVar(&match, "run", "", "run only the scenarios whose names match this regular expression")
 	fs.IntVar(&cfg.repeat, "repeat", 0, "how many runs of each scenario, in place of the scenario's own count")
 	fs.DurationVar(&cfg.gap, "gap", defaultGap, "how long to wait before each action, so the kernel's caches have expired")
-	fs.DurationVar(&cfg.quiet, "quiet", scenario.DefaultQuiet, "how long a mount's counts must stay the same before an action counts as finished")
+	fs.DurationVar(&cfg.quiet, "quiet", scenario.DefaultQuiet, "how long a mount's counts must stay the same, with nothing in progress, before an action counts as finished")
 	fs.StringVar(&cfg.restart, "restart", "", "a shell command that restarts every mount with an empty cache, for cold-cache scenarios; it must return once the old mounts have stopped, and each mount must serve metrics at the same address again")
 	fs.StringVar(&cfg.results, "results", "", "a file to write the results to, as JSON")
 	fs.StringVar(&cfg.target, "target", "a mount, with flarefs-bench", "what the results file says the suite ran against")
@@ -197,9 +197,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return errors.New("no scenario to run")
 	}
 
-	client := &http.Client{Timeout: 10 * time.Second}
-	for s, url := range cfg.metrics {
-		if _, err := scenario.Scrape(ctx, client, url); err != nil {
+	metrics := &metricsReader{client: &http.Client{Timeout: 10 * time.Second}, urls: cfg.metrics, stderr: stderr, warned: map[string]bool{}}
+	for s := range cfg.metrics {
+		if _, _, err := metrics.scrape(ctx, s); err != nil {
 			return fmt.Errorf("the mount of Session %s: %w", s, err)
 		}
 	}
@@ -219,7 +219,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	results := &scenario.Results{Platform: runtime.GOOS, Target: cfg.target, CPU: scenario.CPU(), Started: time.Now().UTC()}
 	var failed []string
 	for _, sc := range todo {
-		r, err := runOne(ctx, sc, cfg, client, stderr)
+		r, err := runOne(ctx, sc, cfg, metrics, stderr)
 		if err != nil {
 			_, _ = fmt.Fprintf(stdout, "%s failed: %v\n", sc.Name, err)
 			failed = append(failed, sc.Name)
@@ -265,8 +265,8 @@ func writeReport(w io.Writer, r *scenario.Result) error {
 }
 
 // runOne runs sc in a folder of its own inside the working folder.
-func runOne(ctx context.Context, sc *scenario.Scenario, cfg *config, client *http.Client, stderr io.Writer) (*scenario.Result, error) {
-	tgt := &mounts{cfg: cfg, client: client, sc: sc, stderr: stderr}
+func runOne(ctx context.Context, sc *scenario.Scenario, cfg *config, metrics *metricsReader, stderr io.Writer) (*scenario.Result, error) {
+	tgt := &mounts{cfg: cfg, metrics: metrics, sc: sc, stderr: stderr}
 	if err := os.Mkdir(tgt.Dir("a"), 0o755); err != nil {
 		return nil, fmt.Errorf("making the scenario's folder: %w", err)
 	}
