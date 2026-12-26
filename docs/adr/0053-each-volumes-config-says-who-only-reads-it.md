@@ -26,7 +26,8 @@ Everyone on a **Volume**'s `users` list (ADR 0034) can read and change everythin
 - Content they've read, before or after becoming a Viewer, may still be in their **Device**'s cache.
 - A chunk is downloaded by its hash, and the server doesn't check that a current file uses it. So whoever knows an old chunk's exact hash can download it while the history keeps it. Hashes come only with a file's extents, so a Viewer knows those of content they could once read.
 - A deleted file that's still open somewhere can be read by its ID. An open that reads and lets others do anything registers no **Handle**, so the server can't tell whether a Viewer asking for its content has it open.
-- Asking what changed in a file since a **Generation** they hold gives only the current content's extents, not the old ones.
+- A modified client can learn that something changed before the Viewer had access, as the server takes a client's word for what it already holds. `Hello`'s `since_seq` replays up to 30 days of changes, by the IDs of files and folders and the kind of change, and `GetExtents`'s `since_generation` shows which parts of a file changed. Neither gives old content, old names or who made those changes. Refusing both to Viewers would have their mounts read their caches again at every reconnect.
+- Who saved a file's current **Generation**, when and on which machine comes with its extents, as part of what's there now. Who saved the earlier ones doesn't.
 
 ## Considered options
 

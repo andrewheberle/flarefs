@@ -92,7 +92,9 @@ Making someone a Viewer doesn't take back what they've already read, and they ca
 - a file they have open stays at the version they opened, until they close it;
 - content they've read may still be in their **Device**'s cache;
 - whoever knows an old chunk's exact hash can download it while the history keeps it, and a client learns the hashes of the files it reads;
-- a deleted file that's still open somewhere can be read by whoever knows its ID.
+- a deleted file that's still open somewhere can be read by whoever knows its ID;
+- a modified client can learn that something changed in the last 30 days, before they had access, and which parts of a file changed, but not old content, old names or who made those changes;
+- a client is told who saved a file's current version, when and on which machine, but not who saved earlier ones.
 
 **Before adding the first `viewers`,** deploy v0.11.0 or later, and add the list in a second deploy at least an hour later (Upgrading from older versions, below).
 
