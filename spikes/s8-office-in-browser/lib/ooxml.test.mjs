@@ -80,3 +80,13 @@ test("conditional formatting that goes is lost", () => {
   );
   assert.equal(same(before, xlsx(""), "xlsx", "conditional formatting"), "lost");
 });
+
+test("a lost privacy setting is lost", () => {
+  const withSettings = (s) =>
+    zipSync({
+      "word/document.xml": strToU8(`<w:document ${W}><w:body><w:p/></w:body></w:document>`),
+      "word/settings.xml": strToU8(`<w:settings ${W}>${s}</w:settings>`),
+    });
+  assert.equal(same(withSettings("<w:removePersonalInformation/>"), withSettings(""), "docx", "privacy settings"), "lost");
+  assert.equal(same(withSettings('<w:removePersonalInformation w:val="false"/>'), withSettings(""), "docx", "privacy settings"), "-");
+});

@@ -198,6 +198,14 @@ function word(p) {
 
   const vba = p.raw("word/vbaProject.bin");
 
+  // File, Options, Trust Center: "Remove personal information from file
+  // properties on save", which also takes the names off comments and
+  // tracked changes, and the date and time off them.
+  const settings = p.xml("word/settings.xml");
+  const privacy = ["removePersonalInformation", "removeDateAndTime"].filter((n) =>
+    els(settings, "w", n).some((e) => !/^(false|0|off)$/.test(attr(e, "w", "val") ?? "true")),
+  );
+
   return {
     text: text(body),
     styles: [`used: ${sorted(used).join(", ")}`, `undefined: ${undefinedIds.join(", ")}`],
@@ -209,6 +217,7 @@ function word(p) {
     charts,
     footnotes,
     macros: vba ? [`vbaProject.bin ${sha(vba)}`] : [],
+    "privacy settings": privacy,
   };
 }
 
@@ -290,6 +299,7 @@ function excel(p) {
     "data validation": [],
     "pivot tables": [],
     macros: [],
+    "privacy settings": [],
   };
 
   let misplaced = 0;
@@ -338,6 +348,11 @@ function excel(p) {
     const hf = els(sheet, "s", "headerFooter")[0];
     if (hf) for (const e of hf.children) if (e.textContent) out["headers and footers"].push(`${name}/${e.localName}: ${e.textContent}`);
 
+    // Excel's old notes, or its threaded comments, which keep a note of
+    // each as well for older versions.
+    const kinds = new Set([...rels.values()].map((r) => r.type));
+    if (kinds.has("threadedComment")) out.comments.push(`${name}: threaded comments`);
+    else if (kinds.has("comments")) out.comments.push(`${name}: notes`);
     for (const [, r] of rels) {
       if (r.type === "comments") {
         for (const c of els(p.xml(r.path), "s", "comment")) {
@@ -400,6 +415,8 @@ function excel(p) {
     const scope = d.getAttribute("localSheetId");
     out["named ranges"].push(`${scope === null ? "" : `[${scope}]`}${n}=${formula(d.textContent)}`);
   }
+  // Excel's own "Remove personal information from file properties on save".
+  if (els(wb, "s", "workbookPr").some((e) => /^(1|true)$/.test(e.getAttribute("filterPrivacy") ?? ""))) out["privacy settings"].push("filterPrivacy");
   out["cells in their rows"] = misplaced ? [`${misplaced} cells name another row`] : ["all"];
   const vba = p.raw("xl/vbaProject.bin");
   if (vba) out.macros.push(`vbaProject.bin ${sha(vba)}`);
@@ -415,8 +432,8 @@ export function inventory(bytes, ext) {
 
 /** The order of the features in the fidelity table, by kind of file. */
 export const FEATURES = {
-  word: ["text", "styles", "direct formatting", "headers and footers", "tracked changes", "comments", "images", "charts", "footnotes", "macros"],
-  excel: ["cells in their rows", "text", "formulas", "styles", "headers and footers", "comments", "images", "charts", "named ranges", "conditional formatting", "data validation", "pivot tables", "macros"],
+  word: ["text", "styles", "direct formatting", "headers and footers", "tracked changes", "comments", "images", "charts", "footnotes", "macros", "privacy settings"],
+  excel: ["cells in their rows", "text", "formulas", "styles", "headers and footers", "comments", "images", "charts", "named ranges", "conditional formatting", "data validation", "pivot tables", "macros", "privacy settings"],
 };
 
 const isEmpty = (v) => (Array.isArray(v) ? v.length === 0 : v === "" || v === 0);
