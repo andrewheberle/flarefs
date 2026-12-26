@@ -99,7 +99,7 @@ their action's background, are reported, but don't fail the run.
 	fs.StringVar(&match, "run", "", "run only the scenarios whose names match this regular expression")
 	fs.IntVar(&cfg.repeat, "repeat", 0, "how many runs of each scenario, in place of the scenario's own count")
 	fs.DurationVar(&cfg.gap, "gap", defaultGap, "how long to wait before each action, so the kernel's caches have expired")
-	fs.DurationVar(&cfg.quiet, "quiet", scenario.DefaultQuiet, "how long a mount's counts must stay the same before an action counts as finished")
+	fs.DurationVar(&cfg.quiet, "quiet", scenario.DefaultQuiet, "how long a mount's counts must stay the same, with nothing in progress, before an action counts as finished")
 	fs.StringVar(&cfg.restart, "restart", "", "a shell command that restarts every mount with an empty cache, for cold-cache scenarios; it must return once the old mounts have stopped, and each mount must serve metrics at the same address again")
 	fs.StringVar(&cfg.results, "results", "", "a file to write the results to, as JSON")
 	fs.StringVar(&cfg.target, "target", "a mount, with flarefs-bench", "what the results file says the suite ran against")

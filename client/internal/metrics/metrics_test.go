@@ -220,25 +220,27 @@ func TestInFlight(t *testing.T) {
 		name   string
 		series string
 		labels map[string]string
-		do     func(ctx context.Context, m *Metrics, h held) error
+		do     func(ctx context.Context, t *testing.T, m *Metrics, h held) error
 	}{
-		{"Call", calls, nil, func(ctx context.Context, m *Metrics, h held) error {
+		{"Call", calls, nil, func(ctx context.Context, t *testing.T, m *Metrics, h held) error {
 			_, err := m.Calls(h).Call(ctx, release)
 			return err
 		}},
-		{"Send", calls, nil, func(ctx context.Context, m *Metrics, h held) error {
+		{"Send", calls, nil, func(ctx context.Context, t *testing.T, m *Metrics, h held) error {
 			wait, err := m.Calls(h).Send(ctx, release)
 			if err != nil {
 				return err
 			}
+			// From when it's sent, not from when it's waited for.
+			wantValue(t, m, calls, nil, 1)
 			_, err = wait(ctx)
 			return err
 		}},
-		{"Fetch", transfers, down, func(ctx context.Context, m *Metrics, h held) error {
+		{"Fetch", transfers, down, func(ctx context.Context, t *testing.T, m *Metrics, h held) error {
 			_, err := m.Transfers(h).Fetch(ctx, [32]byte{})
 			return err
 		}},
-		{"Upload", transfers, up, func(ctx context.Context, m *Metrics, h held) error {
+		{"Upload", transfers, up, func(ctx context.Context, t *testing.T, m *Metrics, h held) error {
 			return m.Transfers(h).Upload(ctx, [32]byte{}, nil)
 		}},
 	}
@@ -264,7 +266,7 @@ func TestInFlight(t *testing.T) {
 					ctx, cancel := context.WithCancel(t.Context())
 					defer cancel()
 					done := make(chan error, 1)
-					go func() { done <- k.do(ctx, m, h) }()
+					go func() { done <- k.do(ctx, t, m, h) }()
 					synctest.Wait()
 					for _, s := range all {
 						want := 0.0

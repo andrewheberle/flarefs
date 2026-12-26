@@ -20,7 +20,8 @@ type Caller interface {
 
 // Calls returns next, with each call's duration and outcome recorded, and
 // each refusal counted by its code. A call is in flight until it's recorded,
-// so what Send returns must be called, even if its reply isn't needed.
+// so what Send returns must be called, and only once, even if its reply
+// isn't needed.
 func (m *Metrics) Calls(next Caller) Caller { return calls{next: next, m: m} }
 
 type calls struct {

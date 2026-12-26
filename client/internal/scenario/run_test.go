@@ -238,6 +238,57 @@ func TestRunGivesUpOnWhatNeverFinishes(t *testing.T) {
 	})
 }
 
+// busyTarget is a plain folder whose counts never change, and whose Session
+// b has something in progress until a time.
+type busyTarget struct {
+	Folder
+	busy  InFlight
+	until time.Time
+}
+
+func (b *busyTarget) Counts(_ context.Context, session string) (Counts, InFlight, error) {
+	if session == "b" && time.Now().Before(b.until) {
+		return Counts{"open": 1}, b.busy, nil
+	}
+	return Counts{"open": 1}, InFlight{}, nil
+}
+
+func TestSettleWaitsForEverySession(t *testing.T) {
+	tests := []struct {
+		name    string
+		busy    InFlight
+		takes   time.Duration
+		wantErr string
+	}{
+		{"a call", InFlight{Calls: 1}, time.Second, ""},
+		{"an upload", InFlight{Uploads: 1}, time.Second, ""},
+		{"a download", InFlight{Downloads: 1}, time.Second, ""},
+		{"transfers that never finish", InFlight{Uploads: 2, Downloads: 3}, time.Hour,
+			"still in progress after 30s: Session b: server calls 0, chunk uploads 2, chunk downloads 3"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				_, err := settle(t.Context(), &busyTarget{busy: tt.busy, until: start.Add(tt.takes)}, []string{"a", "b"}, DefaultQuiet)
+				if tt.wantErr != "" {
+					if err == nil || err.Error() != tt.wantErr {
+						t.Errorf("settle = %v, want %q", err, tt.wantErr)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				// The quiet time starts once nothing is in progress.
+				if took := time.Since(start); took < tt.takes+DefaultQuiet-50*time.Millisecond || took > tt.takes+DefaultQuiet+100*time.Millisecond {
+					t.Errorf("settled after %s, want about %s", took, tt.takes+DefaultQuiet)
+				}
+			})
+		})
+	}
+}
+
 func TestRunKeepsTheCache(t *testing.T) {
 	sc, err := Parse(strings.NewReader(`cache kept
 repeat 2
