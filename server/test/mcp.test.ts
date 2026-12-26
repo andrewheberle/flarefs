@@ -437,7 +437,10 @@ describe("the MCP server", () => {
     const path = `/${FOLDER}/history.txt`;
     const listed = jsonOf(await callTool("list_history", { volume: "dev", path }));
     const generations = listed.generations as { file_id: string; generation: number; size: number }[];
-    expect(generations).toEqual([expect.objectContaining({ generation: 1, size: 5, name: "history.txt" })]);
+    // Who saved it is the writer's Principal, rather than its machine.
+    expect(generations).toEqual([
+      expect.objectContaining({ generation: 1, size: 5, name: "history.txt", saved: expect.any(String) as unknown, saved_by: "tests@example.com", machine: "writer" }),
+    ]);
     const [kept] = generations;
     const old = await callTool("read_generation", { volume: "dev", path, generation: kept?.generation, from_file_id: kept?.file_id });
     expect(textOf(old)).toBe("first");
@@ -452,7 +455,7 @@ describe("the MCP server", () => {
     // Another test deletes an empty file in the folder, which is listed too.
     const listed = jsonOf(await callTool("list_deleted", { volume: "dev", path: `/${FOLDER}/gone.txt` }));
     const files = listed.files as { file_id: string; path: string }[];
-    expect(files).toEqual([expect.objectContaining({ file_id: id.toString(), path: `/${FOLDER}/gone.txt` })]);
+    expect(files).toEqual([expect.objectContaining({ file_id: id.toString(), path: `/${FOLDER}/gone.txt`, deleted_by: "tests@example.com" })]);
     const history = jsonOf(await callTool("list_history", { volume: "dev", file_id: id.toString() }));
     const newest = (history.generations as { generation: number; file_id: string }[])[0];
     const read = await callTool("read_generation", { volume: "dev", file_id: id.toString(), generation: newest?.generation, from_file_id: newest?.file_id });

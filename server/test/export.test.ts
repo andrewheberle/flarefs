@@ -377,6 +377,41 @@ describe("an export", () => {
     });
   });
 
+  it("gives when and who for each Generation and delete, and the names files left, and only what changed of those since", async () => {
+    await inVolume((sql) => {
+      const list = listOf(0, 2);
+      store(sql, list);
+      sql.exec("INSERT INTO sessions (session, principal, machine, connected, device) VALUES ('a', 'ana@example.com', 'desk-1', 1, 'device-1')");
+      write(sql, ["doc"], list.slice(0, 1), NOW);
+      write(sql, ["doc"], list.slice(1), NOW + HOUR);
+      posixRename(sql, { session: "a", folder: ROOT, name: "doc", toFolder: ROOT, toName: "renamed" }, NOW + HOUR);
+      write(sql, ["gone"], list.slice(0, 1), NOW + HOUR);
+      unlink(sql, { session: "a", folder: ROOT, name: "gone", isFolder: false }, NOW + HOUR);
+      const destination = new Destination();
+      const finished = exportAll(sql, destination, FULL, () => NOW + 3n * HOUR);
+      const full = contentsOf(destination.prune());
+      expect(full).toEqual(contentsIn(sql));
+      expect(full.names).toEqual([[String(NOW + HOUR), "2", "1", "doc", "ana@example.com", "device-1", "desk-1"]]);
+      expect(Object.values(full.histories).map((h) => (h as { deleted: unknown }).deleted)).toContainEqual([
+        expect.any(String),
+        "gone",
+        String(NOW + HOUR),
+        "ana@example.com",
+        "device-1",
+        "desk-1",
+      ]);
+
+      // Only the hour names were left in since is given again, then the first hour's expire.
+      posixRename(sql, { session: "a", folder: ROOT, name: "renamed", toFolder: ROOT, toName: "again" }, NOW + 2n * HOUR);
+      exportAll(sql, destination, { kind: "since", finished }, () => NOW + 4n * HOUR);
+      expect(destination.pages.at(-1)?.filter((l) => l.startsWith("names"))).toEqual(["names left 500002 0", "names kept"]);
+      expect(contentsOf(destination.prune())).toEqual(contentsIn(sql));
+      // An export since one that old starts over, and the Backup's copy of an expired hour goes.
+      exportAll(sql, destination, FULL, () => NOW + 2n * HOUR + NAMES_LEFT_KEPT_NS);
+      expect(contentsOf(destination.prune()).names.map((n) => n[3])).toEqual(["renamed"]);
+    });
+  });
+
   it("starts over once an earlier one is too old for the changes log, or the Volume was rolled back", async () => {
     await inVolume((sql) => {
       const finished = exportAll(sql, new Destination(), FULL, () => NOW);

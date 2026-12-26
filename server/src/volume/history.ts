@@ -22,6 +22,12 @@ import { nameKey } from "./names";
  * restored. Otherwise it holds no content, and the one an overwrite at Open
  * or a create makes is never content anyone saved. Each Generation is kept
  * with the file's attributes as it was superseded.
+ *
+ * Each Generation also records when it became current, by the object's
+ * clock, and who made it: the Principal, Device and machine of the Session.
+ * A `departed` row records who deleted the file the same way, and
+ * `names_left` keeps each name a file leaves by a rename or a move, with
+ * who and when, for {@link NAMES_LEFT_KEPT_NS} (#366).
  */
 
 /** How long after a file leaves a name another taking it inherits its history: 15 seconds, as NTFS's tunneling. */

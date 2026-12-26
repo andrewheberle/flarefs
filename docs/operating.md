@@ -62,6 +62,8 @@ Every **Volume** refuses new **Sessions** with a revoked **Grant** from then on,
 
 The answer counts the **Grants** revoked and the **Sessions** closed. Revoking by `principal` alone, or by `device`, also closes **Sessions** whose **Grant** has expired, so it can close some when `revoked` is 0. It leaves **Service accounts**' **Sessions**, which are revoked as below. Revoking one `grant` closes only the **Sessions** it opened, and does nothing once it has expired, so use `device` or `principal` then.
 
+**Who changed what stays after they leave.** Each file's history records who saved each version and who deleted each file, by the email or `svc:<name>` they signed in with and the **Device** and machine they used, and keeps the names files leave by a rename or a move for 30 days, with who and when (#366). Everyone on the **Volume** who can read a file sees these, through `flarefs history` and the MCP tools, for as long as the history is kept: up to 180 days for a file's versions and 30 days after a delete. Offboarding someone leaves their email in that history. **Backups** keep it for as long as their snapshots, encrypted. None of it goes into the logs.
+
 ## Service accounts
 
 A CI job, a script or a scheduled **Backup** has no person to sign in, so it uses a **Service account** (ADR 0036): the **Principal** `svc:<name>`, with a key the operator issues. Name the account in each **Volume**'s `users` list that it should reach, as `"svc:<name>"`, and deploy; `"*"` doesn't include service accounts.
@@ -284,6 +286,8 @@ Each change logs `changed Device settings`, with the **Volume**, the **Device** 
 ## Backups
 
 A **Backup** is a copy of a **Volume** outside the account (ADR 0028), for losing the account or the bucket. `flarefs backup run` takes one into a local folder, on Linux or Windows, or into an S3-compatible bucket (Backups in a bucket, below). `flarefs backup list` shows what it holds, `flarefs backup verify` checks it, and `flarefs restore` gets files back out. `flarefs backup prune` deletes old snapshots from a folder, which a run never does.
+
+A **Backup** holds each file's history as the **Volume** has it, with who saved each version and who deleted each file, and the names files left in the last 30 days, so it keeps those for as long as it keeps the snapshot, encrypted like the rest. A run after the first exports only what changed.
 
 1. Issue a **Service account** with the `backup` scope (above), and add `svc:<name>` to the **Volume**'s `users` list.
 2. On a machine outside Cloudflare, make a folder for this **Volume** alone. On a disk of its own, use a folder on the disk rather than where it's mounted: if the disk isn't mounted, the folder isn't there, and the run fails instead of filling the system disk.
