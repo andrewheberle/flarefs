@@ -359,3 +359,161 @@ func TestDeltaIsTraced(t *testing.T) {
 		t.Errorf("the Commits' spans say delta: %v, want false, then true", got)
 	}
 }
+
+// fillExtents fills the extents cache past its limit with the lists of
+// other files, which drops every list nothing has open. They take at least
+// 48 bytes an extent, and it stores twice the limit's worth, to be sure.
+func fillExtents(fsys *FS) {
+	const perList = 100_000
+	extents := make([]data.Extent, perList)
+	for i := range 2 * data.ExtentCacheLimit / (48 * perList) {
+		fsys.extents.Put(1<<40+uint64(i), data.Content{Generation: 1, Extents: extents})
+	}
+}
+
+// TestDeltaWithTheExtentCacheFull checks that a small save to a large file
+// still sends only what changed when the extents cache is full: if the file
+// was open as it filled, its list stays, and if it wasn't, the open asks for
+// it again (#703).
+func TestDeltaWithTheExtentCacheFull(t *testing.T) {
+	const size = 8 << 20
+	tests := []struct {
+		name string
+		// open is whether the file is open as the cache fills.
+		open bool
+		// asks is how many GetExtents the edit makes.
+		asks int
+	}{
+		{"open as it fills", true, 0},
+		{"closed as it fills", false, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newServer()
+			fsys := newWriteFS(t, s, t.TempDir(), takingDeltas)
+			id := saveNew(t, fsys, "large.pst", randomBytes(1, size))
+			if !tt.open {
+				fillExtents(fsys)
+				if _, ok := fsys.extents.Peek(id); ok {
+					t.Fatal("the closed file's list stayed with the cache full")
+				}
+			}
+			n, asked := len(s.commitDeltas()), countOf(s.callKinds(), "get_extents")
+			edit(t, fsys, id, func(h vfs.File) {
+				mustWrite(t, h, "a small change", size/2)
+				if tt.open {
+					fillExtents(fsys)
+				}
+			})
+			if got := s.commitDeltas()[n:]; len(got) != 1 || got[0] == nil {
+				t.Errorf("Commits with deltas %v, want one delta", got)
+			}
+			if got := countOf(s.callKinds(), "get_extents") - asked; got != tt.asks {
+				t.Errorf("the edit made %d GetExtents, want %d", got, tt.asks)
+			}
+			want := randomBytes(1, size)
+			copy(want[size/2:], "a small change")
+			if got, _ := s.content(id); got != string(want) {
+				t.Error("the server's content differs")
+			}
+			if _, ok := fsys.extents.Peek(id); !ok {
+				t.Error("the list saved isn't cached")
+			}
+			// Closed, the list can go once room is needed.
+			fillExtents(fsys)
+			if _, ok := fsys.extents.Peek(id); ok {
+				t.Error("the closed file's list stayed with the cache full")
+			}
+		})
+	}
+}
+
+// TestOpenFilesListsStayUntilClosed checks that a file's list stays while
+// it's open, even as it's opened with the cache past its limit on other open
+// files' lists, and goes once it's closed and room is needed, without a
+// save or a read in between (#703).
+func TestOpenFilesListsStayUntilClosed(t *testing.T) {
+	tests := []struct {
+		name string
+		// crowd is whether another open file's list alone takes the cache
+		// past its limit before the open.
+		crowd bool
+	}{
+		{"with room", false},
+		{"with other open files' lists past the limit", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newServer()
+			fsys := newWriteFS(t, s, t.TempDir())
+			id := saveNew(t, fsys, "report.docx", randomBytes(1, 1<<20))
+			fillExtents(fsys)
+			if tt.crowd {
+				other := saveNew(t, fsys, "large.pst", randomBytes(2, 1<<10))
+				oh, err := fsys.OpenRead(t.Context(), other)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = oh.Close() }()
+				// As a very large file's list would be.
+				fsys.extents.Put(other, data.Content{Generation: 1, Extents: make([]data.Extent, data.ExtentCacheLimit/48+1)})
+			}
+			h, err := fsys.OpenRead(t.Context(), id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fillExtents(fsys)
+			if _, ok := fsys.extents.Peek(id); !ok {
+				t.Fatal("the open file's list went")
+			}
+			fillExtents(fsys)
+			if err := h.Close(); err != nil {
+				t.Fatal(err)
+			}
+			fillExtents(fsys)
+			if _, ok := fsys.extents.Peek(id); ok {
+				t.Error("the closed file's list stayed with the cache full")
+			}
+		})
+	}
+}
+
+// TestDroppedListGivesTheRightContent checks that a file whose list the
+// extents cache dropped reads, takes another Session's change, and saves
+// as one whose list it kept (#703).
+func TestDroppedListGivesTheRightContent(t *testing.T) {
+	const size = 2 << 20
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir(), takingDeltas)
+	id := saveNew(t, fsys, "report.docx", randomBytes(1, size))
+	read := func(want []byte) {
+		t.Helper()
+		h, err := fsys.OpenRead(t.Context(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = h.Close() }()
+		if got := readAll(t, h); got != string(want) {
+			t.Errorf("read %d bytes, want %d, the same: %v", len(got), len(want), got == string(want))
+		}
+	}
+
+	fillExtents(fsys)
+	read(randomBytes(1, size))
+
+	fillExtents(fsys)
+	s.commitElsewhere(id, randomBytes(2, size))
+	pushContent(s, fsys, id)
+	fsys.refreshes.Wait()
+	read(randomBytes(2, size))
+
+	fillExtents(fsys)
+	edit(t, fsys, id, func(h vfs.File) { mustWrite(t, h, "a small change", 10) })
+	want := randomBytes(2, size)
+	copy(want[10:], "a small change")
+	if got, _ := s.content(id); got != string(want) {
+		t.Error("the server's content differs")
+	}
+	fillExtents(fsys)
+	read(want)
+}

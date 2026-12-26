@@ -114,19 +114,43 @@ func (c Content) locate(off int64) int {
 	})
 }
 
+// ExtentCacheLimit is the most an ExtentCache holds by its estimate
+// (listCost), besides the lists of open files, which it keeps whatever their
+// size (#703).
+const ExtentCacheLimit = 64 << 20
+
+// listCost estimates the memory a list of n extents takes in an
+// ExtentCache: what's measured of a file's entry, and of each extent.
+func listCost(n int) int64 { return 128 + 48*int64(n) }
+
 // ExtentCache keeps each file's current extents until a push says its
 // content changed, so opening a file again costs no call. It then keeps
 // them as stale, to ask the server only for what changed since (ADR 0039).
+// Past ExtentCacheLimit, it drops the least recently used lists, except
+// those of files that are open (SetOpen); the next Get of one asks for the
+// whole list again.
 type ExtentCache struct {
 	call Caller
 	log  *slog.Logger
 
-	mu    sync.Mutex
+	mu sync.Mutex
+	// limit is ExtentCacheLimit, which tests lower.
+	limit int64
+	// used is the estimate of what the lists held take, by listCost.
+	used int64
+	// recent holds the lists that may be dropped, the most recently used
+	// first, and aside those that were open when room was last needed,
+	// until Closed or a use puts them back in recent.
+	recent, aside ring
+	// open reports whether a file is open here, from SetOpen.
+	open func(id uint64) bool
+	// uses counts the uses of lists, to stamp each with its last.
+	uses  uint64
 	epoch uint64
 	// resets counts the calls to Reset, after which no extents held before
 	// may be used to ask from.
 	resets uint64
-	byID   map[uint64]cachedContent
+	byID   map[uint64]*cachedContent
 	// asking holds, by file ID, the call under way for a file's content
 	// that a Get may wait for: until a push or a Reset, which may make its
 	// answer out of date before it's made.
@@ -145,6 +169,42 @@ type asking struct {
 type cachedContent struct {
 	Content
 	stale bool
+	// cost is listCost of the extents.
+	cost int64
+	// prev and next place it in the cache's recent or aside ring, which
+	// aside says.
+	prev, next *cachedContent
+	aside      bool
+	// lastUse is the cache's count of uses at this one's last.
+	lastUse uint64
+}
+
+// ring is a list of cachedContents, linked through a sentinel, which takes
+// constant time to add to and remove from.
+type ring struct{ head cachedContent }
+
+func (r *ring) init() { r.head.prev, r.head.next = &r.head, &r.head }
+
+// pushFront puts c first.
+func (r *ring) pushFront(c *cachedContent) { link(&r.head, c, r.head.next) }
+
+// back returns the last, or nil if r is empty.
+func (r *ring) back() *cachedContent {
+	if r.head.prev == &r.head {
+		return nil
+	}
+	return r.head.prev
+}
+
+func link(prev, c, next *cachedContent) {
+	c.prev, c.next = prev, next
+	prev.next, next.prev = c, c
+}
+
+// unlink takes c out of whichever ring holds it.
+func (c *cachedContent) unlink() {
+	c.prev.next, c.next.prev = c.next, c.prev
+	c.prev, c.next = nil, nil
 }
 
 // NewExtentCache returns an empty ExtentCache that calls c. log may be nil.
@@ -152,7 +212,121 @@ func NewExtentCache(c Caller, log *slog.Logger) *ExtentCache {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	return &ExtentCache{call: c, log: log, byID: map[uint64]cachedContent{}, asking: map[uint64]*asking{}}
+	x := &ExtentCache{call: c, log: log, limit: ExtentCacheLimit}
+	x.clear()
+	return x
+}
+
+// SetOpen has the cache keep the lists of files open reports open, which it
+// asks before dropping one. Call it before any other method.
+//
+// open is called with the cache's lock held, so the order is the cache's
+// lock, then the locks open takes. Nothing may call the cache while holding
+// one of those, and open must not wait on a call to the server.
+func (x *ExtentCache) SetOpen(open func(id uint64) bool) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	x.open = open
+}
+
+// Closed tells the cache that the file id may no longer be open, so its
+// list can go if room is needed, without waiting for another to be stored.
+// It may be called whether or not the file was open. A list set aside while
+// its file was open goes back among those that can be dropped only here, or
+// at its next use, so the caller tells it of every way a file stops being
+// open.
+func (x *ExtentCache) Closed(id uint64) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if c := x.byID[id]; c != nil && c.aside && !x.isOpen(id) {
+		c.unlink()
+		c.aside = false
+		// Every list in recent was used since it was set aside, as the
+		// least recently used, but those set aside and put back before it.
+		// So it goes in front of the older of those, at the old end.
+		at := x.recent.head.prev
+		for at != &x.recent.head && at.lastUse < c.lastUse {
+			at = at.prev
+		}
+		link(at, c, at.next)
+	}
+	x.trim()
+}
+
+// isOpen reports whether the file id is open. x.mu is held.
+func (x *ExtentCache) isOpen(id uint64) bool { return x.open != nil && x.open(id) }
+
+// clear empties the cache. x.mu is held, or x is new.
+func (x *ExtentCache) clear() {
+	x.byID = map[uint64]*cachedContent{}
+	x.asking = map[uint64]*asking{}
+	x.used = 0
+	x.recent.init()
+	x.aside.init()
+}
+
+// store caches c as the file's current content, the most recently used,
+// and makes room for it. x.mu is held.
+func (x *ExtentCache) store(id uint64, c Content) {
+	c.ID = id
+	held := x.byID[id]
+	if held == nil {
+		held = &cachedContent{}
+		x.byID[id] = held
+	} else {
+		held.unlink()
+		x.used -= held.cost
+	}
+	held.Content, held.stale, held.aside = c, false, false
+	held.cost = listCost(len(c.Extents))
+	x.used += held.cost
+	x.uses++
+	held.lastUse = x.uses
+	x.recent.pushFront(held)
+	x.trim()
+}
+
+// touch makes c the most recently used. x.mu is held.
+func (x *ExtentCache) touch(c *cachedContent) {
+	c.unlink()
+	c.aside = false
+	x.uses++
+	c.lastUse = x.uses
+	x.recent.pushFront(c)
+}
+
+// drop forgets c. x.mu is held.
+func (x *ExtentCache) drop(c *cachedContent) {
+	c.unlink()
+	x.used -= c.cost
+	delete(x.byID, c.ID)
+}
+
+// trim drops the least recently used lists until the cache is within its
+// limit, setting aside those of open files, which stay however far past it
+// they take the cache. Each step drops a list or sets one aside, so it
+// walks no more than it takes. x.mu is held.
+func (x *ExtentCache) trim() {
+	for x.used > x.limit {
+		c := x.recent.back()
+		if c == nil {
+			return
+		}
+		if x.isOpen(c.ID) {
+			c.unlink()
+			c.aside = true
+			x.aside.pushFront(c)
+			continue
+		}
+		x.drop(c)
+	}
+}
+
+// estimate returns what the cache estimates its lists take.
+func (x *ExtentCache) estimate() int64 {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return x.used
 }
 
 // Get returns the file's current content. While another Get asks the
@@ -161,10 +335,15 @@ func NewExtentCache(c Caller, log *slog.Logger) *ExtentCache {
 func (x *ExtentCache) Get(ctx context.Context, id uint64) (Content, error) {
 	for {
 		x.mu.Lock()
-		held, ok := x.byID[id]
-		if ok && !held.stale {
-			x.mu.Unlock()
-			return held.Content, nil
+		var base Content
+		if held := x.byID[id]; held != nil {
+			if !held.stale {
+				x.touch(held)
+				c := held.Content
+				x.mu.Unlock()
+				return c, nil
+			}
+			base = held.Content
 		}
 		if a := x.asking[id]; a != nil {
 			x.mu.Unlock()
@@ -183,11 +362,11 @@ func (x *ExtentCache) Get(ctx context.Context, id uint64) (Content, error) {
 		epoch, resets := x.epoch, x.resets
 		x.mu.Unlock()
 
-		a.c, a.err = x.fetch(ctx, id, held.Content, resets)
+		a.c, a.err = x.fetch(ctx, id, base, resets)
 		a.c.ID = id
 		x.mu.Lock()
 		if a.err == nil && x.epoch == epoch {
-			x.byID[id] = cachedContent{Content: a.c}
+			x.store(id, a.c)
 		}
 		if x.asking[id] == a {
 			delete(x.asking, id)
@@ -220,7 +399,10 @@ func (x *ExtentCache) Refresh(ctx context.Context, id uint64, before Content) (C
 func (x *ExtentCache) Held(id uint64) Content {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	return x.byID[id].Content
+	if c := x.byID[id]; c != nil {
+		return c.Content
+	}
+	return Content{}
 }
 
 // newSince returns c's extents of chunks before has none of, once each.
@@ -300,10 +482,11 @@ func (x *ExtentCache) ask(ctx context.Context, id, since uint64) (*flarefsv1.Get
 func (x *ExtentCache) Peek(id uint64) (Content, bool) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	c, ok := x.byID[id]
-	if !ok || c.stale {
+	c := x.byID[id]
+	if c == nil || c.stale {
 		return Content{}, false
 	}
+	x.touch(c)
 	return c.Content, true
 }
 
@@ -313,9 +496,8 @@ func (x *ExtentCache) Put(id uint64, c Content) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	x.epoch++
-	c.ID = id
-	x.byID[id] = cachedContent{Content: c}
 	delete(x.asking, id)
+	x.store(id, c)
 }
 
 // Apply marks stale the extents of files whose content a push or a catch-up
@@ -330,12 +512,14 @@ func (x *ExtentCache) Apply(changes []*flarefsv1.Change) {
 		switch ch.GetKind() {
 		case flarefsv1.ChangeKind_CHANGE_KIND_CONTENT:
 			delete(x.asking, ch.GetId())
-			if c, ok := x.byID[ch.GetId()]; ok && (ch.GetEntry() == nil || ch.GetEntry().GetGeneration() != c.Generation) {
+			// Not a use: the list stays where it was among the recent.
+			if c := x.byID[ch.GetId()]; c != nil && (ch.GetEntry() == nil || ch.GetEntry().GetGeneration() != c.Generation) {
 				c.stale = true
-				x.byID[ch.GetId()] = c
 			}
 		case flarefsv1.ChangeKind_CHANGE_KIND_UNLINKED:
-			delete(x.byID, ch.GetId())
+			if c := x.byID[ch.GetId()]; c != nil {
+				x.drop(c)
+			}
 			delete(x.asking, ch.GetId())
 		}
 	}
@@ -349,6 +533,5 @@ func (x *ExtentCache) Reset() {
 	defer x.mu.Unlock()
 	x.epoch++
 	x.resets++
-	x.byID = map[uint64]cachedContent{}
-	x.asking = map[uint64]*asking{}
+	x.clear()
 }
