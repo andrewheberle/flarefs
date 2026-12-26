@@ -224,23 +224,24 @@ func (m *Metrics) WatchMetadata(stats func() meta.Stats) {
 	)
 }
 
-// WatchSession reads the Session's state at each scrape.
-func (m *Metrics) WatchSession(s *session.Session) {
+// WatchSession reads the state of the mount's Session, which stats returns,
+// at each scrape.
+func (m *Metrics) WatchSession(stats func() session.Stats) {
 	m.reg.MustRegister(
 		gaugeFunc("session_connected", "1 while the Session is connected, 0 while it's reconnecting.", func() float64 {
-			if s.Stats().Connected {
+			if stats().Connected {
 				return 1
 			}
 			return 0
 		}),
-		counterFunc("session_reconnects_total", "Times the Session connected again after a drop.", nil, func() uint64 { return s.Stats().Reconnects }),
-		counterFunc("session_changes_applied_total", "Changes by other Sessions pushed to this one.", nil, func() uint64 { return s.Stats().Changes }),
+		counterFunc("session_reconnects_total", "Times the Session connected again after a drop.", nil, func() uint64 { return stats().Reconnects }),
+		counterFunc("session_changes_applied_total", "Changes by other Sessions pushed to this one.", nil, func() uint64 { return stats().Changes }),
 	)
 	const renewals = "Renewals of the Session's sign-in in place (ADR 0041), by outcome: ok, refused, or expired (a call refused because the sign-in had expired, then renewed and sent again)."
 	m.reg.MustRegister(
-		counterFunc("session_renewals_total", renewals, prometheus.Labels{"result": "ok"}, func() uint64 { return s.Stats().Renewals.OK }),
-		counterFunc("session_renewals_total", renewals, prometheus.Labels{"result": "refused"}, func() uint64 { return s.Stats().Renewals.Refused }),
-		counterFunc("session_renewals_total", renewals, prometheus.Labels{"result": "expired"}, func() uint64 { return s.Stats().Renewals.Expired }),
+		counterFunc("session_renewals_total", renewals, prometheus.Labels{"result": "ok"}, func() uint64 { return stats().Renewals.OK }),
+		counterFunc("session_renewals_total", renewals, prometheus.Labels{"result": "refused"}, func() uint64 { return stats().Renewals.Refused }),
+		counterFunc("session_renewals_total", renewals, prometheus.Labels{"result": "expired"}, func() uint64 { return stats().Renewals.Expired }),
 	)
 }
 

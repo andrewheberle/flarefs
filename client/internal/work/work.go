@@ -903,6 +903,18 @@ func (d *Dir) Peek(id uint64) *Copy {
 	return c
 }
 
+// Hold takes a reference to c, which a caller knows of without one, and
+// reports whether d still has it.
+func (d *Dir) Hold(c *Copy) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.copies[c.id] != c && !slices.Contains(d.older[c.id], c) {
+		return false
+	}
+	c.refs++
+	return true
+}
+
 // Release drops a reference. When the last goes, a Copy with nothing to
 // commit, or abandoned, is deleted; a dirty one stays, to be committed by
 // the next writer, if it's current, or recovered after a restart. d.mu isn't held while waiting for c.mu,

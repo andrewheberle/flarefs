@@ -93,8 +93,9 @@ var codes = map[flarefsv1.Code]Status{
 // a file another machine changed while it was open for writing, a lost or
 // ended connection, or a chunk transfer that kept failing, EIO and
 // STATUS_UNEXPECTED_NETWORK_ERROR; a file from before the Volume was rolled
-// back, ESTALE and STATUS_FILE_INVALID; this machine's own disk being full,
-// ENOSPC, or EDQUOT for a quota, and STATUS_DISK_FULL; and anything else EIO.
+// back, ESTALE and STATUS_FILE_INVALID; a mount that's Signed out, EACCES and
+// STATUS_ACCESS_DENIED; this machine's own disk being full, ENOSPC, or EDQUOT
+// for a quota, and STATUS_DISK_FULL; and anything else EIO.
 func Of(err error) Status {
 	if err == nil {
 		return Status{0, StatusSuccess}
@@ -103,6 +104,9 @@ func Of(err error) Status {
 		// On ESTALE, Linux looks a path up again from the root, and tries
 		// once more, so only what was already open fails (ADR 0027).
 		return Status{syscall.ESTALE, StatusFileInvalid}
+	}
+	if errors.Is(err, vfs.ErrSignedOut) {
+		return codes[flarefsv1.Code_CODE_ACCESS_DENIED]
 	}
 	var r *session.RefusalError
 	if errors.As(err, &r) {

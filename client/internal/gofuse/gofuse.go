@@ -358,12 +358,12 @@ func (r *rawFS) Release(_ <-chan struct{}, in *fuse.ReleaseIn) {
 		if f.unflushed.Load() {
 			if err := f.Flush(ctx); err != nil {
 				o.record(err)
-				// The commit has logged a full Volume and a Conflicted
-				// copy, which holds the changes. Any other error may come
+				// The commit has logged a full Volume, a Signed out mount
+				// and a Conflicted copy, which holds the changes. Any other error may come
 				// after the server took the changes, from saving the
 				// Working copy's state, so the message doesn't say they're
 				// unsaved. It may also name a file in the cache folder.
-				if !errors.Is(err, vfs.ErrNoSpace) && !errors.Is(err, vfs.ErrChangedElsewhere) {
+				if !errors.Is(err, vfs.ErrNoSpace) && !errors.Is(err, vfs.ErrChangedElsewhere) && !errors.Is(err, vfs.ErrSignedOut) {
 					r.opts.Logger.Error("committing changes made through a mapping after the file was closed: any not committed are kept on this machine, for the file's next save or the next start",
 						slog.Uint64("id", id), logattr.Local("err", err))
 				}

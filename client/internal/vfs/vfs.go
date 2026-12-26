@@ -53,6 +53,10 @@ var ErrChangedElsewhere = errors.New("another machine changed the file while it 
 // application must find and open it again, by its path.
 var ErrRolledBack = errors.New("the Volume was rolled back: open the file again")
 
+// ErrSignedOut is returned for every call while the mount is Signed out: its
+// sign-in ended, and it waits for its user to sign in again (ADR 0044).
+var ErrSignedOut = errors.New("signed out: sign in again to use the Volume")
+
 // Space is a mounted Volume's size and free space, in bytes, as the
 // adapters report them.
 type Space struct {

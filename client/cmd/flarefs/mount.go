@@ -370,18 +370,20 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 			slog.Duration("min_duration", opts.MinDuration),
 		)
 	}
-	// A sign-in the server refuses to renew ends the mount, as no call
-	// would succeed again.
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
+	// The chunk client takes its Chunk pass from the Session too, and the
+	// file system makes its calls on it.
+	caller := &lazyCaller{}
+	sessions := &mountSession{server: cfg.server, log: logger, caller: caller, interval: signInCheckInterval}
+	// A sign-in the server refuses to renew leaves the mount Signed out,
+	// until its user signs in again (ADR 0044).
 	if cfg.signIn != nil {
-		cfg.tokens = cfg.signIn.source(logger, func(err error) {
-			err = signInAgain(cfg.server, err)
-			logger.Error("unmounting: the sign-in has ended", slog.Any("err", err))
-			cancel(err)
-		})
+		cfg.tokens = cfg.signIn.source(logger, sessions.refused)
+		sessions.tokens = cfg.tokens
 	}
-	// So does a service key the server refuses, as it can't be renewed.
+	// A service key the server refuses ends the mount, as no person can sign
+	// in for it.
 	if cfg.service != nil {
 		cfg.keys = &serviceKeySource{key: cfg.service.key, onRefused: func(err error) {
 			logger.Error("unmounting: the service key was refused", slog.Any("err", err))
@@ -405,10 +407,6 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 		}
 		defer stop()
 	}
-	// The file system and the Session need each other: the file system makes
-	// calls on the Session, and the Session hands it pushes and reconnects.
-	// The chunk client takes its Chunk pass from it too.
-	caller := &lazyCaller{}
 	transfer := m.Transfers(c.env.newFetcher(cfg, m.RetryHook(), caller, logger))
 	// Before anything in the Volume's folders is opened, and released once
 	// everything that uses them has stopped.
@@ -446,6 +444,7 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 		// Asked at each Commit, as each connection's Hello says.
 		HoldsCommits:  caller.holdsCommits,
 		AcceptsDeltas: caller.acceptsDeltas,
+		CheckSignIn:   sessions.check,
 		// Beside the chunk cache, as what both say is about this Volume.
 		IncarnationFile: filepath.Join(cfg.cacheDir, "volumes", cfg.volume, "incarnation"),
 		ListingsFile:    filepath.Join(cfg.cacheDir, "volumes", cfg.volume, "listings"),
@@ -460,38 +459,69 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 	healCtx, stopHealing := context.WithCancel(ctx)
 	defer stopHealing()
 	hello := &firstHello{next: fsys.Hello}
-	s, err := session.Open(ctx, session.Config{
-		Dialer:           c.env.newDialer(cfg),
-		Machine:          machine,
-		DeviceID:         deviceID,
-		ReconnectTimeout: cfg.reconnectTimeout,
-		Logger:           logger,
-		OnChanges:        fsys.Apply,
-		OnCatchUp:        fsys.CatchUp,
-		OnFolders:        fsys.Folders,
-		OnLostChunks:     func(hashes [][]byte) { healer.Heal(healCtx, hashes) },
-		OnUsage:          fsys.SetUsage,
-		Handles:          fsys.ResumeHandles,
-		OnHello:          hello.hello,
-		OnReconnect:      fsys.Reconnected,
-		Tokens:           sessionTokenSource(cfg),
-		OnCachesStale:    fsys.Reset,
-		Kept:             fsys.KeptCursor(),
-		Restore:          fsys.RestoreListings,
-	})
-	if err != nil {
-		if cause := refusedCredentials(ctx); cause != nil {
-			return cause
+	sessions.fsys = fsys
+	sessions.open = func(ctx context.Context, kept *session.Cursor, restore func([]byte) error) (*session.Session, error) {
+		return session.Open(ctx, session.Config{
+			Dialer:           c.env.newDialer(cfg),
+			Machine:          machine,
+			DeviceID:         deviceID,
+			ReconnectTimeout: cfg.reconnectTimeout,
+			Logger:           logger,
+			OnChanges:        fsys.Apply,
+			OnCatchUp:        fsys.CatchUp,
+			OnFolders:        fsys.Folders,
+			OnLostChunks:     func(hashes [][]byte) { healer.Heal(healCtx, hashes) },
+			OnUsage:          fsys.SetUsage,
+			Handles:          fsys.ResumeHandles,
+			OnHello:          hello.hello,
+			OnReconnect:      fsys.Reconnected,
+			Tokens:           sessionTokenSource(cfg),
+			OnCachesStale:    fsys.Reset,
+			Kept:             kept,
+			Restore:          restore,
+		})
+	}
+	cfg.device = deviceID
+	// With the Device settings applied, or as cfg is until there's been a
+	// Session.
+	applied := cfg
+	// served says the mount is up, so its mounted line has been logged.
+	var served bool
+	// stopTelemetry stops what the Device settings started.
+	stopTelemetry := func() {}
+	sessions.setUp = func(s *session.Session) error {
+		// The chunk cache and the Working copies are sealed with the
+		// Device's cache key, which only the Hello gives (ADR 0024).
+		// Recover opens leftovers only after this.
+		if err := chunks.SetKey(s.Info().CacheKey); err != nil {
+			return fmt.Errorf("unlocking the chunk cache: %w", err)
 		}
-		return fmt.Errorf("opening a session: %w", err)
+		if err := wd.SetKey(s.Info().CacheKey); err != nil {
+			return fmt.Errorf("unlocking the Working copies: %w", err)
+		}
+		stopTracing := c.applyDeviceTracing(ctx, &applied, hello.deviceSettings(), res, logger, localLogger)
+		stopMetrics := c.applyDeviceMetrics(ctx, &applied, hello.deviceSettings(), m, res, logger, localLogger)
+		stopTelemetry = func() {
+			stopMetrics()
+			stopTracing()
+		}
+		if stop := c.applyDeviceLogs(ctx, &applied, hello.deviceSettings(), otlpLog, res, logger, localLogger); stop != nil {
+			stopLogs = stop
+		}
+		if served {
+			logger.Info("applied the Device settings", applied.deviceAttrs()...)
+		}
+		return nil
 	}
 	// unmounted says the mount ended with a clean unmount, so the folder
 	// listings are kept for the next (ADR 0048), once the Session is
-	// closed and the last call has ended.
+	// closed and the last call has ended. Without a Session, those kept
+	// before stay.
 	var unmounted bool
 	defer func() {
-		_ = s.Close()
-		if unmounted {
+		s := sessions.close()
+		stopTelemetry()
+		if s != nil && unmounted {
 			keepListings(s, fsys, logger)
 		}
 	}()
@@ -499,28 +529,15 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 		stopHealing()
 		healer.Wait()
 	}()
-	// The chunk cache and the Working copies are sealed with the Device's
-	// cache key, which only the Hello gives (ADR 0024). Recover opens
-	// leftovers only after this.
-	if err := chunks.SetKey(s.Info().CacheKey); err != nil {
-		return fmt.Errorf("unlocking the chunk cache: %w", err)
+	if err := sessions.start(ctx); err != nil {
+		// Such as a refused service key.
+		if cause := refusedCredentials(ctx); cause != nil {
+			return cause
+		}
+		return err
 	}
-	if err := wd.SetKey(s.Info().CacheKey); err != nil {
-		return fmt.Errorf("unlocking the Working copies: %w", err)
-	}
-	cfg.device = deviceID
-	stopTracing := c.applyDeviceTracing(ctx, &cfg, hello.deviceSettings(), res, logger, localLogger)
-	defer stopTracing()
-	stopMetrics := c.applyDeviceMetrics(ctx, &cfg, hello.deviceSettings(), m, res, logger, localLogger)
-	defer stopMetrics()
-	if stop := c.applyDeviceLogs(ctx, &cfg, hello.deviceSettings(), otlpLog, res, logger, localLogger); stop != nil {
-		stopLogs = stop
-	}
-	caller.s.Store(s)
-	m.WatchSession(s)
-	if err := fsys.Recover(ctx); err != nil {
-		logger.Error("can't look for changes a crash left", logattr.Local("err", err))
-	}
+	m.WatchSession(sessions.stats)
+	cfg, served = applied, true
 	if err := c.env.serve(ctx, cfg, fsys, logger, warnLocalDiskFull(m, cfg.cacheDir, logger)); err != nil {
 		return err
 	}

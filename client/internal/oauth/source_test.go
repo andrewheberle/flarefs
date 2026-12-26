@@ -59,6 +59,13 @@ func (m *memStore) Renew(_ context.Context, renew func(string) (string, error)) 
 	return nil
 }
 
+// set stores v, as another process would.
+func (m *memStore) set(v string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.value = v
+}
+
 func (m *memStore) stored(t *testing.T) Credential {
 	t.Helper()
 	m.mu.Lock()
@@ -354,5 +361,78 @@ func TestSourceWaitGivesUp(t *testing.T) {
 	}
 	if got, err := s.Refresh(ctx, "access-0"); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("Refresh = %q, %v, want it to give up when its context ends", got, err)
+	}
+}
+
+// TestSourceCheckStored checks that a refused Source goes on with another
+// sign-in once one is stored, and only then.
+func TestSourceCheckStored(t *testing.T) {
+	f := oauthtest.NewServer(t)
+	f.FailRefreshes("invalid_grant")
+	calls := 0
+	s, store, now := newTestSource(t, f, 0, SourceOptions{OnRefused: func(error) { calls++ }})
+	ctx := t.Context()
+	if ok, err := s.CheckStored(ctx); !ok || err != nil {
+		t.Errorf("CheckStored before a refusal = %t, %v; want true", ok, err)
+	}
+	if _, err := s.Token(ctx); !errors.Is(err, ErrRefused) {
+		t.Fatalf("Token = %v, want ErrRefused", err)
+	}
+	signIn := func(refresh string, expires time.Duration) {
+		t.Helper()
+		f.Grant(refresh, "device")
+		store.set(Credential{ClientID: oauthtest.ClientID, TokenEndpoint: f.URL + "/token", Resource: f.URL + "/v1",
+			AccessToken: "access-of-" + refresh, RefreshToken: refresh, Expiry: now.Add(expires)}.Encode())
+	}
+
+	refused := store.value
+	for _, tt := range []struct{ name, stored string }{
+		{"the sign-in refused", refused},
+		{"none", ""},
+		{"a shared token", "0123456789abcdef"},
+		{"a damaged sign-in", refused[:len(refused)/2]},
+	} {
+		store.set(tt.stored)
+		if ok, _ := s.CheckStored(ctx); ok {
+			t.Errorf("CheckStored with %s stored = true, want false", tt.name)
+		}
+	}
+	if _, err := s.Token(ctx); !errors.Is(err, ErrRefused) || f.Refreshes() != 1 {
+		t.Errorf("Token = %v after %d refreshes, want ErrRefused after one", err, f.Refreshes())
+	}
+
+	signIn("refresh-new", time.Hour)
+	// Nothing but CheckStored looks.
+	if _, err := s.Token(ctx); !errors.Is(err, ErrRefused) {
+		t.Errorf("Token with another sign-in stored = %v, want ErrRefused", err)
+	}
+	if ok, err := s.CheckStored(ctx); !ok || err != nil {
+		t.Fatalf("CheckStored with another sign-in stored = %t, %v; want true", ok, err)
+	}
+	if got, err := s.Token(ctx); got != "access-of-refresh-new" || err != nil {
+		t.Errorf("Token = %q, %v; want the new sign-in's", got, err)
+	}
+	if calls != 1 {
+		t.Errorf("OnRefused called %d times, want once", calls)
+	}
+
+	// End is for a sign-in turned away by something else than a renewal.
+	why := errors.New("no such Volume")
+	s.End(why)
+	if _, err := s.Token(ctx); !errors.Is(err, ErrRefused) || !errors.Is(err, why) {
+		t.Errorf("Token after End = %v, want ErrRefused for the reason given", err)
+	}
+	if ok, _ := s.CheckStored(ctx); ok {
+		t.Error("CheckStored after End = true, want false until another sign-in is stored")
+	}
+
+	// A second refusal is told of too.
+	signIn("refresh-newer", 0)
+	if ok, err := s.CheckStored(ctx); !ok || err != nil {
+		t.Fatalf("CheckStored = %t, %v; want true", ok, err)
+	}
+	f.FailRefreshes("invalid_grant")
+	if _, err := s.Token(ctx); !errors.Is(err, ErrRefused) || calls != 2 {
+		t.Errorf("Token = %v with OnRefused called %d times, want ErrRefused and twice", err, calls)
 	}
 }

@@ -55,6 +55,11 @@ type Options struct {
 	// carries only what changed (ADR 0039), as its Hello reply says, for
 	// each connection.
 	AcceptsDeltas func() bool
+	// CheckSignIn, if set, is called at each call while the mount is Signed
+	// out (Volume.SignOut), to look for a new sign-in and call
+	// Volume.SignIn. With wait set it returns once it has the answer, or
+	// ctx ends; otherwise at once.
+	CheckSignIn func(ctx context.Context, wait bool)
 	// IncarnationFile is where a Volume remembers its Incarnation across
 	// restarts (ADR 0027), or empty to remember it only while it runs.
 	IncarnationFile string
