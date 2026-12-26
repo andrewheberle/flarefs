@@ -20,7 +20,9 @@ import {
 import { clearUnreferenced } from "./gc";
 import { requireHandle } from "./handles";
 import {
+  MADE_BY,
   capture,
+  currentGeneration,
   deletedHistory,
   deletedPathKey,
   historyHolding,
@@ -35,13 +37,14 @@ import {
   tunneledFrom,
   wasLastAt,
   type HistoricGeneration,
+  type Made,
 } from "./history";
 import { nameProblem } from "./names";
 import { Refusal } from "./refusal";
 import { WRITE } from "./share";
 import { lostChunks } from "./sweep";
 import { addUsed } from "./usage";
-import { ARCHIVE, entryById, namedEntry, open, recordChange, type Entry } from "./volume";
+import { ARCHIVE, entriesById, entryById, namedEntry, open, recordChange, type Entry } from "./volume";
 
 /**
  * File content (design review §4.3): which chunks a Volume lacks, Commits of
@@ -70,6 +73,8 @@ export interface Content {
   readonly generation: number;
   readonly size: number;
   readonly extents: Extent[];
+  /** When the Generation became the file's content, and who made it. */
+  readonly made: Made;
 }
 
 /**
@@ -84,13 +89,14 @@ export function getExtents(sql: SqlStorage, id: number): Content {
     generation: entry.generation,
     size: entry.size,
     extents: readExtents(sql, entry.id, entry.generation),
+    made: currentGeneration(sql, entry.id),
   };
 }
 
 /** A file's content, whole, or as what changed since a Generation the client holds. */
 export type ContentSince =
   | ({ readonly kind: "whole" } & Content)
-  | { readonly kind: "delta"; readonly generation: number; readonly size: number; readonly delta: Delta };
+  | { readonly kind: "delta"; readonly generation: number; readonly size: number; readonly delta: Delta; readonly made: Made };
 
 /**
  * Returns file `id`'s content, as {@link getExtents} does, or what changed in
@@ -107,7 +113,7 @@ export function getExtentsSince(sql: SqlStorage, id: number, since: number): Con
     const after = openBase(sql, id, generation, read);
     const splices = splicesBetween(before, after);
     if (splices !== null) {
-      return { kind: "delta", generation, size, delta: { splices, extents: after.length } };
+      return { kind: "delta", generation, size, delta: { splices, extents: after.length }, made: currentGeneration(sql, id) };
     }
   }
   return { kind: "whole", ...getExtents(sql, id) };
@@ -129,7 +135,7 @@ export function getKeptExtents(sql: SqlStorage, id: number, from: number, genera
       `file ${String(id)}'s history doesn't keep Generation ${String(generation)} of file ${String(from)}`,
     );
   }
-  return { generation, size: kept.size, extents: readExtents(sql, from, generation) };
+  return { generation, size: kept.size, extents: readExtents(sql, from, generation), made: kept.made };
 }
 
 /**
@@ -142,6 +148,32 @@ export function getKeptExtents(sql: SqlStorage, id: number, from: number, genera
  */
 export function generations(sql: SqlStorage, id: number): HistoricGeneration[] {
   return listGenerations(sql, historyOf(sql, id).lineage);
+}
+
+/**
+ * Returns file `id`'s current Generation, described as {@link generations}
+ * describes an earlier one, with a superseded time of 0, or `null` if no
+ * file with a name has the ID, as for a deleted file's, though it's still
+ * open.
+ */
+export function currentOf(sql: SqlStorage, id: number): HistoricGeneration | null {
+  const entry = entriesById(sql, [id]).get(id);
+  if (entry?.kind !== Kind.FILE || entry.parent === 0) {
+    return null;
+  }
+  const { becameNs, by } = currentGeneration(sql, entry.id);
+  return {
+    id: entry.id,
+    generation: entry.generation,
+    size: entry.size,
+    createdNs: entry.createdNs,
+    writtenNs: entry.writtenNs,
+    changedNs: entry.changedNs,
+    supersededNs: 0n,
+    becameNs,
+    ...by,
+    name: entry.name,
+  };
 }
 
 /** The most deleted files {@link deletedFiles} returns at once, and how many it returns unless asked for fewer. */
@@ -454,8 +486,9 @@ export function awaitedChunks(sql: SqlStorage, request: CommitRequest): Set<stri
  * `id`'s content, as its next Generation: the one it
  * supersedes joins the file's history, keeping its extents, the new ones are
  * stored, and the file's size, times, archive attribute and the Session's
- * machine follow. Allowed on a file that's Delete pending or has lost its
- * name, as long as the Handle is still held.
+ * Principal, Device and machine follow, with when it became the file's
+ * content. Allowed on a file that's Delete pending or has lost its name, as
+ * long as the Handle is still held.
  *
  * @throws {@link Refusal} if the extents are malformed or too many, the size
  * isn't their sum, the delta doesn't fit the base, the file is missing or a folder, the Handle isn't the
@@ -773,7 +806,8 @@ function requireChunks(sql: SqlStorage, extents: readonly Extent[]): void {
  * Makes `content` file `entry`'s next Generation: the one it supersedes
  * joins the file's history, keeping its extents, `store` stores the new
  * Generation's, and the file's size, times, archive attribute and the
- * Session's machine follow, as do its {@link RESTORED_ATTRIBUTES} if
+ * Session's Principal, Device and machine follow, with `now` as when it
+ * became the file's content, as do its {@link RESTORED_ATTRIBUTES} if
  * `content` gives them.
  */
 function supersede(
@@ -790,7 +824,7 @@ function supersede(
   const replaced = content.attributes === undefined ? 0 : RESTORED_ATTRIBUTES;
   sql.exec(
     `UPDATE inodes SET size = ?, generation = ?, win_attrs = (win_attrs & ~?) | ? | ?,
-       machine = (SELECT machine FROM sessions WHERE session = ?),
+       ${MADE_BY},
        btime_ns = CAST(? AS INTEGER), mtime_ns = CAST(? AS INTEGER), ctime_ns = CAST(? AS INTEGER)
      WHERE ino = ?`,
     content.size,
@@ -799,6 +833,7 @@ function supersede(
     (content.attributes ?? 0) & replaced,
     ARCHIVE,
     content.session,
+    now.toString(),
     (content.createdNs ?? entry.createdNs).toString(),
     (content.writtenNs ?? now).toString(),
     (content.changedNs ?? now).toString(),

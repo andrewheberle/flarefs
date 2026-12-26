@@ -1,6 +1,7 @@
 import { ChangeKind, Code, Disposition, Kind, Want } from "../gen/flarefs/v1/flarefs_pb";
 import { recordHistoryChange } from "./changes";
 import {
+  MADE_BY,
   arrive,
   capture,
   depart,
@@ -8,9 +9,13 @@ import {
   departing,
   leave,
   lineageOf,
+  recordNameLeft,
   returned,
+  sessionBy,
   settle,
+  UNKNOWN,
   tunneled,
+  type ChangedBy,
   type Departure,
 } from "./history";
 import { MAX_PATH_LENGTH, nameKey, nameProblem } from "./names";
@@ -216,7 +221,7 @@ export function open(sql: SqlStorage, request: OpenRequest, now: bigint): OpenRe
     if ((shareAccess.access & WRITE) !== 0 || overwrites) {
       checkWriter(sql, request.session, existing, "opened for writing");
     }
-    const entry = overwrites ? overwrite(sql, existing, request.attributes, now) : existing;
+    const entry = overwrites ? overwrite(sql, request.session, existing, request.attributes, now) : existing;
     return { entry, created: false, handle: handleOn(entry.id) };
   }
 
@@ -229,7 +234,7 @@ export function open(sql: SqlStorage, request: OpenRequest, now: bigint): OpenRe
   }
   checkNotDeletePending(sql, parent.id);
   const kind = want === Want.FOLDER ? Kind.FOLDER : Kind.FILE;
-  const entry = create(sql, parent.id, name, kind, request.attributes, now);
+  const entry = create(sql, request.session, parent.id, name, kind, request.attributes, now);
   return { entry, created: true, handle: handleOn(entry.id) };
 }
 
@@ -307,7 +312,17 @@ export function setDelete(sql: SqlStorage, request: SetDeleteRequest, now: bigin
   if (request.deletePending) {
     checkWriter(sql, request.session, entry, "deleted");
   }
-  sql.exec("UPDATE inodes SET delete_pending = ? WHERE ino = ?", request.deletePending ? 1 : 0, entry.id);
+  // Who marked it is who deletes it, whichever Session's Handle goes last.
+  const by = request.deletePending ? sessionBy(sql, request.session) : UNKNOWN;
+  sql.exec(
+    `UPDATE inodes SET delete_pending = ?, deleting_principal = ?, deleting_device = ?, deleting_machine = ?
+     WHERE ino = ?`,
+    request.deletePending ? 1 : 0,
+    by.principal,
+    by.device,
+    by.machine,
+    entry.id,
+  );
   recordChange(sql, entry.id, entry.parent, ChangeKind.INFO, now);
   return entryById(sql, entry.id);
 }
@@ -372,8 +387,8 @@ export function rename(
   if (source.kind === Kind.FOLDER && otherHasHandleInside(sql, session, source.id)) {
     throw new Refusal(Code.ACCESS_DENIED, `another Session has something inside "${source.name}" open`);
   }
-  const gone = target === null ? null : removeName(sql, target, now, false);
-  const moved = move(sql, source, folder, name, now);
+  const gone = target === null ? null : removeName(sql, target, now, false, sessionBy(sql, session));
+  const moved = move(sql, session, source, folder, name, now);
   // After the move, as the file moved onto the name can inherit its history.
   depart(sql, gone, now);
   return { moved, replaced: target?.id ?? null };
@@ -424,8 +439,8 @@ export function posixRename(
     }
     checkWriter(sql, session, target, "replaced");
   }
-  const gone = target === null ? null : removeName(sql, target, now, false);
-  const moved = move(sql, source, request.toFolder, request.toName, now);
+  const gone = target === null ? null : removeName(sql, target, now, false, sessionBy(sql, session));
+  const moved = move(sql, session, source, request.toFolder, request.toName, now);
   depart(sql, gone, now);
   return { moved, replaced: target?.id ?? null };
 }
@@ -465,7 +480,7 @@ export function unlink(sql: SqlStorage, request: UnlinkRequest, now: bigint): nu
     throw new Refusal(Code.SHARING_VIOLATION, `another Session's open of "${entry.name}" denies delete`);
   }
   checkWriter(sql, request.session, entry, "deleted");
-  depart(sql, removeName(sql, entry, now, true), now);
+  depart(sql, removeName(sql, entry, now, true, sessionBy(sql, request.session)), now);
   return entry.id;
 }
 
@@ -664,14 +679,16 @@ function ancestors(sql: SqlStorage, folder: number): Set<number> {
   return new Set(rows.map((row) => row.ino));
 }
 
-/** Gives `source` its new name, in the same transaction as the checks before it. */
-function move(sql: SqlStorage, source: Entry, folder: number, name: string, now: bigint): Entry {
+/** Gives `source` its new name, as Session `session` asked, in the same transaction as the checks before it. */
+function move(sql: SqlStorage, session: string, source: Entry, folder: number, name: string, now: bigint): Entry {
   // A file keeps its history as it moves, and takes over the history of a
   // file that left its new name moments ago (history.ts). A change of case
-  // leaves the name as it was.
+  // leaves the name as it was. The name a file leaves is kept, but a
+  // folder's files keep theirs as it moves, so nothing is kept for them.
   const newName = source.kind === Kind.FILE && (source.parent !== folder || nameKey(source.name) !== nameKey(name));
   if (newName) {
     leave(sql, source.id, source.parent, source.name, now);
+    recordNameLeft(sql, session, source.id, source.parent, source.name, now);
   }
   sql.exec("DELETE FROM dirents WHERE ino = ?", source.id);
   sql.exec(
@@ -698,20 +715,20 @@ function move(sql: SqlStorage, source: Entry, folder: number, name: string, now:
  * Generation joins its history, and a file taking the name moments later
  * inherits that history (history.ts). When `deleted`, as for a delete rather
  * than a rename onto the name, an empty file whose history holds nothing
- * joins it too, if it goes now, so the delete is recorded.
+ * joins it too, if it goes now, so the delete is recorded, as made `by`.
  *
  * @returns Where a file was, for the caller to record its delete with
  * {@link depart} once nothing else in the call can give its history a
  * name, or `null` for a folder.
  */
-function removeName(sql: SqlStorage, entry: Entry, now: bigint, deleted: boolean): Departure | null {
+function removeName(sql: SqlStorage, entry: Entry, now: bigint, deleted: boolean, by: ChangedBy): Departure | null {
   let departure: Departure | null = null;
   const held = hasHandles(sql, entry.id);
   if (entry.kind === Kind.FILE) {
     // A file a Handle keeps is captured as it goes, by then perhaps with content.
     capture(sql, entry.id, now, deleted && !held);
     leave(sql, entry.id, entry.parent, entry.name, now);
-    departure = departing(sql, entry.id);
+    departure = departing(sql, entry.id, by);
   }
   sql.exec("DELETE FROM dirents WHERE ino = ?", entry.id);
   touchFolder(sql, entry.parent, now);
@@ -747,8 +764,18 @@ function collect(sql: SqlStorage, ino: number, now: bigint): void {
     settle(sql, lineage);
     recordHistoryChange(sql, entry.id, lineage, now);
   } else if (entry.deletePending) {
-    depart(sql, removeName(sql, entry, now, true), now);
+    depart(sql, removeName(sql, entry, now, true, markedBy(sql, ino)), now);
   }
+}
+
+/** Returns who marked file `ino` Delete pending, as {@link setDelete} recorded it. */
+function markedBy(sql: SqlStorage, ino: number): ChangedBy {
+  return sql
+    .exec<{ principal: string | null; device: string | null; machine: string | null }>(
+      "SELECT deleting_principal AS principal, deleting_device AS device, deleting_machine AS machine FROM inodes WHERE ino = ?",
+      ino,
+    )
+    .one();
 }
 
 /**
@@ -780,8 +807,13 @@ function checkWant(entry: Entry, want: Want): void {
   }
 }
 
+/**
+ * Creates a file or folder. A file's first Generation, empty, is Session
+ * `session`'s, from `now`, which its history records if it's deleted empty.
+ */
 function create(
   sql: SqlStorage,
+  session: string,
   parent: number,
   name: string,
   kind: Kind.FILE | Kind.FOLDER,
@@ -791,14 +823,16 @@ function create(
   const time = now.toString();
   const attrs = (attributes & SETTABLE_ATTRIBUTES) | (kind === Kind.FILE ? ARCHIVE : 0);
   // A file taking a name another left moments ago inherits its history (history.ts).
-  const lineage = kind === Kind.FILE ? tunneled(sql, parent, name, now) : null;
+  const file = kind === Kind.FILE;
+  const lineage = file ? tunneled(sql, parent, name, now) : null;
+  const by = file ? sessionBy(sql, session) : UNKNOWN;
   if (lineage !== null) {
     returned(sql, lineage);
   }
   const row = sql
     .exec<{ ino: number }>(
-      `INSERT INTO inodes (type, win_attrs, btime_ns, mtime_ns, ctime_ns, lineage)
-       VALUES (?, ?, CAST(? AS INTEGER), CAST(? AS INTEGER), CAST(? AS INTEGER), ?)
+      `INSERT INTO inodes (type, win_attrs, btime_ns, mtime_ns, ctime_ns, lineage, became_ns, principal, device, machine)
+       VALUES (?, ?, CAST(? AS INTEGER), CAST(? AS INTEGER), CAST(? AS INTEGER), ?, CAST(? AS INTEGER), ?, ?, ?)
        RETURNING ino`,
       kind === Kind.FOLDER ? FOLDER : FILE,
       attrs,
@@ -806,6 +840,10 @@ function create(
       time,
       time,
       lineage,
+      file ? time : null,
+      by.principal,
+      by.device,
+      by.machine,
     )
     .one();
   sql.exec(
@@ -825,15 +863,17 @@ function create(
  * its size becomes 0 and it moves to its next Generation, the base for the
  * client's next Commit. The content it had joins its history.
  */
-function overwrite(sql: SqlStorage, entry: Entry, attributes: number, now: bigint): Entry {
+function overwrite(sql: SqlStorage, session: string, entry: Entry, attributes: number, now: bigint): Entry {
   const time = now.toString();
   capture(sql, entry.id, now);
   addUsed(sql, -entry.size);
   sql.exec(
-    `UPDATE inodes SET win_attrs = ?, size = 0, generation = generation + 1, machine = NULL,
+    `UPDATE inodes SET win_attrs = ?, size = 0, generation = generation + 1, ${MADE_BY},
        mtime_ns = CAST(? AS INTEGER), ctime_ns = CAST(? AS INTEGER)
      WHERE ino = ?`,
     (attributes & SETTABLE_ATTRIBUTES) | ARCHIVE,
+    session,
+    time,
     time,
     time,
     entry.id,

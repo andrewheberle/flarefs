@@ -36,6 +36,7 @@ import {
   checkCommit,
   commit,
   createFile,
+  currentOf,
   deletedFiles,
   download,
   generations,
@@ -50,7 +51,7 @@ import {
 } from "./content";
 import { deviceKey, isDeviceId } from "./devices";
 import { EXPORT_LIMITS, exportPage, type ExportFrom, type ExportLimits, type Exported } from "./export";
-import type { HistoricGeneration } from "./history";
+import { byFields, type HistoricGeneration, type Made } from "./history";
 import { incarnation, sameIncarnation } from "./incarnation";
 import { LIMITS, marking, nextRunAt, runBatch, startRun, type Limits, type Mark } from "./gc";
 import {
@@ -1877,6 +1878,7 @@ export class VolumeObject extends DurableObject<Env> {
                 value: {
                   generation: BigInt(content.generation),
                   size: BigInt(content.size),
+                  ...madeFields(content.made),
                   ...(content.kind === "whole"
                     ? { extents: content.extents }
                     : {
@@ -1908,12 +1910,14 @@ export class VolumeObject extends DurableObject<Env> {
           }
           case "listGenerations": {
             const kept = generations(sql, toId(c.value.id));
+            const current = currentOf(sql, toId(c.value.id));
             return create(ReplySchema, {
               id,
               result: {
                 case: "listGenerations",
                 value: {
                   generations: kept.map(toGenerationMessage),
+                  ...(current === null ? {} : { current: toGenerationMessage(current) }),
                 },
               },
             });
@@ -1936,6 +1940,7 @@ export class VolumeObject extends DurableObject<Env> {
                       path: [...f.path],
                       deletedNs: f.deletedNs,
                       newest: toGenerationMessage(f.newest),
+                      ...byFields(f.deletedBy),
                     }),
                   ),
                   more: page.more,
@@ -2819,9 +2824,16 @@ function toGenerationMessage(g: HistoricGeneration): HistoricGenerationMessage {
     writtenNs: g.writtenNs,
     changedNs: g.changedNs,
     supersededNs: g.supersededNs,
-    ...(g.machine === null ? {} : { machine: g.machine }),
+    ...byFields({ principal: g.principal, device: g.device, machine: g.machine }),
+    ...(g.becameNs === null ? {} : { becameNs: g.becameNs }),
     name: g.name,
   });
+}
+
+
+/** The fields of a GetExtentsResult that say when its Generation became the file's content, and who made it. */
+function madeFields(made: Made): { becameNs?: bigint; principal?: string; device?: string; machine?: string } {
+  return { ...(made.becameNs === null ? {} : { becameNs: made.becameNs }), ...byFields(made.by) };
 }
 
 /**

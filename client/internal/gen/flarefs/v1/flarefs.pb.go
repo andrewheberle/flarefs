@@ -3451,7 +3451,14 @@ type GetExtentsResult struct {
 	// In place of extents: what changed since since_generation. Not given when
 	// the server no longer keeps that Generation, or when the delta would be no
 	// smaller than the whole list.
-	Delta         *Delta `protobuf:"bytes,4,opt,name=delta,proto3" json:"delta,omitempty"`
+	Delta *Delta `protobuf:"bytes,4,opt,name=delta,proto3" json:"delta,omitempty"`
+	// When the Generation became the file's content, on the server's clock,
+	// and the Principal, Device and machine of the Session that made it, as
+	// HistoricGeneration gives them.
+	BecameNs      *int64  `protobuf:"varint,5,opt,name=became_ns,json=becameNs,proto3,oneof" json:"became_ns,omitempty"`
+	Principal     *string `protobuf:"bytes,6,opt,name=principal,proto3,oneof" json:"principal,omitempty"`
+	Device        *string `protobuf:"bytes,7,opt,name=device,proto3,oneof" json:"device,omitempty"`
+	Machine       *string `protobuf:"bytes,8,opt,name=machine,proto3,oneof" json:"machine,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3512,6 +3519,34 @@ func (x *GetExtentsResult) GetDelta() *Delta {
 		return x.Delta
 	}
 	return nil
+}
+
+func (x *GetExtentsResult) GetBecameNs() int64 {
+	if x != nil && x.BecameNs != nil {
+		return *x.BecameNs
+	}
+	return 0
+}
+
+func (x *GetExtentsResult) GetPrincipal() string {
+	if x != nil && x.Principal != nil {
+		return *x.Principal
+	}
+	return ""
+}
+
+func (x *GetExtentsResult) GetDevice() string {
+	if x != nil && x.Device != nil {
+		return *x.Device
+	}
+	return ""
+}
+
+func (x *GetExtentsResult) GetMachine() string {
+	if x != nil && x.Machine != nil {
+		return *x.Machine
+	}
+	return ""
 }
 
 // Asks which chunks the Volume doesn't have, so a client uploads only those
@@ -3935,7 +3970,11 @@ func (x *ListGenerations) GetId() uint64 {
 type ListGenerationsResult struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Newest first, by when each was superseded.
-	Generations   []*HistoricGeneration `protobuf:"bytes,1,rep,name=generations,proto3" json:"generations,omitempty"`
+	Generations []*HistoricGeneration `protobuf:"bytes,1,rep,name=generations,proto3" json:"generations,omitempty"`
+	// The file's current Generation, with when it became the file's content
+	// and who made it, as of the same moment as generations. Its
+	// superseded_ns is 0. Unset for a deleted file.
+	Current       *HistoricGeneration `protobuf:"bytes,2,opt,name=current,proto3" json:"current,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3977,6 +4016,13 @@ func (x *ListGenerationsResult) GetGenerations() []*HistoricGeneration {
 	return nil
 }
 
+func (x *ListGenerationsResult) GetCurrent() *HistoricGeneration {
+	if x != nil {
+		return x.Current
+	}
+	return nil
+}
+
 // A Generation that a later one superseded, as its history keeps it.
 type HistoricGeneration struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -3994,11 +4040,21 @@ type HistoricGeneration struct {
 	// When a Commit, an overwrite, a rename or a delete replaced it, on the
 	// server's clock.
 	SupersededNs int64 `protobuf:"varint,7,opt,name=superseded_ns,json=supersededNs,proto3" json:"superseded_ns,omitempty"`
-	// The machine whose Session committed it, as its Hello named it; unset
-	// where that isn't known.
+	// The machine whose Session made it, as its Hello named it; unset where
+	// that isn't known.
 	Machine *string `protobuf:"bytes,8,opt,name=machine,proto3,oneof" json:"machine,omitempty"`
 	// The name the file had when it was superseded; empty if it had none.
-	Name          string `protobuf:"bytes,9,opt,name=name,proto3" json:"name,omitempty"`
+	Name string `protobuf:"bytes,9,opt,name=name,proto3" json:"name,omitempty"`
+	// When it became the file's content, by a Commit, a restore, a create or
+	// an overwrite at Open, on the server's clock. Unset where that isn't
+	// known, as for a Generation made before it was recorded.
+	BecameNs *int64 `protobuf:"varint,10,opt,name=became_ns,json=becameNs,proto3,oneof" json:"became_ns,omitempty"`
+	// The Principal of the Session that made it. Unset where that isn't
+	// known, as for a Generation made before it was recorded.
+	Principal *string `protobuf:"bytes,11,opt,name=principal,proto3,oneof" json:"principal,omitempty"`
+	// The Device the Hello of the Session that made it named. Unset where
+	// that isn't known, or the Session named none, as the web app's doesn't.
+	Device        *string `protobuf:"bytes,12,opt,name=device,proto3,oneof" json:"device,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -4092,6 +4148,27 @@ func (x *HistoricGeneration) GetMachine() string {
 func (x *HistoricGeneration) GetName() string {
 	if x != nil {
 		return x.Name
+	}
+	return ""
+}
+
+func (x *HistoricGeneration) GetBecameNs() int64 {
+	if x != nil && x.BecameNs != nil {
+		return *x.BecameNs
+	}
+	return 0
+}
+
+func (x *HistoricGeneration) GetPrincipal() string {
+	if x != nil && x.Principal != nil {
+		return *x.Principal
+	}
+	return ""
+}
+
+func (x *HistoricGeneration) GetDevice() string {
+	if x != nil && x.Device != nil {
+		return *x.Device
 	}
 	return ""
 }
@@ -4353,7 +4430,14 @@ type DeletedFile struct {
 	// Unix epoch.
 	DeletedNs int64 `protobuf:"varint,3,opt,name=deleted_ns,json=deletedNs,proto3" json:"deleted_ns,omitempty"`
 	// The newest Generation its history keeps.
-	Newest        *HistoricGeneration `protobuf:"bytes,4,opt,name=newest,proto3" json:"newest,omitempty"`
+	Newest *HistoricGeneration `protobuf:"bytes,4,opt,name=newest,proto3" json:"newest,omitempty"`
+	// Who deleted it, by a delete or a rename onto its name: the Principal,
+	// Device and machine of the Session that did, as HistoricGeneration gives
+	// them. Each is unset where it isn't known, as for a delete from before
+	// they were recorded.
+	Principal     *string `protobuf:"bytes,5,opt,name=principal,proto3,oneof" json:"principal,omitempty"`
+	Device        *string `protobuf:"bytes,6,opt,name=device,proto3,oneof" json:"device,omitempty"`
+	Machine       *string `protobuf:"bytes,7,opt,name=machine,proto3,oneof" json:"machine,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -4414,6 +4498,27 @@ func (x *DeletedFile) GetNewest() *HistoricGeneration {
 		return x.Newest
 	}
 	return nil
+}
+
+func (x *DeletedFile) GetPrincipal() string {
+	if x != nil && x.Principal != nil {
+		return *x.Principal
+	}
+	return ""
+}
+
+func (x *DeletedFile) GetDevice() string {
+	if x != nil && x.Device != nil {
+		return *x.Device
+	}
+	return ""
+}
+
+func (x *DeletedFile) GetMachine() string {
+	if x != nil && x.Machine != nil {
+		return *x.Machine
+	}
+	return ""
 }
 
 // Lists the Handles every Session holds on a file, with who holds each, so a
@@ -4967,14 +5072,25 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x17\n" +
 	"\afrom_id\x18\x02 \x01(\x04R\x06fromId\x12'\n" +
 	"\x0ffrom_generation\x18\x03 \x01(\x04R\x0efromGeneration\x12)\n" +
-	"\x10since_generation\x18\x04 \x01(\x04R\x0fsinceGeneration\"\x9d\x01\n" +
+	"\x10since_generation\x18\x04 \x01(\x04R\x0fsinceGeneration\"\xd1\x02\n" +
 	"\x10GetExtentsResult\x12\x1e\n" +
 	"\n" +
 	"generation\x18\x01 \x01(\x04R\n" +
 	"generation\x12\x12\n" +
 	"\x04size\x18\x02 \x01(\x04R\x04size\x12,\n" +
 	"\aextents\x18\x03 \x03(\v2\x12.flarefs.v1.ExtentR\aextents\x12'\n" +
-	"\x05delta\x18\x04 \x01(\v2\x11.flarefs.v1.DeltaR\x05delta\"'\n" +
+	"\x05delta\x18\x04 \x01(\v2\x11.flarefs.v1.DeltaR\x05delta\x12 \n" +
+	"\tbecame_ns\x18\x05 \x01(\x03H\x00R\bbecameNs\x88\x01\x01\x12!\n" +
+	"\tprincipal\x18\x06 \x01(\tH\x01R\tprincipal\x88\x01\x01\x12\x1b\n" +
+	"\x06device\x18\a \x01(\tH\x02R\x06device\x88\x01\x01\x12\x1d\n" +
+	"\amachine\x18\b \x01(\tH\x03R\amachine\x88\x01\x01B\f\n" +
+	"\n" +
+	"_became_nsB\f\n" +
+	"\n" +
+	"_principalB\t\n" +
+	"\a_deviceB\n" +
+	"\n" +
+	"\b_machine\"'\n" +
 	"\rMissingChunks\x12\x16\n" +
 	"\x06hashes\x18\x01 \x03(\fR\x06hashes\"/\n" +
 	"\x13MissingChunksResult\x12\x18\n" +
@@ -5006,9 +5122,10 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\x06remove\x18\x02 \x01(\rR\x06remove\x12*\n" +
 	"\x06insert\x18\x03 \x03(\v2\x12.flarefs.v1.ExtentR\x06insert\"!\n" +
 	"\x0fListGenerations\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\x04R\x02id\"Y\n" +
+	"\x02id\x18\x01 \x01(\x04R\x02id\"\x93\x01\n" +
 	"\x15ListGenerationsResult\x12@\n" +
-	"\vgenerations\x18\x01 \x03(\v2\x1e.flarefs.v1.HistoricGenerationR\vgenerations\"\x99\x02\n" +
+	"\vgenerations\x18\x01 \x03(\v2\x1e.flarefs.v1.HistoricGenerationR\vgenerations\x128\n" +
+	"\acurrent\x18\x02 \x01(\v2\x1e.flarefs.v1.HistoricGenerationR\acurrent\"\xa2\x03\n" +
 	"\x12HistoricGeneration\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x1e\n" +
 	"\n" +
@@ -5023,9 +5140,18 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"changed_ns\x18\x06 \x01(\x03R\tchangedNs\x12#\n" +
 	"\rsuperseded_ns\x18\a \x01(\x03R\fsupersededNs\x12\x1d\n" +
 	"\amachine\x18\b \x01(\tH\x00R\amachine\x88\x01\x01\x12\x12\n" +
-	"\x04name\x18\t \x01(\tR\x04nameB\n" +
+	"\x04name\x18\t \x01(\tR\x04name\x12 \n" +
+	"\tbecame_ns\x18\n" +
+	" \x01(\x03H\x01R\bbecameNs\x88\x01\x01\x12!\n" +
+	"\tprincipal\x18\v \x01(\tH\x02R\tprincipal\x88\x01\x01\x12\x1b\n" +
+	"\x06device\x18\f \x01(\tH\x03R\x06device\x88\x01\x01B\n" +
 	"\n" +
-	"\b_machine\"\xd5\x01\n" +
+	"\b_machineB\f\n" +
+	"\n" +
+	"_became_nsB\f\n" +
+	"\n" +
+	"_principalB\t\n" +
+	"\a_device\"\xd5\x01\n" +
 	"\aRestore\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x16\n" +
 	"\x06handle\x18\x02 \x01(\x04R\x06handle\x12'\n" +
@@ -5042,13 +5168,21 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\bafter_id\x18\x04 \x01(\x04R\aafterId\"V\n" +
 	"\x11ListDeletedResult\x12-\n" +
 	"\x05files\x18\x01 \x03(\v2\x17.flarefs.v1.DeletedFileR\x05files\x12\x12\n" +
-	"\x04more\x18\x02 \x01(\bR\x04more\"\x88\x01\n" +
+	"\x04more\x18\x02 \x01(\bR\x04more\"\x8c\x02\n" +
 	"\vDeletedFile\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x12\n" +
 	"\x04path\x18\x02 \x03(\tR\x04path\x12\x1d\n" +
 	"\n" +
 	"deleted_ns\x18\x03 \x01(\x03R\tdeletedNs\x126\n" +
-	"\x06newest\x18\x04 \x01(\v2\x1e.flarefs.v1.HistoricGenerationR\x06newest\"\x1d\n" +
+	"\x06newest\x18\x04 \x01(\v2\x1e.flarefs.v1.HistoricGenerationR\x06newest\x12!\n" +
+	"\tprincipal\x18\x05 \x01(\tH\x00R\tprincipal\x88\x01\x01\x12\x1b\n" +
+	"\x06device\x18\x06 \x01(\tH\x01R\x06device\x88\x01\x01\x12\x1d\n" +
+	"\amachine\x18\a \x01(\tH\x02R\amachine\x88\x01\x01B\f\n" +
+	"\n" +
+	"_principalB\t\n" +
+	"\a_deviceB\n" +
+	"\n" +
+	"\b_machine\"\x1d\n" +
 	"\vListHolders\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\"A\n" +
 	"\x11ListHoldersResult\x12,\n" +
@@ -5266,17 +5400,18 @@ var file_flarefs_v1_flarefs_proto_depIdxs = []int32{
 	42, // 66: flarefs.v1.Delta.splices:type_name -> flarefs.v1.Splice
 	35, // 67: flarefs.v1.Splice.insert:type_name -> flarefs.v1.Extent
 	45, // 68: flarefs.v1.ListGenerationsResult.generations:type_name -> flarefs.v1.HistoricGeneration
-	49, // 69: flarefs.v1.ListDeletedResult.files:type_name -> flarefs.v1.DeletedFile
-	45, // 70: flarefs.v1.DeletedFile.newest:type_name -> flarefs.v1.HistoricGeneration
-	54, // 71: flarefs.v1.ListHoldersResult.holders:type_name -> flarefs.v1.Holder
-	7,  // 72: flarefs.v1.RenewResult.usage:type_name -> flarefs.v1.Usage
-	24, // 73: flarefs.v1.Holder.access:type_name -> flarefs.v1.Access
-	24, // 74: flarefs.v1.Holder.share:type_name -> flarefs.v1.Access
-	75, // [75:75] is the sub-list for method output_type
-	75, // [75:75] is the sub-list for method input_type
-	75, // [75:75] is the sub-list for extension type_name
-	75, // [75:75] is the sub-list for extension extendee
-	0,  // [0:75] is the sub-list for field type_name
+	45, // 69: flarefs.v1.ListGenerationsResult.current:type_name -> flarefs.v1.HistoricGeneration
+	49, // 70: flarefs.v1.ListDeletedResult.files:type_name -> flarefs.v1.DeletedFile
+	45, // 71: flarefs.v1.DeletedFile.newest:type_name -> flarefs.v1.HistoricGeneration
+	54, // 72: flarefs.v1.ListHoldersResult.holders:type_name -> flarefs.v1.Holder
+	7,  // 73: flarefs.v1.RenewResult.usage:type_name -> flarefs.v1.Usage
+	24, // 74: flarefs.v1.Holder.access:type_name -> flarefs.v1.Access
+	24, // 75: flarefs.v1.Holder.share:type_name -> flarefs.v1.Access
+	76, // [76:76] is the sub-list for method output_type
+	76, // [76:76] is the sub-list for method input_type
+	76, // [76:76] is the sub-list for extension type_name
+	76, // [76:76] is the sub-list for extension extendee
+	0,  // [0:76] is the sub-list for field type_name
 }
 
 func init() { file_flarefs_v1_flarefs_proto_init() }
@@ -5339,8 +5474,10 @@ func file_flarefs_v1_flarefs_proto_init() {
 	file_flarefs_v1_flarefs_proto_msgTypes[12].OneofWrappers = []any{}
 	file_flarefs_v1_flarefs_proto_msgTypes[21].OneofWrappers = []any{}
 	file_flarefs_v1_flarefs_proto_msgTypes[29].OneofWrappers = []any{}
+	file_flarefs_v1_flarefs_proto_msgTypes[32].OneofWrappers = []any{}
 	file_flarefs_v1_flarefs_proto_msgTypes[35].OneofWrappers = []any{}
 	file_flarefs_v1_flarefs_proto_msgTypes[40].OneofWrappers = []any{}
+	file_flarefs_v1_flarefs_proto_msgTypes[44].OneofWrappers = []any{}
 	file_flarefs_v1_flarefs_proto_msgTypes[48].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{

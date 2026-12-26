@@ -185,11 +185,13 @@ The server keeps earlier versions of each file, its **Generations**:
 
 An empty version is kept only when an empty file is deleted, so the deleted file can be restored. Each version is kept with the file's read-only, hidden and system attributes, from this release on.
 
+**Everyone on the Volume can see who changed a file.** Each version records when it was saved and who saved it: the account that signed in, and the **Device** and machine it was saved on. Each delete records who deleted the file. Anyone who can read the file sees these for as long as its history is kept, and **Backups** keep them longer, encrypted. The names a file leaves by a rename or a move are kept for 30 days too, with who and when, but only **Backups** hold those so far: `flarefs history` doesn't show them. A change made from the web app records no **Device**. Versions and deletes from before this release show who and when as unknown.
+
 ```sh
 flarefs history <server-url> <volume ID> <path>
 ```
 
-lists the file's earlier versions, newest first, each with its size, when it was written and replaced, the machine that saved it, and an ID of the form `<id>:<generation>`. The path starts from the **Volume**'s root, with `/` or `\` between names. History follows the file's name: a file saved the way Office saves, by writing a new file and renaming it over the old one within 15 seconds, keeps its history.
+lists the file's current version and its earlier ones, newest first, each with its size, when it was written, saved and replaced, who saved it and on which machine, and an ID of the form `<id>:<generation>`. The path starts from the **Volume**'s root, with `/` or `\` between names. History follows the file's name: a file saved the way Office saves, by writing a new file and renaming it over the old one within 15 seconds, keeps its history.
 
 - `--restore <id>:<generation>` makes that version the file's newest. The content it replaces joins the history, so a restore can be undone. It's refused while someone else has the file open in a way that denies writing.
 - `--restore <id>:<generation> --beside` puts that version in a new file beside it instead, named `<name> (restored <id>-<generation>)<extension>`, and leaves the file as it is.
@@ -215,8 +217,11 @@ A file's versions, the current one first:
 | `current` | `true` for the file's current version, `false` for earlier ones |
 | `size` | In bytes |
 | `created`, `written` | The file's times in that version |
+| `saved` | When it became the file's current version, by the server's clock |
 | `superseded` | When a save, a rename or a delete replaced it. The current version has none. |
-| `machine` | The machine that saved it, if known. The current version doesn't have it. |
+| `principal` | Who saved it: the email they signed in with, or `svc:<name>` for a **Service account** |
+| `device` | The ID of the **Device** it was saved on. A save from the web app has none. |
+| `machine` | The machine that saved it |
 | `name` | The file's name in that version, if it had one |
 
 Deleted files, with `--deleted`:
@@ -226,8 +231,9 @@ Deleted files, with `--deleted`:
 | `id` | The deleted file's ID, as `--restore` takes it with `--deleted` |
 | `path` | The path it had |
 | `deleted` | When it was deleted |
+| `deleted_by` | Who deleted it, as an object with `principal`, `device` and `machine` as above |
 | `generation` | Its newest kept version, which a restore brings back |
-| `size`, `created`, `written`, `machine` | That version's, as above |
+| `size`, `created`, `written`, `saved`, `principal`, `device`, `machine` | That version's, as above |
 
 A restore, with `--restore`, once it's done:
 
@@ -393,10 +399,10 @@ Keep the key itself out of files you commit, as you would a password. A key with
 | `list_folder` | A folder's files and folders, 200 a call, without going into subfolders. |
 | `get_info` | A file's size, times and **Generation**, and whether it's **Locked**, by a **Share mode** that refuses others' writes or by being open for writing (ADR 0043), and by whose email. |
 | `read_file` | A file's content. |
-| `list_history` | A file's earlier **Generations**, as `flarefs history` lists them. |
+| `list_history` | A file's earlier **Generations**, as `flarefs history` lists them, with when each was saved and by whom. |
 | `read_generation` | One earlier **Generation**'s content. |
-| `diff_generations` | What changed between two **Generations** of a text file, as a unified diff: by default the current content against the **Generation** before. |
-| `list_deleted` | Deleted files whose history is still kept. |
+| `diff_generations` | What changed between two **Generations** of a text file, as a unified diff: by default the current content against the **Generation** before. Its header says when each was saved and by whom. |
+| `list_deleted` | Deleted files whose history is still kept, and who deleted each. |
 
 Content comes back as text if it's UTF-8, or UTF-16 with a byte order mark as Windows often writes it (regedit's exports, Windows PowerShell's output), up to 256 KiB a call, which the agent pages through, or as an image for PNG, JPEG, GIF and WebP up to 5 MiB.
 
