@@ -16,6 +16,9 @@ jobs:
   release-please:
     name: Maintain release PR
     runs-on: ubuntu-latest
+    # The App's private key is a secret of this environment, which only main
+    # can use, so a workflow changed on another branch can't read it
+    environment: release-please
     steps:
       # A GitHub App token is used instead of GITHUB_TOKEN so that the release
       # PR runs the required checks and the tag triggers the release workflow
