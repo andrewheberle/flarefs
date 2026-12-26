@@ -1,6 +1,7 @@
 package volume
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"testing"
@@ -234,5 +235,63 @@ func TestRefusedTimesDropTheCachedEntry(t *testing.T) {
 			t.Fatalf("the cache still has the written time %v after the refusal, want the server's", e.Written)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// sendHook is a server that runs during each call sent without waiting for
+// its reply, once the server has it and before it's known to be sent.
+type sendHook struct {
+	*server
+	during func()
+}
+
+func (h *sendHook) Send(ctx context.Context, m *flarefsv1.ClientMessage) (func(context.Context) (*flarefsv1.Reply, error), error) {
+	wait, err := h.server.Send(ctx, m)
+	h.during()
+	return wait, err
+}
+
+// TestTimesSentKeepWhatChangedMeanwhile sets a file's creation time as
+// something else about it changes. What the cache is given ahead of the reply
+// is the creation time alone, not the rest as it was before (#817).
+func TestTimesSentKeepWhatChangedMeanwhile(t *testing.T) {
+	created, written := time.Unix(1_000, 0), time.Unix(2_000, 0)
+	tests := []struct {
+		name string
+		kind flarefsv1.ChangeKind
+		// size and gen are the file's after the change.
+		size, gen uint64
+	}{
+		{"its written time", flarefsv1.ChangeKind_CHANGE_KIND_INFO, 8, 1},
+		{"its content", flarefsv1.ChangeKind_CHANGE_KIND_CONTENT, 100, 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newServer()
+			fsys := newWriteFS(t, s, t.TempDir())
+			hold := make(chan struct{})
+			s.holdReplies = hold
+			defer fsys.timesAnswered.Wait()
+			defer close(hold)
+			fsys.call = &sendHook{s, func() {
+				fsys.Apply([]*flarefsv1.Change{{Id: 3, Parent: 2, Kind: tt.kind, Entry: &flarefsv1.Entry{
+					Id: 3, Parent: 2, Name: "a.txt", Kind: flarefsv1.Kind_KIND_FILE,
+					Size: tt.size, Generation: tt.gen, WrittenNs: written.UnixNano(),
+				}}})
+			}}
+			set, err := fsys.SetInfo(t.Context(), 3, vfs.Info{Created: &created})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := fsys.GetInfo(t.Context(), 3)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for what, e := range map[string]vfs.Entry{"SetInfo": set, "GetInfo": got} {
+				if !e.Created.Equal(created) || !e.Written.Equal(written) || e.Size != tt.size || e.Generation != tt.gen {
+					t.Errorf("%s = %+v: want created %v, written %v, %d bytes at Generation %d", what, e, created, written, tt.size, tt.gen)
+				}
+			}
+		})
 	}
 }

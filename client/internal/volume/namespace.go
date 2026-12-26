@@ -261,17 +261,22 @@ func (f *FS) setTimesLater(ctx context.Context, id uint64, info vfs.Info) (vfs.E
 		}
 		return vfs.Entry{}, fmt.Errorf("changing the times of %d: %w", id, err)
 	}
-	if info.Created != nil {
-		e.Created = *info.Created
-	}
-	if info.Written != nil {
-		e.Written = *info.Written
-	}
-	e.Changed = f.now()
+	changed := f.now()
 	if info.Changed != nil {
-		e.Changed = *info.Changed
+		changed = *info.Changed
 	}
-	sent.unanswered(func() { f.Updated(e) })
+	set := func(e *vfs.Entry) {
+		if info.Created != nil {
+			e.Created = *info.Created
+		}
+		if info.Written != nil {
+			e.Written = *info.Written
+		}
+		e.Changed = changed
+	}
+	set(&e)
+	// Not e, as the file may have changed since it was read (#817).
+	sent.unanswered(func() { f.Amend(id, set) })
 	f.timesAnswered.Go(func() {
 		if _, err := wait(ctx); err != nil {
 			sent.failed()

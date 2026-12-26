@@ -1203,8 +1203,15 @@ func (f *FS) landed(ctx context.Context, c *work.Copy, id uint64, sent []work.Do
 		if d, ok := match(r); ok {
 			c.Advance(r.GetGeneration())
 			// The Commit's reply, with its entry, is lost, so drop the
-			// cached one.
+			// cached one. A file without a name can't be asked for again, so
+			// it keeps the times it was shown with unsaved (#817).
 			f.Apply([]*flarefsv1.Change{{Id: id, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}})
+			f.Amend(id, func(e *vfs.Entry) {
+				if v, ok := c.View(); ok && v.Dirty {
+					*e = withUnsaved(*e, v)
+				}
+				e.Generation, e.Size = r.GetGeneration(), uint64(d.Size)
+			})
 			f.extents.Put(id, data.Content{Generation: r.GetGeneration(), Size: d.Size, Extents: cachedExtents(d.Pieces)})
 			recorded.Store(&found{r.GetGeneration(), d})
 		}

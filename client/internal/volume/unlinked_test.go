@@ -230,3 +230,38 @@ func TestUnlinkDuringASave(t *testing.T) {
 		})
 	}
 }
+
+// TestSizeOfAFileWithoutANameAfterALostReply saves an open file that another
+// machine deleted, and loses the save's reply. There's no name to ask the
+// server about it by, so it's shown as it was while the change was unsaved,
+// not as it was before (#817).
+func TestSizeOfAFileWithoutANameAfterALostReply(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	f, err := fsys.OpenWrite(t.Context(), 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	s.mu.Lock()
+	s.loseName(3)
+	s.mu.Unlock()
+	fsys.Apply([]*flarefsv1.Change{{Id: 3, Parent: 2, Kind: flarefsv1.ChangeKind_CHANGE_KIND_UNLINKED}})
+	mustWrite(t, f, "0123456789", 0)
+	unsaved, err := fsys.GetInfo(t.Context(), 3)
+	if err != nil || unsaved.Size != 10 {
+		t.Fatalf("before the save, %+v, %v: want the 10 bytes written", unsaved, err)
+	}
+	left := losing(fsys, s, lose{"commit", true, nil})
+	if err := f.Flush(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if l := left(); len(l) != 0 {
+		t.Fatalf("not lost: %v", l)
+	}
+	want := unsaved
+	want.Generation = 2
+	if got, err := fsys.GetInfo(t.Context(), 3); err != nil || got != want {
+		t.Errorf("after it, %+v, %v: want %+v", got, err, want)
+	}
+}

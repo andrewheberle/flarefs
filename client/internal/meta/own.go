@@ -110,6 +110,30 @@ func (c *Cache) Updated(e vfs.Entry) {
 	c.place(e)
 }
 
+// Amend has change set what this Session knows of the entry with the ID ahead
+// of the server's word on it, and leaves the rest of it as it is by now. One
+// whose attributes are no longer valid is left for the server to answer,
+// unless it's open and has no name to ask by.
+func (c *Cache) Amend(id uint64, change func(*vfs.Entry)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.epoch++
+	n := c.nodes[id]
+	if n == nil {
+		return
+	}
+	if n.entry != nil {
+		e := *n.entry
+		change(&e)
+		n.entry = &e
+		c.noteLocked(e)
+		return
+	}
+	if h := c.held[id]; h != nil && c.goneLocked(id, n) {
+		change(&h.entry)
+	}
+}
+
 // Saved records the entry a Commit of this Session's returned, and tells
 // the kernel to forget the file's attributes: it may hold ones from before
 // the Commit, from the reply to a write or a size change, for as long as

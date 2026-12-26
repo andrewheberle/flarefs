@@ -148,3 +148,34 @@ func TestCachedInfo(t *testing.T) {
 		})
 	}
 }
+
+// TestAmend checks that Amend changes only what it's told to of the entry as
+// it is by then, and leaves one that's to be asked for again.
+func TestAmend(t *testing.T) {
+	seven := func(e *vfs.Entry) { e.Size = 7 }
+	tests := []struct {
+		name string
+		then func(c *Cache, e vfs.Entry)
+		want vfs.Entry // its name, size and attributes
+	}{
+		{"cached", func(*Cache, vfs.Entry) {}, vfs.Entry{Name: "Report.docx", Size: 7}},
+		{"changed since", func(c *Cache, e vfs.Entry) { e.Attributes = 1; c.Updated(e) }, vfs.Entry{Name: "Report.docx", Size: 7, Attributes: 1}},
+		{"invalidated", func(c *Cache, _ vfs.Entry) { c.Stale(3) }, vfs.Entry{Name: "Report.docx", Size: 100}},
+		{"open, with no name", func(c *Cache, e vfs.Entry) { c.Hold(e); c.Removed(1, "Report.docx") }, vfs.Entry{Size: 7}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := New(newFakeVolume())
+			e, err := c.Lookup(t.Context(), 1, "Report.docx")
+			if err != nil {
+				t.Fatal(err)
+			}
+			tt.then(c, e)
+			c.Amend(3, seven)
+			got, err := c.GetInfo(t.Context(), 3)
+			if err != nil || got.Name != tt.want.Name || got.Size != tt.want.Size || got.Attributes != tt.want.Attributes {
+				t.Errorf("GetInfo = %+v, %v, want %+v", got, err, tt.want)
+			}
+		})
+	}
+}
