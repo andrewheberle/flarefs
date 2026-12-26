@@ -448,26 +448,18 @@ func TestClosedAsItsRemovalReturns(t *testing.T) {
 	}
 }
 
-// refusing is the server, refusing every call of a kind.
-type refusing struct {
-	*server
-	kind string
-}
-
-func (r refusing) Call(ctx context.Context, m *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
-	if session.CallKind(m) == r.kind {
-		return nil, refusal(flarefsv1.Code_CODE_SHARING_VIOLATION)
-	}
-	return r.server.Call(ctx, m)
-}
-
 // TestRefusedRemovalKeepsUnsavedChanges checks that a file the server won't
 // remove keeps its unsaved changes, which its close then saves.
 func TestRefusedRemovalKeepsUnsavedChanges(t *testing.T) {
 	for _, tt := range removals {
 		t.Run(tt.name, func(t *testing.T) {
 			s, fsys, f := newUnsaved(t)
-			fsys.call = refusing{server: s, kind: tt.kind}
+			fsys.call = &interceptor{s, func(_ context.Context, m *flarefsv1.ClientMessage) (bool, error) {
+				if session.CallKind(m) == tt.kind {
+					return true, refusal(flarefsv1.Code_CODE_SHARING_VIOLATION)
+				}
+				return false, nil
+			}}
 			if err := tt.do(t.Context(), fsys); err == nil {
 				t.Fatal("the call went through, want it refused")
 			}
