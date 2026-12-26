@@ -3,8 +3,8 @@
 # .deb packages in a GoReleaser dist folder. It publishes them to an S3
 # server on this machine, signed with a throwaway key, and uses the
 # repository with apt in a Debian container: flarefs installs and runs, a
-# newer version is an upgrade, an older one published again changes nothing,
-# and an index signed with another key is refused.
+# newer version is an upgrade, publishing it again repairs a run that was cut
+# off, an older one published again changes nothing, and an index signed with another key is refused.
 #
 # It needs docker, deb-s3, the AWS CLI and python3, and FLAREFS_VERSITYGW as
 # the path of a versitygw. It needs no secrets.
@@ -113,7 +113,9 @@ echo "Installing it, with the commands in docs/using.md"
 in_container apt-get -q update
 in_container apt-get -q install -y --no-install-recommends curl ca-certificates
 in_container install -d /etc/apt/keyrings
-in_container curl -fsSL "$web/flarefs/pubkey.gpg" -o /etc/apt/keyrings/flarefs.asc
+# apt's own user has to read the key, whatever root's umask is.
+in_container sh -c "umask 077 && curl -fsSL $web/flarefs/pubkey.gpg -o /etc/apt/keyrings/flarefs.asc"
+in_container chmod 644 /etc/apt/keyrings/flarefs.asc
 echo "deb [signed-by=/etc/apt/keyrings/flarefs.asc] $web/flarefs stable main" |
 	docker exec -i "$container" tee "$list"
 in_container apt-get -q update
@@ -125,7 +127,24 @@ in_container dpkg --add-architecture arm64
 in_container apt-get -q update
 in_container sh -c "cd /tmp && apt-get -q download flarefs:arm64 && dpkg-deb -f flarefs_*_arm64.deb Architecture"
 
-echo "Upgrading to $second"
+echo "Publishing $second, cut off after the amd64 lists"
+s3cp() {
+	aws s3 cp --quiet --endpoint-url "$s3" --region auto "$@"
+}
+s3cp --recursive s3://packages/flarefs/dists/stable "$tmp/before"
+publish "$key" "$tmp"/debs/flarefs_"$second"_*.deb
+# Through S3, as deb-s3 skips a file whose stored checksum is right.
+for file in main/binary-arm64/Packages main/binary-arm64/Packages.gz Release InRelease Release.gpg; do
+	s3cp "$tmp/before/$file" "s3://packages/flarefs/dists/stable/$file"
+done
+in_container sh -c "rm -rf /var/lib/apt/lists/*"
+if in_container apt-get -q update; then
+	fail "apt took a package list that doesn't match the signed index"
+fi
+out=$(publish "$key" "$dist"/flarefs_*.deb 2>&1)
+echo "$out" | grep -qF "WARNING: its architectures list different versions" || fail "no warning about the lists: $out"
+
+echo "Publishing $second again, and upgrading to it"
 publish "$key" "$tmp"/debs/flarefs_"$second"_*.deb
 listed "$second"
 in_container apt-get -q update

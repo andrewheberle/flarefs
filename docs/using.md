@@ -11,6 +11,7 @@ On **Debian and Ubuntu**, on amd64 or arm64, install the client from the apt rep
 ```sh
 sudo install -d -m 755 /etc/apt/keyrings
 sudo curl -fsSL https://packages.hebs.net.au/flarefs/pubkey.gpg -o /etc/apt/keyrings/flarefs.asc
+sudo chmod 644 /etc/apt/keyrings/flarefs.asc
 echo "deb [signed-by=/etc/apt/keyrings/flarefs.asc] https://packages.hebs.net.au/flarefs stable main" |
   sudo tee /etc/apt/sources.list.d/flarefs.list
 sudo apt update

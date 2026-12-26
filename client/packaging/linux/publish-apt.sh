@@ -72,6 +72,9 @@ cat "$tmp/list"
 for listed in $(awk '$1 == "flarefs" { print $2 }' "$tmp/list"); do
 	if dpkg --compare-versions "$listed" gt "$version"; then
 		echo "It has $listed, which is newer than $version, so nothing changes"
+		# A run for the newer version was cut off between architectures.
+		[ "$(awk '$1 == "flarefs" { print $2 }' "$tmp/list" | sort -u | wc -l)" -eq 1 ] ||
+			echo "WARNING: its architectures list different versions: run the newest release's job again" >&2
 		exit 0
 	fi
 done

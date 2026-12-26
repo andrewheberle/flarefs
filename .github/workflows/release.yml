@@ -335,10 +335,12 @@ jobs:
     environment: release
     permissions:
       contents: read
-    # For every tag, so that two releases don't race on the index.
+    # For every tag, so that two releases don't race on the index. A waiting
+    # job is cancelled by the next one unless they queue.
     concurrency:
       group: apt-repository
       cancel-in-progress: false
+      queue: max
     steps:
       # Only whether each secret is set, not its value.
       - name: Check the release environment
