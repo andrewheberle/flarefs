@@ -302,6 +302,7 @@ type ExportedRecord struct {
 	//	*ExportedRecord_Page
 	//	*ExportedRecord_NamesLeft
 	//	*ExportedRecord_NamesKept
+	//	*ExportedRecord_DeletedFolder
 	Kind          isExportedRecord_Kind `protobuf_oneof:"kind"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -398,6 +399,15 @@ func (x *ExportedRecord) GetNamesKept() *ExportedNamesKept {
 	return nil
 }
 
+func (x *ExportedRecord) GetDeletedFolder() *ExportedDeletedFolder {
+	if x != nil {
+		if x, ok := x.Kind.(*ExportedRecord_DeletedFolder); ok {
+			return x.DeletedFolder
+		}
+	}
+	return nil
+}
+
 type isExportedRecord_Kind interface {
 	isExportedRecord_Kind()
 }
@@ -426,6 +436,10 @@ type ExportedRecord_NamesKept struct {
 	NamesKept *ExportedNamesKept `protobuf:"bytes,6,opt,name=names_kept,json=namesKept,proto3,oneof"`
 }
 
+type ExportedRecord_DeletedFolder struct {
+	DeletedFolder *ExportedDeletedFolder `protobuf:"bytes,7,opt,name=deleted_folder,json=deletedFolder,proto3,oneof"`
+}
+
 func (*ExportedRecord_Entry) isExportedRecord_Kind() {}
 
 func (*ExportedRecord_History) isExportedRecord_Kind() {}
@@ -437,6 +451,8 @@ func (*ExportedRecord_Page) isExportedRecord_Kind() {}
 func (*ExportedRecord_NamesLeft) isExportedRecord_Kind() {}
 
 func (*ExportedRecord_NamesKept) isExportedRecord_Kind() {}
+
+func (*ExportedRecord_DeletedFolder) isExportedRecord_Kind() {}
 
 // A file or folder.
 type ExportedEntry struct {
@@ -933,6 +949,121 @@ func (x *ExportedDeletion) GetMachine() string {
 	return ""
 }
 
+// A deleted folder, kept for 30 days after the delete, or until it's restored
+// or another folder at its path is deleted.
+type ExportedDeletedFolder struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The folder's ID.
+	Id uint64 `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
+	// The path it had from the root, as names joined by "/".
+	Path string `protobuf:"bytes,2,opt,name=path,proto3" json:"path,omitempty"`
+	// On the server's clock.
+	DeletedNs int64 `protobuf:"varint,3,opt,name=deleted_ns,json=deletedNs,proto3" json:"deleted_ns,omitempty"`
+	// As an ExportedEntry's, as they were at the delete.
+	Attributes uint32 `protobuf:"varint,4,opt,name=attributes,proto3" json:"attributes,omitempty"`
+	CreatedNs  int64  `protobuf:"varint,5,opt,name=created_ns,json=createdNs,proto3" json:"created_ns,omitempty"`
+	WrittenNs  int64  `protobuf:"varint,6,opt,name=written_ns,json=writtenNs,proto3" json:"written_ns,omitempty"`
+	// Who deleted it, where that's known.
+	Principal     *string `protobuf:"bytes,7,opt,name=principal,proto3,oneof" json:"principal,omitempty"`
+	Device        *string `protobuf:"bytes,8,opt,name=device,proto3,oneof" json:"device,omitempty"`
+	Machine       *string `protobuf:"bytes,9,opt,name=machine,proto3,oneof" json:"machine,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ExportedDeletedFolder) Reset() {
+	*x = ExportedDeletedFolder{}
+	mi := &file_flarefs_v1_export_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ExportedDeletedFolder) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ExportedDeletedFolder) ProtoMessage() {}
+
+func (x *ExportedDeletedFolder) ProtoReflect() protoreflect.Message {
+	mi := &file_flarefs_v1_export_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ExportedDeletedFolder.ProtoReflect.Descriptor instead.
+func (*ExportedDeletedFolder) Descriptor() ([]byte, []int) {
+	return file_flarefs_v1_export_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *ExportedDeletedFolder) GetId() uint64 {
+	if x != nil {
+		return x.Id
+	}
+	return 0
+}
+
+func (x *ExportedDeletedFolder) GetPath() string {
+	if x != nil {
+		return x.Path
+	}
+	return ""
+}
+
+func (x *ExportedDeletedFolder) GetDeletedNs() int64 {
+	if x != nil {
+		return x.DeletedNs
+	}
+	return 0
+}
+
+func (x *ExportedDeletedFolder) GetAttributes() uint32 {
+	if x != nil {
+		return x.Attributes
+	}
+	return 0
+}
+
+func (x *ExportedDeletedFolder) GetCreatedNs() int64 {
+	if x != nil {
+		return x.CreatedNs
+	}
+	return 0
+}
+
+func (x *ExportedDeletedFolder) GetWrittenNs() int64 {
+	if x != nil {
+		return x.WrittenNs
+	}
+	return 0
+}
+
+func (x *ExportedDeletedFolder) GetPrincipal() string {
+	if x != nil && x.Principal != nil {
+		return *x.Principal
+	}
+	return ""
+}
+
+func (x *ExportedDeletedFolder) GetDevice() string {
+	if x != nil && x.Device != nil {
+		return *x.Device
+	}
+	return ""
+}
+
+func (x *ExportedDeletedFolder) GetMachine() string {
+	if x != nil && x.Machine != nil {
+		return *x.Machine
+	}
+	return ""
+}
+
 // Which hours' names left the Volume keeps, as it keeps them for 30 days.
 // Every export gives this record, which needs each of those hours'
 // ExportedNamesLeft records, so they go from a snapshot as they expire.
@@ -946,7 +1077,7 @@ type ExportedNamesKept struct {
 
 func (x *ExportedNamesKept) Reset() {
 	*x = ExportedNamesKept{}
-	mi := &file_flarefs_v1_export_proto_msgTypes[8]
+	mi := &file_flarefs_v1_export_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -958,7 +1089,7 @@ func (x *ExportedNamesKept) String() string {
 func (*ExportedNamesKept) ProtoMessage() {}
 
 func (x *ExportedNamesKept) ProtoReflect() protoreflect.Message {
-	mi := &file_flarefs_v1_export_proto_msgTypes[8]
+	mi := &file_flarefs_v1_export_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -971,7 +1102,7 @@ func (x *ExportedNamesKept) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExportedNamesKept.ProtoReflect.Descriptor instead.
 func (*ExportedNamesKept) Descriptor() ([]byte, []int) {
-	return file_flarefs_v1_export_proto_rawDescGZIP(), []int{8}
+	return file_flarefs_v1_export_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *ExportedNamesKept) GetHours() []uint64 {
@@ -996,7 +1127,7 @@ type ExportedNamesLeft struct {
 
 func (x *ExportedNamesLeft) Reset() {
 	*x = ExportedNamesLeft{}
-	mi := &file_flarefs_v1_export_proto_msgTypes[9]
+	mi := &file_flarefs_v1_export_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1008,7 +1139,7 @@ func (x *ExportedNamesLeft) String() string {
 func (*ExportedNamesLeft) ProtoMessage() {}
 
 func (x *ExportedNamesLeft) ProtoReflect() protoreflect.Message {
-	mi := &file_flarefs_v1_export_proto_msgTypes[9]
+	mi := &file_flarefs_v1_export_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1021,7 +1152,7 @@ func (x *ExportedNamesLeft) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExportedNamesLeft.ProtoReflect.Descriptor instead.
 func (*ExportedNamesLeft) Descriptor() ([]byte, []int) {
-	return file_flarefs_v1_export_proto_rawDescGZIP(), []int{9}
+	return file_flarefs_v1_export_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *ExportedNamesLeft) GetHour() uint64 {
@@ -1064,7 +1195,7 @@ type ExportedNameLeft struct {
 
 func (x *ExportedNameLeft) Reset() {
 	*x = ExportedNameLeft{}
-	mi := &file_flarefs_v1_export_proto_msgTypes[10]
+	mi := &file_flarefs_v1_export_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1076,7 +1207,7 @@ func (x *ExportedNameLeft) String() string {
 func (*ExportedNameLeft) ProtoMessage() {}
 
 func (x *ExportedNameLeft) ProtoReflect() protoreflect.Message {
-	mi := &file_flarefs_v1_export_proto_msgTypes[10]
+	mi := &file_flarefs_v1_export_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1089,7 +1220,7 @@ func (x *ExportedNameLeft) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExportedNameLeft.ProtoReflect.Descriptor instead.
 func (*ExportedNameLeft) Descriptor() ([]byte, []int) {
-	return file_flarefs_v1_export_proto_rawDescGZIP(), []int{10}
+	return file_flarefs_v1_export_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *ExportedNameLeft) GetFileId() uint64 {
@@ -1157,7 +1288,7 @@ type ExportedExtents struct {
 
 func (x *ExportedExtents) Reset() {
 	*x = ExportedExtents{}
-	mi := &file_flarefs_v1_export_proto_msgTypes[11]
+	mi := &file_flarefs_v1_export_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1169,7 +1300,7 @@ func (x *ExportedExtents) String() string {
 func (*ExportedExtents) ProtoMessage() {}
 
 func (x *ExportedExtents) ProtoReflect() protoreflect.Message {
-	mi := &file_flarefs_v1_export_proto_msgTypes[11]
+	mi := &file_flarefs_v1_export_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1182,7 +1313,7 @@ func (x *ExportedExtents) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExportedExtents.ProtoReflect.Descriptor instead.
 func (*ExportedExtents) Descriptor() ([]byte, []int) {
-	return file_flarefs_v1_export_proto_rawDescGZIP(), []int{11}
+	return file_flarefs_v1_export_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *ExportedExtents) GetFileId() uint64 {
@@ -1256,7 +1387,7 @@ type ExportedPage struct {
 
 func (x *ExportedPage) Reset() {
 	*x = ExportedPage{}
-	mi := &file_flarefs_v1_export_proto_msgTypes[12]
+	mi := &file_flarefs_v1_export_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1268,7 +1399,7 @@ func (x *ExportedPage) String() string {
 func (*ExportedPage) ProtoMessage() {}
 
 func (x *ExportedPage) ProtoReflect() protoreflect.Message {
-	mi := &file_flarefs_v1_export_proto_msgTypes[12]
+	mi := &file_flarefs_v1_export_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1281,7 +1412,7 @@ func (x *ExportedPage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExportedPage.ProtoReflect.Descriptor instead.
 func (*ExportedPage) Descriptor() ([]byte, []int) {
-	return file_flarefs_v1_export_proto_rawDescGZIP(), []int{12}
+	return file_flarefs_v1_export_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *ExportedPage) GetExtents() []byte {
@@ -1315,7 +1446,7 @@ const file_flarefs_v1_export_proto_rawDesc = "" +
 	"\x06sealed\x18\x02 \x01(\fR\x06sealed\x12\x12\n" +
 	"\x04root\x18\x03 \x01(\bR\x04root\x12\x18\n" +
 	"\arecords\x18\x04 \x01(\fR\arecords\x12\x16\n" +
-	"\x06chunks\x18\x05 \x01(\fR\x06chunks\"\xed\x02\n" +
+	"\x06chunks\x18\x05 \x01(\fR\x06chunks\"\xb9\x03\n" +
 	"\x0eExportedRecord\x121\n" +
 	"\x05entry\x18\x01 \x01(\v2\x19.flarefs.v1.ExportedEntryH\x00R\x05entry\x127\n" +
 	"\ahistory\x18\x02 \x01(\v2\x1b.flarefs.v1.ExportedHistoryH\x00R\ahistory\x127\n" +
@@ -1324,7 +1455,8 @@ const file_flarefs_v1_export_proto_rawDesc = "" +
 	"\n" +
 	"names_left\x18\x05 \x01(\v2\x1d.flarefs.v1.ExportedNamesLeftH\x00R\tnamesLeft\x12>\n" +
 	"\n" +
-	"names_kept\x18\x06 \x01(\v2\x1d.flarefs.v1.ExportedNamesKeptH\x00R\tnamesKeptB\x06\n" +
+	"names_kept\x18\x06 \x01(\v2\x1d.flarefs.v1.ExportedNamesKeptH\x00R\tnamesKept\x12J\n" +
+	"\x0edeleted_folder\x18\a \x01(\v2!.flarefs.v1.ExportedDeletedFolderH\x00R\rdeletedFolderB\x06\n" +
 	"\x04kind\"\xf0\x03\n" +
 	"\rExportedEntry\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x16\n" +
@@ -1406,6 +1538,26 @@ const file_flarefs_v1_export_proto_rawDesc = "" +
 	"_principalB\t\n" +
 	"\a_deviceB\n" +
 	"\n" +
+	"\b_machine\"\xbc\x02\n" +
+	"\x15ExportedDeletedFolder\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x12\n" +
+	"\x04path\x18\x02 \x01(\tR\x04path\x12\x1d\n" +
+	"\n" +
+	"deleted_ns\x18\x03 \x01(\x03R\tdeletedNs\x12\x1e\n" +
+	"\n" +
+	"attributes\x18\x04 \x01(\rR\n" +
+	"attributes\x12\x1d\n" +
+	"\n" +
+	"created_ns\x18\x05 \x01(\x03R\tcreatedNs\x12\x1d\n" +
+	"\n" +
+	"written_ns\x18\x06 \x01(\x03R\twrittenNs\x12!\n" +
+	"\tprincipal\x18\a \x01(\tH\x00R\tprincipal\x88\x01\x01\x12\x1b\n" +
+	"\x06device\x18\b \x01(\tH\x01R\x06device\x88\x01\x01\x12\x1d\n" +
+	"\amachine\x18\t \x01(\tH\x02R\amachine\x88\x01\x01B\f\n" +
+	"\n" +
+	"_principalB\t\n" +
+	"\a_deviceB\n" +
+	"\n" +
 	"\b_machine\")\n" +
 	"\x11ExportedNamesKept\x12\x14\n" +
 	"\x05hours\x18\x01 \x03(\x04R\x05hours\"o\n" +
@@ -1452,41 +1604,43 @@ func file_flarefs_v1_export_proto_rawDescGZIP() []byte {
 	return file_flarefs_v1_export_proto_rawDescData
 }
 
-var file_flarefs_v1_export_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
+var file_flarefs_v1_export_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
 var file_flarefs_v1_export_proto_goTypes = []any{
-	(*ExportPage)(nil),         // 0: flarefs.v1.ExportPage
-	(*WrappedKey)(nil),         // 1: flarefs.v1.WrappedKey
-	(*ExportRecord)(nil),       // 2: flarefs.v1.ExportRecord
-	(*ExportedRecord)(nil),     // 3: flarefs.v1.ExportedRecord
-	(*ExportedEntry)(nil),      // 4: flarefs.v1.ExportedEntry
-	(*ExportedHistory)(nil),    // 5: flarefs.v1.ExportedHistory
-	(*ExportedGeneration)(nil), // 6: flarefs.v1.ExportedGeneration
-	(*ExportedDeletion)(nil),   // 7: flarefs.v1.ExportedDeletion
-	(*ExportedNamesKept)(nil),  // 8: flarefs.v1.ExportedNamesKept
-	(*ExportedNamesLeft)(nil),  // 9: flarefs.v1.ExportedNamesLeft
-	(*ExportedNameLeft)(nil),   // 10: flarefs.v1.ExportedNameLeft
-	(*ExportedExtents)(nil),    // 11: flarefs.v1.ExportedExtents
-	(*ExportedPage)(nil),       // 12: flarefs.v1.ExportedPage
-	(Kind)(0),                  // 13: flarefs.v1.Kind
+	(*ExportPage)(nil),            // 0: flarefs.v1.ExportPage
+	(*WrappedKey)(nil),            // 1: flarefs.v1.WrappedKey
+	(*ExportRecord)(nil),          // 2: flarefs.v1.ExportRecord
+	(*ExportedRecord)(nil),        // 3: flarefs.v1.ExportedRecord
+	(*ExportedEntry)(nil),         // 4: flarefs.v1.ExportedEntry
+	(*ExportedHistory)(nil),       // 5: flarefs.v1.ExportedHistory
+	(*ExportedGeneration)(nil),    // 6: flarefs.v1.ExportedGeneration
+	(*ExportedDeletion)(nil),      // 7: flarefs.v1.ExportedDeletion
+	(*ExportedDeletedFolder)(nil), // 8: flarefs.v1.ExportedDeletedFolder
+	(*ExportedNamesKept)(nil),     // 9: flarefs.v1.ExportedNamesKept
+	(*ExportedNamesLeft)(nil),     // 10: flarefs.v1.ExportedNamesLeft
+	(*ExportedNameLeft)(nil),      // 11: flarefs.v1.ExportedNameLeft
+	(*ExportedExtents)(nil),       // 12: flarefs.v1.ExportedExtents
+	(*ExportedPage)(nil),          // 13: flarefs.v1.ExportedPage
+	(Kind)(0),                     // 14: flarefs.v1.Kind
 }
 var file_flarefs_v1_export_proto_depIdxs = []int32{
 	1,  // 0: flarefs.v1.ExportPage.key:type_name -> flarefs.v1.WrappedKey
 	2,  // 1: flarefs.v1.ExportPage.records:type_name -> flarefs.v1.ExportRecord
 	4,  // 2: flarefs.v1.ExportedRecord.entry:type_name -> flarefs.v1.ExportedEntry
 	5,  // 3: flarefs.v1.ExportedRecord.history:type_name -> flarefs.v1.ExportedHistory
-	11, // 4: flarefs.v1.ExportedRecord.extents:type_name -> flarefs.v1.ExportedExtents
-	12, // 5: flarefs.v1.ExportedRecord.page:type_name -> flarefs.v1.ExportedPage
-	9,  // 6: flarefs.v1.ExportedRecord.names_left:type_name -> flarefs.v1.ExportedNamesLeft
-	8,  // 7: flarefs.v1.ExportedRecord.names_kept:type_name -> flarefs.v1.ExportedNamesKept
-	13, // 8: flarefs.v1.ExportedEntry.kind:type_name -> flarefs.v1.Kind
-	6,  // 9: flarefs.v1.ExportedHistory.generations:type_name -> flarefs.v1.ExportedGeneration
-	7,  // 10: flarefs.v1.ExportedHistory.deleted:type_name -> flarefs.v1.ExportedDeletion
-	10, // 11: flarefs.v1.ExportedNamesLeft.names:type_name -> flarefs.v1.ExportedNameLeft
-	12, // [12:12] is the sub-list for method output_type
-	12, // [12:12] is the sub-list for method input_type
-	12, // [12:12] is the sub-list for extension type_name
-	12, // [12:12] is the sub-list for extension extendee
-	0,  // [0:12] is the sub-list for field type_name
+	12, // 4: flarefs.v1.ExportedRecord.extents:type_name -> flarefs.v1.ExportedExtents
+	13, // 5: flarefs.v1.ExportedRecord.page:type_name -> flarefs.v1.ExportedPage
+	10, // 6: flarefs.v1.ExportedRecord.names_left:type_name -> flarefs.v1.ExportedNamesLeft
+	9,  // 7: flarefs.v1.ExportedRecord.names_kept:type_name -> flarefs.v1.ExportedNamesKept
+	8,  // 8: flarefs.v1.ExportedRecord.deleted_folder:type_name -> flarefs.v1.ExportedDeletedFolder
+	14, // 9: flarefs.v1.ExportedEntry.kind:type_name -> flarefs.v1.Kind
+	6,  // 10: flarefs.v1.ExportedHistory.generations:type_name -> flarefs.v1.ExportedGeneration
+	7,  // 11: flarefs.v1.ExportedHistory.deleted:type_name -> flarefs.v1.ExportedDeletion
+	11, // 12: flarefs.v1.ExportedNamesLeft.names:type_name -> flarefs.v1.ExportedNameLeft
+	13, // [13:13] is the sub-list for method output_type
+	13, // [13:13] is the sub-list for method input_type
+	13, // [13:13] is the sub-list for extension type_name
+	13, // [13:13] is the sub-list for extension extendee
+	0,  // [0:13] is the sub-list for field type_name
 }
 
 func init() { file_flarefs_v1_export_proto_init() }
@@ -1506,12 +1660,14 @@ func file_flarefs_v1_export_proto_init() {
 		(*ExportedRecord_Page)(nil),
 		(*ExportedRecord_NamesLeft)(nil),
 		(*ExportedRecord_NamesKept)(nil),
+		(*ExportedRecord_DeletedFolder)(nil),
 	}
 	file_flarefs_v1_export_proto_msgTypes[4].OneofWrappers = []any{}
 	file_flarefs_v1_export_proto_msgTypes[6].OneofWrappers = []any{}
 	file_flarefs_v1_export_proto_msgTypes[7].OneofWrappers = []any{}
-	file_flarefs_v1_export_proto_msgTypes[10].OneofWrappers = []any{}
-	file_flarefs_v1_export_proto_msgTypes[11].OneofWrappers = []any{
+	file_flarefs_v1_export_proto_msgTypes[8].OneofWrappers = []any{}
+	file_flarefs_v1_export_proto_msgTypes[11].OneofWrappers = []any{}
+	file_flarefs_v1_export_proto_msgTypes[12].OneofWrappers = []any{
 		(*ExportedExtents_Extents)(nil),
 		(*ExportedExtents_Index)(nil),
 	}
@@ -1521,7 +1677,7 @@ func file_flarefs_v1_export_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_flarefs_v1_export_proto_rawDesc), len(file_flarefs_v1_export_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   13,
+			NumMessages:   14,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

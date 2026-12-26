@@ -23,7 +23,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file flarefs/v1/export.proto.
  */
 export const file_flarefs_v1_export: GenFile = /*@__PURE__*/
-  fileDesc("ChdmbGFyZWZzL3YxL2V4cG9ydC5wcm90bxIKZmxhcmVmcy52MSKOAQoKRXhwb3J0UGFnZRIjCgNrZXkYASABKAsyFi5mbGFyZWZzLnYxLldyYXBwZWRLZXkSKQoHcmVjb3JkcxgCIAMoCzIYLmZsYXJlZnMudjEuRXhwb3J0UmVjb3JkEhAKBmN1cnNvchgDIAEoCUgAEhIKCGZpbmlzaGVkGAQgASgJSABCCgoIcHJvZ3Jlc3MiPAoKV3JhcHBlZEtleRIKCgJpZBgBIAEoCRIPCgd3cmFwcGVkGAIgASgMEhEKCW1hc3Rlcl9pZBgDIAEoCSJaCgxFeHBvcnRSZWNvcmQSCwoDa2V5GAEgASgMEg4KBnNlYWxlZBgCIAEoDBIMCgRyb290GAMgASgIEg8KB3JlY29yZHMYBCABKAwSDgoGY2h1bmtzGAUgASgMIrgCCg5FeHBvcnRlZFJlY29yZBIqCgVlbnRyeRgBIAEoCzIZLmZsYXJlZnMudjEuRXhwb3J0ZWRFbnRyeUgAEi4KB2hpc3RvcnkYAiABKAsyGy5mbGFyZWZzLnYxLkV4cG9ydGVkSGlzdG9yeUgAEi4KB2V4dGVudHMYAyABKAsyGy5mbGFyZWZzLnYxLkV4cG9ydGVkRXh0ZW50c0gAEigKBHBhZ2UYBCABKAsyGC5mbGFyZWZzLnYxLkV4cG9ydGVkUGFnZUgAEjMKCm5hbWVzX2xlZnQYBSABKAsyHS5mbGFyZWZzLnYxLkV4cG9ydGVkTmFtZXNMZWZ0SAASMwoKbmFtZXNfa2VwdBgGIAEoCzIdLmZsYXJlZnMudjEuRXhwb3J0ZWROYW1lc0tlcHRIAEIGCgRraW5kIuoCCg1FeHBvcnRlZEVudHJ5EgoKAmlkGAEgASgEEg4KBnBhcmVudBgCIAEoBBIMCgRuYW1lGAMgASgJEh4KBGtpbmQYBCABKA4yEC5mbGFyZWZzLnYxLktpbmQSDAoEc2l6ZRgFIAEoBBISCgpnZW5lcmF0aW9uGAYgASgEEhIKCmF0dHJpYnV0ZXMYByABKA0SEgoKY3JlYXRlZF9ucxgIIAEoAxISCgp3cml0dGVuX25zGAkgASgDEhIKCmNoYW5nZWRfbnMYCiABKAMSDwoHbGluZWFnZRgLIAEoBBIUCgdtYWNoaW5lGAwgASgJSACIAQESFgoJYmVjYW1lX25zGA0gASgDSAGIAQESFgoJcHJpbmNpcGFsGA4gASgJSAKIAQESEwoGZGV2aWNlGA8gASgJSAOIAQFCCgoIX21hY2hpbmVCDAoKX2JlY2FtZV9uc0IMCgpfcHJpbmNpcGFsQgkKB19kZXZpY2UiowEKD0V4cG9ydGVkSGlzdG9yeRIPCgdsaW5lYWdlGAEgASgEEjMKC2dlbmVyYXRpb25zGAIgAygLMh4uZmxhcmVmcy52MS5FeHBvcnRlZEdlbmVyYXRpb24SLQoHZGVsZXRlZBgDIAEoCzIcLmZsYXJlZnMudjEuRXhwb3J0ZWREZWxldGlvbhIMCgRwYXJ0GAQgASgNEg0KBXBhcnRzGAUgASgNIu4CChJFeHBvcnRlZEdlbmVyYXRpb24SDwoHZmlsZV9pZBgBIAEoBBISCgpnZW5lcmF0aW9uGAIgASgEEgwKBHNpemUYAyABKAQSEgoKY3JlYXRlZF9ucxgEIAEoAxISCgp3cml0dGVuX25zGAUgASgDEhIKCmNoYW5nZWRfbnMYBiABKAMSFQoNc3VwZXJzZWRlZF9ucxgHIAEoAxIUCgdtYWNoaW5lGAggASgJSACIAQESDgoGcGFyZW50GAkgASgEEgwKBG5hbWUYCiABKAkSFwoKYXR0cmlidXRlcxgLIAEoDUgBiAEBEhYKCWJlY2FtZV9ucxgMIAEoA0gCiAEBEhYKCXByaW5jaXBhbBgNIAEoCUgDiAEBEhMKBmRldmljZRgOIAEoCUgEiAEBQgoKCF9tYWNoaW5lQg0KC19hdHRyaWJ1dGVzQgwKCl9iZWNhbWVfbnNCDAoKX3ByaW5jaXBhbEIJCgdfZGV2aWNlIqgBChBFeHBvcnRlZERlbGV0aW9uEgoKAmlkGAEgASgEEgwKBHBhdGgYAiABKAkSEgoKZGVsZXRlZF9ucxgDIAEoAxIWCglwcmluY2lwYWwYBCABKAlIAIgBARITCgZkZXZpY2UYBSABKAlIAYgBARIUCgdtYWNoaW5lGAYgASgJSAKIAQFCDAoKX3ByaW5jaXBhbEIJCgdfZGV2aWNlQgoKCF9tYWNoaW5lIiIKEUV4cG9ydGVkTmFtZXNLZXB0Eg0KBWhvdXJzGAEgAygEIlwKEUV4cG9ydGVkTmFtZXNMZWZ0EgwKBGhvdXIYASABKAQSKwoFbmFtZXMYAiADKAsyHC5mbGFyZWZzLnYxLkV4cG9ydGVkTmFtZUxlZnQSDAoEcGFydBgDIAEoDSK6AQoQRXhwb3J0ZWROYW1lTGVmdBIPCgdmaWxlX2lkGAEgASgEEg4KBnBhcmVudBgCIAEoBBIMCgRuYW1lGAMgASgJEg8KB2xlZnRfbnMYBCABKAMSFgoJcHJpbmNpcGFsGAUgASgJSACIAQESEwoGZGV2aWNlGAYgASgJSAGIAQESFAoHbWFjaGluZRgHIAEoCUgCiAEBQgwKCl9wcmluY2lwYWxCCQoHX2RldmljZUIKCghfbWFjaGluZSJiCg9FeHBvcnRlZEV4dGVudHMSDwoHZmlsZV9pZBgBIAEoBBISCgpnZW5lcmF0aW9uGAIgASgEEhEKB2V4dGVudHMYAyABKAxIABIPCgVpbmRleBgEIAEoDEgAQgYKBGxpc3QiHwoMRXhwb3J0ZWRQYWdlEg8KB2V4dGVudHMYASABKAxiBnByb3RvMw", [file_flarefs_v1_flarefs]);
+  fileDesc("ChdmbGFyZWZzL3YxL2V4cG9ydC5wcm90bxIKZmxhcmVmcy52MSKOAQoKRXhwb3J0UGFnZRIjCgNrZXkYASABKAsyFi5mbGFyZWZzLnYxLldyYXBwZWRLZXkSKQoHcmVjb3JkcxgCIAMoCzIYLmZsYXJlZnMudjEuRXhwb3J0UmVjb3JkEhAKBmN1cnNvchgDIAEoCUgAEhIKCGZpbmlzaGVkGAQgASgJSABCCgoIcHJvZ3Jlc3MiPAoKV3JhcHBlZEtleRIKCgJpZBgBIAEoCRIPCgd3cmFwcGVkGAIgASgMEhEKCW1hc3Rlcl9pZBgDIAEoCSJaCgxFeHBvcnRSZWNvcmQSCwoDa2V5GAEgASgMEg4KBnNlYWxlZBgCIAEoDBIMCgRyb290GAMgASgIEg8KB3JlY29yZHMYBCABKAwSDgoGY2h1bmtzGAUgASgMIvUCCg5FeHBvcnRlZFJlY29yZBIqCgVlbnRyeRgBIAEoCzIZLmZsYXJlZnMudjEuRXhwb3J0ZWRFbnRyeUgAEi4KB2hpc3RvcnkYAiABKAsyGy5mbGFyZWZzLnYxLkV4cG9ydGVkSGlzdG9yeUgAEi4KB2V4dGVudHMYAyABKAsyGy5mbGFyZWZzLnYxLkV4cG9ydGVkRXh0ZW50c0gAEigKBHBhZ2UYBCABKAsyGC5mbGFyZWZzLnYxLkV4cG9ydGVkUGFnZUgAEjMKCm5hbWVzX2xlZnQYBSABKAsyHS5mbGFyZWZzLnYxLkV4cG9ydGVkTmFtZXNMZWZ0SAASMwoKbmFtZXNfa2VwdBgGIAEoCzIdLmZsYXJlZnMudjEuRXhwb3J0ZWROYW1lc0tlcHRIABI7Cg5kZWxldGVkX2ZvbGRlchgHIAEoCzIhLmZsYXJlZnMudjEuRXhwb3J0ZWREZWxldGVkRm9sZGVySABCBgoEa2luZCLqAgoNRXhwb3J0ZWRFbnRyeRIKCgJpZBgBIAEoBBIOCgZwYXJlbnQYAiABKAQSDAoEbmFtZRgDIAEoCRIeCgRraW5kGAQgASgOMhAuZmxhcmVmcy52MS5LaW5kEgwKBHNpemUYBSABKAQSEgoKZ2VuZXJhdGlvbhgGIAEoBBISCgphdHRyaWJ1dGVzGAcgASgNEhIKCmNyZWF0ZWRfbnMYCCABKAMSEgoKd3JpdHRlbl9ucxgJIAEoAxISCgpjaGFuZ2VkX25zGAogASgDEg8KB2xpbmVhZ2UYCyABKAQSFAoHbWFjaGluZRgMIAEoCUgAiAEBEhYKCWJlY2FtZV9ucxgNIAEoA0gBiAEBEhYKCXByaW5jaXBhbBgOIAEoCUgCiAEBEhMKBmRldmljZRgPIAEoCUgDiAEBQgoKCF9tYWNoaW5lQgwKCl9iZWNhbWVfbnNCDAoKX3ByaW5jaXBhbEIJCgdfZGV2aWNlIqMBCg9FeHBvcnRlZEhpc3RvcnkSDwoHbGluZWFnZRgBIAEoBBIzCgtnZW5lcmF0aW9ucxgCIAMoCzIeLmZsYXJlZnMudjEuRXhwb3J0ZWRHZW5lcmF0aW9uEi0KB2RlbGV0ZWQYAyABKAsyHC5mbGFyZWZzLnYxLkV4cG9ydGVkRGVsZXRpb24SDAoEcGFydBgEIAEoDRINCgVwYXJ0cxgFIAEoDSLuAgoSRXhwb3J0ZWRHZW5lcmF0aW9uEg8KB2ZpbGVfaWQYASABKAQSEgoKZ2VuZXJhdGlvbhgCIAEoBBIMCgRzaXplGAMgASgEEhIKCmNyZWF0ZWRfbnMYBCABKAMSEgoKd3JpdHRlbl9ucxgFIAEoAxISCgpjaGFuZ2VkX25zGAYgASgDEhUKDXN1cGVyc2VkZWRfbnMYByABKAMSFAoHbWFjaGluZRgIIAEoCUgAiAEBEg4KBnBhcmVudBgJIAEoBBIMCgRuYW1lGAogASgJEhcKCmF0dHJpYnV0ZXMYCyABKA1IAYgBARIWCgliZWNhbWVfbnMYDCABKANIAogBARIWCglwcmluY2lwYWwYDSABKAlIA4gBARITCgZkZXZpY2UYDiABKAlIBIgBAUIKCghfbWFjaGluZUINCgtfYXR0cmlidXRlc0IMCgpfYmVjYW1lX25zQgwKCl9wcmluY2lwYWxCCQoHX2RldmljZSKoAQoQRXhwb3J0ZWREZWxldGlvbhIKCgJpZBgBIAEoBBIMCgRwYXRoGAIgASgJEhIKCmRlbGV0ZWRfbnMYAyABKAMSFgoJcHJpbmNpcGFsGAQgASgJSACIAQESEwoGZGV2aWNlGAUgASgJSAGIAQESFAoHbWFjaGluZRgGIAEoCUgCiAEBQgwKCl9wcmluY2lwYWxCCQoHX2RldmljZUIKCghfbWFjaGluZSLpAQoVRXhwb3J0ZWREZWxldGVkRm9sZGVyEgoKAmlkGAEgASgEEgwKBHBhdGgYAiABKAkSEgoKZGVsZXRlZF9ucxgDIAEoAxISCgphdHRyaWJ1dGVzGAQgASgNEhIKCmNyZWF0ZWRfbnMYBSABKAMSEgoKd3JpdHRlbl9ucxgGIAEoAxIWCglwcmluY2lwYWwYByABKAlIAIgBARITCgZkZXZpY2UYCCABKAlIAYgBARIUCgdtYWNoaW5lGAkgASgJSAKIAQFCDAoKX3ByaW5jaXBhbEIJCgdfZGV2aWNlQgoKCF9tYWNoaW5lIiIKEUV4cG9ydGVkTmFtZXNLZXB0Eg0KBWhvdXJzGAEgAygEIlwKEUV4cG9ydGVkTmFtZXNMZWZ0EgwKBGhvdXIYASABKAQSKwoFbmFtZXMYAiADKAsyHC5mbGFyZWZzLnYxLkV4cG9ydGVkTmFtZUxlZnQSDAoEcGFydBgDIAEoDSK6AQoQRXhwb3J0ZWROYW1lTGVmdBIPCgdmaWxlX2lkGAEgASgEEg4KBnBhcmVudBgCIAEoBBIMCgRuYW1lGAMgASgJEg8KB2xlZnRfbnMYBCABKAMSFgoJcHJpbmNpcGFsGAUgASgJSACIAQESEwoGZGV2aWNlGAYgASgJSAGIAQESFAoHbWFjaGluZRgHIAEoCUgCiAEBQgwKCl9wcmluY2lwYWxCCQoHX2RldmljZUIKCghfbWFjaGluZSJiCg9FeHBvcnRlZEV4dGVudHMSDwoHZmlsZV9pZBgBIAEoBBISCgpnZW5lcmF0aW9uGAIgASgEEhEKB2V4dGVudHMYAyABKAxIABIPCgVpbmRleBgEIAEoDEgAQgYKBGxpc3QiHwoMRXhwb3J0ZWRQYWdlEg8KB2V4dGVudHMYASABKAxiBnByb3RvMw", [file_flarefs_v1_flarefs]);
 
 /**
  * One page of an export.
@@ -211,6 +211,12 @@ export type ExportedRecord = Message<"flarefs.v1.ExportedRecord"> & {
      */
     value: ExportedNamesKept;
     case: "namesKept";
+  } | {
+    /**
+     * @generated from field: flarefs.v1.ExportedDeletedFolder deleted_folder = 7;
+     */
+    value: ExportedDeletedFolder;
+    case: "deletedFolder";
   } | { case: undefined; value?: undefined };
 };
 
@@ -523,6 +529,76 @@ export const ExportedDeletionSchema: GenMessage<ExportedDeletion> = /*@__PURE__*
   messageDesc(file_flarefs_v1_export, 7);
 
 /**
+ * A deleted folder, kept for 30 days after the delete, or until it's restored
+ * or another folder at its path is deleted.
+ *
+ * @generated from message flarefs.v1.ExportedDeletedFolder
+ */
+export type ExportedDeletedFolder = Message<"flarefs.v1.ExportedDeletedFolder"> & {
+  /**
+   * The folder's ID.
+   *
+   * @generated from field: uint64 id = 1;
+   */
+  id: bigint;
+
+  /**
+   * The path it had from the root, as names joined by "/".
+   *
+   * @generated from field: string path = 2;
+   */
+  path: string;
+
+  /**
+   * On the server's clock.
+   *
+   * @generated from field: int64 deleted_ns = 3;
+   */
+  deletedNs: bigint;
+
+  /**
+   * As an ExportedEntry's, as they were at the delete.
+   *
+   * @generated from field: uint32 attributes = 4;
+   */
+  attributes: number;
+
+  /**
+   * @generated from field: int64 created_ns = 5;
+   */
+  createdNs: bigint;
+
+  /**
+   * @generated from field: int64 written_ns = 6;
+   */
+  writtenNs: bigint;
+
+  /**
+   * Who deleted it, where that's known.
+   *
+   * @generated from field: optional string principal = 7;
+   */
+  principal?: string | undefined;
+
+  /**
+   * @generated from field: optional string device = 8;
+   */
+  device?: string | undefined;
+
+  /**
+   * @generated from field: optional string machine = 9;
+   */
+  machine?: string | undefined;
+};
+
+/**
+ * Describes the message flarefs.v1.ExportedDeletedFolder.
+ * Use `create(ExportedDeletedFolderSchema)` to create a new message.
+ */
+export const ExportedDeletedFolderSchema: GenMessage<ExportedDeletedFolder> = /*@__PURE__*/
+  messageDesc(file_flarefs_v1_export, 8);
+
+/**
  * Which hours' names left the Volume keeps, as it keeps them for 30 days.
  * Every export gives this record, which needs each of those hours'
  * ExportedNamesLeft records, so they go from a snapshot as they expire.
@@ -543,7 +619,7 @@ export type ExportedNamesKept = Message<"flarefs.v1.ExportedNamesKept"> & {
  * Use `create(ExportedNamesKeptSchema)` to create a new message.
  */
 export const ExportedNamesKeptSchema: GenMessage<ExportedNamesKept> = /*@__PURE__*/
-  messageDesc(file_flarefs_v1_export, 8);
+  messageDesc(file_flarefs_v1_export, 9);
 
 /**
  * Some of the names files left in one hour, by a rename or a move.
@@ -578,7 +654,7 @@ export type ExportedNamesLeft = Message<"flarefs.v1.ExportedNamesLeft"> & {
  * Use `create(ExportedNamesLeftSchema)` to create a new message.
  */
 export const ExportedNamesLeftSchema: GenMessage<ExportedNamesLeft> = /*@__PURE__*/
-  messageDesc(file_flarefs_v1_export, 9);
+  messageDesc(file_flarefs_v1_export, 10);
 
 /**
  * A name a file left.
@@ -633,7 +709,7 @@ export type ExportedNameLeft = Message<"flarefs.v1.ExportedNameLeft"> & {
  * Use `create(ExportedNameLeftSchema)` to create a new message.
  */
 export const ExportedNameLeftSchema: GenMessage<ExportedNameLeft> = /*@__PURE__*/
-  messageDesc(file_flarefs_v1_export, 10);
+  messageDesc(file_flarefs_v1_export, 11);
 
 /**
  * A Generation's extent list (ADR 0039). It never changes.
@@ -681,7 +757,7 @@ export type ExportedExtents = Message<"flarefs.v1.ExportedExtents"> & {
  * Use `create(ExportedExtentsSchema)` to create a new message.
  */
 export const ExportedExtentsSchema: GenMessage<ExportedExtents> = /*@__PURE__*/
-  messageDesc(file_flarefs_v1_export, 11);
+  messageDesc(file_flarefs_v1_export, 12);
 
 /**
  * A page of an extent list, which lists can share.
@@ -702,5 +778,5 @@ export type ExportedPage = Message<"flarefs.v1.ExportedPage"> & {
  * Use `create(ExportedPageSchema)` to create a new message.
  */
 export const ExportedPageSchema: GenMessage<ExportedPage> = /*@__PURE__*/
-  messageDesc(file_flarefs_v1_export, 12);
+  messageDesc(file_flarefs_v1_export, 13);
 

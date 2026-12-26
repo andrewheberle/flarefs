@@ -1,4 +1,4 @@
-import { recordHistoryChange } from "./changes";
+import { recordFolderRecordGone, recordHistoryChange } from "./changes";
 import { removeExtents } from "./extents";
 import { nameKey } from "./names";
 
@@ -28,6 +28,10 @@ import { nameKey } from "./names";
  * A `departed` row records who deleted the file the same way, and
  * `names_left` keeps each name a file leaves by a rename or a move, with
  * who and when, for {@link NAMES_LEFT_KEPT_NS} (#366).
+ *
+ * A folder has no history, but each one deleted has a `departed_folders`
+ * row for {@link DELETED_KEPT_NS}, one for each path, so it can be listed
+ * and made again with the attributes and times it had (#674).
  */
 
 /** How long after a file leaves a name another taking it inherits its history: 15 seconds, as NTFS's tunneling. */
@@ -764,8 +768,132 @@ export function deletedPathKey(sql: SqlStorage, lineage: number): string | null 
   );
 }
 
+/** What a deleted folder is recorded with. */
+export interface FolderRecord {
+  /** Its ID, which no other folder or file ever has. */
+  readonly id: number;
+  /** From the root, one name per level. */
+  readonly path: readonly string[];
+  readonly attributes: number;
+  readonly createdNs: bigint;
+  /** When a name in it last changed, or a client set it: the delete of what it held moved it. */
+  readonly writtenNs: bigint;
+  /** On the object's clock. */
+  readonly deletedNs: bigint;
+  readonly deletedBy: ChangedBy;
+}
+
+/** Selects a {@link FolderRecord}'s columns, from `departed_folders`. */
+const FOLDER_COLUMNS = `ino, path, win_attrs, CAST(btime_ns AS TEXT) AS btime, CAST(mtime_ns AS TEXT) AS mtime,
+  CAST(deleted_ns AS TEXT) AS deleted, principal, device, machine`;
+
+/** A row of {@link FOLDER_COLUMNS}. */
+interface FolderRow extends Record<string, SqlStorageValue> {
+  ino: number;
+  path: string;
+  win_attrs: number;
+  btime: string;
+  mtime: string;
+  deleted: string;
+  principal: string | null;
+  device: string | null;
+  machine: string | null;
+}
+
+function toFolderRecord(row: FolderRow): FolderRecord {
+  return {
+    id: row.ino,
+    path: row.path.split("/"),
+    attributes: row.win_attrs,
+    createdNs: BigInt(row.btime),
+    writtenNs: BigInt(row.mtime),
+    deletedNs: BigInt(row.deleted),
+    deletedBy: byOf(row),
+  };
+}
+
+/** Records a folder being deleted, in place of any recorded at its path before. */
+export function departFolder(sql: SqlStorage, folder: FolderRecord): void {
+  const key = pathKey(folder.path);
+  const earlier = sql.exec<{ ino: number }>("SELECT ino FROM departed_folders WHERE path_key = ?", key).toArray()[0];
+  if (earlier !== undefined) {
+    recordFolderRecordGone(sql, earlier.ino, folder.deletedNs);
+  }
+  sql.exec(
+    `INSERT OR REPLACE INTO departed_folders
+       (path_key, ino, path, win_attrs, btime_ns, mtime_ns, deleted_ns, principal, device, machine)
+     VALUES (?, ?, ?, ?, CAST(? AS INTEGER), CAST(? AS INTEGER), CAST(? AS INTEGER), ?, ?, ?)`,
+    key,
+    folder.id,
+    folder.path.join("/"),
+    folder.attributes,
+    folder.createdNs.toString(),
+    folder.writtenNs.toString(),
+    folder.deletedNs.toString(),
+    folder.deletedBy.principal,
+    folder.deletedBy.device,
+    folder.deletedBy.machine,
+  );
+}
+
+/** Returns the record of the folder last deleted at `path`, or `null` if there's none. */
+export function folderDeletedAt(sql: SqlStorage, path: readonly string[]): FolderRecord | null {
+  const row = sql.exec<FolderRow>(`SELECT ${FOLDER_COLUMNS} FROM departed_folders WHERE path_key = ?`, pathKey(path)).toArray()[0];
+  return row === undefined ? null : toFolderRecord(row);
+}
+
+/**
+ * Returns the records of the deleted folders that had the IDs `ids`, by ID,
+ * leaving out those with none. It reads every record, once.
+ */
+export function deletedFolders(sql: SqlStorage, ids: readonly number[]): Map<number, FolderRecord> {
+  return new Map(
+    sql
+      .exec<FolderRow>(`SELECT ${FOLDER_COLUMNS} FROM departed_folders WHERE ino IN (SELECT value FROM json_each(?))`, JSON.stringify(ids))
+      .toArray()
+      .map((row) => [row.ino, toFolderRecord(row)]),
+  );
+}
+
+/** Returns the records of the deleted folders with an ID above `after`, in order. It reads every record. */
+export function* foldersAfter(sql: SqlStorage, after: number): Generator<FolderRecord> {
+  for (const row of sql.exec<FolderRow>(`SELECT ${FOLDER_COLUMNS} FROM departed_folders WHERE ino > ? ORDER BY ino`, after)) {
+    yield toFolderRecord(row);
+  }
+}
+
+/** Drops the record of a deleted folder that's made again at its path, at `now`. */
+export function folderReturned(sql: SqlStorage, folder: FolderRecord, now: bigint): void {
+  sql.exec("DELETE FROM departed_folders WHERE path_key = ?", pathKey(folder.path));
+  recordFolderRecordGone(sql, folder.id, now);
+}
+
+/**
+ * Removes up to `limit` of the records of folders deleted
+ * {@link DELETED_KEPT_NS} or longer before `started`, when the garbage
+ * collection run did. `now` is what the `changes` log records.
+ *
+ * @returns How many it removed.
+ */
+export function expireFolders(sql: SqlStorage, started: bigint, limit: number, now: bigint): number {
+  const gone = sql
+    .exec<{ ino: number }>(
+      `DELETE FROM departed_folders WHERE path_key IN
+         (SELECT path_key FROM departed_folders WHERE deleted_ns <= CAST(? AS INTEGER) LIMIT ?)
+       RETURNING ino`,
+      (started - DELETED_KEPT_NS).toString(),
+      limit,
+    )
+    .toArray();
+  for (const { ino } of gone) {
+    recordFolderRecordGone(sql, ino, now);
+  }
+  return gone.length;
+}
+
 /** A deleted file, as {@link listDeleted} returns it. */
 export interface DeletedFile {
+  readonly kind: "file";
   /** Its last ID. */
   readonly id: number;
   /** From the root, one name per level. */
@@ -778,24 +906,34 @@ export interface DeletedFile {
   readonly newest: HistoricGeneration;
 }
 
+/** A deleted folder, as {@link listDeleted} returns it. */
+export interface DeletedFolder extends FolderRecord {
+  readonly kind: "folder";
+}
+
+/** What {@link listDeleted} lists. */
+export type Deleted = DeletedFile | DeletedFolder;
+
 /** Where a page of {@link listDeleted} starts. */
 export interface DeletedPage {
   /** From the root, one name per level; empty for the whole Volume. */
   readonly prefix: readonly string[];
   readonly limit: number;
-  /** The last file of the previous page, or `null` for the first. */
+  /** The last file or folder of the previous page, or `null` for the first. */
   readonly after: { readonly deletedNs: bigint; readonly id: number } | null;
+  /** Whether to list deleted folders among the files. */
+  readonly folders: boolean;
 }
 
 /**
- * Returns a page of the deleted files at or under path `prefix`, newest
- * first by when each was deleted, then by ID, and whether more follow.
+ * Returns a page of the deleted files at or under path `prefix`, and of the
+ * deleted folders if the page has them, newest first by when each was
+ * deleted, then by ID, and whether more follow.
  * It reads every record of a delete, which is cheaper than an index by time
  * would be to write.
  */
-export function listDeleted(sql: SqlStorage, page: DeletedPage): { files: DeletedFile[]; more: boolean } {
-  // A record without history yet, for a file a Handle keeps open, isn't listed.
-  const conditions = ["EXISTS (SELECT 1 FROM history h WHERE h.lineage = departed.lineage)"];
+export function listDeleted(sql: SqlStorage, page: DeletedPage): { files: Deleted[]; more: boolean } {
+  const conditions: string[] = [];
   const params: (string | number)[] = [];
   if (page.prefix.length > 0) {
     const key = pathKey(page.prefix);
@@ -808,28 +946,35 @@ export function listDeleted(sql: SqlStorage, page: DeletedPage): { files: Delete
     conditions.push("(deleted_ns < CAST(? AS INTEGER) OR (deleted_ns = CAST(? AS INTEGER) AND ino < ?))");
     params.push(after, after, page.after.id);
   }
+  // The two tables' rows are put in order together, so a page ends at the
+  // same place whichever of them its last row is from. An ID is only ever
+  // one file's or folder's, so no two rows compare equal.
+  const where = (first: string): string => [first, ...conditions].join(" AND ");
+  // A record without history yet, for a file a Handle keeps open, isn't listed.
+  const files = `SELECT lineage, ino, path, 0 AS win_attrs, NULL AS btime, NULL AS mtime, deleted_ns, principal, device, machine FROM departed
+    WHERE ${where("EXISTS (SELECT 1 FROM history h WHERE h.lineage = departed.lineage)")}`;
+  const folders = `UNION ALL SELECT NULL, ino, path, win_attrs, CAST(btime_ns AS TEXT), CAST(mtime_ns AS TEXT), deleted_ns, principal, device, machine
+    FROM departed_folders WHERE ${where("TRUE")}`;
   const rows = sql
-    .exec<{
-      lineage: number;
-      ino: number;
-      path: string;
-      deleted: string;
-      principal: string | null;
-      device: string | null;
-      machine: string | null;
-    }>(
-      `SELECT lineage, ino, path, CAST(deleted_ns AS TEXT) AS deleted, principal, device, machine FROM departed
-       WHERE ${conditions.join(" AND ")}
+    .exec<FolderRow & { lineage: number | null }>(
+      `SELECT lineage, ino, path, win_attrs, btime, mtime, CAST(deleted_ns AS TEXT) AS deleted, principal, device, machine
+       FROM (${files} ${page.folders ? folders : ""})
        ORDER BY deleted_ns DESC, ino DESC LIMIT ?`,
       ...params,
+      ...(page.folders ? params : []),
       page.limit + 1,
     )
     .toArray();
-  const files: DeletedFile[] = [];
+  const listed: Deleted[] = [];
   for (const row of rows.slice(0, page.limit)) {
+    if (row.lineage === null) {
+      listed.push({ kind: "folder", ...toFolderRecord(row) });
+      continue;
+    }
     const newest = listGenerations(sql, row.lineage, 1)[0];
     if (newest !== undefined) {
-      files.push({
+      listed.push({
+        kind: "file",
         id: row.ino,
         path: row.path.split("/"),
         deletedNs: BigInt(row.deleted),
@@ -838,7 +983,7 @@ export function listDeleted(sql: SqlStorage, page: DeletedPage): { files: Delete
       });
     }
   }
-  return { files, more: rows.length > page.limit };
+  return { files: listed, more: rows.length > page.limit };
 }
 
 /** Returns the path of the file or folder `ino` from the root, one name per level. */

@@ -6,7 +6,7 @@ import { recordChunk } from "../src/volume/chunks";
 import { commit, createFile, currentOf, deletedFiles, generations, getExtents, restore } from "../src/volume/content";
 import type { Extent } from "../src/volume/extents";
 import { Phase } from "../src/volume/gc";
-import { NAMES_LEFT_KEPT_NS, listNamesLeft, type ChangedBy } from "../src/volume/history";
+import { DELETED_KEPT_NS, NAMES_LEFT_KEPT_NS, listNamesLeft, type ChangedBy } from "../src/volume/history";
 import { MIGRATIONS, migrate } from "../src/volume/schema";
 import { openSession } from "../src/volume/sessions";
 import { ALL, DELETE, READ, WRITE } from "../src/volume/share";
@@ -161,7 +161,7 @@ describe("when and who for each Generation", () => {
     });
     expect(result.current).toMatchObject({ generation: 2, becameNs: null, ...UNKNOWN, machine: "desk-1" });
     expect(result.history.map(made)).toEqual([{ becameNs: null, by: { ...UNKNOWN, machine: "desk-1" } }]);
-    expect(result.deleted.map((f) => [f.deletedBy, made(f.newest)])).toEqual([[UNKNOWN, { becameNs: null, by: { ...UNKNOWN, machine: "desk-1" } }]]);
+    expect(result.deleted.map((f) => [f.deletedBy, f.kind === "file" ? made(f.newest) : null])).toEqual([[UNKNOWN, { becameNs: null, by: { ...UNKNOWN, machine: "desk-1" } }]]);
   });
 });
 
@@ -197,6 +197,50 @@ describe("who deleted a file", () => {
       return deletedFiles(sql, { prefix: [], limit: 0, afterDeletedNs: 0n, afterId: 0 }).files;
     });
     expect(deleted.map((f) => [f.deletedNs, f.deletedBy])).toEqual([[NOW + 20n, BO]]);
+  });
+});
+
+describe("who deleted a folder", () => {
+  it("is the Session that did, or that marked it Delete pending", async () => {
+    const listed = await inVolume((sql) => {
+      const [a, b] = [sessionFor(sql, ANA), sessionFor(sql, BO)];
+      for (const name of ["posix", "classic"]) {
+        open(sql, { session: a, path: [name], disposition: Disposition.CREATE, want: Want.FOLDER, attributes: 0, access: 0, share: ALL, posix: false }, NOW);
+      }
+      unlink(sql, { session: b, folder: ROOT, name: "posix", isFolder: true }, NOW);
+      const openFolder = (session: string): OpenResult =>
+        open(sql, { session, path: ["classic"], disposition: Disposition.OPEN, want: Want.FOLDER, attributes: 0, access: DELETE, share: ALL, posix: false }, NOW);
+      const [marking, last] = [openFolder(b), openFolder(a)];
+      setDelete(sql, { session: b, id: marking.entry.id, handle: marking.handle, deletePending: true }, NOW);
+      release(sql, b, marking.handle, NOW);
+      release(sql, a, last.handle, NOW);
+      return deletedFiles(sql, { prefix: [], limit: 0, afterDeletedNs: 0n, afterId: 0, folders: true }).files;
+    });
+    expect(listed.map((f) => [f.path[0], f.deletedBy])).toEqual([
+      ["classic", BO],
+      ["posix", BO],
+    ]);
+  });
+
+  it("goes with the record 30 days after the delete, in garbage collection's daily run", async () => {
+    const left = await inVolume(async (sql, storage) => {
+      const a = sessionFor(sql, ANA);
+      for (const [name, at] of [["old", NOW], ["new", NOW + DAY]] as const) {
+        open(sql, { session: a, path: [name], disposition: Disposition.CREATE, want: Want.FOLDER, attributes: 0, access: 0, share: ALL, posix: false }, at);
+        unlink(sql, { session: a, folder: ROOT, name, isFolder: true }, at);
+      }
+      // Trimming uses nothing of R2.
+      const none = new Proxy({} as SweepStore, {
+        get: (): never => {
+          throw new Error("trimming used R2");
+        },
+      });
+      const started = NOW + DELETED_KEPT_NS;
+      sql.exec("UPDATE gc SET run = run + 1, started_ns = CAST(? AS INTEGER), phase = ?, history_after = NULL", started.toString(), Phase.TRIM);
+      await sweepBatch(none, storage, null, () => started);
+      return deletedFiles(sql, { prefix: [], limit: 0, afterDeletedNs: 0n, afterId: 0, folders: true }).files.map((f) => f.path[0]);
+    });
+    expect(left).toEqual(["new"]);
   });
 });
 

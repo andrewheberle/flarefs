@@ -492,6 +492,29 @@ export const MIGRATIONS: readonly Migration[] = [
       PRIMARY KEY (left_ns, ino, parent, name)
     ) WITHOUT ROWID`);
   },
+
+  // 28: Deleted folders (ADR 0022, history.ts). A row is a folder that was
+  // deleted: its ID, the path it had from the root, as a `departed` row's,
+  // its attributes and its created and written times then, when it was
+  // deleted, on the object's clock, and who by, each NULL where it isn't
+  // known. A folder has no lineage, so its row is keyed by the path, as name
+  // keys (ADR 0011), and a later delete at the path replaces it. It's kept
+  // for 30 days. There's no index by time or by ID, as each would cost two
+  // more rows written for every folder: what reads by them reads the table.
+  (sql: SqlStorage): void => {
+    sql.exec(`CREATE TABLE departed_folders (
+      path_key   TEXT    PRIMARY KEY,
+      ino        INTEGER NOT NULL,
+      path       TEXT    NOT NULL,
+      win_attrs  INTEGER NOT NULL,
+      btime_ns   INTEGER NOT NULL,
+      mtime_ns   INTEGER NOT NULL,
+      deleted_ns INTEGER NOT NULL,
+      principal  TEXT,
+      device     TEXT,
+      machine    TEXT
+    ) WITHOUT ROWID`);
+  },
 ];
 
 /**

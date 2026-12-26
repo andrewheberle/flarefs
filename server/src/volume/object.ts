@@ -14,12 +14,14 @@ import {
   type Entry as EntryMessage,
   type HistoricGeneration as HistoricGenerationMessage,
   DeletedFileSchema,
+  type DeletedFile,
   HistoricGenerationSchema,
   type Hello,
   Kind,
   type Reply,
   type RenewResultSchema,
   type Restore,
+  type RestoreFolder,
 } from "../gen/flarefs/v1/flarefs_pb";
 import type { MessageInitShape } from "@bufbuild/protobuf";
 import type { Principal } from "../auth";
@@ -51,7 +53,7 @@ import {
 } from "./content";
 import { deviceKey, isDeviceId } from "./devices";
 import { EXPORT_LIMITS, exportPage, type ExportFrom, type ExportLimits, type Exported } from "./export";
-import { byFields, type HistoricGeneration, type Made } from "./history";
+import { byFields, sessionBy, type Deleted, type HistoricGeneration, type Made } from "./history";
 import { incarnation, sameIncarnation } from "./incarnation";
 import { LIMITS, marking, nextRunAt, runBatch, startRun, type Limits, type Mark } from "./gc";
 import {
@@ -136,6 +138,7 @@ import {
   release,
   rename,
   setDelete,
+  restoreFolder,
   setInfo,
   unlink,
   type Entry,
@@ -1730,6 +1733,9 @@ export class VolumeObject extends DurableObject<Env> {
       if (c.case === "restore") {
         return this.restore(id, c.value, attachment, session, now);
       }
+      if (c.case === "restoreFolder") {
+        return this.restoreFolder(id, c.value, attachment, session, now);
+      }
       // Each call is one transaction, so a refusal part-way leaves nothing behind.
       return this.ctx.storage.transactionSync((): Reply => {
         switch (c.case) {
@@ -1928,21 +1934,14 @@ export class VolumeObject extends DurableObject<Env> {
               limit: c.value.limit,
               afterDeletedNs: c.value.afterDeletedNs,
               afterId: toCount(c.value.afterId, "ID"),
+              folders: c.value.folders,
             });
             return create(ReplySchema, {
               id,
               result: {
                 case: "listDeleted",
                 value: {
-                  files: page.files.map((f) =>
-                    create(DeletedFileSchema, {
-                      id: BigInt(f.id),
-                      path: [...f.path],
-                      deletedNs: f.deletedNs,
-                      newest: toGenerationMessage(f.newest),
-                      ...byFields(f.deletedBy),
-                    }),
-                  ),
+                  files: page.files.map(toDeletedMessage),
                   more: page.more,
                 },
               },
@@ -2016,6 +2015,40 @@ export class VolumeObject extends DurableObject<Env> {
       extension: loggedExtension(entry.name),
     });
     return create(ReplySchema, { id, result: { case: "restore", value: toMessage(entry) } });
+  }
+
+  /**
+   * Makes a deleted folder again, or the folders missing from a path, in
+   * one transaction, and logs who restored each whose delete was recorded
+   * once it's done. The lines give the folders' IDs, and nothing of their
+   * names, as {@link restore}'s doesn't. `asked` is whether it's the folder
+   * the call named, rather than one on the way to what's being restored.
+   */
+  private restoreFolder(id: bigint, call: RestoreFolder, attachment: Attachment, session: string, now: bigint): Reply {
+    const { sql } = this.ctx.storage;
+    const request = { session, id: toId(call.id), path: call.path };
+    const made = this.ctx.storage.transactionSync(() => restoreFolder(sql, request, now));
+    for (const { entry, from } of made) {
+      if (from !== null) {
+        console.log({
+          message: "restored a folder",
+          volume: this.ctx.id.name ?? this.ctx.id.toString(),
+          principal: attachment.principal,
+          device: attachment.device,
+          machine: sessionBy(sql, session).machine,
+          folder: entry.id,
+          from,
+          asked: from === request.id,
+        });
+      }
+    }
+    return create(ReplySchema, {
+      id,
+      result: {
+        case: "restoreFolder",
+        value: { folders: made.map(({ entry, from }) => ({ entry: toMessage(entry), recorded: from !== null })) },
+      },
+    });
   }
 
   /**
@@ -2814,6 +2847,19 @@ function loggedExtension(name: string): string {
   return `*${extension?.toLowerCase() ?? ""}`;
 }
 
+/** Converts a deleted file or folder to its message. */
+function toDeletedMessage(d: Deleted): DeletedFile {
+  return create(DeletedFileSchema, {
+    id: BigInt(d.id),
+    path: [...d.path],
+    deletedNs: d.deletedNs,
+    ...(d.kind === "folder"
+      ? { folder: { attributes: d.attributes, createdNs: d.createdNs, writtenNs: d.writtenNs } }
+      : { newest: toGenerationMessage(d.newest) }),
+    ...byFields(d.deletedBy),
+  });
+}
+
 /** Converts a Generation a history keeps to its message. */
 function toGenerationMessage(g: HistoricGeneration): HistoricGenerationMessage {
   return create(HistoricGenerationSchema, {
@@ -2914,7 +2960,15 @@ function pushedEntry(change: Change, entries: ReadonlyMap<number, Entry>): Entry
  * it: a Release can remove a file Delete pending. Others, such as a
  * Commit, read nothing back for {@link changedFolders}.
  */
-const NAMING_CALLS: ReadonlySet<Reply["result"]["case"]> = new Set(["open", "createFile", "unlink", "rename", "posixRename", "release"]);
+const NAMING_CALLS: ReadonlySet<Reply["result"]["case"]> = new Set([
+  "open",
+  "createFile",
+  "unlink",
+  "rename",
+  "posixRename",
+  "release",
+  "restoreFolder",
+]);
 
 /** The kinds of change that add a name to their folder or take one from it, which moves its times. */
 const IN_FOLDER: ReadonlySet<ChangeKind> = new Set([

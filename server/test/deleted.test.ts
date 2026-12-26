@@ -5,7 +5,7 @@ import { Code, Disposition, Want, type Reply } from "../src/gen/flarefs/v1/flare
 import { recordChunk } from "../src/volume/chunks";
 import { commit, deletedFiles, generations, restore, type CommitRequest } from "../src/volume/content";
 import { readExtents, type Extent } from "../src/volume/extents";
-import { DELETED_KEPT_NS, expireBatch, lineageOf } from "../src/volume/history";
+import { DELETED_KEPT_NS, UNKNOWN, departFolder, expireBatch, expireFolders, lineageOf } from "../src/volume/history";
 import { Refusal } from "../src/volume/refusal";
 import { ALL, DELETE, READ, WRITE } from "../src/volume/share";
 import {
@@ -17,6 +17,7 @@ import {
   rename,
   setDelete,
   setInfo,
+  restoreFolder,
   unlink,
   type Entry,
   type OpenResult,
@@ -122,11 +123,11 @@ function departed(sql: SqlStorage): Departed[] {
 }
 
 /** Every deleted file under `prefix`, page by page, `limit` at a time, as each page lists them. */
-function pages(sql: SqlStorage, prefix: string[], limit: number): string[][] {
+function pages(sql: SqlStorage, prefix: string[], limit: number, folders = false): string[][] {
   const all: string[][] = [];
   let after = { afterDeletedNs: 0n, afterId: 0 };
   for (;;) {
-    const page = deletedFiles(sql, { prefix, limit, ...after });
+    const page = deletedFiles(sql, { prefix, limit, ...after, folders });
     all.push(page.files.map((f) => f.path.join("/")));
     const last = page.files.at(-1);
     if (!page.more || last === undefined) {
@@ -1032,8 +1033,8 @@ function listedAll(sql: SqlStorage): { id: number; path: string; size: number; g
   return deletedFiles(sql, { prefix: [], limit: 0, afterDeletedNs: 0n, afterId: 0 }).files.map((f) => ({
     id: f.id,
     path: f.path.join("/"),
-    size: f.newest.size,
-    generation: f.newest.generation,
+    size: f.kind === "file" ? f.newest.size : -1,
+    generation: f.kind === "file" ? f.newest.generation : -1,
   }));
 }
 
@@ -1339,5 +1340,318 @@ describe("restoring attributes and times", () => {
       { generation: 1, win_attrs: ARCHIVE, btime: String(NOW), mtime: String(NOW), superseded: String(NOW) },
       { generation: 2, win_attrs: HIDDEN | ARCHIVE, btime: String(CREATED), mtime: String(WRITTEN), superseded: String(NOW + seconds(1)) },
     ]);
+  });
+});
+
+/** A deleted folder as a listing that asks for folders gives it. */
+function folderAt(sql: SqlStorage, path: string): Record<string, unknown> | undefined {
+  const { files } = deletedFiles(sql, { prefix: [], limit: 0, afterDeletedNs: 0n, afterId: 0, folders: true });
+  const found = files.find((f) => f.kind === "folder" && f.path.join("/") === path);
+  return found === undefined ? undefined : { ...found };
+}
+
+/** Deletes the empty folder `path`, as Windows does: it's marked, and goes with its last Handle. */
+function removeClassic(sql: SqlStorage, path: string[], now: bigint): void {
+  const folder = openAt(sql, path, now, { want: Want.FOLDER, access: DELETE });
+  setDelete(sql, { session: "a", id: folder.entry.id, handle: folder.handle, deletePending: true }, now);
+  release(sql, "a", folder.handle, now);
+}
+
+const EVERYTHING = { folders: true, limit: 0, prefix: [], afterDeletedNs: 0n, afterId: 0 };
+
+describe("recording deleted folders", () => {
+  it.each([
+    { name: "a POSIX delete", removeFolder: (sql: SqlStorage, path: string[], parent: number, now: bigint) => { remove(sql, parent, path.at(-1) ?? "", now, true); } },
+    { name: "a classic delete", removeFolder: (sql: SqlStorage, path: string[], _: number, now: bigint) => { removeClassic(sql, path, now); } },
+  ])("records each folder of a tree $name removes, with its attributes and times", async ({ removeFolder }) => {
+    const result = await inVolume((sql) => {
+      const template = mkdir(sql, ["Template"], NOW);
+      const sub = mkdir(sql, ["Template", "Drawings"], NOW);
+      write(sql, ["Template", "Drawings", "a.dwg"], [1], NOW);
+      setInfo(sql, { id: sub.id, attributes: HIDDEN, createdNs: 5n }, NOW);
+      remove(sql, sub.id, "a.dwg", NOW + seconds(1));
+      removeFolder(sql, ["Template", "Drawings"], template.id, NOW + seconds(2));
+      removeFolder(sql, ["Template"], ROOT, NOW + seconds(3));
+      return { template, sub, records: [folderAt(sql, "Template"), folderAt(sql, "Template/Drawings")] };
+    });
+    // Deleting what a folder held moved its written time.
+    expect(result.records).toEqual([
+      expect.objectContaining({ id: result.template.id, deletedNs: NOW + seconds(3), attributes: 0, createdNs: NOW, writtenNs: NOW + seconds(2) }),
+      expect.objectContaining({ id: result.sub.id, deletedNs: NOW + seconds(2), attributes: HIDDEN, createdNs: 5n, writtenNs: NOW + seconds(1) }),
+    ]);
+  });
+
+  it("keeps one record for a path, the newer, whatever the case of its names", async () => {
+    const result = await inVolume((sql) => {
+      mkdir(sql, ["Build"], NOW);
+      remove(sql, ROOT, "Build", NOW + seconds(1), true);
+      const again = mkdir(sql, ["BUILD"], NOW + seconds(2));
+      remove(sql, ROOT, "BUILD", NOW + seconds(3), true);
+      return { again, listed: deletedFiles(sql, EVERYTHING).files };
+    });
+    expect(result.listed).toHaveLength(1);
+    expect(result.listed[0]).toMatchObject({ id: result.again.id, path: ["BUILD"], deletedNs: NOW + seconds(3) });
+  });
+
+  it("records nothing for an empty folder a rename replaces", async () => {
+    const listed = await inVolume((sql) => {
+      mkdir(sql, ["old"], NOW);
+      mkdir(sql, ["new"], NOW);
+      posixRename(sql, { session: "a", folder: ROOT, name: "new", toFolder: ROOT, toName: "old" }, NOW + seconds(1));
+      return deletedFiles(sql, EVERYTHING).files;
+    });
+    expect(listed).toEqual([]);
+  });
+
+  it("removes a record 30 days after the delete, a batch at a time", async () => {
+    const result = await inVolume((sql) => {
+      for (const [i, name] of ["a", "b", "c"].entries()) {
+        mkdir(sql, [name], NOW);
+        remove(sql, ROOT, name, NOW + seconds(i), true);
+      }
+      const paths = (): string[] => deletedFiles(sql, EVERYTHING).files.map((f) => f.path.join("/"));
+      const early = [expireFolders(sql, NOW + DELETED_KEPT_NS - 1n, 100, NOW), paths()];
+      const first = [expireFolders(sql, NOW + DELETED_KEPT_NS + seconds(1), 1, NOW), paths().length];
+      const rest = [expireFolders(sql, NOW + DELETED_KEPT_NS + seconds(1), 100, NOW), paths()];
+      return { early, first, rest };
+    });
+    expect(result).toEqual({ early: [0, ["c", "b", "a"]], first: [1, 2], rest: [1, ["c"]] });
+  });
+});
+
+describe("listing deleted folders", () => {
+  /** Two files and two folders, deleted in pairs at the same moments. */
+  function mixed(sql: SqlStorage): void {
+    const folder = mkdir(sql, ["Site"], NOW);
+    for (const name of ["one", "two"]) {
+      write(sql, ["Site", `${name}.txt`], [1], NOW);
+      mkdir(sql, ["Site", name], NOW);
+    }
+    for (const [i, name] of ["one", "two"].entries()) {
+      remove(sql, folder.id, `${name}.txt`, NOW + seconds(1 + i));
+      remove(sql, folder.id, name, NOW + seconds(1 + i), true);
+    }
+  }
+
+  it("gives a client that doesn't ask for them the same listing as before", async () => {
+    const listed = await inVolume((sql) => {
+      mixed(sql);
+      return pages(sql, [], 1);
+    });
+    expect(listed).toEqual([["Site/two.txt"], ["Site/one.txt"]]);
+  });
+
+  it.each([1, 2, 3])("gives each file and folder once, in order, %d to a page", async (limit) => {
+    const listed = await inVolume((sql) => {
+      mixed(sql);
+      return pages(sql, ["site"], limit, true).flat();
+    });
+    // Deleted at the same moment, the folder has the higher ID.
+    expect(listed).toEqual(["Site/two", "Site/two.txt", "Site/one", "Site/one.txt"]);
+  });
+
+  it("lists by whole names, the folder at the path among them", async () => {
+    const listed = await inVolume((sql) => {
+      for (const path of [["Docs"], ["Docs", "Old"], ["Docs2"]]) {
+        mkdir(sql, path, NOW);
+      }
+      removeClassic(sql, ["Docs", "Old"], NOW + seconds(1));
+      removeClassic(sql, ["Docs"], NOW + seconds(2));
+      removeClassic(sql, ["Docs2"], NOW + seconds(3));
+      return pages(sql, ["docs"], 100, true);
+    });
+    expect(listed).toEqual([["Docs", "Docs/Old"]]);
+  });
+});
+
+describe("restoring deleted folders", () => {
+  const LATER = NOW + 100n * seconds(1);
+
+  /** Makes "A/B/C", gives each folder times and attributes of its own, and deletes all three. */
+  function deleteTree(sql: SqlStorage): { a: number; b: number; c: number } {
+    const [a, b, c] = [["A"], ["A", "B"], ["A", "B", "C"]].map((path) => mkdir(sql, path, NOW).id);
+    if (a === undefined || b === undefined || c === undefined) {
+      throw new Error("unreachable");
+    }
+    removeWith(sql, ["A", "B", "C"], c, 3n, 0x1 | HIDDEN);
+    removeWith(sql, ["A", "B"], b, 2n, HIDDEN);
+    removeWith(sql, ["A"], a, 1n, 0x4);
+    return { a, b, c };
+  }
+
+  /** Deletes folder `path` just after giving it `attributes`, and times made from `n`. */
+  function removeWith(sql: SqlStorage, path: string[], id: number, n: bigint, attributes: number): void {
+    const parent = sql.exec<{ parent: number }>("SELECT parent FROM dirents WHERE ino = ?", id).one().parent;
+    setInfo(sql, { id, attributes, createdNs: n * 10n, writtenNs: n * 100n }, NOW + seconds(Number(4n - n)));
+    remove(sql, parent, path.at(-1) ?? "", NOW + seconds(Number(4n - n)), true);
+  }
+
+  function infoOf(sql: SqlStorage, path: string[]): { attributes: number; createdNs: bigint; writtenNs: bigint } {
+    const { attributes, createdNs, writtenNs } = openAt(sql, path, LATER, { disposition: Disposition.OPEN, want: Want.FOLDER, access: 0 }).entry;
+    return { attributes, createdNs, writtenNs };
+  }
+
+  const A = { attributes: 0x4, createdNs: 10n, writtenNs: 100n };
+  const B = { attributes: HIDDEN, createdNs: 20n, writtenNs: 200n };
+  const C = { attributes: 0x1 | HIDDEN, createdNs: 30n, writtenNs: 300n };
+
+  it("makes the folder and those missing above it, each with its attributes and times, and drops their records", async () => {
+    const result = await inVolume((sql) => {
+      const { b } = deleteTree(sql);
+      const made = restoreFolder(sql, { session: "a", id: b, path: [] }, LATER);
+      return { b, made, a: infoOf(sql, ["A"]), restored: infoOf(sql, ["A", "B"]), left: deletedFiles(sql, EVERYTHING).files.map((f) => f.path.join("/")) };
+    });
+    expect(result.a).toEqual(A);
+    expect(result.restored).toEqual(B);
+    expect(result.made.map((m) => [m.entry.name, m.from !== null])).toEqual([["A", true], ["B", true]]);
+    expect(result.made[1]?.from).toBe(result.b);
+    // What was in it doesn't come back.
+    expect(result.left).toEqual(["A/B/C"]);
+  });
+
+  it("makes the folders missing from a path, a plain one where no delete is recorded, and changes none that's there", async () => {
+    const result = await inVolume((sql) => {
+      deleteTree(sql);
+      const plain = mkdir(sql, ["a"], NOW + seconds(50));
+      setInfo(sql, { id: plain.id, createdNs: 7n }, NOW + seconds(50));
+      const path = ["A", "B", "C", "New"];
+      const made = restoreFolder(sql, { session: "a", id: 0, path }, LATER);
+      const again = restoreFolder(sql, { session: "a", id: 0, path }, LATER);
+      return { made, again, there: infoOf(sql, ["A"]), b: infoOf(sql, ["A", "B"]), c: infoOf(sql, ["A", "B", "C"]), plain: infoOf(sql, path) };
+    });
+    expect(result.made.map((m) => [m.entry.name, m.from !== null])).toEqual([["B", true], ["C", true], ["New", false]]);
+    expect(result.again).toEqual([]);
+    expect(result.there).toMatchObject({ attributes: 0, createdNs: 7n });
+    expect(result.b).toEqual(B);
+    expect(result.c).toEqual(C);
+    expect(result.plain).toEqual({ attributes: 0, createdNs: LATER, writtenNs: LATER });
+  });
+
+  it.each([
+    { what: "a name a folder has", code: Code.EXISTS, setUp: (sql: SqlStorage) => mkdir(sql, ["A", "B"], LATER), id: "b" as const, parents: true },
+    { what: "a name a file has", code: Code.EXISTS, setUp: (sql: SqlStorage) => write(sql, ["A", "B"], [1], LATER), id: "b" as const, parents: true },
+    { what: "a path a file is on", code: Code.NOT_A_FOLDER, setUp: (sql: SqlStorage) => write(sql, ["A"], [1], LATER), id: "b" as const, parents: false },
+    { what: "an ID no deleted folder had", code: Code.NOT_FOUND, setUp: () => undefined, id: null, parents: false },
+  ])("refuses $what, and changes nothing", async ({ code, setUp, id, parents }) => {
+    const stub = env.VOLUMES.get(env.VOLUMES.newUniqueId());
+    await runInDurableObject(stub, (_, { storage }) => {
+      const { sql } = storage;
+      const ids = deleteTree(sql);
+      if (parents) {
+        mkdir(sql, ["A"], LATER);
+      }
+      setUp(sql);
+      const state = (): unknown => [
+        sql.exec("SELECT ino, win_attrs, CAST(mtime_ns AS TEXT) AS mtime FROM inodes ORDER BY ino").toArray(),
+        deletedFiles(sql, EVERYTHING).files,
+      ];
+      const before = state();
+      let refused: unknown;
+      try {
+        // As the object runs each call.
+        storage.transactionSync(() => restoreFolder(sql, { session: "a", id: id === null ? 9_999 : ids[id], path: [] }, LATER));
+      } catch (err) {
+        refused = err;
+      }
+      expect(refused).toBeInstanceOf(Refusal);
+      expect(refused).toMatchObject({ code });
+      expect(state()).toEqual(before);
+    });
+  });
+});
+
+describe("restoring deleted folders over a Session", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  async function deleteFolder(client: TestClient, folder: string, name: string): Promise<{ id: bigint; parent: bigint }> {
+    const make = async (path: string[]): Promise<bigint> =>
+      resultOf(await client.call({ case: "open", value: { path, disposition: Disposition.OPEN_IF, want: Want.FOLDER } }), "open").entry?.id ?? 0n;
+    const parent = await make([folder]);
+    const id = await make([folder, name]);
+    resultOf(await client.call({ case: "setInfo", value: { id, attributes: HIDDEN, createdNs: 10n, writtenNs: 20n } }), "setInfo");
+    resultOf(await client.call({ case: "unlink", value: { folder: parent, name, isFolder: true } }), "unlink");
+    return { id, parent };
+  }
+
+  it("lists a folder only when asked, restores it by its ID, and logs who did, without its name or path", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const a = await connect();
+    await a.call(hello());
+    const folder = `secret-${crypto.randomUUID()}`;
+    const { id, parent } = await deleteFolder(a, folder, "Payroll");
+    const unasked = resultOf(await a.call({ case: "listDeleted", value: { path: [folder] } }), "listDeleted");
+    expect(unasked.files).toEqual([]);
+    const { files } = resultOf(await a.call({ case: "listDeleted", value: { path: [folder], folders: true } }), "listDeleted");
+    expect(files).toHaveLength(1);
+    expect(files[0]).toMatchObject({
+      id, path: [folder, "Payroll"], principal: TEST_PRINCIPAL, machine: "test-machine", folder: { attributes: HIDDEN, createdNs: 10n, writtenNs: 20n },
+    });
+    expect(files[0]?.newest).toBeUndefined();
+
+    const reply = await a.call({ case: "restoreFolder", value: { id } });
+    const { folders } = resultOf(reply, "restoreFolder");
+    expect(folders).toHaveLength(1);
+    expect(folders[0]).toMatchObject({ recorded: true, entry: { parent, name: "Payroll", attributes: HIDDEN, createdNs: 10n, writtenNs: 20n } });
+    // The caller isn't pushed its own changes, so it's told the folder above moved.
+    expect(reply.folders.map((f) => f.id)).toEqual([parent]);
+    const lines = log.mock.calls.map(([line]: unknown[]) => line).filter((line) => JSON.stringify(line).includes("restored a folder"));
+    expect(lines).toEqual([
+      {
+        message: "restored a folder",
+        volume: "dev",
+        principal: TEST_PRINCIPAL,
+        device: null,
+        machine: "test-machine",
+        folder: Number(folders[0]?.entry?.id),
+        from: Number(id),
+        asked: true,
+      },
+    ]);
+    expect(JSON.stringify(lines)).not.toMatch(/payroll|secret/i);
+    a.close();
+  });
+
+  it("refuses a name that's taken, keeps the record and logs nothing", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const a = await connect();
+    await a.call(hello());
+    const folder = `secret-${crypto.randomUUID()}`;
+    const { id } = await deleteFolder(a, folder, "Payroll");
+    await a.call({ case: "open", value: { path: [folder, "payroll"], disposition: Disposition.CREATE, want: Want.FILE } });
+    expect(resultOf(await a.call({ case: "restoreFolder", value: { id } }), "error").code).toBe(Code.EXISTS);
+    const { files } = resultOf(await a.call({ case: "listDeleted", value: { path: [folder], folders: true } }), "listDeleted");
+    expect(files.map((f) => f.id)).toEqual([id]);
+    expect(JSON.stringify(log.mock.calls)).not.toContain("restored a folder");
+    a.close();
+  });
+});
+
+describe("what recording a deleted folder costs", () => {
+  it("is 5 rows written: one at the delete, three as it expires and that's logged, and one as the log row goes", async () => {
+    const rows = await inVolume((sql) => {
+      const written = (act: () => void): number => {
+        const cursors: SqlStorageCursor<Record<string, SqlStorageValue>>[] = [];
+        const exec = sql.exec.bind(sql);
+        const spy = vi.spyOn(sql, "exec").mockImplementation((query: string, ...bindings: unknown[]) => {
+          const cursor = exec(query, ...bindings);
+          cursors.push(cursor);
+          return cursor;
+        });
+        act();
+        spy.mockRestore();
+        return cursors.reduce((n, c) => n + c.rowsWritten, 0);
+      };
+      const { id } = mkdir(sql, ["doc"], NOW);
+      const record = { id, path: ["doc"], attributes: 0, createdNs: NOW, writtenNs: NOW, deletedNs: NOW, deletedBy: UNKNOWN };
+      return {
+        delete: written(() => { departFolder(sql, record); }),
+        again: written(() => { departFolder(sql, { ...record, id: id + 1 }); }),
+        expiry: written(() => { expireFolders(sql, NOW + DELETED_KEPT_NS, 10, NOW); }),
+        log: written(() => { sql.exec("DELETE FROM changes WHERE seq = (SELECT MAX(seq) FROM changes)"); }),
+      };
+    });
+    expect(rows).toEqual({ delete: 1, again: 3, expiry: 3, log: 1 });
   });
 });

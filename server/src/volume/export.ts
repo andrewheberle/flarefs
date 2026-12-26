@@ -1,9 +1,9 @@
 import { create, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
 import { ExportedRecordSchema } from "../gen/flarefs/v1/export_pb";
-import { Kind } from "../gen/flarefs/v1/flarefs_pb";
-import { holdsAll, latestSeq } from "./changes";
+import { ChangeKind, Kind } from "../gen/flarefs/v1/flarefs_pb";
+import { HISTORY_CHANGED, holdsAll, latestSeq } from "./changes";
 import { chunksNamed, storedList } from "./extents";
-import { NAMES_LEFT_KEPT_NS, byFields, listNamesLeft } from "./history";
+import { NAMES_LEFT_KEPT_NS, byFields, deletedFolders, foldersAfter, listNamesLeft, type FolderRecord } from "./history";
 import { incarnation } from "./incarnation";
 import { CHANGES_KEPT_NS } from "./sweep";
 
@@ -11,7 +11,7 @@ import { CHANGES_KEPT_NS } from "./sweep";
  * The export a Backup reads (ADR 0028): the Volume's metadata as records,
  * which the Worker seals (backup.ts) and the Backup keeps by their keys.
  * An entry is a file or folder, and a history a file's earlier Generations:
- * a snapshot holds those. So it does the one record of which hours' names
+ * a snapshot holds those, and the record of each deleted folder. So it does the one record of which hours' names
  * left the Volume keeps, which needs the records of those names, a few for
  * a busy hour. A long history takes several records too, so that each is
  * bounded, and its first needs the rest. Extent lists and their pages never
@@ -96,7 +96,7 @@ interface Start {
 }
 
 /** The tables a full export reads, in order. Lists in the old format come before the new, which move.ts moves them to. */
-const TABLES = ["entries", "histories", "old lists", "lists", "pages", "names left"] as const;
+const TABLES = ["entries", "histories", "old lists", "lists", "pages", "deleted folders", "names left"] as const;
 /**
  * What an export reads before the log: {@link TABLES} for a full one, and
  * for one since another, only the hours names have been left in since.
@@ -308,6 +308,11 @@ function* rowsOf(
       }
       return;
     }
+    case "deleted folders":
+      for (const folder of foldersAfter(sql, Number(first))) {
+        yield { key: [folder.id], records: () => [folderRecord(folder.id, folder)] };
+      }
+      return;
     default: {
       const unhandled: never = table;
       throw new Error(`unhandled table ${String(unhandled)}`);
@@ -485,17 +490,28 @@ function readChanges(sql: SqlStorage, at: Position, to: number, page: PageOf, li
  */
 type Touched = (since: Position["since"], pages: Set<string>) => Iterable<PlainRecord>;
 
+/** The kind of a name that went, as the `changes` table has it. */
+const UNLINKED: number = ChangeKind.UNLINKED;
+
 /** What the changes after `seq`, up to `to`, touched, in the order they first did. */
 function touched(sql: SqlStorage, seq: number, to: number, limits: ExportLimits): Touched[] {
   const things = new Map<string, Touched>();
   const entry = (ino: number): void => {
     things.set(entryLabel(ino), (since, pages) => entryRecords(sql, ino, since, pages));
   };
-  for (const { ino, parent, lineage } of sql.exec<{ ino: number; parent: number | null; lineage: number | null }>(
-    "SELECT ino, parent, lineage FROM changes WHERE seq > ? AND seq <= ? ORDER BY seq",
+  const folders = new Set<number>();
+  for (const { ino, parent, lineage, kind } of sql.exec<{ ino: number; parent: number | null; lineage: number | null; kind: number }>(
+    "SELECT ino, parent, lineage, kind FROM changes WHERE seq > ? AND seq <= ? ORDER BY seq",
     seq,
     to,
   )) {
+    // Without a lineage, it's a folder. It was deleted, or its record went.
+    if (lineage === null && (kind === UNLINKED || kind === HISTORY_CHANGED)) {
+      folders.add(ino);
+      if (kind === HISTORY_CHANGED) {
+        continue;
+      }
+    }
     entry(ino);
     if (parent !== null) {
       entry(parent); // Its times moved.
@@ -503,6 +519,14 @@ function touched(sql: SqlStorage, seq: number, to: number, limits: ExportLimits)
     if (lineage !== null) {
       things.set(historyLabel(lineage), (since, pages) => historyRecords(sql, lineage, since, pages, limits));
     }
+  }
+  // Each look for records by ID reads them all, so there's one for the set.
+  let deleted: Map<number, FolderRecord> | undefined;
+  for (const ino of folders) {
+    things.set(folderLabel(ino), () => {
+      deleted ??= deletedFolders(sql, [...folders]);
+      return [folderRecord(ino, deleted.get(ino))];
+    });
   }
   return [...things.values()];
 }
@@ -563,6 +587,7 @@ const NO_CHUNKS = new Uint8Array(0);
 
 const entryLabel = (ino: number): string => `entry ${String(ino)}`;
 const historyLabel = (lineage: number, part = 0): string => `history ${String(lineage)}${part === 0 ? "" : ` ${String(part)}`}`;
+const folderLabel = (ino: number): string => `deleted folder ${String(ino)}`;
 const listLabel = (ino: number, generation: number): string => `extents ${String(ino)} ${String(generation)}`;
 const pageLabel = (hash: string): string => `page ${hash}`;
 const namesLabel = (hour: number, part: number): string => `names left ${String(hour)} ${String(part)}`;
@@ -620,6 +645,31 @@ function entryRecord(sql: SqlStorage, ino: number): PlainRecord {
     }),
     root: true,
     needs: file && row.size > 0 ? [listLabel(ino, row.generation)] : [],
+    chunks: NO_CHUNKS,
+  };
+}
+
+/** The record of deleted folder `ino`, or that it's gone. */
+function folderRecord(ino: number, folder: FolderRecord | undefined): PlainRecord {
+  return {
+    label: folderLabel(ino),
+    value:
+      folder === undefined
+        ? null
+        : encodeRecord({
+            case: "deletedFolder",
+            value: {
+              id: BigInt(ino),
+              path: folder.path.join("/"),
+              deletedNs: folder.deletedNs,
+              attributes: folder.attributes,
+              createdNs: folder.createdNs,
+              writtenNs: folder.writtenNs,
+              ...byFields(folder.deletedBy),
+            },
+          }),
+    root: true,
+    needs: [],
     chunks: NO_CHUNKS,
   };
 }

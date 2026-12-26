@@ -33,7 +33,7 @@ import {
   listGenerations,
   pathKey,
   pathOf,
-  type DeletedFile,
+  type Deleted,
   tunneledFrom,
   wasLastAt,
   type HistoricGeneration,
@@ -176,7 +176,7 @@ export function currentOf(sql: SqlStorage, id: number): HistoricGeneration | nul
   };
 }
 
-/** The most deleted files {@link deletedFiles} returns at once, and how many it returns unless asked for fewer. */
+/** The most deleted files and folders {@link deletedFiles} returns at once, and how many it returns unless asked for fewer. */
 export const MAX_DELETED_PAGE = 100;
 
 /** A {@link deletedFiles} request, as the object makes it from the wire. */
@@ -185,20 +185,22 @@ export interface DeletedRequest {
   readonly prefix: readonly string[];
   /** 0 for {@link MAX_DELETED_PAGE}. */
   readonly limit: number;
-  /** The last file of the previous page: both 0 for the first. */
+  /** The last file or folder of the previous page: both 0 for the first. */
   readonly afterDeletedNs: bigint;
   readonly afterId: number;
+  /** Whether to list deleted folders among the files, as an older client doesn't ask. */
+  readonly folders?: boolean;
 }
 
 /**
- * Returns a page of the deleted files whose history is kept, at or under
- * a path, newest first, and whether more follow. Needs no Handle, as
+ * Returns a page of the deleted files whose history is kept, and of the
+ * deleted folders if asked, at or under a path, newest first, and whether more follow. Needs no Handle, as
  * {@link generations} doesn't.
  *
  * @throws {@link Refusal} if a name on the path is one Windows can't use,
  * or the limit or where to start is out of range.
  */
-export function deletedFiles(sql: SqlStorage, request: DeletedRequest): { files: DeletedFile[]; more: boolean } {
+export function deletedFiles(sql: SqlStorage, request: DeletedRequest): { files: Deleted[]; more: boolean } {
   for (const name of request.prefix) {
     const problem = nameProblem(name);
     if (problem !== null) {
@@ -215,6 +217,7 @@ export function deletedFiles(sql: SqlStorage, request: DeletedRequest): { files:
     prefix: request.prefix,
     limit: request.limit === 0 ? MAX_DELETED_PAGE : request.limit,
     after: request.afterId === 0 ? null : { deletedNs: request.afterDeletedNs, id: request.afterId },
+    folders: request.folders === true,
   });
 }
 
