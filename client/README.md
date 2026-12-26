@@ -109,6 +109,7 @@ An action whose time moved more than 10% from one of those runs on `main` to the
 - `bench-data` records each platform's times as one series, `scenarios-linux` or `scenarios-windows`. Until #582 they were `scenarios-PLATFORM-steady`, beside a set of actions marked noisy by hand.
 - A run on `main` whose commit is older than the last one recorded, as when an older run finishes later, is judged but not recorded. A run with scenarios missing from its results, as when some failed, says which at the top of the report.
 - A change to the proxy's delays moves every line, so the report on that pull request flags nearly every action, and the chart steps there.
+- When a change to the test setup, such as the proxy's delays, moves the times with no change to FlareFS, add its pull request's number and a short label to `setupChanges` in `cmd/flarefs-bench/setup.go`, in the same pull request. The README's charts then mark its run with a numbered dashed line, and explain the number under the panels. The dashboard doesn't mark it.
 - `go run ./cmd/flarefs-bench compare data.js DIR` writes the report for the `scenarios-linux.json` and `scenarios-windows.json` in `DIR`, against `bench-data`'s `public/data.js`. Its flags change the rule.
 
 `go test ./internal/scenario/` also runs every scenario against a plain folder, so a scenario that records the wrong status fails there, on ext4 and NTFS.

@@ -75,7 +75,11 @@ type profile struct {
 
 const mib = 1 << 20
 
-// profiles are the ones FLAREFS_PROXY_PROFILE names.
+// profiles are the ones FLAREFS_PROXY_PROFILE names. When a change to
+// common's figures, or to anything else in the test setup, moves the
+// scenario times with no change to FlareFS, add it to setupChanges in
+// cmd/flarefs-bench/setup.go in the same pull request, so the README's
+// charts mark it.
 var profiles = map[string]profile{
 	// fixed is the proxy before #395: 30 ms each way for everything, with
 	// no jitter.

@@ -29,7 +29,8 @@ type history struct {
 // entry is one recorded run of a name.
 type entry struct {
 	Commit struct {
-		ID string `json:"id"`
+		ID      string `json:"id"`
+		Message string `json:"message"`
 	} `json:"commit"`
 	Date    int64   `json:"date"`
 	Benches []point `json:"benches"`
