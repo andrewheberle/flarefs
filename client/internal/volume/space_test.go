@@ -176,8 +176,8 @@ func view(size int64, dirty bool) viewer {
 	return func() (work.View, bool) { return work.View{Size: size, Dirty: dirty}, true }
 }
 
-func committedAt(n uint64) func(context.Context) (uint64, error) {
-	return func(context.Context) (uint64, error) { return n, nil }
+func committedAt(n uint64) func(context.Context) (vfs.Entry, error) {
+	return func(context.Context) (vfs.Entry, error) { return vfs.Entry{Generation: 1, Size: n}, nil }
 }
 
 // TestReservationSettlesFromTheWorkingCopy checks that a change's
@@ -195,9 +195,9 @@ func TestReservationSettlesFromTheWorkingCopy(t *testing.T) {
 		{"a change that landed", view(60, true), func(*FS) {}, 40},
 		// The Commit read the copy at 10 bytes, before a write took it to
 		// 60: settling reads it as it is, so the write's growth stays.
-		{"a Commit that settles after a write landed", view(60, true), func(fsys *FS) { fsys.saved(3, 10, view(60, true)) }, 40},
+		{"a Commit that settles after a write landed", view(60, true), func(fsys *FS) { fsys.saved(3, 2, 10, view(60, true)) }, 40},
 		// Until the push that follows, the Used space doesn't have it yet.
-		{"a Commit with nothing written since", view(60, true), func(fsys *FS) { fsys.saved(3, 60, view(60, false)) }, 90},
+		{"a Commit with nothing written since", view(60, true), func(fsys *FS) { fsys.saved(3, 2, 60, view(60, false)) }, 90},
 		{"a discarded copy", view(60, true), func(fsys *FS) { fsys.dropped(3) }, 90},
 		{"a Volume no longer limited", view(60, true), func(fsys *FS) { fsys.SetUsage(session.Usage{Used: 10}) }, 1<<50 - 10},
 	}
@@ -309,7 +309,7 @@ func TestKeptCopyAfterAConflict(t *testing.T) {
 func TestUnlimitedVolumeTracksNoGrowth(t *testing.T) {
 	fsys := newWriteFS(t, newServer(), t.TempDir())
 	fsys.SetUsage(session.Usage{Used: 10})
-	fsys.saved(3, 10, view(60, true))
+	fsys.saved(3, 2, 10, view(60, true))
 	if got := fsys.Space(); got != (vfs.Space{Total: 1 << 50, Free: 1<<50 - 10}) {
 		t.Errorf("Space() = %+v", got)
 	}
@@ -420,7 +420,7 @@ func TestKeptCopyCountsWholeWhileItsSizeIsRead(t *testing.T) {
 	fsys := newWriteFS(t, s, t.TempDir())
 	fsys.SetUsage(session.Usage{Limited: true, Size: 100, Used: 10})
 	// Counted from 80 bytes, the copy's 80 add nothing.
-	fsys.saved(3, 80, view(80, true))
+	fsys.saved(3, 2, 80, view(80, true))
 	fsys.Apply([]*flarefsv1.Change{{Id: 3, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}})
 	reading, release := make(chan struct{}), make(chan struct{})
 	s.mu.Lock()
@@ -504,7 +504,7 @@ func TestAllocationOutlivesItsGrowth(t *testing.T) {
 	if got := fsys.Space().Free; got != 42 {
 		t.Errorf("after the file was emptied, Free = %d, want 42: the allocation counted whole", got)
 	}
-	fsys.saved(3, 0, func() (work.View, bool) { return work.View{}, false })
+	fsys.saved(3, 2, 0, func() (work.View, bool) { return work.View{}, false })
 	if got := fsys.Space().Free; got != 42 {
 		t.Errorf("after a save with nothing to count, Free = %d, want 42", got)
 	}
@@ -539,5 +539,264 @@ func TestAllocationAfterConflict(t *testing.T) {
 	fsys.keptAfterConflict(ctx, 3, view(0, false))
 	if got := fsys.Space().Free; got != 50 {
 		t.Errorf("after a conflicted save, Free = %d, want 50: the file's 8 bytes counted twice", got)
+	}
+}
+
+// heldHere is how a test has a machine hold 50 bytes for a.txt, which holds
+// 8: set aside for it, or unsaved. let lets go of them, with its last close.
+var heldHere = []struct {
+	name string
+	hold func(t *testing.T, v *Volume, id uint64) (let func())
+}{
+	{"set aside", func(t *testing.T, v *Volume, id uint64) func() {
+		if err := v.Allocate(t.Context(), id, 50); err != nil {
+			t.Fatal(err)
+		}
+		return func() { v.Deallocate(id) }
+	}},
+	{"unsaved", func(t *testing.T, v *Volume, id uint64) func() {
+		h, err := v.OpenWrite(t.Context(), id, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mustWrite(t, h, strings.Repeat("x", 42), 8)
+		return func() {
+			if err := h.Flush(t.Context()); !errors.Is(err, vfs.ErrChangedElsewhere) {
+				t.Errorf("Flush = %v, want vfs.ErrChangedElsewhere", err)
+			}
+			if err := h.Close(); err != nil {
+				t.Error(err)
+			}
+		}
+	}},
+}
+
+// tellUsage gives v a Volume size of 100 bytes, and the Used space: the
+// server's files, and 12 bytes more. It returns the Used space.
+func tellUsage(v *Volume, s *server) uint64 {
+	used := uint64(12)
+	s.mu.Lock()
+	for _, f := range s.files {
+		used += uint64(len(f.content))
+	}
+	s.mu.Unlock()
+	v.SetUsage(session.Usage{Limited: true, Size: 100, Used: used})
+	return used
+}
+
+// TestSavedElsewhereAtANewSize checks the free space once another Session has
+// saved, at a new size, a file that this machine has space set aside or
+// unsaved changes for, whether a push or a reconnect's catch-up says so
+// (#748).
+func TestSavedElsewhereAtANewSize(t *testing.T) {
+	heard := []struct {
+		name string
+		hear func(v *Volume, s *server)
+	}{
+		{"a push", func(v *Volume, s *server) {
+			tellUsage(v, s)
+			v.Apply([]*flarefsv1.Change{s.contentChange(3)})
+		}},
+		{"a catch-up", func(v *Volume, s *server) {
+			v.ResumeHandles()
+			v.Hello(caughtUp("one"))
+			tellUsage(v, s)
+			v.CatchUp([]*flarefsv1.Change{s.contentChange(3)})
+			v.Reconnected(true)
+		}},
+	}
+	// Each case is the sizes the file is saved at, in turn, and the free
+	// space after the last.
+	saves := []struct {
+		name  string
+		sizes []int
+		free  uint64
+	}{
+		{"shrank", []int{2}, 38},
+		{"grew", []int{30}, 38},
+		{"grew to what's held", []int{50}, 38},
+		{"grew past what's held", []int{60}, 28},
+		{"grew past what's held, then shrank", []int{60, 2}, 38},
+	}
+	for _, held := range heldHere {
+		for _, how := range heard {
+			for _, tt := range saves {
+				t.Run(held.name+"/"+how.name+"/"+tt.name, func(t *testing.T) {
+					s := newServer()
+					v := testVolume(t, s, t.TempDir())
+					id := find(t, v, "Docs", "a.txt").ID
+					tellUsage(v, s)
+					let := held.hold(t, v, id)
+					if got := v.Space().Free; got != 38 {
+						t.Fatalf("holding 50 bytes, %d bytes free, want 38", got)
+					}
+					for _, size := range tt.sizes {
+						s.commitElsewhere(id, bytes.Repeat([]byte("t"), size))
+						how.hear(v, s)
+					}
+					if got := v.Space().Free; got != tt.free {
+						t.Errorf("%d bytes free, want %d", got, tt.free)
+					}
+					// Another file can use what's free, and no more.
+					_, other, err := v.Create(t.Context(), 2, "b.txt", vfs.CreateOptions{})
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer func() { _ = other.Close() }()
+					if _, err := other.WriteAt(t.Context(), bytes.Repeat([]byte("o"), int(tt.free)), 0); err != nil {
+						t.Errorf("a write to another file, of what's free: %v", err)
+					}
+					if _, err := other.WriteAt(t.Context(), []byte("!"), int64(tt.free)); !errors.Is(err, vfs.ErrNoSpace) {
+						t.Errorf("a write past what's free: %v, want ErrNoSpace", err)
+					}
+					if err := other.Truncate(t.Context(), 0); err != nil {
+						t.Fatal(err)
+					}
+					let()
+					if used, got := tellUsage(v, s), v.Space().Free; got != 100-min(used, 100) {
+						t.Errorf("after the last close, %d bytes free, with %d of 100 used", got, used)
+					}
+				})
+			}
+		}
+	}
+}
+
+// thenElsewhere runs elsewhere once, after the server has answered the next
+// call that is matches, before the caller has the reply.
+type thenElsewhere struct {
+	*server
+	is        func(*flarefsv1.ClientMessage) bool
+	elsewhere func()
+}
+
+func (c *thenElsewhere) Call(ctx context.Context, m *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
+	reply, err := c.server.Call(ctx, m)
+	if c.is != nil && c.is(m) {
+		c.is = nil
+		c.elsewhere()
+	}
+	return reply, err
+}
+
+// TestNewerSaveHeardOfBeforeOwnIsNoted has another Session's save, and its
+// push, come after the server took this machine's own change to the file, but
+// before this machine has noted that. The newer size is the one that what's
+// set aside counts from.
+func TestNewerSaveHeardOfBeforeOwnIsNoted(t *testing.T) {
+	own := []struct {
+		name string
+		is   func(*flarefsv1.ClientMessage) bool
+		do   func(t *testing.T, h vfs.Handle)
+	}{
+		{"a save", func(m *flarefsv1.ClientMessage) bool { return m.GetCommit() != nil }, func(t *testing.T, h vfs.Handle) {
+			mustWrite(t, h, strings.Repeat("x", 12), 8) // to 20 bytes
+			// The save lands, but the open has been overtaken.
+			if err := h.Flush(t.Context()); !errors.Is(err, vfs.ErrChangedElsewhere) {
+				t.Fatalf("Flush = %v, want vfs.ErrChangedElsewhere", err)
+			}
+		}},
+		{"an overwrite", func(m *flarefsv1.ClientMessage) bool { return m.GetOpen() != nil }, func(t *testing.T, h vfs.Handle) {
+			if _, err := h.Overwrite(t.Context(), false, 0); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	}
+	saves := []struct {
+		name string
+		size int
+		free uint64
+	}{
+		{"shrank", 2, 38},
+		{"grew", 30, 38},
+		{"grew past what's set aside", 60, 28},
+	}
+	for _, o := range own {
+		for _, tt := range saves {
+			t.Run(o.name+"/"+tt.name, func(t *testing.T) {
+				s := newServer()
+				c := &thenElsewhere{server: s}
+				v := testVolumeOn(t, c, s, t.TempDir())
+				find(t, v, "Docs", "a.txt")
+				tellUsage(v, s)
+				_, h, err := v.Open(t.Context(), classicWrite)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = h.Close() }()
+				if err := v.Allocate(t.Context(), 3, 50); err != nil {
+					t.Fatal(err)
+				}
+				pushed := false
+				c.elsewhere = func() {
+					s.commitElsewhere(3, bytes.Repeat([]byte("t"), tt.size))
+					tellUsage(v, s)
+					v.Apply([]*flarefsv1.Change{s.contentChange(3)})
+					pushed = true
+				}
+				c.is = o.is
+				o.do(t, h)
+				if !pushed {
+					t.Fatal("the push didn't come during the change")
+				}
+				if got := v.Space().Free; got != tt.free {
+					t.Errorf("%d bytes free, want %d", got, tt.free)
+				}
+				v.Deallocate(3)
+				if used, got := tellUsage(v, s), v.Space().Free; got != 100-used {
+					t.Errorf("after the last close, %d bytes free, with %d of 100 used", got, used)
+				}
+			})
+		}
+	}
+}
+
+// TestShrunkElsewhereUnderChangesWithinIt has another Session shrink a file
+// that has unsaved changes here which didn't grow it, so nothing was counted
+// for them before. They count past its new size.
+func TestShrunkElsewhereUnderChangesWithinIt(t *testing.T) {
+	s := newServer()
+	v := testVolume(t, s, t.TempDir())
+	id := find(t, v, "Docs", "a.txt").ID
+	tellUsage(v, s)
+	h, err := v.OpenWrite(t.Context(), id, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = h.Close() }()
+	mustWrite(t, h, "O", 0)
+	if got := v.Space().Free; got != 80 {
+		t.Fatalf("after a write within the file, %d bytes free, want 80", got)
+	}
+	s.commitElsewhere(id, []byte("th"))
+	tellUsage(v, s)
+	v.Apply([]*flarefsv1.Change{s.contentChange(id)})
+	if got := v.Space().Free; got != 80 {
+		t.Errorf("%d bytes free, want 80: 14 used, and 6 unsaved past the file's 2", got)
+	}
+}
+
+// TestResizedWhileItsSizeIsRead has another Session's save, and its push,
+// come between this machine reading the file's size, to set space aside, and
+// counting from it.
+func TestResizedWhileItsSizeIsRead(t *testing.T) {
+	s := newServer()
+	v := testVolume(t, s, t.TempDir())
+	id := find(t, v, "Docs", "a.txt").ID
+	tellUsage(v, s)
+	fsys := v.cur.Load().fs
+	done, err := fsys.reserve(t.Context(), id, 50, view(50, true), func(ctx context.Context) (vfs.Entry, error) {
+		e, err := fsys.Cache.GetInfo(ctx, id)
+		s.commitElsewhere(id, bytes.Repeat([]byte("t"), 30))
+		tellUsage(v, s)
+		v.Apply([]*flarefsv1.Change{s.contentChange(id)})
+		return e, err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer done()
+	if got := v.Space().Free; got != 38 {
+		t.Errorf("%d bytes free, want 38", got)
 	}
 }

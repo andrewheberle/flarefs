@@ -458,6 +458,7 @@ func (f *FS) Apply(changes []*flarefsv1.Change) {
 	held := f.heldBefore(changes)
 	f.extents.Apply(changes)
 	f.Cache.Apply(changes)
+	f.resized(changes)
 	f.prefetchOpen(changes, held)
 	for _, c := range changes {
 		if c.GetKind() != flarefsv1.ChangeKind_CHANGE_KIND_CONTENT || c.GetEntry() == nil {
@@ -490,6 +491,7 @@ func (f *FS) CatchUp(changes []*flarefsv1.Change) {
 	f.noteVersions(changes)
 	f.extents.Apply(changes)
 	f.Cache.Apply(changes)
+	f.resized(changes)
 }
 
 // noteVersions has the opens of the files whose content changes are about to
