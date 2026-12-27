@@ -177,7 +177,7 @@ func TestSignedOutOffTheUsersList(t *testing.T) {
 	stop = restartOwnServer(t, name, addr, key, fmt.Sprintf(`FLAREFS_VOLUMES:[{"id":%q,"label":"FlareFS dev","users":["someone-else@example.com"]}]`, volume))
 	// The mount waits up to 10 s between reconnects, and its calls up to 30 s
 	// for one.
-	eventually(t, time.Minute, "the mount being refused", func() bool { return strings.Contains(m.logText(), "no access: ") })
+	eventually(t, time.Minute, "the mount being refused", func() bool { return strings.Contains(m.logText(), `msg="no access: `) })
 	if err := f.Sync(); !errors.Is(err, fs.ErrPermission) {
 		t.Errorf("saving a file with No access = %v, want access denied", err)
 	}
@@ -207,7 +207,8 @@ func TestSignedOutOffTheUsersList(t *testing.T) {
 	if n := strings.Count(log, "msg=mounted"); n != 1 {
 		t.Errorf("mounted %d times, want once", n)
 	}
-	if n := strings.Count(log, "no access: "); n != 1 {
+	// Errors of calls refused meanwhile, which may be logged too, start alike.
+	if n := strings.Count(log, `msg="no access: `); n != 1 {
 		t.Errorf("the log says %d times that access was lost, want once", n)
 	}
 	if strings.Contains(log, "flarefs login") {
