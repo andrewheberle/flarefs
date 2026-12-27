@@ -434,7 +434,7 @@ func TestReadaheadGateOrder(t *testing.T) {
 		// Behind the large file's 16 in the queue: a push's prefetch, then a
 		// small file's readahead.
 		pushed, other := d.add(3, 1), d.add(4, 8)
-		s.Prefetch(t.Context(), pushed.Extents[0])
+		s.Prefetch(t.Context(), pushed.Extents)
 		f := NewFile(s, other)
 		f.readahead(t.Context(), spans(other, 0, 1))
 		startRead(t.Context(), s, d.add(2, 1), 0)

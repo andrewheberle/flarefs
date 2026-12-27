@@ -130,13 +130,17 @@ func (f *FS) handleOn(e vfs.Entry, h uint64, empty bool, o *flarefsv1.Open, kept
 	}
 }
 
-// addOpen adds h, an open of e that began in reconnect round opened, to the
-// FS's opens.
+// addOpen adds h, a program's open of e that began in reconnect round opened,
+// to the FS's opens. Every way a program opens a file comes here, so the next
+// save of it by another Session is prefetched (prefetchOpen).
 func (f *FS) addOpen(h *handle, e vfs.Entry, opened uint64) {
 	if !e.Folder && h.reopen.GetPosix() {
 		f.Hold(e)
 	}
-	f.addHandle(h, opened)
+	f.hmu.Lock()
+	defer f.hmu.Unlock()
+	f.forgetPrefetch(h.id)
+	f.addHandleLocked(h, opened)
 }
 
 // acquire returns the Working copy for a new open of the file id at
@@ -446,13 +450,33 @@ func (h *handle) serverContent(ctx context.Context) (*data.File, error) {
 		}
 	}
 	content = data.NewFile(h.fs.chunks, c)
+	// Both locks, so that no push comes between the two changes.
+	h.fs.hmu.Lock()
+	defer h.fs.hmu.Unlock()
 	h.mu.Lock()
-	if h.content == nil {
-		h.content = content
+	defer h.mu.Unlock()
+	if h.content != nil {
+		return h.content, nil // a read at the same time got it first
 	}
-	content = h.content
-	h.mu.Unlock()
+	h.content = content
+	if c.Generation > gen {
+		// Another Session saved the file since the open, or its push is still
+		// on its way. The open goes on to read that version, as if opened
+		// since, so the next save is prefetched too.
+		h.fs.forgetPrefetch(h.id)
+	}
 	return content, nil
+}
+
+// newest is the newest Generation of the file that h is known to have opened,
+// or to read.
+func (h *handle) newest() uint64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.content != nil {
+		return max(h.gen, h.content.Content().Generation)
+	}
+	return h.gen
 }
 
 // WriteAt implements vfs.File. A write that fails after the application has

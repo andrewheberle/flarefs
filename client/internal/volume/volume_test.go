@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/andrewheberle/flarefs/client/internal/data"
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
@@ -227,10 +226,6 @@ func TestPushPrefetchesOpenFile(t *testing.T) {
 			}}})
 			fsys.refreshes.Wait()
 			counts := func() serverCounts { return serverCounts{extents: s.extentCalls(), fetches: s.fetchCalls()} }
-			// The prefetch runs in the Store's background.
-			for deadline := time.Now().Add(5 * time.Second); counts() != tt.before && time.Now().Before(deadline); {
-				time.Sleep(time.Millisecond)
-			}
 			if got := counts(); got != tt.before {
 				t.Errorf("after the push, %+v, want %+v", got, tt.before)
 			}
@@ -286,7 +281,7 @@ func TestPrefetchLimit(t *testing.T) {
 				cached[e.Hash] = i < len(tt.cached) && tt.cached[i]
 				off += int64(n)
 			}
-			got := toPrefetch(fresh, func(h [32]byte) bool { return cached[h] })
+			got := toPrefetch(fresh, func(h [32]byte) bool { return cached[h] }, prefetchLimit)
 			if len(got) != tt.want {
 				t.Errorf("prefetches %d chunks, want %d", len(got), tt.want)
 			}

@@ -129,13 +129,13 @@ func TestStoreReadsWhatItCannotCache(t *testing.T) {
 				if s.Has(e.Hash) {
 					t.Errorf("Has says chunk %d is cached", i)
 				}
-				if !s.Prefetch(t.Context(), e) {
-					t.Errorf("Prefetch refused chunk %d", i)
+				if !s.readAhead(t.Context(), fileKey{}, nil, e) {
+					t.Errorf("readahead refused chunk %d", i)
 				}
 			}
 			s.background.Wait()
 			if n := f.total(); n != len(chunks) {
-				t.Errorf("%d downloads after prefetching chunks in memory, want %d", n, len(chunks))
+				t.Errorf("%d downloads after reading ahead chunks in memory, want %d", n, len(chunks))
 			}
 			if used := s.Stats().Used; used != 0 {
 				t.Errorf("%d bytes counted as cached, want 0", used)
