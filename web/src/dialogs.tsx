@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { ComponentChildren, JSX } from "preact";
+import { useFocusLost } from "./focus";
 import { Folder, type FolderState } from "./folder";
 import { Kind, type Entry } from "./gen/flarefs/v1/flarefs_pb";
 import { isHidden } from "./hidden";
@@ -33,7 +34,8 @@ function useClosedSignal(): AbortSignal {
 
 /**
  * A modal dialog, open for as long as it's rendered. Escape closes it.
- * However it closes, focus goes back to what had it before.
+ * However it closes, focus goes back to what had it before, if that's still
+ * there.
  */
 function Dialog({
   title,
@@ -300,6 +302,19 @@ export function MoveDialog({
       folder.stop();
     };
   }, [session, to]);
+  // The name of the folder shown, which takes the focus when what had it goes:
+  // on stepping into another, or as someone else removes one from the list.
+  const here = useRef<HTMLSpanElement>(null);
+  const stepped = useRef(to);
+  useLayoutEffect(() => {
+    if (stepped.current !== to) {
+      stepped.current = to;
+      here.current?.focus();
+    }
+  }, [to]);
+  useFocusLost(".folders", () => {
+    here.current?.focus();
+  });
   const go = (path: readonly string[]): void => {
     setTo(path);
     setListing(UNREAD);
@@ -314,9 +329,9 @@ export function MoveDialog({
   if (failures !== null) {
     return <FailuresDialog title={failuresTitle("moved", failures)} failures={failures} onClose={onClose} />;
   }
-  const crumb = (name: string, path: readonly string[], here: boolean): JSX.Element =>
-    here ? (
-      <span aria-current="true">{name}</span>
+  const crumb = (name: string, path: readonly string[], shown: boolean): JSX.Element =>
+    shown ? (
+      <span ref={here} tabIndex={-1} aria-current="true">{name}</span>
     ) : (
       <button
         type="button"

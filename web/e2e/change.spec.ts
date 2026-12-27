@@ -1,5 +1,6 @@
 import { expect, test, type BrowserContext, type Locator, type Page } from "@playwright/test";
 import { dropAt, droppable, stayDown, troubleReading } from "./connection";
+import { expectHeadingFocused, pressOn, tabTo } from "./keyboard";
 import { Writer, writerKey } from "./writer";
 
 /** The native hostname, where the writer uploads chunks with a service account's key. */
@@ -551,3 +552,211 @@ for (const when of ["before", "while"] as const) {
     await expect(page.getByRole("checkbox", { name: "Select a.txt" })).not.toBeChecked();
   });
 }
+
+const box = (page: Page, name: string): Locator => page.getByRole("checkbox", { name: `Select ${name}`, exact: true });
+
+/** Counts the file choosers `page` opens. */
+function fileChoosers(page: Page): () => number {
+  let opened = 0;
+  page.on("filechooser", () => {
+    opened++;
+  });
+  return () => opened;
+}
+
+test("stepping through folders in the Move dialog puts the focus on the name of the one shown", async ({ context, page }) => {
+  const writer = await start(context, page);
+  await writer.mkdir(["Steps"]);
+  await writer.mkdir(["Steps", "One"]);
+  await writer.mkdir(["Steps", "One", "Two"]);
+  await writer.writeFile(["Steps", "a.txt"], "a");
+  await page.goto("/v/dev/Steps/");
+  await pressOn(page, box(page, "a.txt"), "Space");
+  await tabTo(page, toolbar(page, "Move"), "Shift+Tab");
+  await page.keyboard.press("Enter");
+  const dialog = page.getByRole("dialog");
+  const crumbs = dialog.getByRole("navigation", { name: "Move to" });
+  const shown = crumbs.locator("[aria-current]");
+  const step = async (button: Locator, name: string, key: "Tab" | "Shift+Tab" = "Tab"): Promise<void> => {
+    await tabTo(page, button, key);
+    await page.keyboard.press("Enter");
+    await expect(shown).toHaveText(name);
+    await expect(shown).toBeFocused();
+  };
+  await step(dialog.getByRole("button", { name: "One" }), "One");
+  await step(dialog.getByRole("button", { name: "Two" }), "Two");
+  await step(crumbs.getByRole("button", { name: "Steps" }), "Steps", "Shift+Tab");
+  await step(crumbs.getByRole("button", { name: "FlareFS dev" }), "FlareFS dev", "Shift+Tab");
+
+  // Someone else's change takes the focus only with the folder that had it.
+  await step(dialog.getByRole("button", { name: "Steps", exact: true }), "Steps");
+  const one = dialog.getByRole("button", { name: "One" });
+  await tabTo(page, one);
+  const { id } = await writer.mkdir(["Steps", "Before"]);
+  await expect(dialog.getByRole("button", { name: "Before" })).toBeVisible();
+  await expect(one).toBeFocused();
+  const steps = (await writer.list([])).find((e) => e.name === "Steps");
+  await writer.move(steps?.id ?? 0n, "One", id);
+  await expect(one).toHaveCount(0);
+  await expect(shown).toBeFocused();
+});
+
+test("after a delete by keyboard, the focus goes to the row that followed, the one before, then the heading", async ({ context, page }) => {
+  const choosers = fileChoosers(page);
+  const writer = await start(context, page);
+  await writer.mkdir(["Remove"]);
+  for (const name of ["a", "b", "c", "d", "e"]) {
+    await writer.writeFile(["Remove", `${name}.txt`], name);
+  }
+  await page.goto("/v/dev/Remove/");
+  const dialog = page.getByRole("dialog");
+  const remove = async (...names: string[]): Promise<void> => {
+    for (const name of names) {
+      // From wherever the focus is, which can be after the first of them.
+      const target = box(page, name);
+      await tabTo(page, target);
+      await page.keyboard.press("Space");
+    }
+    await tabTo(page, toolbar(page, "Delete"), "Shift+Tab");
+    await page.keyboard.press("Enter");
+    const confirm = dialog.getByRole("button", { name: "Delete" });
+    await expect(confirm).toBeEnabled();
+    await tabTo(page, confirm);
+    await page.keyboard.press("Enter");
+    await expect(dialog).toHaveCount(0);
+    for (const name of names) {
+      await expect(link(page, name)).toHaveCount(0);
+    }
+  };
+  await remove("b.txt");
+  await expect(box(page, "c.txt")).toBeFocused();
+  // Enter straight after does nothing, and nothing is selected.
+  await page.keyboard.press("Enter");
+  await expect(box(page, "c.txt")).toBeFocused();
+  await expect(box(page, "c.txt")).not.toBeChecked();
+  await page.keyboard.press("Shift+Tab");
+  // Two, with one left between them: the row after the last.
+  await tabTo(page, box(page, "a.txt"), "Shift+Tab");
+  await remove("a.txt", "d.txt");
+  await expect(box(page, "e.txt")).toBeFocused();
+  // The last: the one before.
+  await remove("e.txt");
+  await expect(box(page, "c.txt")).toBeFocused();
+  // The only one: the heading.
+  await remove("c.txt");
+  await expect(page.locator("tbody tr")).toHaveText(["This folder is empty."]);
+  await expectHeadingFocused(page, "Remove");
+  await page.keyboard.press("Enter");
+  // The file chooser would open by the time another change shows.
+  await writer.mkdir(["Remove", "Later"]);
+  await expect(link(page, "Later")).toBeVisible();
+  expect(choosers()).toBe(0);
+});
+
+test("after a move out of the folder, the focus goes to the row that followed", async ({ context, page }) => {
+  const writer = await start(context, page);
+  await writer.mkdir(["Outbox"]);
+  await writer.mkdir(["Outbox", "Target"]);
+  await writer.writeFile(["Outbox", "a.txt"], "a");
+  await writer.writeFile(["Outbox", "b.txt"], "b");
+  await page.goto("/v/dev/Outbox/");
+  await pressOn(page, box(page, "a.txt"), "Space");
+  await tabTo(page, toolbar(page, "Move"), "Shift+Tab");
+  await page.keyboard.press("Enter");
+  const dialog = page.getByRole("dialog");
+  await pressOn(page, dialog.getByRole("button", { name: "Target" }));
+  const move = dialog.getByRole("button", { name: "Move here" });
+  await expect(move).toBeEnabled();
+  await pressOn(page, move);
+  await expect(dialog).toHaveCount(0);
+  await expect(link(page, "a.txt")).toHaveCount(0);
+  await expect(box(page, "b.txt")).toBeFocused();
+});
+
+test("someone else's change moves the focus only when the row that had it has gone", async ({ context, page }) => {
+  const choosers = fileChoosers(page);
+  const writer = await start(context, page);
+  const folder = await writer.mkdir(["Shared"]);
+  for (const name of ["b", "c", "d"]) {
+    await writer.writeFile(["Shared", `${name}.txt`], name);
+  }
+  await page.goto("/v/dev/Shared/");
+  await tabTo(page, link(page, "c.txt"));
+
+  // Rows come, go and change places around it, and it's renamed itself.
+  await writer.writeFile(["Shared", "a.txt"], "a");
+  await expect(link(page, "a.txt")).toBeVisible();
+  await expect(link(page, "c.txt")).toBeFocused();
+  await writer.unlink(folder.id, "b.txt");
+  await expect(link(page, "b.txt")).toHaveCount(0);
+  await expect(link(page, "c.txt")).toBeFocused();
+  await writer.rename(folder.id, "c.txt", "z.txt");
+  await expect(page.locator("tbody tr").last()).toContainText("z.txt");
+  await expect(link(page, "z.txt")).toBeFocused();
+  await writer.rename(folder.id, "z.txt", "A.txt.first");
+  await expect(link(page, "A.txt.first")).toBeFocused();
+  await writer.rename(folder.id, "A.txt.first", "c.txt");
+  await expect(link(page, "c.txt")).toBeFocused();
+
+  await writer.unlink(folder.id, "c.txt");
+  await expect(box(page, "d.txt")).toBeFocused();
+  await writer.unlink(folder.id, "d.txt");
+  await expect(box(page, "a.txt")).toBeFocused();
+
+  // The selected row's buttons go with it, and aren't replaced under the focus.
+  await page.keyboard.press("Space");
+  await tabTo(page, toolbar(page, "Delete"), "Shift+Tab");
+  await writer.writeFile(["Shared", "b.txt"], "b");
+  await expect(link(page, "b.txt")).toBeVisible();
+  await expect(toolbar(page, "Delete")).toBeFocused();
+  await writer.unlink(folder.id, "a.txt");
+  await expect(link(page, "a.txt")).toHaveCount(0);
+  await expect(box(page, "b.txt")).toBeFocused();
+  await writer.unlink(folder.id, "b.txt");
+  await expectHeadingFocused(page, "Shared");
+
+  // The same while a dialog is open, once it's closed.
+  await writer.writeFile(["Shared", "a.txt"], "a");
+  await writer.writeFile(["Shared", "b.txt"], "b");
+  await pressOn(page, box(page, "a.txt"), "Space");
+  await tabTo(page, toolbar(page, "Rename"), "Shift+Tab");
+  await page.keyboard.press("Enter");
+  const name = page.getByRole("dialog").getByLabel("Name");
+  await expect(name).toBeFocused();
+  await writer.unlink(folder.id, "a.txt");
+  await expect(link(page, "a.txt")).toHaveCount(0);
+  await expect(name).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(box(page, "b.txt")).toBeFocused();
+
+  // And when the folder itself goes.
+  const root = (await writer.list([])).find((e) => e.name === "Shared");
+  await writer.unlink(folder.id, "b.txt");
+  await expectHeadingFocused(page, "Shared");
+  await tabTo(page, toolbar(page, "Upload"));
+  await writer.rename(root?.parent ?? 0n, "Shared", "Unshared");
+  await expect(page.getByRole("alert")).toHaveText(/moved or deleted/);
+  await expectHeadingFocused(page, "Shared");
+  expect(choosers()).toBe(0);
+});
+
+test("a row that changes places keeps the focus in a browser that can't move elements without losing it", async ({ context, page }) => {
+  await page.addInitScript(() => {
+    Reflect.deleteProperty(Element.prototype, "moveBefore");
+  });
+  const writer = await start(context, page);
+  const folder = await writer.mkdir(["Places"]);
+  for (const name of ["a", "b", "c"]) {
+    await writer.writeFile(["Places", `${name}.txt`], name);
+  }
+  await page.goto("/v/dev/Places/");
+  expect(await page.evaluate(() => "moveBefore" in Element.prototype)).toBe(false);
+  await tabTo(page, link(page, "a.txt"));
+  await writer.rename(folder.id, "a.txt", "z.txt");
+  await expect(page.locator("tbody tr").last()).toContainText("z.txt");
+  await expect(link(page, "z.txt")).toBeFocused();
+  await writer.rename(folder.id, "z.txt", "0.txt");
+  await expect(page.locator("tbody tr").first()).toContainText("0.txt");
+  await expect(link(page, "0.txt")).toBeFocused();
+});

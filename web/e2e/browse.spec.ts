@@ -1,5 +1,6 @@
 import { expect, request, test, type Locator, type Page } from "@playwright/test";
 import { droppable, stayDown } from "./connection";
+import { expectHeadingFocused, pressOn } from "./keyboard";
 import { Writer, writerKey } from "./writer";
 
 /** The native hostname, where the writer uploads chunks with a service account's key. */
@@ -320,7 +321,7 @@ test("the Volume's ID never shows in place of its label", async ({ page }) => {
   );
   await page.goto("/v/dev/");
   await expect(page.getByText("Connecting…")).toBeVisible();
-  await expect(crumbs).toHaveText("Volumes");
+  await expect(crumbs).toHaveText(/^Volumes\s*›\s*Volume$/);
   await expect(page).toHaveTitle("FlareFS");
   answer();
   await expect(crumbs).toHaveText(/Volumes\s*›\s*FlareFS dev/);
@@ -337,6 +338,111 @@ test("the Volume's ID never shows in place of its label", async ({ page }) => {
   // One the user can't open has no label to show.
   await page.goto("/v/hidden/");
   await expect(page.getByRole("alert")).toBeVisible();
-  await expect(crumbs).toHaveText("Volumes");
+  await expect(crumbs).toHaveText(/^Volumes\s*›\s*Volume$/);
   await expect(page).toHaveTitle("FlareFS");
+});
+
+test("moving to another page by keyboard puts the focus on its heading, and the first load leaves it alone", async ({ context, page }) => {
+  await signIn(page);
+  const writerPage = await context.newPage();
+  await writerPage.goto("/");
+  const writer = await Writer.open(writerPage, "dev", NATIVE, await writerKey(NATIVE));
+  await writer.mkdir(["Keys"]);
+  await writer.mkdir(["Keys", "Inner"]);
+  const heading = page.locator("h1");
+  await page.goto("/");
+  await expect(page.getByRole("link", { name: "FlareFS dev" })).toBeVisible();
+  await expect(heading).toHaveText("Your Volumes");
+  await expect(page.locator("body")).toBeFocused();
+
+  // By a link: a Volume, a folder, one in it, and one above.
+  await pressOn(page, page.getByRole("link", { name: "FlareFS dev" }));
+  await expectHeadingFocused(page, "FlareFS dev");
+  await pressOn(page, page.getByRole("link", { name: "Keys", exact: true }));
+  await expectHeadingFocused(page, "Keys");
+  await pressOn(page, page.getByRole("link", { name: "Inner", exact: true }));
+  await expectHeadingFocused(page, "Inner");
+  await page.keyboard.press("Shift+Tab");
+  await expect(page.getByRole("link", { name: "Keys", exact: true })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expectHeadingFocused(page, "Keys");
+
+  // A heading isn't a Tab stop: Tab goes on from it, and Shift+Tab passes over it.
+  const newFolder = page.getByRole("button", { name: "New folder" });
+  await expect(newFolder).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(newFolder).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(page.getByRole("link", { name: "FlareFS dev" })).toBeFocused();
+
+  // By Back and Forward, as far as the start page. Headless Chromium has none
+  // of the browser's own shortcuts for them.
+  await page.goBack();
+  await expectHeadingFocused(page, "Inner");
+  await page.goBack();
+  await expectHeadingFocused(page, "Keys");
+  await page.goBack();
+  await expectHeadingFocused(page, "FlareFS dev");
+  await page.goBack();
+  await expectHeadingFocused(page, "Your Volumes");
+  await page.goForward();
+  await expectHeadingFocused(page, "FlareFS dev");
+
+  // A folder loaded afresh leaves the focus alone too.
+  await page.goto("/v/dev/Keys/");
+  await expect(page.getByRole("link", { name: "Inner", exact: true })).toBeVisible();
+  await expect(heading).toHaveText("Keys");
+  await expect(page.locator("body")).toBeFocused();
+});
+
+test("going back with a dialog open closes it, and puts the focus on the heading", async ({ context, page }) => {
+  await signIn(page);
+  const writerPage = await context.newPage();
+  await writerPage.goto("/");
+  const writer = await Writer.open(writerPage, "dev", NATIVE, await writerKey(NATIVE));
+  await writer.mkdir(["Leaving"]);
+  await page.goto("/v/dev/");
+  await pressOn(page, page.getByRole("link", { name: "Leaving", exact: true }));
+  await expectHeadingFocused(page, "Leaving");
+  await pressOn(page, page.getByRole("button", { name: "New folder" }));
+  await expect(page.getByRole("dialog").getByLabel("Name")).toBeFocused();
+  await page.goBack();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Leaving", exact: true })).toBeVisible();
+  await expectHeadingFocused(page, "FlareFS dev");
+});
+
+test("every page has one level-one heading, while it loads and when it can't", async ({ page }) => {
+  await signIn(page);
+  const heading = page.locator("h1");
+  let answer = (): void => undefined;
+  const asked = new Promise<void>((resolve) => {
+    answer = resolve;
+  });
+  await page.route(/\/api\/volumes$/, async (route) => {
+    await asked;
+    await route.abort();
+  });
+  await page.goto("/");
+  await expect(page.getByText("Loading…")).toBeVisible();
+  await expect(heading).toHaveText("Your Volumes");
+  answer();
+  await expect(page.getByRole("alert")).toContainText("Couldn't load your Volumes");
+  await expect(heading).toHaveText("Your Volumes");
+  // A Volume whose label isn't known yet.
+  await page.goto("/v/dev/");
+  await expect(page.getByText("Reconnecting…")).toBeVisible();
+  await expect(heading).toHaveText("Volume");
+  await page.unroute(/\/api\/volumes$/);
+  await expect(heading).toHaveText("FlareFS dev");
+
+  const others = [
+    ["/v/hidden/", "Volume"],
+    ["/v/dev/Nowhere/", "Nowhere"],
+    ["/nothing/here", "There's nothing here"],
+  ] as const;
+  for (const [path, name] of others) {
+    await page.goto(path);
+    await expect(heading, path).toHaveText(name);
+  }
 });

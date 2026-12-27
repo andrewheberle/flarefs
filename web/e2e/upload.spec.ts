@@ -273,11 +273,14 @@ test("Back asks before it leaves a Volume whose uploads are under way", async ({
   await expect(upload(page, "big.bin")).toContainText("Uploading");
   expect(asked).toEqual([]);
 
+  // Staying leaves the focus where it was.
+  await link(page, "Back").focus();
   await page.evaluate(() => {
     history.back();
   });
   await expect.poll(() => asked.length).toBe(1);
   await expect(page).toHaveURL("/v/dev/");
+  await expect(link(page, "Back")).toBeFocused();
   await expect(upload(page, "big.bin")).toContainText("Uploading");
   // The history is as it was, forwards too.
   await page.evaluate(() => {

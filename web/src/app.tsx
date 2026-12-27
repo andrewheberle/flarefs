@@ -4,6 +4,7 @@ import { SignedOut, fetchAccount, renewSession, signIn, type Account } from "./a
 import { chunkStore } from "./chunkstore";
 import { DeleteDialog, MoveDialog, NewFolderDialog, RenameDialog, type Through } from "./dialogs";
 import { bringsFiles, droppedFiles } from "./drop";
+import { focusHeading, nearest, useFocusLost } from "./focus";
 import { Folder, type FolderState } from "./folder";
 import { formatSize, formatTime } from "./format";
 import { Kind, type Entry } from "./gen/flarefs/v1/flarefs_pb";
@@ -66,6 +67,18 @@ export function App(): JSX.Element {
       removeEventListener("popstate", onPop);
     };
   }, [route]);
+  // On moving to another page, what had the focus is gone. What counts is the
+  // page rather than the route, which is also set afresh on coming back to the
+  // same one, as when the user chooses not to leave.
+  const at = JSON.stringify(route);
+  const focusedFor = useRef(at);
+  useLayoutEffect(() => {
+    // The first page leaves the focus alone.
+    if (focusedFor.current !== at) {
+      focusedFor.current = at;
+      focusHeading();
+    }
+  }, [at]);
   const navigate: Navigate = (href) => {
     const next = routeOf(new URL(href, location.href).pathname);
     if (mayShow(next)) {
@@ -84,7 +97,7 @@ export function App(): JSX.Element {
     case "unknown":
       return (
         <main>
-          <p>There's nothing here.</p>
+          <h1 tabIndex={-1}>There's nothing here</h1>
           <Link href="/" navigate={navigate}>
             Back to your Volumes
           </Link>
@@ -117,30 +130,24 @@ function StartPage({ navigate }: { readonly navigate: Navigate }): JSX.Element {
     });
   }, []);
 
-  if (error !== null) {
-    return (
-      <main>
-        <p role="alert">Couldn't load your Volumes: {error}</p>
-      </main>
-    );
-  }
-  if (account === null) {
-    return (
-      <main>
-        <p>Loading…</p>
-      </main>
-    );
-  }
   return (
     <main>
       <header class="bar">
-        <h1>Your Volumes</h1>
-        <span class="who">{account.email}</span>
-        <form method="post" action="/logout" class="signout">
-          <button type="submit">Sign out</button>
-        </form>
+        <h1 tabIndex={-1}>Your Volumes</h1>
+        {account === null ? null : (
+          <>
+            <span class="who">{account.email}</span>
+            <form method="post" action="/logout" class="signout">
+              <button type="submit">Sign out</button>
+            </form>
+          </>
+        )}
       </header>
-      {account.volumes.length === 0 ? (
+      {error !== null ? (
+        <p role="alert">Couldn't load your Volumes: {error}</p>
+      ) : account === null ? (
+        <p>Loading…</p>
+      ) : account.volumes.length === 0 ? (
         <p>No Volumes are on the web for {account.email}.</p>
       ) : (
         <ul class="volumes">
@@ -411,30 +418,29 @@ function VolumePage({
         <Link href="/" navigate={navigate}>
           Volumes
         </Link>
-        {label === null ? null : (
+        {label === null || path.length === 0 ? null : (
           <>
             <span aria-hidden="true">›</span>
-            {path.length === 0 ? (
-              <span aria-current="page">{label}</span>
-            ) : (
-              <Link href={folderHref(volume, [])} navigate={navigate}>
-                {label}
-              </Link>
-            )}
+            <Link href={folderHref(volume, [])} navigate={navigate}>
+              {label}
+            </Link>
           </>
         )}
-        {path.map((name, i) => (
+        {path.slice(0, -1).map((name, i) => (
           <Fragment key={i}>
             <span aria-hidden="true">›</span>
-            {i === path.length - 1 ? (
-              <span aria-current="page">{name}</span>
-            ) : (
-              <Link href={folderHref(volume, path.slice(0, i + 1))} navigate={navigate}>
-                {name}
-              </Link>
-            )}
+            <Link href={folderHref(volume, path.slice(0, i + 1))} navigate={navigate}>
+              {name}
+            </Link>
           </Fragment>
         ))}
+        <span aria-hidden="true">›</span>
+        {/* The same element from the start, so that it keeps the focus as the
+            label comes. A new one for each folder, so that moving to it is a
+            change of focus even from the last one's. */}
+        <h1 key={path.join("/")} tabIndex={-1} aria-current="page">
+          {path.at(-1) ?? label ?? "Volume"}
+        </h1>
       </nav>
       {connection.status === "unavailable" ? (
         <p role="alert">This Volume doesn't exist, or isn't on the web for you.</p>
@@ -515,17 +521,21 @@ function FolderView({
   const [{ state, readOn }, setListing] = useState<Listing>(UNREAD);
   const [sort, setSort] = useState<Sort>({ key: "name", descending: false });
   const [selected, setSelected] = useState<ReadonlySet<bigint>>(new Set());
-  const [dialog, setDialog] = useState<OpenDialog | null>(null);
+  const key = path.join("/");
+  // The dialog open, and the folder it's for. It goes in the same render as
+  // that folder: closed any later, it would take the focus from the heading of
+  // the next.
+  const [opened, setOpened] = useState<{ readonly dialog: OpenDialog; readonly on: string } | null>(null);
+  const dialog = opened?.on === key ? opened.dialog : null;
   const picker = useRef<HTMLInputElement>(null);
   // Where files dragged over the page would go: this folder, or one in it.
   const [target, setTarget] = useState<"here" | bigint | null>(null);
   // Why what the user last dropped or chose wasn't all taken for upload.
   const [refused, setRefused] = useState<string | null>(null);
-  const key = path.join("/");
   useEffect(() => {
     setListing(UNREAD);
     setSelected(new Set());
-    setDialog(null);
+    setOpened(null);
     setRefused(null);
   }, [key]);
   useEffect(() => {
@@ -619,14 +629,50 @@ function FolderView({
   );
   // Only what's listed counts as selected, so nothing out of sight is changed.
   const picked = entries.filter((e) => selected.has(e.id));
+  const table = useRef<HTMLTableElement>(null);
+  // The rows and the selection as last shown with no dialog open. What a
+  // dialog changes is gone from the listing by the time it closes.
+  const before = useRef<{ readonly order: readonly bigint[]; readonly picked: readonly bigint[] }>({ order: [], picked: [] });
+  /**
+   * Puts the focus on the row nearest to where the last of `gone` was, or on
+   * the heading if there's none. On its tick box rather than its link, so that
+   * an Enter meant for what was there opens nothing.
+   */
+  const focusNear = (gone: readonly bigint[]): void => {
+    const id = nearest(before.current.order, gone, new Set(entries.map((e) => e.id)));
+    const box = id === null ? null : table.current?.querySelector<HTMLElement>(`tr[data-id="${id.toString()}"] input`);
+    if (box == null) {
+      focusHeading();
+    } else {
+      box.focus();
+    }
+  };
+  // A row takes the focus with it when it goes, and so do the toolbar's
+  // buttons for what's selected.
+  useFocusLost(".toolbar, .listing", (had) => {
+    const row = had.closest<HTMLElement>("tr[data-id]")?.dataset.id;
+    focusNear(row === undefined ? before.current.picked : [BigInt(row)]);
+  });
+  const wasOpen = useRef(false);
+  useLayoutEffect(() => {
+    // A dialog gives the focus back to the button that opened it, unless that
+    // has gone, as after a delete.
+    if (wasOpen.current && dialog === null && document.activeElement === document.body) {
+      focusNear(before.current.picked);
+    }
+    wasOpen.current = dialog !== null;
+    if (dialog === null) {
+      before.current = { order: entries.map((e) => e.id), picked: picked.map((e) => e.id) };
+    }
+  });
   /** Opens a dialog to change something, unless the connection is down. */
   const openDialog = (wanted: OpenDialog): void => {
     if (!down) {
-      setDialog(wanted);
+      setOpened({ dialog: wanted, on: key });
     }
   };
   const close = (): void => {
-    setDialog(null);
+    setOpened(null);
   };
   // Shown whatever the listing's state, so that a dialog outlives a reload.
   const open =
@@ -681,8 +727,10 @@ function FolderView({
         {/* Off with aria-disabled while the connection is down, as a button
             that's disabled loses the focus. */}
         <div role="toolbar" aria-label="Changes" class="buttons">
+          {/* Keyed, so that one set's buttons never become the other's under
+              the focus. */}
           {picked.length === 0 ? (
-            <>
+            <Fragment key="folder">
               <button
                 type="button"
                 aria-disabled={down}
@@ -703,9 +751,9 @@ function FolderView({
               >
                 Upload
               </button>
-            </>
+            </Fragment>
           ) : (
-            <>
+            <Fragment key="selection">
               <span class="count">{picked.length} selected</span>
               {picked.length === 1
                 ? itemsIn(path, picked).map((item) => (
@@ -740,7 +788,7 @@ function FolderView({
               >
                 Delete
               </button>
-            </>
+            </Fragment>
           )}
         </div>
         {/* It takes any kind of file, so a phone offers its photo library too. */}
@@ -774,7 +822,7 @@ function FolderView({
         </label>
       </div>
       {refused === null ? null : <p role="alert">{refused}</p>}
-      <table class={`listing${target === "here" ? " target" : ""}${down ? " stale" : ""}`}>
+      <table ref={table} class={`listing${target === "here" ? " target" : ""}${down ? " stale" : ""}`}>
         <thead>
           <tr>
             <th class="select">
@@ -905,7 +953,7 @@ function Row({
   const modified = formatTime(entry.writtenNs);
   const size = folder ? "" : formatSize(entry.size);
   return (
-    <tr class={`${folder ? "folder" : "file"}${target ? " target" : ""}`} {...(folder ? { onDragOver, onDrop } : {})}>
+    <tr data-id={entry.id.toString()} class={`${folder ? "folder" : "file"}${target ? " target" : ""}`} {...(folder ? { onDragOver, onDrop } : {})}>
       <td class="select">
         <input
           type="checkbox"

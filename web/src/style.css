@@ -112,6 +112,11 @@ dialog button {
   font-weight: 600;
 }
 
+.crumbs h1 {
+  font-size: inherit;
+  margin: 0;
+}
+
 .toolbar {
   display: flex;
   align-items: center;
