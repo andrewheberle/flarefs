@@ -36,7 +36,7 @@ func TestOpenBringsExtents(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer h.Close()
+			defer func() { _ = h.Close() }()
 			mustWrite(t, h, "O", 0)
 			if got := readWhole(t, h); got != "Original" {
 				t.Errorf("read %q", got)
@@ -47,14 +47,14 @@ func TestOpenBringsExtents(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer h.Close()
+			defer func() { _ = h.Close() }()
 			if got := readWhole(t, h); got != "original" {
 				t.Errorf("read %q", got)
 			}
 		}},
 		{"a read through a classic open", func(t *testing.T, fsys *FS) {
 			_, h := mustOpen(t, fsys, readOnly)
-			defer h.Close()
+			defer func() { _ = h.Close() }()
 			if got := readWhole(t, h); got != "original" {
 				t.Errorf("read %q", got)
 			}
@@ -64,7 +64,7 @@ func TestOpenBringsExtents(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, h := mustOpen(t, fsys, readOnly)
-			defer h.Close()
+			defer func() { _ = h.Close() }()
 			if got := readWhole(t, h); got != "original" {
 				t.Errorf("read %q", got)
 			}
@@ -124,7 +124,7 @@ func TestOpenAsksForExtentsSince(t *testing.T) {
 				_ = r.Close()
 			}
 			_, h := mustOpen(t, fsys, tt.req)
-			defer h.Close()
+			defer func() { _ = h.Close() }()
 			got := s.lastOpen().ExtentsSince
 			if (got == nil) != (tt.want == nil) || got != nil && *got != *tt.want {
 				t.Errorf("the Open asked for extents since %v, want %v", got, tt.want)
@@ -159,7 +159,7 @@ func TestOpenBringsWhatChangedSince(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer h.Close()
+			defer func() { _ = h.Close() }()
 			if got := readWhole(t, h); got != "theirs" {
 				t.Errorf("read %q, want the other Session's save", got)
 			}
@@ -179,7 +179,7 @@ func TestReconnectAsksForNoExtents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer h.Close()
+	defer func() { _ = h.Close() }()
 	if s.lastOpen().ExtentsSince == nil {
 		t.Fatal("the program's open didn't ask for the extents")
 	}
