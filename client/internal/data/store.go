@@ -126,12 +126,19 @@ const uncachedWarningInterval = 10 * time.Minute
 // Volume's chunks: R2 keeps chunks per Volume (ADR 0018), so a chunk from
 // one Volume says nothing about another.
 //
+// A Store has its limit to itself, unless a SharedLimit opened it.
+//
 // A Store reads and writes chunks only once SetKey has given it the key.
 type Store struct {
+	// pool counts the Store's chunks against its limit, with those of the
+	// Stores that share it, and holds the mutex that guards them.
+	*pool
+	// shared is set if other Stores can share the pool.
+	shared bool
+
 	fetch Fetcher
 	keys  atomic.Pointer[sealer]
 	dir   string
-	limit int64
 	log   *slog.Logger
 	slots chan struct{}
 	// ahead gives a place to each chunk readahead or Prefetch is fetching, of
@@ -151,11 +158,13 @@ type Store struct {
 
 	hits, misses, evictions, damaged, missing, readaheads atomic.Uint64
 
-	// mu guards the fields below. The maps are keyed by each chunk's file
-	// name.
-	mu      sync.Mutex
-	lru     *list.List // of *chunk, most recently read first
-	byName  map[[32]byte]*list.Element
+	// The pool's mu guards the fields below. The maps are keyed by each
+	// chunk's file name.
+
+	// byName holds the Store's own chunks, whose elements are in the pool's
+	// lru.
+	byName map[[32]byte]*list.Element
+	// used is the bytes of the Store's own chunks, sealed.
 	used    int64
 	flights map[[32]byte]*flight
 	// opened holds chunks opened lately, most recently read first, up to
@@ -170,11 +179,63 @@ type Store struct {
 	closed bool
 }
 
+// pool is what the Stores that share a limit have in common: the limit, and
+// their chunks in the order they were read. One mutex guards it and the
+// Stores' own indexes, so dropping a chunk of another Store takes no second
+// one.
+type pool struct {
+	mu    sync.Mutex
+	limit int64
+	lru   *list.List // of *chunk, most recently read first
+	total int64      // bytes of chunks in lru, sealed
+}
+
+func newPool(limit int64) (*pool, error) {
+	if limit <= 0 {
+		return nil, fmt.Errorf("the cache size %d must be positive", limit)
+	}
+	return &pool{limit: limit, lru: list.New()}, nil
+}
+
+// SharedLimit is one size limit for several Stores, one for each Volume, as
+// a Shared cache has (#152). Once their chunks pass it together, the least
+// recently read goes first, whichever Store it's in. The Stores share
+// nothing else: each finds only its own chunks (ADR 0018). Their folders are
+// taken to be on one disk, so when it's full, any Store's chunks make room.
+type SharedLimit struct {
+	pool *pool
+}
+
+// NewSharedLimit returns a limit of so many bytes, which no Store uses yet.
+func NewSharedLimit(limit int64) (*SharedLimit, error) {
+	p, err := newPool(limit)
+	if err != nil {
+		return nil, err
+	}
+	return &SharedLimit{pool: p}, nil
+}
+
+// OpenStore is the function OpenStore for a Store that shares the limit. It
+// can be called while others that do are in use. The chunks already in dir
+// take their place among theirs by when each was last read, and the oldest of
+// them all are dropped if they don't fit. Chunks in a folder that no Store has
+// open aren't counted, so open every Volume's before writing to any, which
+// needs no key. Close takes the Store's chunks out of the limit.
+func (l *SharedLimit) OpenStore(ctx context.Context, dir string, f Fetcher, logger *slog.Logger) (*Store, error) {
+	return openStoreIn(ctx, l.pool, true, dir, f, logger)
+}
+
 // chunk is a chunk on disk.
 type chunk struct {
-	name [32]byte
+	// store is the Store that holds it.
+	store *Store
+	name  [32]byte
 	// size is the size of its file, sealed.
-	size    int64
+	size int64
+	// read is when it was last read or written, which orders the lru.
+	read time.Time
+	// touched is its file's modification time, which a read brings up to date
+	// once it's touchEvery old.
 	touched time.Time
 	// verified is set once the file has been hashed since startup.
 	verified bool
@@ -220,14 +281,15 @@ type StoreStats struct {
 	// Readaheads counts chunks downloaded because readahead asked for
 	// them, before any read did.
 	Readaheads uint64
-	// Used is the bytes of chunks cached, sealed, and Limit the most kept.
+	// Used is the bytes of chunks cached, sealed, and Limit the most kept,
+	// by every Store together if it's shared.
 	Used, Limit int64
 }
 
 // Stats returns the Store's counts.
 func (s *Store) Stats() StoreStats {
 	s.mu.Lock()
-	used := s.used
+	used, limit := s.used, s.limit
 	s.mu.Unlock()
 	return StoreStats{
 		Hits:       s.hits.Load(),
@@ -237,7 +299,7 @@ func (s *Store) Stats() StoreStats {
 		Missing:    s.missing.Load(),
 		Readaheads: s.readaheads.Load(),
 		Used:       used,
-		Limit:      s.limit,
+		Limit:      limit,
 	}
 }
 
@@ -248,21 +310,31 @@ func OpenStore(ctx context.Context, dir string, limit int64, f Fetcher, logger *
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("opening the chunk cache: %w", err)
 	}
-	if limit <= 0 {
-		return nil, fmt.Errorf("the cache size %d must be positive", limit)
+	p, err := newPool(limit)
+	if err != nil {
+		return nil, err
+	}
+	return openStoreIn(ctx, p, false, dir, f, logger)
+}
+
+// openStoreIn is OpenStore for a Store that counts its chunks in p, which
+// others can use too if shared is set.
+func openStoreIn(ctx context.Context, p *pool, shared bool, dir string, f Fetcher, logger *slog.Logger) (*Store, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("opening the chunk cache: %w", err)
 	}
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
 	s := &Store{
+		pool:         p,
+		shared:       shared,
 		fetch:        f,
 		dir:          filepath.Join(dir, "sealed"),
-		limit:        limit,
 		log:          logger,
 		slots:        make(chan struct{}, MaxTransfers),
 		ahead:        newReadaheadGate(),
 		queued:       make(chan struct{}, ReadaheadQueue),
-		lru:          list.New(),
 		byName:       map[[32]byte]*list.Element{},
 		flights:      map[[32]byte]*flight{},
 		opened:       list.New(),
@@ -281,12 +353,14 @@ func OpenStore(ctx context.Context, dir string, limit int64, f Fetcher, logger *
 	if err := os.MkdirAll(s.tmpDir(), 0o700); err != nil {
 		return nil, fmt.Errorf("creating the chunk cache: %w", err)
 	}
-	if err := s.index(ctx); err != nil {
+	found, err := s.index(ctx)
+	if err != nil {
 		return nil, err
 	}
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.merge(found)
 	s.evict()
-	s.mu.Unlock()
 	return s, nil
 }
 
@@ -302,6 +376,20 @@ func (s *Store) Close() {
 	s.mu.Unlock()
 	s.end()
 	s.background.Wait()
+	if s.shared {
+		s.leave()
+	}
+}
+
+// leave takes the Store's chunks out of the pool, but leaves their files, so
+// the Stores still using it don't remove them from under whatever opens the
+// folder next.
+func (s *Store) leave() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, el := range s.byName {
+		s.forget(el)
+	}
 }
 
 // goBackground runs f in the background, with a context that carries ctx's
@@ -451,8 +539,9 @@ func (s *Store) path(name [32]byte) string {
 	return filepath.Join(s.dir, h[:2], h)
 }
 
-// index lists the cached chunks, oldest first at the back of the LRU.
-func (s *Store) index(ctx context.Context) error {
+// index returns the chunks cached in the Store's folder, most recently read
+// first.
+func (s *Store) index(ctx context.Context) ([]*chunk, error) {
 	var found []*chunk
 	err := filepath.WalkDir(s.dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -475,20 +564,65 @@ func (s *Store) index(ctx context.Context) error {
 		if err != nil {
 			return nil // removed meanwhile
 		}
-		c := &chunk{size: info.Size(), touched: info.ModTime()}
+		c := &chunk{store: s, size: info.Size(), read: info.ModTime(), touched: info.ModTime()}
 		copy(c.name[:], b)
 		found = append(found, c)
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("indexing the chunk cache: %w", err)
+		return nil, fmt.Errorf("indexing the chunk cache: %w", err)
 	}
 	slices.SortFunc(found, func(a, b *chunk) int { return b.touched.Compare(a.touched) })
+	return found, nil
+}
+
+// merge adds the chunks index found, each after those in the pool that were
+// read since it was. The caller holds s.mu.
+func (s *Store) merge(found []*chunk) {
+	next := s.lru.Front()
 	for _, c := range found {
-		s.byName[c.name] = s.lru.PushBack(c)
-		s.used += c.size
+		for next != nil && !next.Value.(*chunk).read.Before(c.read) {
+			next = next.Next()
+		}
+		if next != nil {
+			s.count(c, s.lru.InsertBefore(c, next))
+		} else {
+			s.count(c, s.lru.PushBack(c))
+		}
 	}
-	return nil
+}
+
+// add indexes a chunk just written to disk. The caller holds s.mu.
+func (s *Store) add(name [32]byte, size int64) {
+	now := time.Now()
+	c := &chunk{store: s, name: name, size: size, read: now, touched: now, verified: true}
+	s.count(c, s.lru.PushFront(c))
+}
+
+// count records c, whose element in the pool is el. The caller holds s.mu.
+func (s *Store) count(c *chunk, el *list.Element) {
+	s.byName[c.name] = el
+	s.used += c.size
+	s.total += c.size
+}
+
+// markRead notes that a cached chunk was read just now. It reports whether
+// the chunk's file is due the new time, for the caller to give it with
+// touchFile once it has let go of s.mu, which it holds.
+func (s *Store) markRead(el *list.Element) (stale bool) {
+	c := el.Value.(*chunk)
+	s.lru.MoveToFront(el)
+	c.read = time.Now()
+	if c.read.Sub(c.touched) <= touchEvery {
+		return false
+	}
+	c.touched = c.read
+	return true
+}
+
+// touchFile brings the modification time of the file named name up to date.
+func (s *Store) touchFile(name [32]byte) {
+	_ = os.Chtimes(s.path(name), time.Time{}, time.Now())
 }
 
 // ReadAt reads the extent's chunk into p from offset off within it, fetching
@@ -683,7 +817,7 @@ func (s *Store) Has(hash [32]byte) bool {
 func (s *Store) ForgetSeen() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for el := s.lru.Front(); el != nil; el = el.Next() {
+	for _, el := range s.byName {
 		el.Value.(*chunk).unseen = true
 	}
 }
@@ -745,6 +879,35 @@ func (s *Store) Cached(ctx context.Context, hash [32]byte) ([]byte, error) {
 	}
 }
 
+// Read returns a chunk the cache holds, for a reader that knows only its
+// hash, as a request to a Shared cache does (#152). It's Cached, but counts
+// as a read: the chunk becomes the last to be dropped, and a hit is counted. A
+// miss isn't, as nothing was downloaded.
+func (s *Store) Read(ctx context.Context, hash [32]byte) ([]byte, error) {
+	k, err := s.key()
+	if err != nil {
+		return nil, err
+	}
+	b, err := s.Cached(ctx, hash)
+	if err != nil {
+		return nil, err
+	}
+	s.hits.Add(1)
+	name := k.name(hash)
+	var stale bool
+	s.mu.Lock()
+	if el, ok := s.byName[name]; ok {
+		stale = s.markRead(el)
+	} else if el, ok := s.openedByName[name]; ok {
+		s.opened.MoveToFront(el)
+	}
+	s.mu.Unlock()
+	if stale {
+		s.touchFile(name)
+	}
+	return b, nil
+}
+
 // Put adds a chunk this client already has, such as one it uploaded, so it
 // needn't be downloaded to be read. The caller vouches for its hash.
 func (s *Store) Put(hash [32]byte, b []byte) error {
@@ -771,9 +934,7 @@ func (s *Store) Put(hash [32]byte, b []byte) error {
 	if _, ok := s.byName[name]; ok {
 		return nil // put meanwhile, by a fetch
 	}
-	c := &chunk{name: name, size: size, touched: time.Now(), verified: true}
-	s.byName[name] = s.lru.PushFront(c)
-	s.used += c.size
+	s.add(name, size)
 	s.evict()
 	return nil
 }
@@ -870,16 +1031,11 @@ func (s *Store) cached(name [32]byte) bool {
 func (s *Store) ensure(ctx context.Context, k *sealer, name [32]byte, e Extent, readahead bool, reader *fileKey) (b []byte, downloaded bool, err error) {
 	s.mu.Lock()
 	if el, ok := s.byName[name]; ok {
-		c := el.Value.(*chunk)
-		if c.verified {
-			s.lru.MoveToFront(el)
-			stale := time.Since(c.touched) > touchEvery
-			if stale {
-				c.touched = time.Now()
-			}
+		if el.Value.(*chunk).verified {
+			stale := s.markRead(el)
 			s.mu.Unlock()
 			if stale {
-				_ = os.Chtimes(s.path(name), time.Time{}, c.touched)
+				s.touchFile(name)
 			}
 			return nil, false, nil
 		}
@@ -960,7 +1116,9 @@ func (s *Store) check(ctx context.Context, k *sealer, name [32]byte, e Extent) e
 	if err == nil {
 		s.mu.Lock()
 		if s.byName[name] == el {
-			el.Value.(*chunk).verified = true
+			c := el.Value.(*chunk)
+			c.verified = true
+			c.read = time.Now()
 			s.lru.MoveToFront(el)
 			// The read that asked for the check needn't open it again.
 			s.keepOpened(name, b)
@@ -1015,12 +1173,9 @@ func (s *Store) download(ctx context.Context, k *sealer, name [32]byte, e Extent
 	if el, ok := s.byName[name]; ok {
 		// An entry whose file was replaced from outside: forget it, but
 		// keep the file just written.
-		s.used -= el.Value.(*chunk).size
-		s.lru.Remove(el)
+		s.uncount(el)
 	}
-	c := &chunk{name: name, size: size, touched: time.Now(), verified: true}
-	s.byName[name] = s.lru.PushFront(c)
-	s.used += c.size
+	s.add(name, size)
 	s.evict()
 	// The read that asked for it needn't open the file just written.
 	if _, ok := s.byName[name]; ok {
@@ -1054,29 +1209,29 @@ func (s *Store) write(ctx context.Context, k *sealer, name, hash [32]byte, b []b
 	}
 }
 
-// makeRoom drops the least recently read chunks until at least need bytes are
-// freed, or dropping another would take the cache below roomFloor. It reports
+// makeRoom drops the pool's least recently read chunks until at least need
+// bytes are freed, or dropping another would take it below roomFloor. It reports
 // whether it freed any. It stops at a file it can't remove, such as one that's
 // open on Windows, and returns why: that chunk stays cached.
-func (s *Store) makeRoom(need int64) (bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (p *pool) makeRoom(need int64) (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	var freed int64
 	for freed < need {
-		el := s.lru.Back()
+		el := p.lru.Back()
 		if el == nil {
 			break
 		}
 		c := el.Value.(*chunk)
-		if s.used-c.size < roomFloor {
+		if p.total-c.size < roomFloor {
 			break
 		}
-		err := os.Remove(s.path(c.name))
+		err := os.Remove(c.store.path(c.name))
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return freed > 0, fmt.Errorf("making room for it: %w", err)
 		}
-		s.forget(el)
-		s.evictions.Add(1)
+		c.store.forget(el)
+		c.store.evictions.Add(1)
 		// A file that had already gone frees nothing.
 		if err == nil {
 			freed += c.size
@@ -1128,20 +1283,22 @@ func (s *Store) writeSealed(name [32]byte, sealed []byte) error {
 	return nil
 }
 
-// evict drops the least recently read chunks until the cache fits its
-// limit. The caller holds s.mu.
-func (s *Store) evict() {
-	for s.used > s.limit {
-		el := s.lru.Back()
+// evict drops the pool's least recently read chunks until it fits its limit.
+// The caller holds p.mu.
+func (p *pool) evict() {
+	for p.total > p.limit {
+		el := p.lru.Back()
 		if el == nil {
 			return
 		}
-		s.remove(el)
-		s.evictions.Add(1)
+		owner := el.Value.(*chunk).store
+		owner.remove(el)
+		owner.evictions.Add(1)
 	}
 }
 
-// remove drops a chunk from the index and the disk. The caller holds s.mu.
+// remove drops one of the Store's chunks from the index and the disk. The
+// caller holds s.mu.
 func (s *Store) remove(el *list.Element) {
 	c := s.forget(el)
 	if err := os.Remove(s.path(c.name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -1149,13 +1306,21 @@ func (s *Store) remove(el *list.Element) {
 	}
 }
 
-// forget drops a chunk from the index, and from memory, but leaves its
-// file. The caller holds s.mu.
+// forget drops one of the Store's chunks from the index, and from memory, but
+// leaves its file. The caller holds s.mu.
 func (s *Store) forget(el *list.Element) *chunk {
+	c := s.uncount(el)
+	s.forgetOpened(c.name)
+	return c
+}
+
+// uncount drops one of the Store's chunks from the index. The caller holds
+// s.mu.
+func (s *Store) uncount(el *list.Element) *chunk {
 	c := el.Value.(*chunk)
 	s.lru.Remove(el)
 	delete(s.byName, c.name)
-	s.forgetOpened(c.name)
 	s.used -= c.size
+	s.total -= c.size
 	return c
 }
