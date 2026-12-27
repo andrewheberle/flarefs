@@ -2784,7 +2784,15 @@ func TestSharedLimitClose(t *testing.T) {
 // one Store's copy leaves the other's.
 func TestSharedLimitKeepsStoresApart(t *testing.T) {
 	const size = 100
-	l := newLimit(t, 2*(size+sealOverhead))
+	// With the same key, their names for a chunk are the same too, so only
+	// their indexes and folders keep them apart.
+	l := newLimit(t, 1<<20)
+	same, sameToo := joinLimit(t, l, t.TempDir(), 1), joinLimit(t, l, t.TempDir(), 1)
+	if h := putNumbered(t, same, 0, size); sameToo.Has(h) {
+		t.Error("Has finds a chunk of another Store with the same key")
+	}
+
+	l = newLimit(t, 2*(size+sealOverhead))
 	a, b := joinLimit(t, l, t.TempDir(), 1), joinLimit(t, l, t.TempDir(), 2)
 	h := putNumbered(t, a, 0, size)
 	if b.Has(h) {
@@ -2836,6 +2844,18 @@ func TestSharedLimitMakesRoomOnAFullDisk(t *testing.T) {
 	}
 	if got := b.Stats().Evictions; got != 0 {
 		t.Errorf("b counted %d evictions, want 0", got)
+	}
+
+	// While nothing helps, they stop dropping chunks at 64 MiB.
+	d.fail(errDiskFull)
+	for i := range 5 {
+		c, e := numbered(300+i, size)
+		if err := b.Put(e.Hash, c); err == nil {
+			t.Fatal("a chunk was written to a full disk")
+		}
+	}
+	if got, want := a.Stats().Used+b.Stats().Used, int64(64*(size+sealOverhead)); got != want {
+		t.Errorf("the Stores hold %d bytes on a disk that stays full, want %d", got, want)
 	}
 }
 
@@ -2926,7 +2946,9 @@ func TestSharedLimitConcurrently(t *testing.T) {
 		s.background.Wait()
 		st := s.Stats()
 		used += st.Used
-		if _, onDisk := filesIn(t, dirs[i]); strict && onDisk != st.Used {
+		// It can hold less: a chunk that two writers put at once, and that was
+		// evicted between them, is counted without its file until it's read.
+		if _, onDisk := filesIn(t, dirs[i]); strict && onDisk > st.Used {
 			t.Errorf("Store %d counts %d bytes, but its folder holds %d", i, st.Used, onDisk)
 		}
 		if st.Damaged != 0 {

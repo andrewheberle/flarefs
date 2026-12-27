@@ -133,8 +133,6 @@ type Store struct {
 	// pool counts the Store's chunks against its limit, with those of the
 	// Stores that share it, and holds the mutex that guards them.
 	*pool
-	// shared is set if other Stores can share the pool.
-	shared bool
 
 	fetch Fetcher
 	keys  atomic.Pointer[sealer]
@@ -188,6 +186,8 @@ type pool struct {
 	limit int64
 	lru   *list.List // of *chunk, most recently read first
 	total int64      // bytes of chunks in lru, sealed
+	// shared is set if more than one Store can use the pool.
+	shared bool
 }
 
 func newPool(limit int64) (*pool, error) {
@@ -212,6 +212,7 @@ func NewSharedLimit(limit int64) (*SharedLimit, error) {
 	if err != nil {
 		return nil, err
 	}
+	p.shared = true
 	return &SharedLimit{pool: p}, nil
 }
 
@@ -220,9 +221,11 @@ func NewSharedLimit(limit int64) (*SharedLimit, error) {
 // take their place among theirs by when each was last read, and the oldest of
 // them all are dropped if they don't fit. Chunks in a folder that no Store has
 // open aren't counted, so open every Volume's before writing to any, which
-// needs no key. Close takes the Store's chunks out of the limit.
+// needs no key. That also keeps a join from dropping many chunks at once,
+// which holds up the other Stores' reads until their files are gone. Close
+// takes the Store's chunks out of the limit.
 func (l *SharedLimit) OpenStore(ctx context.Context, dir string, f Fetcher, logger *slog.Logger) (*Store, error) {
-	return openStoreIn(ctx, l.pool, true, dir, f, logger)
+	return openStoreIn(ctx, l.pool, dir, f, logger)
 }
 
 // chunk is a chunk on disk.
@@ -281,8 +284,8 @@ type StoreStats struct {
 	// Readaheads counts chunks downloaded because readahead asked for
 	// them, before any read did.
 	Readaheads uint64
-	// Used is the bytes of chunks cached, sealed, and Limit the most kept,
-	// by every Store together if it's shared.
+	// Used is the bytes of chunks this Store has cached, sealed, and Limit
+	// the most kept. If the limit is shared, it's for all its Stores together.
 	Used, Limit int64
 }
 
@@ -307,19 +310,15 @@ func (s *Store) Stats() StoreStats {
 // rebuilds its index from the files there. It removes the chunks cached in
 // plaintext before ADR 0024, which are fetched again as they're needed.
 func OpenStore(ctx context.Context, dir string, limit int64, f Fetcher, logger *slog.Logger) (*Store, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("opening the chunk cache: %w", err)
-	}
 	p, err := newPool(limit)
 	if err != nil {
 		return nil, err
 	}
-	return openStoreIn(ctx, p, false, dir, f, logger)
+	return openStoreIn(ctx, p, dir, f, logger)
 }
 
-// openStoreIn is OpenStore for a Store that counts its chunks in p, which
-// others can use too if shared is set.
-func openStoreIn(ctx context.Context, p *pool, shared bool, dir string, f Fetcher, logger *slog.Logger) (*Store, error) {
+// openStoreIn is OpenStore for a Store that counts its chunks in p.
+func openStoreIn(ctx context.Context, p *pool, dir string, f Fetcher, logger *slog.Logger) (*Store, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("opening the chunk cache: %w", err)
 	}
@@ -328,7 +327,6 @@ func openStoreIn(ctx context.Context, p *pool, shared bool, dir string, f Fetche
 	}
 	s := &Store{
 		pool:         p,
-		shared:       shared,
 		fetch:        f,
 		dir:          filepath.Join(dir, "sealed"),
 		log:          logger,
