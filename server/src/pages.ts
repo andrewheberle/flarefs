@@ -1,11 +1,12 @@
 import favicon from "../../docs/brand/web/favicon.svg";
 import lockup from "../../docs/brand/lockups/flarefs-horizontal.svg";
+import lockupReversed from "../../docs/brand/lockups/flarefs-horizontal-reversed-transparent.svg";
 
 /**
  * The pages FlareFS itself shows while someone signs in (ADR 0034): the
  * consent page and the error page. They carry the brand from `docs/brand/`,
  * whose SVGs the build inlines, and run no script: their Content Security
- * Policy allows only their own style, the favicon as a data URI, and forms
+ * Policy allows only their own style, images as data URIs, and forms
  * posted back to this origin, and forbids framing. The consent form's answer
  * redirects the browser on, and a browser holds those redirects to the
  * policy's form-action as well, so the consent page also allows where they go.
@@ -15,8 +16,23 @@ import lockup from "../../docs/brand/lockups/flarefs-horizontal.svg";
 const INK = "#16233B";
 const GOLD = "#FFC233";
 
-/** The favicon as a data URI, so the page fetches nothing. */
-const FAVICON = `data:image/svg+xml;base64,${btoa(favicon)}`;
+/** An SVG as a data URI, so the page fetches nothing. */
+function dataUri(svg: string): string {
+  return `data:image/svg+xml;base64,${btoa(svg)}`;
+}
+
+const FAVICON = dataUri(favicon);
+
+/** The logo, reversed on a dark page. It's one image with one name, so a screen reader says it once. */
+const LOGO = `<picture><source media="(prefers-color-scheme: dark)" srcset="${dataUri(lockupReversed)}"><img src="${dataUri(lockup)}" alt="FlareFS"></picture>`;
+
+/**
+ * The pages' colours by role, light then dark. The dark ones are from
+ * `docs/brand/INTERFACE.md`. The light ones are the pages' own
+ * until they get the new look (#867).
+ */
+const COLOURS = `:root{color-scheme:light dark;--page:#f4f5f7;--raised:#fff;--ink:${INK};--edge:${INK};--action:${INK};--on-action:#fff;--focus:${GOLD};--warn-bg:transparent;--warn-ink:${INK};--warn-edge:${INK}}
+@media (prefers-color-scheme:dark){:root{--page:#0f1829;--raised:#18243c;--ink:#eef2f9;--edge:#7e8ba6;--action:${GOLD};--on-action:${INK};--warn-bg:#3a2f12;--warn-ink:#ffe3a1;--warn-edge:${GOLD}}}`;
 
 /** What a consent page shows: the facts ADR 0034 requires, from the request's client. */
 export interface ConsentPage {
@@ -149,22 +165,28 @@ function render(title: string, body: string, status: number, headers: Headers, f
 <title>${escape(title)} · FlareFS</title>
 <link rel="icon" type="image/svg+xml" href="${FAVICON}">
 <style nonce="${nonce}">
-body{margin:0;background:#f4f5f7;color:${INK};font-family:"Noto Sans",system-ui,-apple-system,"Segoe UI",sans-serif;line-height:1.5}
-main{max-width:32rem;margin:4rem auto;padding:2rem;background:#fff;border-radius:12px;box-shadow:0 1px 3px rgba(22,35,59,.15)}
+${COLOURS}
+body{margin:0;background:var(--page);color:var(--ink);font-family:"Noto Sans",system-ui,-apple-system,"Segoe UI",sans-serif;line-height:1.5}
+main{max-width:32rem;margin:4rem auto;padding:2rem;background:var(--raised);border-radius:12px;box-shadow:0 1px 3px rgba(22,35,59,.15)}
 .logo{display:block;width:180px;margin:0 0 2rem}
+.logo img{width:100%}
 h1{font-size:1.35rem;margin:0 0 1rem}
 strong{overflow-wrap:anywhere}
 .small{font-size:.9rem}
-.warn{border-left:4px solid ${INK};padding-left:.75rem}
-button{font:inherit;padding:.5rem 1.25rem;margin:1rem .5rem 0 0;border-radius:6px;border:1px solid ${INK};background:#fff;color:${INK};cursor:pointer}
-button.primary{background:${INK};color:#fff}
-a{color:${INK};font-weight:600}
-button.primary:focus-visible{outline:3px solid ${GOLD};outline-offset:2px}
+.warn{border-left:4px solid var(--warn-edge);padding-left:.75rem;background:var(--warn-bg);color:var(--warn-ink)}
+button{font:inherit;padding:.5rem 1.25rem;margin:1rem .5rem 0 0;border-radius:6px;border:1px solid var(--edge);background:var(--raised);color:var(--ink);cursor:pointer}
+button.primary{border-color:var(--action);background:var(--action);color:var(--on-action)}
+a{color:var(--ink);font-weight:600}
+button.primary:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+@media (prefers-color-scheme:dark){
+.warn{padding:.5rem .75rem;border-radius:6px}
+a:focus-visible,button:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+}
 </style>
 </head>
 <body>
 <main>
-<div class="logo">${lockup}</div>
+<div class="logo">${LOGO}</div>
 ${body}
 </main>
 </body>
