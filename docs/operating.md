@@ -76,10 +76,10 @@ The answer counts the **Grants** revoked and the **Sessions** closed. Revoking b
 
 | Step | What it stops | When to use it |
 |---|---|---|
-| Take someone off a **Volume**'s `users` list | Their use of that **Volume**, from every client. Their sign-ins still work for other **Volumes**. | They should lose one **Volume** and keep others. If either list has `"*"` or also names them, see [Editors and Viewers](#editors-and-viewers) first. |
+| Take someone off a **Volume**'s `users` or `viewers` list | Their use of that **Volume**, from every client. Their sign-ins still work for other **Volumes**. | They should lose one **Volume** and keep others. If either list has `"*"`, see [Editors and Viewers](#editors-and-viewers) first. |
 | Revoke by `principal` | All their sign-ins, on every **Device**, in the web app and for agents, until they sign in again | Offboarding, with the other steps above, or when you can't tell which sign-in to revoke |
 | Revoke by `device` | Every `flarefs login` sign-in made on that **Device**, whoever made it, until someone signs in there again | [A lost or stolen machine](#a-lost-or-stolen-machine) |
-| Revoke one `grant` | One sign-in: a person's on one **Device**, in one browser or for one agent | Ending one browser's or agent's access, and leaving the rest |
+| Revoke one `grant` | The one sign-in that **Grant** is for: a person's on one **Device**, in one browser or for one agent | Ending one browser's or agent's access, and leaving the rest |
 
 None of these revokes a **Service account**'s key: see [Service accounts](#service-accounts).
 
@@ -87,16 +87,18 @@ None of these revokes a **Service account**'s key: see [Service accounts](#servi
 
 If its user stays, leave them on the lists, and cut off the machine:
 
-1. At the identity provider, end the user's sign-in sessions, and change their password if it may be known. Revoking doesn't stop a new sign-in, and the machine's browser may still be signed in there.
-2. Revoke by `device`. Listing the user's **Grants** by `principal` gives the **Device** IDs, and `flarefs history --json` shows the ID and machine name that saved a file. Each user account on the machine is a **Device** of its own, so revoke each that used FlareFS. If you can't tell which ID it is, revoke by `principal`, and have them sign in again on their other machines.
-3. If they used the web app or an agent (MCP) on it, revoke by `principal` too, as those sign-ins belong to no **Device**.
+1. At the identity provider, end the user's sign-in sessions, and change their password if it may be known. Revoking doesn't stop a new sign-in, and the machine's browser may still be signed in there. The user may have to sign in again on their other machines too.
+2. Revoke by `device`. To find the ID, list the user's **Grants** by `principal` before you revoke any, as revoked and expired ones aren't listed. That gives **Device** IDs without machine names, but `flarefs history --json` gives both for each version of a file saved from the machine. Each user account on the machine is a **Device** of its own, so revoke each that used FlareFS. If you can't tell which ID it is, revoke by `principal`, and have them sign in again on their other machines.
+3. If they used the web app or an agent (MCP) on it, revoke by `principal` too, as those sign-ins belong to no **Device**. That signs them out everywhere, so they have to sign in again on their other machines.
 4. If a **Service account**'s key was kept on it, [revoke that key](#service-accounts).
+
+If someone signed in on it within the last few minutes, check their **Grants** again later, as when offboarding.
 
 What's left on the machine:
 
-- **Its caches stay sealed** once its client has stopped, as the server no longer gives out the key that opens them (ADR 0024). A client that's still running has the key in memory.
-- **Unsaved changes stay there.** They can be read again only by signing in on that machine, as someone with access to the **Volume**.
-- **Downloads can go on for a while,** as after any revocation ([Access and offboarding](#access-and-offboarding), above). As the user stays on the lists, only a new `FLAREFS_CHUNK_PASS_KEY` ends a **Chunk pass** early.
+- **Its caches stay sealed** once its client has stopped, as the server no longer gives out the key that opens them, unless someone with access to the **Volume** signs in as that **Device** (ADR 0024). A client that's still running has the key in memory.
+- **Changes not yet saved to the Volume stay there.** Only such a sign-in, normally on that machine, can read them again.
+- **Downloads can go on for a while,** as described under [Access and offboarding](#access-and-offboarding). The user stays on the lists, so if that matters, put a new `FLAREFS_CHUNK_PASS_KEY`.
 
 ### Editors and Viewers
 
