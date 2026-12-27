@@ -112,6 +112,7 @@ func TestChart(t *testing.T) {
 	for _, want := range []string{
 		"Scenario times on Linux",
 		"15 Dec 2026 to 17 Dec 2026",
+		"The fastest time of 3 actions in each run",
 		">list-folder/list<", ">175 ms<", ">200 ms<", ">2 runs<",
 		"a&lt;b&gt;/c&amp;d", ">4.3 s<", ">5.0 s<", ">1 runs<",
 		">no times recorded<",
@@ -124,7 +125,7 @@ func TestChart(t *testing.T) {
 	if !strings.Contains(chart("windows", nil), "Scenario times on Windows") {
 		t.Error("no Windows title")
 	}
-	if c := caption([]line{{Action: "x"}}); c != "Median ms per run on main, lower is better" {
+	if c := caption([]line{{Action: "x"}}); c != "Fastest ms per run on main, lower is better" {
 		t.Errorf("caption with no times = %q", c)
 	}
 }
@@ -279,7 +280,8 @@ func TestChartMarksClose(t *testing.T) {
 }
 
 // TestChartWithoutMarks checks that a chart with none is drawn as it was
-// before there were any: the file was written by that code.
+// before there were any: that code wrote the file, and only its wording has
+// changed since (#880).
 func TestChartWithoutMarks(t *testing.T) {
 	got := chart("linux", []line{
 		{Action: "list-folder/list", Values: []float64{160, 175}, Dates: []int64{1797300000000, 1797500000000}},
@@ -335,7 +337,7 @@ func TestRunChart(t *testing.T) {
 	dir := t.TempDir()
 	data := filepath.Join(dir, "data.js")
 	js := `window.BENCHMARK_DATA = {"entries": {"scenarios-linux": [
-  {"commit": {"id": "a"}, "date": 1797300000000, "benches": [{"name": "list-folder/list", "unit": "ms", "value": 170}]},
+  {"commit": {"id": "a"}, "date": 1797300000000, "benches": [{"name": "list-folder/list", "unit": "ms", "value": 170, "range": "p90 +3.2", "extra": "9 runs, warm cache"}]},
   {"commit": {"id": "b", "message": "test(client): recalibrate (#521)\n\nWhy."}, "date": 1797400000000, "benches": [{"name": "list-folder/list", "unit": "ms", "value": 164}]}
 ]}}`
 	if err := os.WriteFile(data, []byte(js), 0o644); err != nil {

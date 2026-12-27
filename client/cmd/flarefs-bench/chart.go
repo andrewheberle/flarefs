@@ -55,7 +55,7 @@ func runChart(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	fs.Usage = func() {
 		_, _ = fmt.Fprint(stderr, `Usage: flarefs-bench chart -platform linux|windows -actions A,B,... [flags] DATA.js
 
-Writes an SVG of the median time of each action, as SCENARIO/ACTION, in every
+Writes an SVG of the fastest time of each action, as SCENARIO/ACTION, in every
 run recorded for the platform in github-action-benchmark's data.js, one
 panel per action. An action with no times recorded gets an empty panel.
 
@@ -194,7 +194,7 @@ func chart(platform string, all []line) string {
 	fmt.Fprintf(&b, `<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d" role="img" aria-labelledby="t d">`+"\n", w, ht, w, ht)
 	title := map[string]string{"linux": "Linux", "windows": "Windows"}[platform]
 	fmt.Fprintf(&b, "<title id=\"t\">FlareFS scenario times on %s</title>\n", title)
-	fmt.Fprintf(&b, "<desc id=\"d\">The median time of %d actions in each run of the scenario suite on main. Lower is better.</desc>\n", len(all))
+	fmt.Fprintf(&b, "<desc id=\"d\">The fastest time of %d actions in each run of the scenario suite on main. Lower is better.</desc>\n", len(all))
 	b.WriteString(`<style>
 svg{--surface:#ffffff;--text:#191919;--muted:#666666;--grid:#e5e5e5;--line:#257de0}
 @media (prefers-color-scheme:dark){svg{--surface:#191919;--text:#efefef;--muted:#9c9c9c;--grid:#383838;--line:#338ced}}
@@ -233,7 +233,7 @@ func caption(all []line) string {
 		}
 		last = max(last, s.Dates[len(s.Dates)-1])
 	}
-	const what = "Median ms per run on main, lower is better"
+	const what = "Fastest ms per run on main, lower is better"
 	if first == 0 {
 		return what
 	}

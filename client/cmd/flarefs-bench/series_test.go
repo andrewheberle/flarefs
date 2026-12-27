@@ -7,31 +7,63 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/andrewheberle/flarefs/client/internal/scenario"
 )
 
+// timed is an action's result with its measured runs' times, in the order
+// they ran, and their median.
+func timed(name string, median float64, times ...float64) scenario.ActionResult {
+	return scenario.ActionResult{Name: name, TimesMS: times, MedianMS: median, P90MS: slices.Max(times)}
+}
+
 func TestSeries(t *testing.T) {
-	res := &scenario.Results{Platform: "linux", Scenarios: []*scenario.Result{
-		{Scenario: "save", Cache: "warm", Runs: 9, Actions: []scenario.ActionResult{
-			{Name: "save", MedianMS: 492.34, P90MS: 510.5},
-			{Name: "look", MedianMS: 0.31, P90MS: 0.4},
-		}},
-		{Scenario: "read", Cache: "cold", Runs: 3, Actions: []scenario.ActionResult{
-			{Name: "read", MedianMS: 4344, P90MS: 4400},
-		}},
-	}}
-	want := []point{
-		{Name: "save/save", Unit: "ms", Value: 492.3, Range: "p90 +18.2", Extra: "9 runs, warm cache"},
-		// Under the floor: the cache answered it.
-		{Name: "save/look", Unit: "ms", Value: floorMS, Range: "p90 +0.1", Extra: "9 runs, warm cache"},
-		{Name: "read/read", Unit: "ms", Value: 4344, Range: "p90 +56.0", Extra: "3 runs, cold cache"},
+	tests := []struct {
+		name   string
+		action scenario.ActionResult
+		want   point
+	}{
+		{"the fastest of three, one much slower", timed("a", 101, 101, 100.04, 900),
+			point{Value: 100, Range: "median 101.0, slowest 900.0"}},
+		{"the fastest of two", timed("a", 200, 260.26, 200),
+			point{Value: 200, Range: "median 200.0, slowest 260.3"}},
+		{"one run", timed("a", 200, 200),
+			point{Value: 200, Range: "median 200.0, slowest 200.0"}},
+		// The cache answered it.
+		{"under the floor", timed("a", 0.31, 0.4, 0.31, 0.3),
+			point{Value: 5, Range: "median 5.0, slowest 5.0"}},
+		{"only its fastest under the floor", timed("a", 60, 0.3, 60, 61),
+			point{Value: 5, Range: "median 60.0, slowest 61.0"}},
 	}
-	if got := series(res); !reflect.DeepEqual(got, want) {
-		t.Errorf("series = %+v\nwant %+v", got, want)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := series(&scenario.Results{Scenarios: []*scenario.Result{
+				{Scenario: "s", Cache: "warm", Runs: 3, Actions: []scenario.ActionResult{tt.action}},
+			}})
+			if len(got) != 1 {
+				t.Fatalf("series = %+v, want one point", got)
+			}
+			g := got[0]
+			if g.Name != "s/a" || g.Unit != "ms" || g.Extra != "3 runs, warm cache" {
+				t.Errorf("point = %+v", g)
+			}
+			if g.Value != tt.want.Value || g.Range != tt.want.Range {
+				t.Errorf("value %v, range %q, want %v, %q", g.Value, g.Range, tt.want.Value, tt.want.Range)
+			}
+		})
+	}
+}
+
+// An action with no times has nothing to judge: 5 ms would look faster.
+func TestSeriesLeavesOutAnActionWithNoTimes(t *testing.T) {
+	got := series(&scenario.Results{Scenarios: []*scenario.Result{
+		{Scenario: "s", Actions: []scenario.ActionResult{{Name: "none"}, timed("a", 100, 100)}},
+	}})
+	if len(got) != 1 || got[0].Name != "s/a" {
+		t.Errorf("series = %+v, want s/a alone", got)
 	}
 }
 
@@ -49,8 +81,8 @@ func TestRunSeries(t *testing.T) {
 	dir := t.TempDir()
 	in := filepath.Join(dir, "results.json")
 	res := &scenario.Results{Platform: "windows", Scenarios: []*scenario.Result{
-		{Scenario: "read-large-file-cold", Cache: "cold", Runs: 3, Actions: []scenario.ActionResult{{Name: "read", MedianMS: 5000, P90MS: 5100}}},
-		{Scenario: "list-folder", Cache: "warm", Runs: 9, Actions: []scenario.ActionResult{{Name: "list", MedianMS: 220, P90MS: 230}}},
+		{Scenario: "read-large-file-cold", Cache: "cold", Runs: 3, Actions: []scenario.ActionResult{timed("read", 5000, 5100, 5000)}},
+		{Scenario: "list-folder", Cache: "warm", Runs: 9, Actions: []scenario.ActionResult{timed("list", 220, 220, 230)}},
 	}}
 	if err := res.WriteFile(in); err != nil {
 		t.Fatal(err)
@@ -84,7 +116,7 @@ func TestRunSeries(t *testing.T) {
 func TestRunSeriesNamesMissingScenarios(t *testing.T) {
 	in := filepath.Join(t.TempDir(), "results.json")
 	res := &scenario.Results{Platform: "linux", Scenarios: []*scenario.Result{
-		{Scenario: "list-folder", Cache: "warm", Runs: 9, Actions: []scenario.ActionResult{{Name: "list", MedianMS: 164}}},
+		{Scenario: "list-folder", Cache: "warm", Runs: 9, Actions: []scenario.ActionResult{timed("list", 164, 164)}},
 	}}
 	if err := res.WriteFile(in); err != nil {
 		t.Fatal(err)
