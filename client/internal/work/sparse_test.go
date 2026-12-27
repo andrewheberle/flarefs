@@ -136,8 +136,8 @@ func TestFillSparse(t *testing.T) {
 		t.Errorf("reading it all read %d bytes from the source, want %d", n, size)
 	}
 	// The fill saves its base again in the background, forced to disk
-	// (#581), renaming it over the first: on Windows, a read as it's
-	// renamed can fail with a sharing violation (#829).
+	// (#581), renaming a new file over the one it saved first: on Windows,
+	// a read as it's renamed can fail with a sharing violation (#829).
 	m.c.dir.flushes.Wait()
 	k, err := m.c.dir.key()
 	if err != nil {
