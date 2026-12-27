@@ -108,6 +108,10 @@ class ReleaseCommit(TempFolder):
     def test_commit_that_changes_nothing(self):
         self.assertFails(self.check(self.commit("chore(release): v1.0.0")), "changes no files")
 
+    def test_repo_without_main(self):
+        self.release()
+        self.assertFails(run("check-release-commit.sh", "HEAD", "origin/main", cwd=self.tmp), "there's no origin/main")
+
     def test_commit_that_doesnt_exist(self):
         self.assertNotEqual(self.check("0" * 40).returncode, 0)
 

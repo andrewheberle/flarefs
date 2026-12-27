@@ -102,11 +102,6 @@ jobs:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           driver-opts: image=${{ env.BUILDKIT_IMAGE }}
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
       # jsign signs on Linux (ADR 0033). It runs on the runner's Java, and
       # its jar is checked against the digest of its GitHub release.
       - name: Download jsign
@@ -130,6 +125,13 @@ jobs:
           echo "token=$token" >> "$GITHUB_OUTPUT"
           # The later steps have no use for the sign-in.
           az logout
+      # Docker keeps this token, which can also write releases, so it signs in
+      # only for GoReleaser's step.
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       # FLAREFS_SIGN makes the build hook sign each Windows exe before it's
       # archived (client/packaging/windows/sign.sh).
       - name: Release with GoReleaser
@@ -143,6 +145,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           FLAREFS_SIGN: "1"
           SIGNING_TOKEN: ${{ steps.signing.outputs.token }}
+      - name: Sign out of ghcr.io
+        run: docker logout ghcr.io
       - name: Work out the MSI's version
         id: version
         env:

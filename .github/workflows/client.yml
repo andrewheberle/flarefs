@@ -1,10 +1,11 @@
 name: Client
 
 # Formats, vets, lints, tests and builds client/ on Linux and Windows,
-# checks that client/internal/gen matches proto/, and makes a GoReleaser
-# snapshot of the release. It runs on every pull
-# request, so client-ok can be a required check: ADR 0008 needs one before
-# the toolchain line in client/go.mod lands.
+# checks that client/internal/gen matches proto/, makes a GoReleaser
+# snapshot of the release, and tests the scripts that release.yml checks a
+# release with (.github/scripts). It runs on every pull request, so
+# client-ok can be a required check: ADR 0008 needs one before the toolchain
+# line in client/go.mod lands.
 #
 # A pull request that changes only docs and skills skips every job but
 # client-ok, which passes on the skips (changes.yml).
