@@ -70,50 +70,129 @@ export function checkWriter(
 }
 
 /**
+ * What a Handle keeps of its Open having created its file, for when the file
+ * is deleted without being saved (ADR 0022).
+ */
+export interface Creation {
+  /** The record of the deleted file whose history the file took over with its name, as history.ts's `returned` gives it, or `null`. */
+  readonly departed: string | null;
+  /** When the file left each name it has left while unsaved, as history.ts's `forgetNamesLeft` reads it, or `null` for none. */
+  readonly namesLeft: string | null;
+}
+
+/** A Handle, or a Session's Handles, on a file that have been released. */
+export interface Released {
+  readonly ino: number;
+  /** Set if the Open of one of them created the file. */
+  readonly created: Creation | null;
+}
+
+/**
  * Registers a Handle on `ino` for `session`. Check it with {@link checkShare}
  * first.
  *
+ * @param created - Set if the Open created the file.
  * @returns The Handle's ID, which is never reused.
  */
-export function addHandle(sql: SqlStorage, session: string, ino: number, open: ShareAccess): number {
+export function addHandle(
+  sql: SqlStorage,
+  session: string,
+  ino: number,
+  open: ShareAccess,
+  created: Creation | null,
+): number {
   return sql
     .exec<{ handle: number }>(
-      "INSERT INTO handles (session, ino, access, share) VALUES (?, ?, ?, ?) RETURNING handle",
+      "INSERT INTO handles (session, ino, access, share, created, departed) VALUES (?, ?, ?, ?, ?, ?) RETURNING handle",
       session,
       ino,
       open.access & ALL,
       open.share & ALL,
+      created === null ? 0 : 1,
+      created?.departed ?? null,
     )
     .one().handle;
 }
 
 /**
+ * Keeps `departed`, the record of the deleted file whose history file `ino`
+ * took over as it was renamed, with the Handle whose Open created `ino`, if
+ * that's still open (see {@link Creation}).
+ */
+export function keepDeparted(sql: SqlStorage, ino: number, departed: string): void {
+  sql.exec("UPDATE handles SET departed = ? WHERE ino = ? AND created = 1", departed, ino);
+}
+
+/**
+ * Gives `departed` to the Handle that keeps the record of the delete of file
+ * `ino`, if one does, in place of that record: another file with the history
+ * of `lineage` took it over, and `ino` has now gone without being saved.
+ */
+export function replaceDeparted(sql: SqlStorage, lineage: number, ino: number, departed: string | null): void {
+  sql.exec(
+    `UPDATE handles SET departed = ?
+     WHERE ino IN (SELECT ino FROM inodes WHERE lineage = ?) AND created = 1 AND departed ->> 'ino' = ?`,
+    departed,
+    lineage,
+    ino,
+  );
+}
+
+/** Keeps when file `ino` left a name, with the Handle whose Open created it, if that's still open (see {@link Creation}). */
+export function keepNameLeft(sql: SqlStorage, ino: number, now: bigint): void {
+  sql.exec(
+    `UPDATE handles SET names_left = json_insert(COALESCE(names_left, '[]'), '$[#]', CAST(? AS INTEGER))
+     WHERE ino = ? AND created = 1`,
+    now.toString(),
+    ino,
+  );
+}
+
+/** A row of `handles`, as releasing it returns it. */
+interface ReleasedRow extends Record<string, SqlStorageValue> {
+  ino: number;
+  created: number;
+  departed: string | null;
+  names_left: string | null;
+}
+
+function toReleased(row: ReleasedRow): Released {
+  return { ino: row.ino, created: row.created === 1 ? { departed: row.departed, namesLeft: row.names_left } : null };
+}
+
+/**
  * Releases a Handle. One that `session` doesn't hold is left as it is.
  *
- * @returns The ID of the file it was on, or `null` if nothing was released.
+ * @returns The Handle, or `null` if nothing was released.
  */
-export function releaseHandle(sql: SqlStorage, session: string, handle: number): number | null {
+export function releaseHandle(sql: SqlStorage, session: string, handle: number): Released | null {
   const row = sql
-    .exec<{ ino: number }>(
-      "DELETE FROM handles WHERE handle = ? AND session = ? RETURNING ino",
+    .exec<ReleasedRow>(
+      "DELETE FROM handles WHERE handle = ? AND session = ? RETURNING ino, created, departed, names_left",
       handle,
       session,
     )
     .toArray()[0];
-  return row?.ino ?? null;
+  return row === undefined ? null : toReleased(row);
 }
 
 /**
  * Releases all of a Session's Handles, when it ends.
  *
- * @returns The IDs of the files they were on.
+ * @returns The files they were on, each once.
  */
-export function releaseSessionHandles(sql: SqlStorage, session: string): number[] {
-  const inos = sql
-    .exec<{ ino: number }>("DELETE FROM handles WHERE session = ? RETURNING ino", session)
-    .toArray()
-    .map((row) => row.ino);
-  return [...new Set(inos)];
+export function releaseSessionHandles(sql: SqlStorage, session: string): Released[] {
+  const files = new Map<number, Released>();
+  for (const row of sql
+    .exec<ReleasedRow>("DELETE FROM handles WHERE session = ? RETURNING ino, created, departed, names_left", session)
+    .toArray()) {
+    // They all close at once, so the one that created the file was open to the end.
+    const released = toReleased(row);
+    if (released.created !== null || !files.has(row.ino)) {
+      files.set(row.ino, released);
+    }
+  }
+  return [...files.values()];
 }
 
 /** Reports whether any Handle, in any Session, refers to file `ino`. */

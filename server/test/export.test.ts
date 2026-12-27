@@ -392,6 +392,41 @@ describe("an export", () => {
     });
   });
 
+  it("has nothing of a file deleted without being saved, nor once an earlier one took it while it was open", async () => {
+    await inVolume((sql) => {
+      const list = listOf(0, 1);
+      store(sql, list);
+      const doc = write(sql, ["doc"], list, NOW);
+      unlink(sql, { session: "a", folder: ROOT, name: "doc", isFolder: false }, NOW);
+      // One takes over the deleted file's history, and one loses its name while it's open.
+      const taken = openAt(sql, ["doc"], NOW + NS_PER_SECOND);
+      const temp = openAt(sql, ["temp"], NOW);
+      posixRename(sql, { session: "a", folder: ROOT, name: "temp", toFolder: ROOT, toName: "temp2" }, NOW);
+      unlink(sql, { session: "a", folder: ROOT, name: "temp2", isFolder: false }, NOW);
+      const destination = new Destination();
+      const finished = exportAll(sql, destination, FULL, () => NOW + 3n * HOUR);
+      const early = contentsOf(destination.prune());
+      expect(early).toEqual(contentsIn(sql));
+      expect(early.names).toHaveLength(1);
+      expect(early.histories).toHaveProperty(String(temp.entry.id));
+
+      setDelete(sql, { session: "a", id: taken.entry.id, handle: taken.handle, deletePending: true }, NOW + 4n * HOUR);
+      release(sql, "a", taken.handle, NOW + 4n * HOUR);
+      release(sql, "a", temp.handle, NOW + 4n * HOUR);
+      // Another name left in the same hour stays, so the hour's record is still needed.
+      sql.exec("INSERT INTO names_left (left_ns, ino, parent, name) VALUES (CAST(? AS INTEGER), 1000, 1, 'other')", NOW.toString());
+      exportAll(sql, destination, { kind: "since", finished }, () => NOW + 5n * HOUR);
+      const full = new Destination();
+      exportAll(sql, full, FULL, () => NOW + 5n * HOUR);
+      for (const held of [contentsOf(destination.prune()), contentsOf(full.prune())]) {
+        expect(held).toEqual(contentsIn(sql));
+        expect(Object.keys(held.histories)).toEqual([String(doc)]);
+        expect(held.histories[String(doc)]).toMatchObject({ deleted: [String(doc), "doc", String(NOW), "null", "null", "null"] });
+        expect(held.names.map((n) => n[3])).toEqual(["other"]);
+      }
+    });
+  });
+
   it("gives when and who for each Generation and delete, and the names files left, and only what changed of those since", async () => {
     await inVolume((sql) => {
       const list = listOf(0, 2);
@@ -725,6 +760,11 @@ describe("an export", () => {
           }
         },
         (): void => void openAt(sql, [pick(empty) ?? "g"], now, Disposition.OPEN_IF, Want.FOLDER),
+        (): void => {
+          // Never saved, unless it's picked later.
+          const { entry, handle } = openAt(sql, pathOf(), now);
+          held.push({ id: entry.id, handle });
+        },
         (): void => void unlink(sql, { session: "a", folder: ROOT, name: pick(empty) ?? "g", isFolder: true }, now),
         (): void => {
           const id = pick(sql.exec<{ ino: number }>("SELECT ino FROM departed_folders").toArray())?.ino;
