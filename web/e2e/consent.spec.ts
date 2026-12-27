@@ -133,9 +133,9 @@ interface Pair {
 
 /**
  * Measures the contrast of what's on the page, as the browser computed it:
- * of each text with what's behind it, and of each button's edge or fill, and
- * the focus ring of each link and button, with what's around it. A ring that
- * isn't drawn has a contrast of 0.
+ * of each text with what's behind it, and of each button's edge, or its fill
+ * if it has none, and the focus ring of each link and button, with what's
+ * around it. A ring that isn't drawn has a contrast of 0.
  */
 function measure(page: Page): Promise<{ text: Pair[]; edges: Pair[]; rings: Pair[] }> {
   return page.evaluate(() => {
@@ -157,6 +157,8 @@ function measure(page: Page): Promise<{ text: Pair[]; edges: Pair[]; rings: Pair
       }
       return "rgb(255, 255, 255)";
     };
+    // A line that isn't drawn still has a computed colour.
+    const drawn = (style: string, width: string): boolean => style !== "none" && style !== "hidden" && width !== "0px";
     const label = (e: Element): string => `${e.localName}${e.className === "" ? "" : `.${e.className}`} "${e.textContent.trim().slice(0, 20)}"`;
     const all = Array.from(document.querySelectorAll("main *"));
     const text = all
@@ -164,14 +166,18 @@ function measure(page: Page): Promise<{ text: Pair[]; edges: Pair[]; rings: Pair
       .map((e) => pair(label(e), getComputedStyle(e).color, behind(e)));
     const edges = all
       .filter((e) => e.localName === "button")
-      .map((e) => pair(label(e), getComputedStyle(e).borderTopColor, behind(e.parentElement)));
+      .map((e) => {
+        const style = getComputedStyle(e);
+        const edge = drawn(style.borderTopStyle, style.borderTopWidth) ? style.borderTopColor : behind(e);
+        return pair(label(e), edge, behind(e.parentElement));
+      });
     const rings = all
       .filter((e): e is HTMLElement => e instanceof HTMLElement && e.matches("a, button"))
       .map((e) => {
         e.focus({ focusVisible: true });
         const style = getComputedStyle(e);
         const ring = pair(label(e), style.outlineColor, behind(e.parentElement));
-        return style.outlineStyle === "none" || style.outlineWidth === "0px" ? { ...ring, ratio: 0 } : ring;
+        return drawn(style.outlineStyle, style.outlineWidth) ? ring : { ...ring, ratio: 0 };
       });
     return { text, edges, rings };
   });
