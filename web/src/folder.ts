@@ -16,7 +16,9 @@ export type FolderState =
  * times of a folder in it whose own names changed. A
  * **Delete pending** file shows as gone. A folder that's removed, renamed
  * or moved, or whose path changes with a folder above it, shows as missing,
- * as the path the page was opened on no longer leads to it.
+ * as the path the page was opened on no longer leads to it. If the connection
+ * drops before the folder is read it reports nothing, so that the page keeps
+ * what it shows until a Folder over the next Session reads it.
  */
 export class Folder {
   private state: FolderState = { status: "loading" };
@@ -67,6 +69,10 @@ export class Folder {
       this.publish(id);
       this.apply(id, pending);
     } catch (err) {
+      if (this.session.ended) {
+        this.stop();
+        return;
+      }
       if (err instanceof Refused && (err.code === Code.PATH_NOT_FOUND || err.code === Code.NOT_FOUND || err.code === Code.NOT_A_FOLDER)) {
         this.end({ status: "missing" });
         return;
