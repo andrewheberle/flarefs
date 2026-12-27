@@ -57,9 +57,11 @@ func TestBackupPruneDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	for flag, want := range map[string]string{"keep-daily": "30", "keep-monthly": "12"} {
-		if got := cd.CobraCommand.Flags().Lookup(flag).DefValue; got != want {
-			t.Errorf("--%s defaults to %s, want %s", flag, got, want)
-		}
+		t.Run(flag, func(t *testing.T) {
+			if got := cd.CobraCommand.Flags().Lookup(flag).DefValue; got != want {
+				t.Errorf("--%s defaults to %s, want %s", flag, got, want)
+			}
+		})
 	}
 }
 

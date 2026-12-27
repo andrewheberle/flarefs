@@ -261,7 +261,7 @@ describe("the Rollback route", () => {
     const begin = vi.fn<RollbackSteps["begin"]>(() => Promise.resolve(begun));
     const response = await serveAdmin(rollbackRequest("dev", { time: new Date(ms).toISOString() }), TEST_ADMIN_TOKEN, [volumeWith({ begin })]);
     expect(response.status).toBe(200);
-    expect(begin).toHaveBeenCalledOnce();
+    expect(begin).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ms }));
   });
 
   it("tries the second step again, and restarts again an object that hadn't gone back", async () => {

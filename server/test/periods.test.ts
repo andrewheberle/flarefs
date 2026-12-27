@@ -12,8 +12,8 @@ import { cliClient, refresh, signInCli, standInForProvider, type Tokens } from "
 
 /**
  * The periods the docs promise, each written as a plain number, so changing
- * one by accident fails a test (#886). The other tests use the code's own
- * constants, which tie what the code does to them, whatever their values.
+ * one by accident fails a test (#886). Most other tests use the code's
+ * own constants, which tie what the code does to them, whatever their values.
  * To change a period on purpose, change the doc that promises it too.
  */
 
