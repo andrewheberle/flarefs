@@ -20,9 +20,9 @@ import { nameKey } from "./names";
  * An empty Generation is captured only as a file whose history holds
  * nothing is deleted, so the delete is recorded and the file can be
  * restored, and not if it was never saved and the Handle that created it is
- * the last to close (#714). Otherwise it holds no content, and the one an overwrite at Open
- * or a create makes is never content anyone saved. Each Generation is kept
- * with the file's attributes as it was superseded.
+ * the last to close (#714). Otherwise it holds no content, and the one an
+ * overwrite at Open or a create makes is never content anyone saved. Each
+ * Generation is kept with the file's attributes as it was superseded.
  *
  * Each Generation also records when it became current, by the object's
  * clock, and who made it: the Principal, Device and machine of the Session.
@@ -163,7 +163,7 @@ export function expireNamesLeft(sql: SqlStorage, before: bigint, limit: number):
     .toArray().length;
 }
 
-/** An hour, which a Backup's export has a record of the names left in. SQLite divides by it as an integer only if it's written in the query. */
+/** An hour. A Backup's export has records of the names left in each. SQLite divides by it as an integer only if it's written in the query. */
 export const HOUR_NS = 60n * 60n * 1_000_000_000n;
 
 /**
@@ -728,20 +728,41 @@ export function returned(sql: SqlStorage, lineage: number): string | null {
 
 /**
  * Whether `record`, from {@link returned}, still says how the history of
- * `lineage` was left: it's that history's, and no other file has added to
- * it since the delete it records. If one has, that content is kept from
- * its own delete, not the earlier one.
+ * `lineage` was left, as file `ino` goes: it's that history's, and no other
+ * file has added to it since the delete it records, or still can. Content
+ * one has added is kept from its own delete, not the earlier one.
  */
-export function canReinstate(sql: SqlStorage, record: string, lineage: number): boolean {
+export function canReinstate(sql: SqlStorage, record: string, lineage: number, ino: number): boolean {
   return (
     sql
       .exec(
         `SELECT 1 FROM (SELECT ? AS record) WHERE record ->> 'lineage' = ?
            AND NOT EXISTS (SELECT 1 FROM history
-                           WHERE lineage = ? AND ino <> record ->> 'ino' AND superseded_ns > record ->> 'deleted_ns')`,
+                           WHERE lineage = ? AND ino <> record ->> 'ino' AND superseded_ns > record ->> 'deleted_ns')
+           AND NOT EXISTS (SELECT 1 FROM inodes
+                           WHERE ((ino = ? AND lineage IS NULL) OR lineage = ?) AND ino <> ? AND ino <> record ->> 'ino')`,
         record,
         lineage,
         lineage,
+        lineage,
+        lineage,
+        ino,
+      )
+      .toArray().length > 0
+  );
+}
+
+/** Whether the history of `lineage` holds anything, or a file other than `ino` has it and may add to it. */
+export function heldBesides(sql: SqlStorage, lineage: number, ino: number): boolean {
+  return (
+    sql
+      .exec(
+        `SELECT 1 FROM history WHERE lineage = ?
+         UNION ALL SELECT 1 FROM inodes WHERE ((ino = ? AND lineage IS NULL) OR lineage = ?) AND ino <> ? LIMIT 1`,
+        lineage,
+        lineage,
+        lineage,
+        ino,
       )
       .toArray().length > 0
   );

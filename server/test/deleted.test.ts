@@ -1478,6 +1478,38 @@ describe("deleting a file that was never saved", () => {
     expect(result).toEqual([at(7)]);
   });
 
+  it("records content saved to its name since by a file that's still open, from the later delete", async () => {
+    const result = await inVolume((sql) => {
+      write(sql, ["doc"], [1], NOW);
+      remove(sql, ROOT, "doc", at(1));
+      const temp = openAt(sql, ["doc"], at(2));
+      rename(sql, { session: "a", id: temp.entry.id, handle: temp.handle, to: ["temp"], replace: false }, at(3));
+      const second = openAt(sql, ["doc"], at(4));
+      remove(sql, ROOT, "doc", at(5));
+      save(sql, second, 2, at(6));
+      markDeleted(sql, temp, at(7));
+      release(sql, "a", temp.handle, at(8));
+      release(sql, "a", second.handle, at(9));
+      return departed(sql).map((d) => d.deleted);
+    });
+    expect(result).toEqual([at(8)]);
+  });
+
+  it("still lists an empty file that was saved, and closed after another file took its name", async () => {
+    const result = await inVolume((sql) => {
+      write(sql, ["doc"], [], NOW);
+      const saved = openAt(sql, ["doc"], NOW);
+      commit(sql, { session: "a", id: saved.entry.id, handle: saved.handle, baseGeneration: 0, size: 0, extents: [] }, NOW);
+      remove(sql, ROOT, "doc", at(1));
+      const temp = openAt(sql, ["doc"], at(2));
+      release(sql, "a", saved.handle, at(3));
+      markDeleted(sql, temp, at(4));
+      release(sql, "a", temp.handle, at(4));
+      return listedAll(sql).map((f) => `${f.path} ${String(f.size)}`);
+    });
+    expect(result).toEqual(["doc 0"]);
+  });
+
   it("writes 7 rows fewer than for one closed first, 5 fewer on Linux while it's open, and creating a file writes no more", async () => {
     const result = await inVolume((sql) => {
       const log = (): number => sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM changes").one().n;

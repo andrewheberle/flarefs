@@ -73,7 +73,7 @@ export function checkWriter(
  * What a Handle keeps of its Open having created its file, for when the file
  * is deleted without being saved (ADR 0022).
  */
-export interface CreatedBy {
+export interface Creation {
   /** The record of the deleted file whose history the file took over with its name, as history.ts's `returned` gives it, or `null`. */
   readonly departed: string | null;
 }
@@ -82,7 +82,7 @@ export interface CreatedBy {
 export interface Released {
   readonly ino: number;
   /** Set if the Open of one of them created the file. */
-  readonly created: CreatedBy | null;
+  readonly created: Creation | null;
 }
 
 /**
@@ -97,7 +97,7 @@ export function addHandle(
   session: string,
   ino: number,
   open: ShareAccess,
-  created: CreatedBy | null,
+  created: Creation | null,
 ): number {
   return sql
     .exec<{ handle: number }>(
@@ -115,7 +115,7 @@ export function addHandle(
 /**
  * Keeps `departed`, the record of the deleted file whose history file `ino`
  * took over as it was renamed, with the Handle whose Open created `ino`, if
- * that's still open (see {@link CreatedBy}).
+ * that's still open (see {@link Creation}).
  */
 export function keepDeparted(sql: SqlStorage, ino: number, departed: string): void {
   sql.exec("UPDATE handles SET departed = ? WHERE ino = ? AND created = 1", departed, ino);

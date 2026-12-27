@@ -13,6 +13,7 @@ import {
   folderDeletedAt,
   folderReturned,
   forgetNamesLeft,
+  heldBesides,
   leave,
   lineageOf,
   pathOf,
@@ -40,7 +41,7 @@ import {
   releaseHandle,
   releaseSessionHandles,
   requireHandle,
-  type CreatedBy,
+  type Creation,
   type Released,
 } from "./handles";
 import { Refusal } from "./refusal";
@@ -201,7 +202,7 @@ export function open(sql: SqlStorage, request: OpenRequest, now: bigint): OpenRe
     share: request.posix ? ALL : request.share & ALL,
   };
   const register = registers(shareAccess);
-  const handleOn = (ino: number, made: CreatedBy | null): number =>
+  const handleOn = (ino: number, made: Creation | null): number =>
     register ? addHandle(sql, request.session, ino, shareAccess, made) : 0;
 
   const parent = resolveFolders(sql, path.slice(0, -1));
@@ -827,7 +828,8 @@ function removeName(
   if (entry.kind === Kind.FILE) {
     // A file a Handle keeps is captured as it goes, by then perhaps with content.
     capture(sql, entry.id, now, deleted && !held && unsaved === null);
-    // The earlier file whose record is put back is still the last to have left the name.
+    // When an earlier file's record is put back, it's that file that last left the name
+    // it had, so what a file taking that name inherits isn't replaced.
     if ((unsaved?.departed ?? null) === null) {
       leave(sql, entry.id, entry.parent, entry.name, now);
     }
@@ -856,14 +858,23 @@ interface Unsaved {
  * Handle, if its delete isn't to be recorded, or `null` if it is (ADR 0022):
  * only a file still at Generation 0 whose last Handle is the one that
  * created it leaves nothing. Its history may still hold what another file
- * saved, which is recorded as deleted as for any other file.
+ * saved, which is recorded as deleted as for any other file. The delete is
+ * recorded too if the history it took over holds nothing by now: the file
+ * that had it closed since, perhaps saved but empty, and its record had gone.
  */
-function unsavedFile(sql: SqlStorage, entry: Entry, created: CreatedBy | null): Unsaved | null {
+function unsavedFile(sql: SqlStorage, entry: Entry, created: Creation | null): Unsaved | null {
   if (created === null || entry.kind !== Kind.FILE || entry.generation !== 0) {
     return null;
   }
   const { departed } = created;
-  return { departed: departed !== null && canReinstate(sql, departed, lineageOf(sql, entry.id)) ? departed : null };
+  if (departed === null) {
+    return { departed: null };
+  }
+  const lineage = lineageOf(sql, entry.id);
+  if (!heldBesides(sql, lineage, entry.id)) {
+    return null;
+  }
+  return { departed: canReinstate(sql, departed, lineage, entry.id) ? departed : null };
 }
 
 /**
