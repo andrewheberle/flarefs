@@ -454,6 +454,21 @@ func TestPrefetchOutlivesTheClose(t *testing.T) {
 // from and within the same prefetchLimit.
 func TestPrefetchCarriesOnAfterStoppingShort(t *testing.T) {
 	const saved = unrelated + 1
+	// empty empties the file on another machine, whose push has its entry or
+	// not, and then has the server hold its chunks again for the next save.
+	empty := func(f *FS, s *slowServer, entry bool) {
+		s.mu.Lock()
+		s.gens[saved]++
+		kept := s.files[saved]
+		s.files[saved] = []slowName{}
+		e := s.entry(saved)
+		s.mu.Unlock()
+		f.Apply([]*flarefsv1.Change{{Id: saved, Parent: 1, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT, Entry: e}})
+		f.refreshes.Wait()
+		s.mu.Lock()
+		s.files[saved] = kept
+		s.mu.Unlock()
+	}
 	tests := []struct {
 		name string
 		// short has the prefetch under way, of a version of 32 new chunks,
@@ -466,19 +481,8 @@ func TestPrefetchCarriesOnAfterStoppingShort(t *testing.T) {
 			s.mu.Unlock()
 			saveElsewhere(f, s, saved, 0)
 		}},
-		{"the file is emptied", func(f *FS, s *slowServer) {
-			s.mu.Lock()
-			s.gens[saved]++
-			kept := s.files[saved]
-			s.files[saved] = []slowName{}
-			e := s.entry(saved)
-			s.mu.Unlock()
-			f.Apply([]*flarefsv1.Change{{Id: saved, Parent: 1, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT, Entry: e}})
-			f.refreshes.Wait()
-			s.mu.Lock()
-			s.files[saved] = kept
-			s.mu.Unlock()
-		}},
+		{"the file is emptied", func(f *FS, s *slowServer) { empty(f, s, true) }},
+		{"the file is emptied, and the push doesn't say", func(f *FS, s *slowServer) { empty(f, s, false) }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -594,4 +598,43 @@ func TestPrefetchAfterALatePush(t *testing.T) {
 			})
 		})
 	}
+}
+
+// TestPrefetchOnceForConcurrentFirstReads checks that a first read of an open
+// by path that loses to another, and so brings the open no newer version,
+// doesn't have a second save prefetched.
+func TestPrefetchOnceForConcurrentFirstReads(t *testing.T) {
+	const saved = unrelated // not open yet
+	synctest.Test(t, func(t *testing.T) {
+		f, s := newSlow(t, 0)
+		_, h, err := f.Open(t.Context(), vfs.OpenRequest{Path: []string{"2.bin"}, Disposition: vfs.DispositionOpen, Access: vfs.Access{Read: true}, Share: vfs.ShareAll})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var reads sync.WaitGroup
+		read := func() {
+			reads.Go(func() {
+				if _, err := h.ReadAt(t.Context(), make([]byte, 1), 0); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		late := s.save(saved, slowChunks)
+		read() // answered at 51 ms, with the version saved
+		time.Sleep(30 * time.Millisecond)
+		// The push has the second read ask again, answered at 81 ms.
+		f.Apply(late)
+		read()
+		time.Sleep(30 * time.Millisecond)
+		// Between the two answers: the first read has settled the version.
+		saveElsewhere(f, s, saved, 5)
+		reads.Wait()
+		f.refreshes.Wait()
+		calls, fetches := s.count()
+		saveElsewhere(f, s, saved, 5)
+		f.refreshes.Wait()
+		if nowCalls, nowFetches := s.count(); nowCalls != calls || nowFetches != fetches {
+			t.Errorf("a second save made %d calls and %d downloads", nowCalls-calls, nowFetches-fetches)
+		}
+	})
 }

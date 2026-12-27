@@ -450,19 +450,20 @@ func (h *handle) serverContent(ctx context.Context) (*data.File, error) {
 		}
 	}
 	content = data.NewFile(h.fs.chunks, c)
+	// Both locks, so that no push comes between the two changes.
+	h.fs.hmu.Lock()
+	defer h.fs.hmu.Unlock()
 	h.mu.Lock()
-	if h.content == nil {
-		h.content = content
+	defer h.mu.Unlock()
+	if h.content != nil {
+		return h.content, nil // a read at the same time got it first
 	}
-	content = h.content
-	h.mu.Unlock()
+	h.content = content
 	if c.Generation > gen {
 		// Another Session saved the file since the open, or its push is still
 		// on its way. The open goes on to read that version, as if opened
 		// since, so the next save is prefetched too.
-		h.fs.hmu.Lock()
 		h.fs.forgetPrefetch(h.id)
-		h.fs.hmu.Unlock()
 	}
 	return content, nil
 }

@@ -1,6 +1,7 @@
 package data
 
 import (
+	"errors"
 	"slices"
 	"testing"
 	"testing/synctest"
@@ -70,14 +71,14 @@ func TestPrefetchDrop(t *testing.T) {
 
 			p.Drop()
 			wantRunning(t, d, c, 4, "after the drop")
-			if got := p.Started(); got != 4*size {
-				t.Errorf("%d bytes were started, want 4 chunks", got)
-			}
 			d.finishFirst(t, c, 4)
 			if err := <-read; err != nil {
 				t.Errorf("the read that joined a download: %v", err)
 			}
 			<-p.Done()
+			if got := p.Downloaded(); got != 4*size {
+				t.Errorf("%d bytes were downloaded, want 4 chunks", got)
+			}
 			wantRunning(t, d, c, 0, "once those had finished")
 			wantRunning(t, d, other, 4, "once those had finished")
 			if s.Has(c.Extents[4].Hash) || !s.Has(c.Extents[3].Hash) {
@@ -102,8 +103,8 @@ func TestPrefetchDrop(t *testing.T) {
 			for len(d.of(large)) > 0 {
 				d.finishFirst(t, large, 1)
 			}
-			if got := p.Started(); got != 0 || s.prefetches.bytes != 0 || s.prefetches.transfers != 0 {
-				t.Errorf("%d bytes started, and %+v left", got, s.prefetches)
+			if got := p.Downloaded(); got != 0 || s.prefetches.bytes != 0 || s.prefetches.transfers != 0 {
+				t.Errorf("%d bytes downloaded, and %+v left", got, s.prefetches)
 			}
 			if slices.ContainsFunc(c.Extents, func(e Extent) bool { return s.Has(e.Hash) }) {
 				t.Error("a dropped chunk was downloaded")
@@ -126,5 +127,32 @@ func TestCloseWithPrefetchesWaiting(t *testing.T) {
 			t.Errorf("%d bytes are still counted", s.prefetches.bytes)
 		}
 		<-s.Prefetch(t.Context(), d.add(2, 1).Extents).Done()
+	})
+}
+
+// TestPrefetchCountsDownloads checks that Downloaded counts the chunks that
+// were downloaded, or failed to, but not one that turned out to be cached.
+func TestPrefetchCountsDownloads(t *testing.T) {
+	const size = 256 << 10
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		d := &chunkDesk{chunks: map[[32]byte][]byte{}}
+		c := d.add(1, 3)
+		before := openStore(t, dir, 1<<30, d)
+		readChunks(t, NewExactFile(before, c), 0, 0)
+		before.Close()
+		// The first chunk is cached, which a Store opened since learns only as
+		// it checks the file.
+		s := openStore(t, dir, 1<<30, d)
+		t.Cleanup(s.Close)
+		d.hold()
+		p := s.Prefetch(t.Context(), c.Extents)
+		synctest.Wait()
+		d.finish(t, c, 1, nil)
+		d.finish(t, c, 2, errors.New("refused"))
+		<-p.Done()
+		if got := p.Downloaded(); got != 2*size {
+			t.Errorf("%d bytes were downloaded, want 2 chunks", got)
+		}
 	})
 }

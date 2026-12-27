@@ -48,9 +48,9 @@ type Prefetching struct {
 	dropped, done chan struct{}
 
 	// These are guarded by Store.mu. left is how many chunks are waiting or
-	// have a transfer, and started the bytes of those a download began for.
-	left    int
-	started int64
+	// have a transfer, and downloaded the bytes Downloaded returns.
+	left       int
+	downloaded int64
 }
 
 // Prefetch fetches the extents' chunks that aren't cached in the background,
@@ -112,11 +112,12 @@ func (p *Prefetching) Drop() {
 	s.prefetches.waiting = kept
 }
 
-// Started returns the bytes of the chunks whose downloads have begun.
-func (p *Prefetching) Started() int64 {
+// Downloaded returns the bytes of the chunks it downloaded, or tried to,
+// among them those whose download it joined. It's final once Done is closed.
+func (p *Prefetching) Downloaded() int64 {
 	p.store.mu.Lock()
 	defer p.store.mu.Unlock()
-	return p.started
+	return p.downloaded
 }
 
 // startPrefetches gives the free transfers to the chunks waiting. Once the
@@ -163,17 +164,23 @@ func (s *Store) prefetch(ctx context.Context, c prefetchChunk) {
 	case <-ctx.Done():
 		return
 	}
-	if !s.beginPrefetch(c) {
+	if !s.stillWanted(c) {
 		return
 	}
-	if _, _, err := s.ensure(ctx, c.key, c.name, c.e, true, nil); err != nil {
+	_, downloaded, err := s.ensure(ctx, c.key, c.name, c.e, true, nil)
+	if downloaded {
+		s.mu.Lock()
+		c.of.downloaded += int64(c.e.Length)
+		s.mu.Unlock()
+	}
+	if err != nil {
 		s.log.DebugContext(ctx, "prefetching a chunk another Session saved", logattr.Local("chunk", hex.EncodeToString(c.e.Hash[:])), logattr.Local("err", err))
 	}
 }
 
-// beginPrefetch reports whether the chunk is still to be downloaded, and
-// counts it as started if so. Nothing starts once Drop has returned.
-func (s *Store) beginPrefetch(c prefetchChunk) bool {
+// stillWanted reports whether the chunk is still to be downloaded: it's
+// neither dropped nor cached.
+func (s *Store) stillWanted(c prefetchChunk) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	select {
@@ -181,9 +188,5 @@ func (s *Store) beginPrefetch(c prefetchChunk) bool {
 		return false
 	default:
 	}
-	if s.ready(c.name) {
-		return false
-	}
-	c.of.started += int64(c.e.Length)
-	return true
+	return !s.ready(c.name)
 }

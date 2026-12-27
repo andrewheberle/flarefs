@@ -22,8 +22,8 @@ const prefetchLimit = 8 << 20
 const refreshTimeout = 30 * time.Second
 
 // prefetching is a file's prefetch, from the push that starts it until a
-// program here opens the file again. FS.hmu guards it, but for before and
-// left, which are its goroutine's while it runs.
+// program here opens the file again. FS.hmu guards it, but for before, left
+// and empty, which are its goroutine's while it runs.
 type prefetching struct {
 	// newer has a value once a push says there's a newer version than the
 	// one being prefetched.
@@ -39,7 +39,7 @@ type prefetching struct {
 	// prefetched a version that isn't empty. If it stops short of that, the
 	// next push has it carry on.
 	running, done bool
-	// empty is set if the newest version pushed is empty.
+	// empty is set if the version it last asked for is empty.
 	empty bool
 	// forget is set if it's to be forgotten once it stops running.
 	forget bool
@@ -89,7 +89,7 @@ func (f *FS) beginPrefetch(id uint64, e *flarefsv1.Entry, before data.Content) *
 	if p != nil && p.running {
 		// Another open since it began was of a version before this one. Once
 		// the file is closed, it's forgotten all the same.
-		p.empty, p.forget = empty, !open || opened
+		p.forget = !open || opened
 		select {
 		case p.newer <- struct{}{}:
 		default: // It hasn't got to the last one yet.
@@ -103,7 +103,7 @@ func (f *FS) beginPrefetch(id uint64, e *flarefsv1.Entry, before data.Content) *
 		p = &prefetching{newer: make(chan struct{}, 1), before: before, left: prefetchLimit}
 		f.prefetches[id] = p
 	}
-	p.running, p.empty, p.forget = true, false, opened
+	p.running, p.forget = true, opened
 	return p
 }
 
@@ -158,14 +158,14 @@ func (f *FS) prefetch(id uint64, p *prefetching) {
 		case <-p.newer:
 			chunks.Drop()
 		case <-chunks.Done():
-			p.left -= chunks.Started()
+			p.left -= chunks.Downloaded()
 			if f.endPrefetch(id, p, nil) {
 				return
 			}
 			continue
 		}
 		<-chunks.Done()
-		p.left -= chunks.Started()
+		p.left -= chunks.Downloaded()
 	}
 }
 
@@ -192,11 +192,13 @@ func (f *FS) refresh(id uint64, p *prefetching) (_ *data.Prefetching, err error)
 	ctx, span := tracing.Start(ctx, "refresh pushed extents")
 	tracing.SetID(span, id)
 	defer tracing.End(span, &err)
-	_, fresh, err := f.extents.Refresh(ctx, id, p.before)
+	content, fresh, err := f.extents.Refresh(ctx, id, p.before)
 	if err != nil {
 		f.log.DebugContext(ctx, "refreshing the extents of a file another Session changed", slog.Uint64("id", id), slog.Any("err", err))
 		return nil, err
 	}
+	// Asked of the content, as a push needn't say the size.
+	p.empty = content.Size == 0
 	if len(p.newer) > 0 {
 		fresh = nil
 	}
