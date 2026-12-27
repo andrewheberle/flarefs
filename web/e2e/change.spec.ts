@@ -409,6 +409,25 @@ test("a deletion cut off as it checks what's inside checks again, and one cut of
   expect((await writer.list(["Going", "Full"])).map((e) => e.name)).toEqual(["Inside"]);
 });
 
+test("files chosen after the connection drops aren't uploaded, now or later, and the page says so", async ({ context, page }) => {
+  const drop = await droppable(page);
+  const writer = await start(context, page);
+  await writer.mkdir(["Late"]);
+  await page.goto("/v/dev/Late/");
+  const opened = page.waitForEvent("filechooser");
+  await toolbar(page, "Upload").click();
+  const chooser = await opened;
+  const reconnect = await stayDown(page);
+  await drop();
+  await expect(page.getByText(DOWN)).toBeVisible();
+  await chooser.setFiles({ name: "late.txt", mimeType: "text/plain", buffer: Buffer.from("late") });
+  await expect(page.getByRole("alert")).toHaveText("Those files weren't uploaded, as the connection dropped. Choose them again once it's back.");
+  await reconnect();
+  await expect(toolbar(page, "Upload")).toBeEnabled();
+  await expect(page.getByRole("region", { name: "Uploads" })).toHaveCount(0);
+  expect(await writer.list(["Late"])).toEqual([]);
+});
+
 for (const when of ["before", "after"] as const) {
   test(`a rename cut off ${when} the Volume makes it may not have been made, and isn't repeated`, async ({ context, page }) => {
     const reconnect = await dropAt(page, "rename", when);

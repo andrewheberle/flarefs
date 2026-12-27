@@ -9,6 +9,7 @@
   --danger: #c0271d;
   --warn-bg: #fff4d6;
   --warn-ink: #4a3500;
+  --warn-edge: #ffc233;
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   font-size: 15px;
   line-height: 1.4;
@@ -240,7 +241,7 @@ dialog .folders .note {
   padding: 0.7rem 0.9rem;
   color: var(--warn-ink);
   background: var(--warn-bg);
-  border-left: 4px solid #ffc233;
+  border-left: 4px solid var(--warn-edge);
   border-radius: 6px;
 }
 

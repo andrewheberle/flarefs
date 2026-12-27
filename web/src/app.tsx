@@ -474,10 +474,10 @@ type OpenDialog =
 /** What a folder's view shows, and the Session it was read on. */
 interface Listing {
   readonly state: FolderState;
-  readonly from: WebSocketSession | null;
+  readonly readOn: WebSocketSession | null;
 }
 
-const UNREAD: Listing = { state: { status: "loading" }, from: null };
+const UNREAD: Listing = { state: { status: "loading" }, readOn: null };
 
 /**
  * A folder's listing, sorted as the user picks and kept up to date, without
@@ -512,20 +512,21 @@ function FolderView({
   readonly upload: (folder: readonly string[], files: readonly File[]) => void;
 }): JSX.Element {
   // What's shown, and the Session it was read on: `null` until it's read.
-  const [{ state, from }, setListing] = useState<Listing>(UNREAD);
+  const [{ state, readOn }, setListing] = useState<Listing>(UNREAD);
   const [sort, setSort] = useState<Sort>({ key: "name", descending: false });
   const [selected, setSelected] = useState<ReadonlySet<bigint>>(new Set());
   const [dialog, setDialog] = useState<OpenDialog | null>(null);
   const picker = useRef<HTMLInputElement>(null);
   // Where files dragged over the page would go: this folder, or one in it.
   const [target, setTarget] = useState<"here" | bigint | null>(null);
-  const [droppedFolders, setDroppedFolders] = useState(false);
+  // Why what the user last dropped or chose wasn't all taken for upload.
+  const [refused, setRefused] = useState<string | null>(null);
   const key = path.join("/");
   useEffect(() => {
     setListing(UNREAD);
     setSelected(new Set());
     setDialog(null);
-    setDroppedFolders(false);
+    setRefused(null);
   }, [key]);
   useEffect(() => {
     if (session === null) {
@@ -533,7 +534,7 @@ function FolderView({
     }
     // What's shown stays until this one has read the folder.
     const folder = new Folder(session, path, (state) => {
-      setListing({ state, from: session });
+      setListing({ state, readOn: session });
     });
     void folder.start();
     return () => {
@@ -543,7 +544,7 @@ function FolderView({
     // each render.
   }, [session, key, reloads]);
   // The connection is down, or is back and the listing isn't up to date yet.
-  const down = session === null || (from !== null && from !== session);
+  const down = session === null || (readOn !== null && readOn !== session);
   const live = down ? null : session;
   const holds = selected.size > 0 || dialog !== null;
   useLayoutEffect(() => {
@@ -560,7 +561,7 @@ function FolderView({
     setTarget(null);
     if (ready) {
       const { files, folders } = droppedFiles(event.dataTransfer);
-      setDroppedFolders(folders);
+      setRefused(folders ? "Folders can't be uploaded, only files." : null);
       if (files.length > 0) {
         upload(folder, files);
       }
@@ -607,7 +608,7 @@ function FolderView({
   // Only what's listed counts as selected, so nothing out of sight is changed.
   const picked = entries.filter((e) => selected.has(e.id));
   /** Opens a dialog to change something, unless the connection is down. */
-  const change = (wanted: OpenDialog): void => {
+  const openDialog = (wanted: OpenDialog): void => {
     if (!down) {
       setDialog(wanted);
     }
@@ -674,7 +675,7 @@ function FolderView({
                 type="button"
                 aria-disabled={down}
                 onClick={() => {
-                  change({ kind: "new-folder" });
+                  openDialog({ kind: "new-folder" });
                 }}
               >
                 New folder
@@ -701,7 +702,7 @@ function FolderView({
                       type="button"
                       aria-disabled={down}
                       onClick={() => {
-                        change({ kind: "rename", item });
+                        openDialog({ kind: "rename", item });
                       }}
                     >
                       Rename
@@ -712,7 +713,7 @@ function FolderView({
                 type="button"
                 aria-disabled={down}
                 onClick={() => {
-                  change({ kind: "move", items: itemsIn(path, picked) });
+                  openDialog({ kind: "move", items: itemsIn(path, picked) });
                 }}
               >
                 Move
@@ -722,7 +723,7 @@ function FolderView({
                 aria-disabled={down}
                 class="danger"
                 onClick={() => {
-                  change({ kind: "delete", items: itemsIn(path, picked) });
+                  openDialog({ kind: "delete", items: itemsIn(path, picked) });
                 }}
               >
                 Delete
@@ -738,7 +739,13 @@ function FolderView({
           hidden
           aria-label="Files to upload"
           onChange={(event) => {
-            upload(path, [...(event.currentTarget.files ?? [])]);
+            if (down) {
+              // It was open when the connection dropped.
+              setRefused("Those files weren't uploaded, as the connection dropped. Choose them again once it's back.");
+            } else {
+              setRefused(null);
+              upload(path, [...(event.currentTarget.files ?? [])]);
+            }
             // So that choosing the same file again is a change.
             event.currentTarget.value = "";
           }}
@@ -754,7 +761,7 @@ function FolderView({
           Show hidden files
         </label>
       </div>
-      {droppedFolders ? <p role="alert">Folders can't be uploaded, only files.</p> : null}
+      {refused === null ? null : <p role="alert">{refused}</p>}
       <table class={`listing${target === "here" ? " target" : ""}${down ? " stale" : ""}`}>
         <thead>
           <tr>

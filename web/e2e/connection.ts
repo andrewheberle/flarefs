@@ -29,7 +29,7 @@ export async function dropAt(page: Page, call: "createFile" | "commit" | "rename
     const drop = async (): Promise<void> => {
       dropped = true;
       open = false;
-      await page.route(/\/api\/volumes$/, (route) => route.abort());
+      await stayDown(page);
       // Anything but 1000, as a connection that fails has.
       await server.close({ code: 3001 });
       await ws.close({ code: 3001 });
