@@ -151,8 +151,14 @@ func cutPrefix(b, prefix []byte) ([]byte, bool) {
 type sealedFile struct {
 	f    *os.File
 	aead cipher.AEAD
-	// size is the content's size, which the file's size gives.
+	// size is the content's size, which the file's size gives, unless
+	// leftover is set.
 	size int64
+	// leftover says the file may be longer than size needs, as it couldn't
+	// be cut back after a write or truncation that failed. What's past the
+	// content's end isn't content: it's never read or copied, and is cut
+	// off before the content next grows.
+	leftover bool
 
 	src     Source
 	horizon int64
@@ -214,6 +220,29 @@ func (s *sealedFile) truncateFile(size int64) error {
 		}
 	}
 	return s.f.Truncate(size)
+}
+
+// cut cuts f to what size bytes of content take, which removes anything
+// left past them.
+func (s *sealedFile) cut(size int64) error {
+	if err := s.truncateFile(storedSize(size)); err != nil {
+		return err
+	}
+	s.leftover = false
+	return nil
+}
+
+// cutLeftover cuts off what's left past the content's end, if anything
+// is, which must come before the content grows over it. It isn't counted
+// in changes, as the content stays the same.
+func (s *sealedFile) cutLeftover() error {
+	if !s.leftover {
+		return nil
+	}
+	if err := s.cut(s.size); err != nil {
+		return fmt.Errorf("cutting off what a failed change left: %w", err)
+	}
+	return nil
 }
 
 // createSealed makes f, which must be empty, a sealed file with a key of
@@ -490,6 +519,11 @@ func (s *sealedFile) writeAt(ctx context.Context, p []byte, off int64) (int, err
 	if len(p) == 0 {
 		return 0, nil
 	}
+	if off+int64(len(p)) > s.size {
+		if err := s.cutLeftover(); err != nil {
+			return 0, err
+		}
+	}
 	u := undo{size: s.size}
 	defer u.release()
 	if off > s.size {
@@ -670,12 +704,12 @@ func (s *sealedFile) write(ctx context.Context, p []byte, off int64, u *undo) er
 // longer opens, as its old content isn't known. On a disk that writes in
 // place, overwriting needs no space, so a full one doesn't cause it.
 //
-// If the file can't be cut, its size is taken from it instead, and a block
+// If the file can't be cut, notCut decides the content's size, and a block
 // that can't be put back stays as the failure left it. An old last block
-// the call made longer doesn't open between its old slot being written
-// back and the file being cut, so if the client stops there, or the cut
-// fails, its changes since the last save are lost: the rest of them are
-// recovered on restart, as a Recovered copy (ADR 0014).
+// the call made longer doesn't open, for a restart, between its old slot
+// being written back and the file being cut, so if the client stops there,
+// its changes since the last save are lost: the rest of them are recovered
+// on restart, as a Recovered copy (ADR 0014).
 func (s *sealedFile) restore(u *undo) {
 	if !u.tried {
 		return
@@ -685,24 +719,26 @@ func (s *sealedFile) restore(u *undo) {
 	for k, o := range u.old[:u.kept] {
 		_ = s.writeFile(u.slot(k), int64(headerSize)+o.i*slotSize)
 	}
-	if err := s.truncateFile(storedSize(u.size)); err != nil {
-		s.resync()
-		return
-	}
+	err := s.cut(u.size)
 	s.size = u.size
-	// Blocks past the old end are gone, and those that open were written
-	// whole: the rest are made holes again.
-	holes := u.holes.within(0, (u.size+blockSize-1)/blockSize)
-	gone := u.holes.without(holes)
-	for _, h := range holes {
+	// Blocks that open were written whole: the rest are made holes again.
+	var again spans
+	for _, h := range u.holes.within(0, blocksIn(u.size)) {
 		for i := h.start; i < h.end; i++ {
 			if s.holeAgain(i) {
-				gone = gone.add(i, i+1)
+				again = again.add(i, i+1)
 			}
 		}
 	}
-	s.present = s.present.without(gone)
+	if err != nil {
+		s.notCut(u.size)
+	}
+	// Those past the end are gone, or left out.
+	s.present = s.present.without(again).cut(blocksIn(s.size))
 }
+
+// blocksIn is how many blocks size bytes of content take.
+func blocksIn(size int64) int64 { return (size + blockSize - 1) / blockSize }
 
 // openSlot opens block i's sealed slot into b.
 func (s *sealedFile) openSlot(i int64, slot, b []byte) error {
@@ -744,28 +780,52 @@ func (s *sealedFile) holeAgain(i int64) bool {
 	return s.writeFile(zeros[:written], at) == nil
 }
 
-// undoGrowth cuts the file back to its size before a write that failed
-// partway, such as on a full disk: blocks it added past the old end, whole
-// or torn, would otherwise stay in the file, and a torn one would fail
-// every later read of it, or every snapshot of the file. If the file can't
-// be cut, the size is taken from it instead.
-func (s *sealedFile) undoGrowth() {
-	if err := s.truncateFile(storedSize(s.size)); err != nil {
-		s.resync()
+// notCut sets the content's size after a write or truncation that failed,
+// and whose file then couldn't be cut to old bytes of content. That's old,
+// if the last block still opens at that size: whatever else is in the file
+// is left over. Otherwise the call wrote the old last block again, longer,
+// and it couldn't be put back, so the size is taken from the file, without
+// a last block the failure tore past old.
+func (s *sealedFile) notCut(old int64) {
+	had := s.leftover
+	s.size, s.leftover = old, true
+	if had || s.lastOpens(old) {
+		// With something left over from before, the call can't have made
+		// the content longer, as that cuts it off first.
+		return
 	}
+	fi, err := s.f.Stat()
+	if err != nil {
+		return
+	}
+	size, ok := contentSize(fi.Size())
+	if !ok {
+		size = (fi.Size() - headerSize) / slotSize * blockSize
+	}
+	if start := (blocksIn(size) - 1) * blockSize; start >= old && !s.lastOpens(size) {
+		size = start
+	}
+	s.size, s.leftover = size, fi.Size() != storedSize(size)
 }
 
-// resync sets the size from the file's, after a write or truncation that
-// failed partway, so the two agree. A block the failure tore no longer
-// opens.
-func (s *sealedFile) resync() {
-	if fi, err := s.f.Stat(); err == nil {
-		if size, ok := contentSize(fi.Size()); ok {
-			s.size = size
-		} else {
-			s.size = (fi.Size() - headerSize) / slotSize * blockSize
-		}
+// lastOpens says whether the last block of size bytes of content opens, or
+// in a sparse file, is a hole.
+func (s *sealedFile) lastOpens(size int64) bool {
+	if size == 0 {
+		return true
 	}
+	i := blocksIn(size) - 1
+	raw, done := buffer(slotLen(i, size))
+	defer done()
+	if _, err := s.f.ReadAt(raw, int64(headerSize)+i*slotSize); err != nil {
+		return false
+	}
+	if s.src != nil && isZero(raw) {
+		return true
+	}
+	b, doneBlock := buffer(blockSize)
+	defer doneBlock()
+	return s.openSlot(i, raw, b) == nil
 }
 
 // sealBlock appends block i, holding b, sealed, to out.
@@ -864,6 +924,9 @@ func (s *sealedFile) truncate(ctx context.Context, size int64) error {
 	case size < 0:
 		return fmt.Errorf("truncating to %d: negative size", size)
 	case size > s.size:
+		if err := s.cutLeftover(); err != nil {
+			return err
+		}
 		u := undo{size: s.size}
 		defer u.release()
 		if err := s.grow(ctx, size, &u); err != nil {
@@ -886,8 +949,8 @@ func (s *sealedFile) truncate(ctx context.Context, size int64) error {
 		}
 	}
 	s.changes++
-	if err := s.truncateFile(storedSize(i * blockSize)); err != nil {
-		s.resync()
+	if err := s.cut(i * blockSize); err != nil {
+		s.notCut(s.size)
 		return fmt.Errorf("truncating: %w", err)
 	}
 	s.size = i * blockSize
@@ -899,7 +962,11 @@ func (s *sealedFile) truncate(ctx context.Context, size int64) error {
 	}
 	if last > 0 {
 		if err := s.writeFile(s.sealBlock(nil, i, b[:last]), int64(headerSize)+i*slotSize); err != nil {
-			s.undoGrowth()
+			// What was written of the block would otherwise stay in the
+			// file, past the content's end.
+			if err := s.cut(s.size); err != nil {
+				s.notCut(s.size)
+			}
 			return fmt.Errorf("writing block %d: %w", i, err)
 		}
 		if s.src != nil {

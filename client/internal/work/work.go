@@ -2045,7 +2045,8 @@ func (c *Copy) copySparse(ctx context.Context, f *os.File, s *snapshot, regions 
 	return nil
 }
 
-// copyAll copies all of the content to f. c.mu is held for reading.
+// copyAll copies all of the content to f, without anything a failed change
+// left past its end. c.mu is held for reading.
 func (c *Copy) copyAll(f *os.File, k *keys, s *snapshot) error {
 	// Copying file to file lets Linux use copy_file_range, which is from
 	// the file's offset. Every other read and write gives its own offset,
@@ -2053,7 +2054,7 @@ func (c *Copy) copyAll(f *os.File, k *keys, s *snapshot) error {
 	if _, err := c.content.f.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
-	if _, err := io.Copy(f, c.content.f); err != nil {
+	if _, err := io.Copy(f, io.LimitReader(c.content.f, storedSize(s.size))); err != nil {
 		return err
 	}
 	content, err := openSealed(f, k)
