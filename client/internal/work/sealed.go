@@ -158,7 +158,8 @@ type sealedFile struct {
 	// uncut says the file may be longer than size needs, as it couldn't
 	// be cut back after a write or truncation that failed. What's past the
 	// content's end isn't content: it's never read or copied, and is cut
-	// off before the content next grows, or at the next write, if it can be.
+	// off before the content next grows, or at the next write or Commit, if
+	// it can be. A restart takes it for content.
 	uncut bool
 
 	src     Source

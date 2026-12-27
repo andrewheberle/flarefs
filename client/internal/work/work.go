@@ -1690,6 +1690,7 @@ func (c *Copy) Commit(ctx context.Context, obs Observer, commit func(content io.
 			obs.ObserveChunking(ctx, took)
 		}
 	}()
+	c.cutPastEnd()
 	snap, err := c.snapshot(ctx, false, nil)
 	if err != nil || snap == nil {
 		return err
@@ -1901,6 +1902,24 @@ func (c *Copy) cut(ctx context.Context, s *snapshot) (pieces []Piece, err error)
 	c.lastCut = cutStats{partly: s.base != nil, bytes: cut, copied: copied}
 	c.dmu.Unlock()
 	return pieces, nil
+}
+
+// cutPastEnd tries to cut off what a failed change left past the content's
+// end, before a Commit: if the client stops before it hears the Commit was
+// saved, a restart would take that for content, and find the file differs.
+// The Commit doesn't need it gone, so it goes on if the cut fails.
+func (c *Copy) cutPastEnd() {
+	c.mu.RLock()
+	uncut := c.content != nil && c.content.uncut
+	c.mu.RUnlock()
+	if !uncut {
+		return // without waiting for reads under way, as a write lock does
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.content != nil {
+		_ = c.content.cutPastEnd()
+	}
 }
 
 // snapshot copies dirty content to a file of its own, and returns it with

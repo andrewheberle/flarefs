@@ -13,6 +13,9 @@ import (
 // errFault is the error a diskFault fails a change with.
 var errFault = errors.New("the disk failed, as the test asked")
 
+// errReplyLost is the error of a Commit whose reply a test loses.
+var errReplyLost = errors.New("the reply was lost, as the test asked")
+
 // diskFault fails changes to a Copy's content file, as a full or failing
 // disk does, through its sealedFile's fault. Writes and truncations are
 // counted from 1.
@@ -544,7 +547,8 @@ func TestNotCutBack(t *testing.T) {
 
 // TestNotCutBackAgain checks a Copy whose file couldn't be cut back, and
 // can't be before it next grows either: the write or growth fails, and
-// changes nothing. A write within the Copy's size doesn't need the cut.
+// changes nothing. A write within the Copy's size doesn't need the cut, nor
+// does a Commit.
 func TestNotCutBackAgain(t *testing.T) {
 	for _, c := range notCutBacks() {
 		for _, mc := range faultModels(notCutBackSize) {
@@ -570,6 +574,9 @@ func TestNotCutBackAgain(t *testing.T) {
 				}
 				restore := injectFault(m, &diskFault{truncation: 1})
 				m.write(fill(5, 10), size-10)
+				restore()
+				restore = injectFault(m, &diskFault{truncation: 1})
+				m.commit()
 				restore()
 				m.check()
 				writeAndCommit(m)
@@ -604,38 +611,59 @@ func TestNotCutBackThenTorn(t *testing.T) {
 }
 
 // TestNotCutBackThenStopped checks a Copy whose file couldn't be cut back,
-// but that was committed since, then written within its size, is recovered
-// as it was if the client stops before the next Commit: what was left past
-// its end is gone.
+// is recovered as it was if the client stops after a write or a Commit that
+// came once the disk worked again: what was left past its end is gone.
 func TestNotCutBackThenStopped(t *testing.T) {
 	for _, c := range notCutBacks() {
 		for _, mc := range faultModels(notCutBackSize) {
-			t.Run(c.name+"/"+mc.name, func(t *testing.T) {
-				m := c.make(t, mc)
-				m.commit()
-				m.write(fill(5, 10), 0)
-				m.c.dir.Close()
-				d, err := openKeyed(m.c.dir.root)
-				if err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(d.Close)
-				if m.store != nil {
-					d.SetSources(m.store.sources, nil)
-				}
-				l, err := d.OpenLeftover(t.Context(), State{ID: 1})
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer func() { _ = l.Close() }()
-				got := make([]byte, l.Size())
-				if _, err := l.ReadAt(got, 0); err != nil && !errors.Is(err, io.EOF) {
-					t.Fatal(err)
-				}
-				if l.Lost() != 0 || !bytes.Equal(got, m.b) {
-					t.Errorf("recovered %d bytes, with %d blocks lost, want the Copy's %d and none", len(got), l.Lost(), len(m.b))
-				}
-			})
+			for _, stop := range []struct {
+				name string
+				do   func(m *model)
+			}{
+				{"after a write", func(m *model) { m.write(fill(5, 10), 0) }},
+				{"before a Commit's reply", func(m *model) {
+					if err := m.c.Commit(m.t.Context(), nil, func(io.ReaderAt, int64, []Piece, State) (uint64, error) {
+						return 0, errReplyLost
+					}); !errors.Is(err, errReplyLost) {
+						m.t.Fatalf("the Commit failed with %v, want its reply lost", err)
+					}
+				}},
+				{"after a Commit and a write", func(m *model) {
+					m.commit()
+					m.write(fill(5, 10), 0)
+				}},
+				{"after a Commit and a write, with cuts failing again", func(m *model) {
+					m.commit()
+					defer injectFault(m, &diskFault{noCuts: true})()
+					m.write(fill(5, 10), 0)
+				}},
+			} {
+				t.Run(c.name+"/"+mc.name+"/"+stop.name, func(t *testing.T) {
+					m := c.make(t, mc)
+					stop.do(m)
+					m.c.dir.Close()
+					d, err := openKeyed(m.c.dir.root)
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(d.Close)
+					if m.store != nil {
+						d.SetSources(m.store.sources, nil)
+					}
+					l, err := d.OpenLeftover(t.Context(), State{ID: 1})
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer func() { _ = l.Close() }()
+					got := make([]byte, l.Size())
+					if _, err := l.ReadAt(got, 0); err != nil && !errors.Is(err, io.EOF) {
+						t.Fatal(err)
+					}
+					if l.Lost() != 0 || !bytes.Equal(got, m.b) {
+						t.Errorf("recovered %d bytes, with %d blocks lost, want the Copy's %d and none", len(got), l.Lost(), len(m.b))
+					}
+				})
+			}
 		}
 	}
 }
