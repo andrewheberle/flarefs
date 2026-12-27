@@ -28,11 +28,11 @@ const LOGO = `<picture><source media="(prefers-color-scheme: dark)" srcset="${da
 
 /**
  * The pages' colours by role, light then dark. The dark ones are from
- * `docs/brand/INTERFACE.md`, with the box as its raised surface. The light
- * ones are the pages' own until they get the new look (#867).
+ * `docs/brand/INTERFACE.md`. The light ones are the pages' own
+ * until they get the new look (#867).
  */
-const COLOURS = `:root{color-scheme:light dark;--page:#f4f5f7;--box:#fff;--ink:${INK};--edge:${INK};--action:${INK};--on-action:#fff;--focus:${GOLD}}
-@media (prefers-color-scheme:dark){:root{--page:#0f1829;--box:#18243c;--ink:#eef2f9;--edge:#7e8ba6;--action:${GOLD};--on-action:${INK}}}`;
+const COLOURS = `:root{color-scheme:light dark;--page:#f4f5f7;--raised:#fff;--ink:${INK};--edge:${INK};--action:${INK};--on-action:#fff;--focus:${GOLD};--warn-bg:transparent;--warn-ink:${INK};--warn-edge:${INK}}
+@media (prefers-color-scheme:dark){:root{--page:#0f1829;--raised:#18243c;--ink:#eef2f9;--edge:#7e8ba6;--action:${GOLD};--on-action:${INK};--warn-bg:#3a2f12;--warn-ink:#ffe3a1;--warn-edge:${GOLD}}}`;
 
 /** What a consent page shows: the facts ADR 0034 requires, from the request's client. */
 export interface ConsentPage {
@@ -167,19 +167,19 @@ function render(title: string, body: string, status: number, headers: Headers, f
 <style nonce="${nonce}">
 ${COLOURS}
 body{margin:0;background:var(--page);color:var(--ink);font-family:"Noto Sans",system-ui,-apple-system,"Segoe UI",sans-serif;line-height:1.5}
-main{max-width:32rem;margin:4rem auto;padding:2rem;background:var(--box);border-radius:12px;box-shadow:0 1px 3px rgba(22,35,59,.15)}
+main{max-width:32rem;margin:4rem auto;padding:2rem;background:var(--raised);border-radius:12px;box-shadow:0 1px 3px rgba(22,35,59,.15)}
 .logo{display:block;width:180px;margin:0 0 2rem}
 .logo img{width:100%}
 h1{font-size:1.35rem;margin:0 0 1rem}
 strong{overflow-wrap:anywhere}
 .small{font-size:.9rem}
-.warn{border-left:4px solid var(--edge);padding-left:.75rem}
-button{font:inherit;padding:.5rem 1.25rem;margin:1rem .5rem 0 0;border-radius:6px;border:1px solid var(--edge);background:var(--box);color:var(--ink);cursor:pointer}
+.warn{border-left:4px solid var(--warn-edge);padding-left:.75rem;background:var(--warn-bg);color:var(--warn-ink)}
+button{font:inherit;padding:.5rem 1.25rem;margin:1rem .5rem 0 0;border-radius:6px;border:1px solid var(--edge);background:var(--raised);color:var(--ink);cursor:pointer}
 button.primary{border-color:var(--action);background:var(--action);color:var(--on-action)}
 a{color:var(--ink);font-weight:600}
 button.primary:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
 @media (prefers-color-scheme:dark){
-.warn{padding:.5rem .75rem;border-color:var(--focus);background:#3a2f12;color:#ffe3a1}
+.warn{padding:.5rem .75rem;border-radius:6px}
 a:focus-visible,button:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
 }
 </style>

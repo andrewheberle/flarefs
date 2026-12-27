@@ -93,7 +93,7 @@ for (const width of [390, 1280]) {
 /** The web app's address for a sign-in's answer. Opened by itself, it shows the error page. */
 const CALLBACK = "/login/callback";
 
-/** One of the Worker's own pages, with every part its colours apply to. */
+/** The Worker's own pages: between them, they have every part the colours apply to. */
 const PAGES = [
   { name: "consent", open: (page: Page) => openConsent(page, "An agent", "http://127.0.0.1:9/callback") },
   {
@@ -111,6 +111,19 @@ const LOGOS = {
   dark: readFileSync(new URL("../../docs/brand/lockups/flarefs-horizontal-reversed-transparent.svg", import.meta.url), "utf8"),
 };
 
+/** The colours of the text on each page: a light page's as they've been, and a dark one's from `docs/brand/INTERFACE.md`. */
+const TEXT_COLOURS = {
+  light: {
+    consent: ["rgb(22, 35, 59) on rgb(255, 255, 255)", "rgb(255, 255, 255) on rgb(22, 35, 59)"],
+    error: ["rgb(22, 35, 59) on rgb(255, 255, 255)"],
+  },
+  dark: {
+    // The warning and Allow, besides the text.
+    consent: ["rgb(22, 35, 59) on rgb(255, 194, 51)", "rgb(238, 242, 249) on rgb(24, 36, 60)", "rgb(255, 227, 161) on rgb(58, 47, 18)"],
+    error: ["rgb(238, 242, 249) on rgb(24, 36, 60)"],
+  },
+};
+
 /** A pair of colours on the page, and their contrast. */
 interface Pair {
   readonly what: string;
@@ -121,7 +134,8 @@ interface Pair {
 /**
  * Measures the contrast of what's on the page, as the browser computed it:
  * of each text with what's behind it, and of each button's edge or fill, and
- * the focus ring of each link and button, with what's around it.
+ * the focus ring of each link and button, with what's around it. A ring that
+ * isn't drawn has a contrast of 0.
  */
 function measure(page: Page): Promise<{ text: Pair[]; edges: Pair[]; rings: Pair[] }> {
   return page.evaluate(() => {
@@ -130,7 +144,7 @@ function measure(page: Page): Promise<{ text: Pair[]; edges: Pair[]; rings: Pair
       const [r = 0, g = 0, b = 0] = rgb(colour).map((v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4));
       return 0.2126 * r + 0.7152 * g + 0.0722 * b;
     };
-    const pair = (what: string, a: string, b: string): { what: string; colours: string; ratio: number } => {
+    const pair = (what: string, a: string, b: string): Pair => {
       const [dark = 0, light = 0] = [luminance(a), luminance(b)].sort((x, y) => x - y);
       return { what, colours: `${a} on ${b}`, ratio: Math.floor(((light + 0.05) / (dark + 0.05)) * 100) / 100 };
     };
@@ -156,7 +170,8 @@ function measure(page: Page): Promise<{ text: Pair[]; edges: Pair[]; rings: Pair
       .map((e) => {
         e.focus({ focusVisible: true });
         const style = getComputedStyle(e);
-        return pair(`${label(e)}, ${style.outlineStyle} ${style.outlineWidth}`, style.outlineColor, behind(e.parentElement));
+        const ring = pair(label(e), style.outlineColor, behind(e.parentElement));
+        return style.outlineStyle === "none" || style.outlineWidth === "0px" ? { ...ring, ratio: 0 } : ring;
       });
     return { text, edges, rings };
   });
@@ -188,7 +203,7 @@ for (const { name, open } of PAGES) {
 
         const { text, edges, rings } = await measure(page);
         await info.attach("contrast", { body: JSON.stringify({ text, edges, rings }, null, 2), contentType: "application/json" });
-        expect(text.length).toBeGreaterThan(2);
+        expect([...new Set(text.map((p) => p.colours))].sort()).toEqual(TEXT_COLOURS[colorScheme][name]);
         expect(text.filter((p) => p.ratio < 4.5)).toEqual([]);
         expect(edges.filter((p) => p.ratio < 3)).toEqual([]);
         if (colorScheme === "dark") {
