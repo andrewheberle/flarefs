@@ -530,6 +530,26 @@ export const MIGRATIONS: readonly Migration[] = [
     sql.exec("ALTER TABLE handles ADD COLUMN departed TEXT");
     sql.exec("ALTER TABLE handles ADD COLUMN names_left TEXT");
   },
+
+  // 30: Names left without reading the rest (ADR 0022, history.ts). A
+  // `tunnels` row is now kept for one to two hours, until the object's alarm
+  // clears it, and its `lineage` is the one the file had as it left, or
+  // took over in the same rename. If that history has joined another's
+  // since, a `joined_lineages` row says which, and when, on the object's
+  // clock. It's cleared as `tunnels` rows are, by when no older one is left.
+  // A file's `renamed` is 1 once it has left a name by a rename or a move,
+  // so `tunnels` rows may lead to its history. Adding the column writes no
+  // row. Files renamed before this step that `tunnels` still has rows for
+  // are marked here.
+  (sql: SqlStorage): void => {
+    sql.exec(`CREATE TABLE joined_lineages (
+      lineage      INTEGER PRIMARY KEY,
+      into_lineage INTEGER NOT NULL,
+      joined_ns    INTEGER NOT NULL
+    ) WITHOUT ROWID`);
+    sql.exec("ALTER TABLE inodes ADD COLUMN renamed INTEGER NOT NULL DEFAULT 0 CHECK (renamed IN (0, 1))");
+    sql.exec("UPDATE inodes SET renamed = 1 WHERE ino IN (SELECT ino FROM tunnels)");
+  },
 ];
 
 /**

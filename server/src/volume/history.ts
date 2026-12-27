@@ -39,12 +39,17 @@ import { nameKey } from "./names";
 export const TUNNEL_NS = 15n * 1_000_000_000n;
 
 /**
- * How long a record of a file leaving a name is kept: an hour, long after
- * it stops passing on history, so a deleted file's last ID still leads to
- * its history while a restore that tunneled into it is under way (see
- * {@link tunneledFrom}). Each record is removed once either way.
+ * How long a record of a file leaving a name is kept at least: an hour, long
+ * after it stops passing on history, so a deleted file's last ID still leads
+ * to its history while a restore that tunneled into it is under way (see
+ * {@link tunneledFrom}). The object's alarm removes older records
+ * ({@link clearTunnels}), at most once each {@link TUNNEL_CLEAR_NS}, so one
+ * is kept for up to about two hours.
  */
 export const TUNNEL_KEPT_NS = 60n * 60n * 1_000_000_000n;
+
+/** The least time between two clear-outs of the records {@link TUNNEL_KEPT_NS} keeps, which each read all of them: an hour. */
+export const TUNNEL_CLEAR_NS = 60n * 60n * 1_000_000_000n;
 
 /**
  * Who made a change: the Principal, Device and machine of the Session that
@@ -271,20 +276,77 @@ export function capture(sql: SqlStorage, ino: number, now: bigint, deleted = fal
 
 /**
  * Records that file `ino` left `name` in folder `parent` at `now`, so a file
- * taking the name in the next {@link TUNNEL_NS} inherits its history. Drops
- * the records older than {@link TUNNEL_KEPT_NS}, so the table holds only
- * the last hour's departures.
+ * taking the name in the next {@link TUNNEL_NS} inherits the history of
+ * `lineage`: the file's own, unless {@link arrive} says otherwise. It reads
+ * and writes the same rows however many records there are, as the object's
+ * alarm removes the old ones ({@link clearTunnels}). A file that keeps a
+ * name, as in a rename, needs its `renamed` set too (see {@link inherit}).
  */
-export function leave(sql: SqlStorage, ino: number, parent: number, name: string, now: bigint): void {
-  sql.exec("DELETE FROM tunnels WHERE left_ns < CAST(? AS INTEGER)", (now - TUNNEL_KEPT_NS).toString());
+export function leave(
+  sql: SqlStorage,
+  ino: number,
+  parent: number,
+  name: string,
+  now: bigint,
+  lineage: number | null = null,
+): void {
   sql.exec(
     `INSERT OR REPLACE INTO tunnels (parent, name_key, lineage, left_ns, ino)
-     SELECT ?, ?, COALESCE(lineage, ino), CAST(? AS INTEGER), ino FROM inodes WHERE ino = ?`,
+     SELECT ?, ?, COALESCE(?, lineage, ino), CAST(? AS INTEGER), ino FROM inodes WHERE ino = ?`,
     parent,
     nameKey(name),
+    lineage,
     now.toString(),
     ino,
   );
+}
+
+/**
+ * Removes the records of files leaving names that are older than
+ * {@link TUNNEL_KEPT_NS} at `now`, and of lineages joined before then, which
+ * only those lead to. It reads both tables whole, so it's for the object's
+ * alarm and not for a call.
+ *
+ * @returns When to do it again, as {@link tunnelsClearNs} gives it.
+ */
+export function clearTunnels(sql: SqlStorage, now: bigint): bigint | null {
+  const before = (now - TUNNEL_KEPT_NS).toString();
+  sql.exec("DELETE FROM tunnels WHERE left_ns < CAST(? AS INTEGER)", before);
+  sql.exec("DELETE FROM joined_lineages WHERE joined_ns < CAST(? AS INTEGER)", before);
+  return tunnelsClearNs(sql);
+}
+
+/**
+ * Returns when {@link clearTunnels} is next due, {@link TUNNEL_CLEAR_NS}
+ * after the oldest record may go, or `null` if there are none. It reads
+ * both tables whole, as they have no index by time, which would cost two
+ * rows written for every name left.
+ */
+export function tunnelsClearNs(sql: SqlStorage): bigint | null {
+  const { oldest } = sql
+    .exec<{ oldest: string | null }>(
+      `SELECT CAST(MIN(at_ns) AS TEXT) AS oldest
+       FROM (SELECT left_ns AS at_ns FROM tunnels UNION ALL SELECT joined_ns FROM joined_lineages)`,
+    )
+    .one();
+  return oldest === null ? null : BigInt(oldest) + TUNNEL_KEPT_NS + TUNNEL_CLEAR_NS;
+}
+
+/** Whether there's anything for {@link clearTunnels} to remove, now or later. */
+export function hasTunnels(sql: SqlStorage): boolean {
+  return sql.exec("SELECT 1 FROM tunnels UNION ALL SELECT 1 FROM joined_lineages LIMIT 1").toArray().length > 0;
+}
+
+/** Returns the lineage that `lineage`, from a `tunnels` row, has joined since (see {@link inherit}), or itself if none. */
+function joinedInto(sql: SqlStorage, lineage: number): number {
+  // Ends, as a lineage that joined another has no file left, so nothing joins it.
+  for (let at = lineage; ; ) {
+    const next = sql.exec<{ into_lineage: number }>("SELECT into_lineage FROM joined_lineages WHERE lineage = ?", at).toArray()[0];
+    if (next === undefined) {
+      return at;
+    }
+    at = next.into_lineage;
+  }
 }
 
 /**
@@ -300,20 +362,36 @@ export function tunneled(sql: SqlStorage, parent: number, name: string, now: big
       (now - TUNNEL_NS).toString(),
     )
     .toArray()[0];
-  return row?.lineage ?? null;
+  return row === undefined ? null : joinedInto(sql, row.lineage);
+}
+
+/** What a file gave up as it took over another's history. */
+export interface Inherited {
+  /** The record of the file being deleted whose history it was, which went (see {@link returned}), or `null` if there was none. */
+  readonly departed: string | null;
+  /**
+   * The lineage a name the file left before leads to: the one it took over,
+   * which its own history joined, or its old one, if another file still has
+   * that.
+   */
+  readonly leftTo: number;
 }
 
 /**
  * Gives file `ino`, which has just taken `name` in folder `parent`, the
  * history of a file that left the name within {@link TUNNEL_NS}, if one did.
- * The file's own history joins it, and so do the records of departures that
- * still point at that history. If another file shares the history, only the
- * Generations `ino` itself made go, and the rest stay with that file.
+ * The file's own history joins it, and the records of departures that point
+ * at that history lead to it from now on. If another file shares the
+ * history, only the Generations `ino` itself made go, and the rest stay with
+ * that file, as do those records.
  *
- * @returns The record of the file being deleted whose history it was, which
- * went (see {@link returned}), or `null` if there was none.
+ * The name `ino` left to take this one is recorded after, with
+ * {@link leave}, given the lineage this returns: its record is then written
+ * once, rather than changed as the history joins the other.
+ *
+ * @returns What it gave up, or `null` if it inherited nothing.
  */
-export function arrive(sql: SqlStorage, ino: number, parent: number, name: string, now: bigint): string | null {
+export function arrive(sql: SqlStorage, ino: number, parent: number, name: string, now: bigint): Inherited | null {
   const inherited = tunneled(sql, parent, name, now);
   return inherited === null ? null : inherit(sql, ino, inherited, now);
 }
@@ -326,10 +404,22 @@ export function arrive(sql: SqlStorage, ino: number, parent: number, name: strin
  * records the change to the file, and so to the history it now has, and this
  * records the one to the history it leaves.
  *
- * @returns That record, as {@link returned} gives it.
+ * Names that led to the history it leaves lead to the one it joins, by one
+ * `joined_lineages` row: finding their `tunnels` rows would read them all,
+ * or cost an index that every name left writes to. It's written only if
+ * there can be such names, so not for a file still in the history it
+ * started that was never renamed, as most new files saved over another are:
+ * others get that history only from a name the file left.
+ *
+ * @returns What it gave up, or `null` if it had that history already.
  */
-export function inherit(sql: SqlStorage, ino: number, inherited: number, now: bigint): string | null {
-  const own = lineageOf(sql, ino);
+export function inherit(sql: SqlStorage, ino: number, inherited: number, now: bigint): Inherited | null {
+  const { lineage: own, led } = sql
+    .exec<{ lineage: number; led: number }>(
+      "SELECT COALESCE(lineage, ino) AS lineage, renamed OR lineage IS NOT NULL AS led FROM inodes WHERE ino = ?",
+      ino,
+    )
+    .one();
   if (own === inherited) {
     return null;
   }
@@ -343,12 +433,19 @@ export function inherit(sql: SqlStorage, ino: number, inherited: number, now: bi
     .toArray().length > 0;
   if (shared) {
     sql.exec("UPDATE history SET lineage = ? WHERE lineage = ? AND ino = ?", inherited, own, ino);
-    return departed;
+    return { departed, leftTo: own };
   }
   sql.exec("UPDATE history SET lineage = ? WHERE lineage = ?", inherited, own);
-  // A name this file left moments ago, as it did this one, keeps leading to its history.
-  sql.exec("UPDATE tunnels SET lineage = ? WHERE lineage = ?", inherited, own);
-  return departed;
+  if (led !== 0) {
+    sql.exec(
+      `INSERT OR REPLACE INTO joined_lineages (lineage, into_lineage, joined_ns)
+       SELECT ?, ?, CAST(? AS INTEGER) WHERE EXISTS (SELECT 1 FROM tunnels)`,
+      own,
+      inherited,
+      now.toString(),
+    );
+  }
+  return { departed, leftTo: inherited };
 }
 
 /** Returns file `ino`'s lineage: the ID of the file whose history it has. */
@@ -814,12 +911,16 @@ export function deletedHistory(sql: SqlStorage, ino: number): DeletedHistory | n
  * {@link TUNNEL_KEPT_NS}, as the `tunnels` table records, once no file has that ID,
  * or `null` if none did. A deleted file whose record went as a file took
  * its name, by tunneling, is found here, though it had no content of its own.
+ * It reads the whole table, as {@link wasLastAt} does: only a restore, or a
+ * listing of a history, by a deleted file's last ID gets here, and an index
+ * by ID would cost two rows written for every name left.
  */
 export function tunneledFrom(sql: SqlStorage, ino: number): number | null {
   if (sql.exec("SELECT 1 FROM inodes WHERE ino = ?", ino).toArray().length > 0) {
     return null;
   }
-  return sql.exec<{ lineage: number }>("SELECT lineage FROM tunnels WHERE ino = ? LIMIT 1", ino).toArray()[0]?.lineage ?? null;
+  const row = sql.exec<{ lineage: number }>("SELECT lineage FROM tunnels WHERE ino = ? LIMIT 1", ino).toArray()[0];
+  return row === undefined ? null : joinedInto(sql, row.lineage);
 }
 
 /**

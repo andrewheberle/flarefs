@@ -57,7 +57,18 @@ import {
 } from "./content";
 import { deviceKey, isDeviceId } from "./devices";
 import { EXPORT_LIMITS, exportPage, type ExportFrom, type ExportLimits, type Exported } from "./export";
-import { byFields, sessionBy, type Deleted, type HistoricGeneration, type Made } from "./history";
+import {
+  TUNNEL_CLEAR_NS,
+  TUNNEL_KEPT_NS,
+  byFields,
+  clearTunnels,
+  hasTunnels,
+  sessionBy,
+  tunnelsClearNs,
+  type Deleted,
+  type HistoricGeneration,
+  type Made,
+} from "./history";
 import { incarnation, sameIncarnation } from "./incarnation";
 import { LIMITS, marking, nextRunAt, runBatch, startRun, type Limits, type Mark } from "./gc";
 import {
@@ -186,6 +197,13 @@ export const GC_RETRY_MS = 60_000;
  * `FLAREFS_SESSION_GRACE` shortens it, for tests.
  */
 export const SESSION_GRACE_MS = 90_000;
+
+/**
+ * How long after a file leaves a name the alarm clears the old records of
+ * names left, if none does sooner: when {@link tunnelsClearNs} has it due,
+ * had this been the oldest.
+ */
+export const TUNNEL_CLEAR_MS = Number((TUNNEL_KEPT_NS + TUNNEL_CLEAR_NS) / 1_000_000n);
 
 /** The close code a client sends when it's done with its Session, at unmount: it ends the Session at once. */
 export const NORMAL_CLOSE = 1000;
@@ -471,6 +489,21 @@ export class VolumeObject extends DurableObject<Env> {
   private alarms: Promise<void> = Promise.resolve();
 
   /**
+   * Whether an alarm is known to be pending that clears the records of names
+   * files left (history.ts), so {@link push} needn't check for one after
+   * every rename and delete. `false` after a restart, though one may be.
+   */
+  private clearing = false;
+
+  /**
+   * When those records are next due to be cleared, in milliseconds since the
+   * epoch, as last read from them, so that a garbage collection run's many
+   * alarms don't each read them all. `null` if it hasn't been read since the
+   * object started, or there were none.
+   */
+  private clearAt: number | null = null;
+
+  /**
    * The garbage collection run's set of referenced chunks for its current
    * slice, which only memory holds (gc.ts). `null` between runs, and after a
    * restart or a failed batch, when the run starts its slice again.
@@ -504,12 +537,14 @@ export class VolumeObject extends DurableObject<Env> {
       this.graceMs = grace * 1000;
     }
     this.toldUsed = usedSpace(ctx.storage.sql);
-    if (batchesPending(ctx.storage.sql)) {
-      // A run or migration pass in progress has an alarm pending, unless
-      // the object stopped between a batch and scheduling the next.
+    const batches = batchesPending(ctx.storage.sql);
+    if (batches || hasTunnels(ctx.storage.sql)) {
+      // A run or migration pass in progress has an alarm pending, and so do
+      // records of names files left, unless the object stopped before
+      // scheduling it, or the records are from before alarms cleared them.
       void ctx.blockConcurrencyWhile(async () => {
         if ((await ctx.storage.getAlarm()) === null) {
-          await ctx.storage.setAlarm(Date.now() + GC_START_MS);
+          await ctx.storage.setAlarm(Date.now() + (batches ? GC_START_MS : TUNNEL_CLEAR_MS));
         }
       });
     }
@@ -542,11 +577,11 @@ export class VolumeObject extends DurableObject<Env> {
   /**
    * Has the alarm go off by `atMs`: sets it there, unless it's already set
    * sooner, so no task's wake-up postpones another's. Garbage collection,
-   * migration passes and graces share the one alarm, and {@link alarm} does
-   * whatever is due. An alarm already past is still pending, and goes off
-   * soon, setting the next: so it stays, as moving it would postpone what's
-   * due. While {@link alarm} runs, `getAlarm()` returns `null`, so its own
-   * wake-ups set the next.
+   * migration passes, graces and clearing the records of names files left
+   * share the one alarm, and {@link alarm} does whatever is due. An alarm
+   * already past is still pending, and goes off soon, setting the next: so it
+   * stays, as moving it would postpone what's due. While {@link alarm} runs,
+   * `getAlarm()` returns `null`, so its own wake-ups set the next.
    */
   private wake(atMs: number): Promise<void> {
     const next = this.alarms.then(async () => {
@@ -560,10 +595,10 @@ export class VolumeObject extends DurableObject<Env> {
   }
 
   /**
-   * After a resume ends a grace: moves the alarm to the next grace's end, or
-   * deletes it, if nothing else needs it, so a reconnect within its grace
-   * costs no alarm. A garbage collection run or migration pass in progress
-   * keeps the alarm as it is.
+   * After a resume ends a grace: moves the alarm to the next grace's end or
+   * clearing of names left, or deletes it, if nothing else needs it, so a
+   * reconnect within its grace costs no alarm. A garbage collection run or
+   * migration pass in progress keeps the alarm as it is.
    */
   private settleAlarm(): Promise<void> {
     const next = this.alarms.then(async () => {
@@ -571,8 +606,10 @@ export class VolumeObject extends DurableObject<Env> {
       if (batchesPending(sql)) {
         return;
       }
-      const graceEnd = nextGraceEnd(sql);
-      await (graceEnd === null ? this.ctx.storage.deleteAlarm() : this.ctx.storage.setAlarm(graceEnd));
+      this.clearAt ??= toMs(tunnelsClearNs(sql));
+      this.clearing = this.clearAt !== null;
+      const next = [nextGraceEnd(sql), this.clearAt].filter((at) => at !== null);
+      await (next.length === 0 ? this.ctx.storage.deleteAlarm() : this.ctx.storage.setAlarm(Math.min(...next)));
     });
     this.alarms = next.catch(() => undefined);
     return next;
@@ -949,22 +986,30 @@ export class VolumeObject extends DurableObject<Env> {
 
   /**
    * Does whatever the one alarm is due for. It ends the Sessions whose grace
-   * has ended (ADR 0040), then runs the next batch of the garbage collection
+   * has ended (ADR 0040), and clears the old records of names files left
+   * (history.ts), then runs the next batch of the garbage collection
    * run in progress (ADR 0022), its mark's (gc.ts) or a later phase's
    * (sweep.ts), or logs what the run found and did once it's finished. A
    * finished run is followed by a pass moving extent lists stored in the
    * old format (move.ts), then one migrating chunks stored in plaintext
    * (migrate.ts), if the Volume has any. It then sets the alarm
-   * for the earliest of the next batch and the next grace's end, or leaves
-   * none pending. It catches its own errors and tries a failed batch of the
-   * run again a minute later, rather than relying on the alarm's limited
-   * retries. A batch may run early, when a grace ends first: that's harmless.
+   * for the earliest of the next batch, the next grace's end and the next
+   * clearing, or leaves none pending. It catches its own errors and tries a
+   * failed batch of the run again a minute later, rather than relying on the
+   * alarm's limited retries. A batch may run early, when a grace ends first:
+   * that's harmless.
    */
   override async alarm(): Promise<void> {
+    const { sql } = this.ctx.storage;
     this.endGraces();
+    if (this.clearAt === null || Date.now() >= this.clearAt) {
+      this.clearAt = toMs(this.ctx.storage.transactionSync(() => clearTunnels(sql, nowNs())));
+    }
+    // Before anything is awaited, so a call in the meantime that leaves the first name sets an alarm itself.
+    this.clearing = this.clearAt !== null;
     const collectAt = await this.collectBatch();
-    const graceEnd = nextGraceEnd(this.ctx.storage.sql);
-    for (const at of [collectAt, graceEnd]) {
+    const graceEnd = nextGraceEnd(sql);
+    for (const at of [collectAt, graceEnd, this.clearAt]) {
       if (at !== null) {
         await this.wake(at);
       }
@@ -1447,6 +1492,10 @@ export class VolumeObject extends DurableObject<Env> {
     const changes = changesSince(sql, since);
     if (changes.length === 0) {
       return;
+    }
+    if (!this.clearing && changes.some(({ kind }) => LEAVES_NAME.has(kind))) {
+      this.clearing = true;
+      void this.wake(Date.now() + TUNNEL_CLEAR_MS);
     }
     const message = changesMessage(changeMessages(sql, changes));
     for (const ws of this.ctx.getWebSockets()) {
@@ -3105,6 +3154,11 @@ function batchesPending(sql: SqlStorage): boolean {
   return nextRunAt(sql) === null || moveInProgress(sql) || passInProgress(sql);
 }
 
+/** The first millisecond since the Unix epoch at or after `ns`, or `null` for `null`. */
+function toMs(ns: bigint | null): number | null {
+  return ns === null ? null : Number((ns + 999_999n) / 1_000_000n);
+}
+
 /** The time now, in nanoseconds since the Unix epoch. */
 function nowNs(): bigint {
   return BigInt(Date.now()) * 1_000_000n;
@@ -3114,6 +3168,9 @@ function nowNs(): bigint {
 function fromBits(bits: number): { read: boolean; write: boolean; delete: boolean } {
   return { read: (bits & READ) !== 0, write: (bits & WRITE) !== 0, delete: (bits & DELETE) !== 0 };
 }
+
+/** The kinds of change in which a file leaves its name, which `tunnels` records (history.ts). A folder's are the same. */
+const LEAVES_NAME: ReadonlySet<ChangeKind> = new Set([ChangeKind.RENAMED_FROM, ChangeKind.UNLINKED]);
 
 /** The kinds of change pushed with the file's entry, when it still has a name. */
 const WITH_ENTRY: ReadonlySet<ChangeKind> = new Set([

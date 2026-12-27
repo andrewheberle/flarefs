@@ -777,7 +777,6 @@ function move(sql: SqlStorage, session: string, source: Entry, folder: number, n
   // folder's files keep theirs as it moves, so nothing is kept for them.
   const newName = source.kind === Kind.FILE && (source.parent !== folder || nameKey(source.name) !== nameKey(name));
   if (newName) {
-    leave(sql, source.id, source.parent, source.name, now);
     recordNameLeft(sql, session, source.id, source.parent, source.name, now);
     if (source.generation === 0) {
       keepNameLeft(sql, source.id, now);
@@ -792,13 +791,19 @@ function move(sql: SqlStorage, session: string, source: Entry, folder: number, n
     source.id,
   );
   if (newName) {
-    const departed = arrive(sql, source.id, folder, name, now);
+    const inherited = arrive(sql, source.id, folder, name, now);
+    leave(sql, source.id, source.parent, source.name, now, inherited?.leftTo);
     // Put back if the file is deleted without being saved, so never for one that has been.
-    if (departed !== null && source.generation === 0) {
-      keepDeparted(sql, source.id, departed);
+    if (inherited !== null && inherited.departed !== null && source.generation === 0) {
+      keepDeparted(sql, source.id, inherited.departed);
     }
   }
-  sql.exec("UPDATE inodes SET ctime_ns = CAST(? AS INTEGER) WHERE ino = ?", now.toString(), source.id);
+  sql.exec(
+    "UPDATE inodes SET ctime_ns = CAST(? AS INTEGER), renamed = renamed OR ? WHERE ino = ?",
+    now.toString(),
+    newName ? 1 : 0,
+    source.id,
+  );
   touchFolder(sql, source.parent, now);
   touchFolder(sql, folder, now);
   recordChange(sql, source.id, source.parent, ChangeKind.RENAMED_FROM, now);
