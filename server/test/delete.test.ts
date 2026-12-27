@@ -98,11 +98,13 @@ const EDIT = { access: READ | WRITE, share: READ };
 
 /**
  * Handles that deny delete without writing, so that only their Share mode can
- * refuse a delete or a replace, and not the one-writer rule (ADR 0043).
+ * refuse a delete or a replace, and not the one-writer rule (ADR 0043). The
+ * folder's asks for delete access, as the client registers no other kind on a
+ * folder it has cached (ADR 0006).
  */
 const DENYING_DELETE = [
-  { kind: "a file", isFolder: false, want: Want.FILE, held: { access: READ, share: READ | WRITE } },
-  { kind: "an empty folder", isFolder: true, want: Want.FOLDER, held: { access: DELETE, share: READ | WRITE } },
+  { name: "a file", isFolder: false, want: Want.FILE, held: { access: READ, share: READ | WRITE } },
+  { name: "an empty folder", isFolder: true, want: Want.FOLDER, held: { access: DELETE, share: READ | WRITE } },
 ];
 
 describe("SetDelete", () => {
@@ -472,7 +474,7 @@ describe("POSIX Unlink", () => {
     expect(result).toEqual({ refused: Code.SHARING_VIOLATION, names: 1 });
   });
 
-  it.each(DENYING_DELETE)("is refused while another Session's Handle on $kind denies delete without writing", async ({ isFolder, want, held }) => {
+  it.each(DENYING_DELETE)("is refused while another Session's Handle on $name denies delete without writing", async ({ isFolder, want, held }) => {
     const result = await inVolume((sql) => {
       const { id } = openAt(sql, ["x"], { session: "b", want, ...held }).entry;
       const refused = codeOf(() => { unlink(sql, { session: "a", folder: ROOT, name: "x", isFolder }, NOW); });
@@ -538,7 +540,7 @@ describe("POSIX Rename", () => {
     expect(result).toBe(Code.SHARING_VIOLATION);
   });
 
-  it.each(DENYING_DELETE)("is refused while another Session's Handle on $kind it would replace denies delete without writing", async ({ want, held }) => {
+  it.each(DENYING_DELETE)("is refused while another Session's Handle on $name it would replace denies delete without writing", async ({ want, held }) => {
     const result = await inVolume((sql) => {
       const source = openAt(sql, ["x"], { want, access: 0 }).entry.id;
       const target = openAt(sql, ["y"], { session: "b", want, ...held }).entry.id;
