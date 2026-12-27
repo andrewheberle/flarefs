@@ -1,4 +1,5 @@
-import { expect, request, test, type Page } from "@playwright/test";
+import { expect, request, test, type Locator, type Page } from "@playwright/test";
+import { droppable, stayDown } from "./connection";
 import { Writer, writerKey } from "./writer";
 
 /** The native hostname, where the writer uploads chunks with a service account's key. */
@@ -219,4 +220,99 @@ test("a Volume off the web can't be opened", async ({ page }) => {
   await signIn(page);
   await page.goto("/v/hidden/");
   await expect(page.getByRole("alert")).toHaveText(/isn't on the web for you/);
+});
+
+test("a dropped connection keeps the listing and the selection, and brings both up to date once it's back", async ({ context, page }) => {
+  const drop = await droppable(page);
+  await signIn(page);
+  const writerPage = await context.newPage();
+  await writerPage.goto("/");
+  const writer = await Writer.open(writerPage, "dev", NATIVE, await writerKey(NATIVE));
+  const folder = await writer.mkdir(["Blip"]);
+  await writer.mkdir(["Blip", "Inner"]);
+  for (const name of ["a.txt", "b.txt", "c.txt"]) {
+    await writer.writeFile(["Blip", name], name);
+  }
+  const rows = page.locator("tbody tr");
+  const box = (name: string): Locator => page.getByRole("checkbox", { name: `Select ${name}`, exact: true });
+  const notice = page.getByText("You can't make changes until it's back, and this list may be out of date.");
+  await page.goto("/v/dev/Blip/");
+  await box("a.txt").check();
+  await box("b.txt").check();
+  const reconnect = await stayDown(page);
+  await drop();
+  await expect(notice).toBeVisible();
+  await expect(rows).toHaveCount(4);
+  await expect(page.getByText("2 selected")).toBeVisible();
+
+  // Selecting, sorting and downloading still work.
+  await box("c.txt").check();
+  await expect(page.getByText("3 selected")).toBeVisible();
+  await page.getByRole("button", { name: /Name/ }).click();
+  await expect(rows.nth(0)).toContainText("Inner");
+  await expect(rows.nth(1)).toContainText("c.txt");
+  const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("link", { name: "Download c.txt" }).click()]);
+  expect(await download.failure()).toBeNull();
+
+  await writer.unlink(folder.id, "a.txt");
+  await writer.writeFile(["Blip", "d.txt"], "d");
+  await expect(rows).toHaveCount(4);
+  await reconnect();
+  await expect(page.getByRole("link", { name: "d.txt", exact: true })).toBeVisible();
+  await expect(notice).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "a.txt", exact: true })).toHaveCount(0);
+  await expect(page.getByText("2 selected")).toBeVisible();
+  await expect(box("b.txt")).toBeChecked();
+  await expect(box("c.txt")).toBeChecked();
+  await expect(box("d.txt")).not.toBeChecked();
+
+  // A folder opened while it's down is listed once it's back.
+  const again = await stayDown(page);
+  await drop();
+  await expect(notice).toBeVisible();
+  await page.getByRole("link", { name: "Inner" }).click();
+  await expect(page).toHaveURL("/v/dev/Blip/Inner/");
+  await expect(rows).toHaveCount(0);
+  await expect(page.getByText("The connection dropped. Reconnecting…")).toBeVisible();
+  await again();
+  await expect(rows).toHaveText(["This folder is empty."]);
+});
+
+test("the Volume's ID never shows in place of its label", async ({ page }) => {
+  const drop = await droppable(page);
+  await signIn(page);
+  const crumbs = page.getByRole("navigation", { name: "Folders" });
+  let answer = (): void => undefined;
+  const asked = new Promise<void>((resolve) => {
+    answer = resolve;
+  });
+  await page.route(
+    /\/api\/volumes$/,
+    async (route) => {
+      await asked;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  await page.goto("/v/dev/");
+  await expect(page.getByText("Connecting…")).toBeVisible();
+  await expect(crumbs).toHaveText("Volumes");
+  await expect(page).toHaveTitle("FlareFS");
+  answer();
+  await expect(crumbs).toHaveText(/Volumes\s*›\s*FlareFS dev/);
+  await expect(page).toHaveTitle("FlareFS dev · FlareFS");
+  await expect(page.getByRole("toolbar")).toBeVisible();
+  const reconnect = await stayDown(page);
+  await drop();
+  await expect(page.getByText("Reconnecting…")).toBeVisible();
+  await expect(crumbs).toHaveText(/Volumes\s*›\s*FlareFS dev/);
+  await expect(page).toHaveTitle("FlareFS dev · FlareFS");
+  await reconnect();
+  await expect(page.getByText("Reconnecting…")).toHaveCount(0);
+
+  // One the user can't open has no label to show.
+  await page.goto("/v/hidden/");
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(crumbs).toHaveText("Volumes");
+  await expect(page).toHaveTitle("FlareFS");
 });

@@ -158,6 +158,7 @@ describe("WebSocketSession", () => {
     await expect(call).rejects.toBeInstanceOf(Disconnected);
     await expect(session.readDir(1n)).rejects.toBeInstanceOf(Disconnected);
     expect(closed).toBe(1);
+    expect(session.ended).toBe(true);
   });
 
   it.each([
@@ -585,6 +586,7 @@ describe("renewing a WebSocketSession's sign-in (ADR 0041)", () => {
     await expect(session.renew()).rejects.toBeInstanceOf(Disconnected);
     expect(socket.closed).toBe(true);
     expect(closed).toBe(1);
+    expect(session.ended).toBe(true);
   });
 
   it("keeps its Session open when the renewal may pass", async () => {

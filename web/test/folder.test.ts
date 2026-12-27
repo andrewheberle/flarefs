@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Folder, type FolderState } from "../src/folder";
 import { ChangeKind, Code, Kind } from "../src/gen/flarefs/v1/flarefs_pb";
-import { Refused } from "../src/session";
+import { Disconnected, Refused } from "../src/session";
 import { FakeSession, change, entry } from "./fake";
 
 /** Starts a Folder on `path`, recording every state it reports. */
@@ -220,5 +220,24 @@ describe("Folder", () => {
     release();
     await started;
     expect(states).toEqual([]);
+  });
+
+  it("reports nothing when the connection drops mid-read, so that what's shown stays", async () => {
+    const session = tree();
+    session.hold();
+    const states: FolderState[] = [];
+    const folder = new Folder(session, ["Docs"], (s) => states.push(s));
+    const started = folder.start();
+    session.drop();
+    await started;
+    expect(states).toEqual([]);
+    expect(session.subscribers).toBe(0);
+  });
+
+  it("shows why it couldn't be listed when the sign-in can't be renewed but the connection is up", async () => {
+    const session = tree();
+    session.lookup = () => Promise.reject(new Disconnected("the sign-in couldn't be renewed"));
+    const { folder } = await open(session, []);
+    expect(folder.current).toEqual({ status: "failed", error: "the sign-in couldn't be renewed" });
   });
 });

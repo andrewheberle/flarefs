@@ -1,6 +1,6 @@
 import { Code, Kind, type Entry } from "./gen/flarefs/v1/flarefs_pb";
 import { isHidden } from "./hidden";
-import { Refused, type VolumeSession } from "./session";
+import { Disconnected, NotRenewed, Refused, type VolumeSession } from "./session";
 
 /**
  * How many calls a deletion keeps in flight. The **Volume**'s object answers
@@ -29,8 +29,16 @@ export function itemsIn(path: readonly string[], entries: readonly Entry[]): Ite
   return entries.map((entry) => ({ path: [...path, entry.name], entry }));
 }
 
+/** Whether the connection dropped before the **Volume** answered a call, which it may have carried out. */
+function unanswered(err: unknown): boolean {
+  return err instanceof Disconnected && !(err instanceof NotRenewed);
+}
+
 /** Says why creating folder `name` failed. */
 export function createProblem(name: string, err: unknown): string {
+  if (unanswered(err)) {
+    return `"${name}" may not have been created, as the connection dropped.`;
+  }
   const known: Partial<Record<Code, string>> = {
     [Code.EXISTS]: `"${name}" already exists here.`,
     [Code.DELETE_PENDING]: `"${name}" can't be created, as something of that name, or this folder, is being deleted.`,
@@ -46,6 +54,9 @@ export function createProblem(name: string, err: unknown): string {
  * @param target - The name it would have had, for a rename or a move.
  */
 export function changeProblem(action: Action, entry: Entry, err: unknown, target = entry.name): string {
+  if (unanswered(err)) {
+    return `"${entry.name}" may not have been ${action}, as the connection dropped.`;
+  }
   const what = `"${entry.name}" can't be ${action}`;
   const known: Partial<Record<Code, string>> = {
     [Code.SHARING_VIOLATION]: `Locked: ${what}, as it's open elsewhere.`,

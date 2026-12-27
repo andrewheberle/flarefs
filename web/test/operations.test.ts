@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { Folder } from "../src/folder";
 import { Code, Kind, type Entry } from "../src/gen/flarefs/v1/flarefs_pb";
 import { changeProblem, createProblem, itemsIn, moveItems, planDelete, runDelete, type Item } from "../src/operations";
-import { Disconnected, Refused } from "../src/session";
+import { Disconnected, NotRenewed, Refused } from "../src/session";
 import { FakeSession, entry } from "./fake";
 
 const HIDDEN = 0x2;
@@ -90,6 +90,33 @@ describe("moveItems, once stopped", () => {
     expect(await moving).toEqual([]);
     expect(session.paths).toContain("Other/a.txt");
     expect(session.paths).toContain("Docs/Inner");
+  });
+});
+
+describe("a change the connection drops during", () => {
+  const dropped = new Disconnected("the Session's connection ended");
+  const [a] = pick(tree(), ["Docs"], 2n, "a.txt");
+
+  it("may not have been made", () => {
+    expect(createProblem("New", dropped)).toBe('"New" may not have been created, as the connection dropped.');
+    expect(a === undefined ? "" : changeProblem("renamed", a.entry, dropped, "c.txt")).toBe('"a.txt" may not have been renamed, as the connection dropped.');
+  });
+
+  it("wasn't made if the sign-in couldn't be renewed before it", () => {
+    expect(createProblem("New", new NotRenewed("the server answered 503"))).toBe('"New" can\'t be created: the server answered 503.');
+  });
+
+  it("is reported for each item left, and none is tried again", async () => {
+    const session = tree();
+    const items = pick(session, ["Docs"], 2n, "a.txt", "b.txt");
+    session.hold();
+    const moved = moveItems(session, items, ["Other"], never);
+    session.drop();
+    expect((await moved).map((f) => f.message)).toEqual([
+      '"a.txt" may not have been moved, as the connection dropped.',
+      '"b.txt" may not have been moved, as the connection dropped.',
+    ]);
+    expect(session.paths).toEqual(expect.arrayContaining(["Docs/a.txt", "Docs/b.txt"]));
   });
 });
 

@@ -52,6 +52,8 @@ export interface OpenFile {
  * the changes pushed to it. Tests give the app a fake.
  */
 export interface VolumeSession {
+  /** Whether its connection has ended, after which every call fails with {@link Disconnected}. */
+  readonly ended: boolean;
   /** Resolves a path from the root, one name per level. */
   lookup(path: readonly string[]): Promise<LookupResult>;
   /** Lists a folder. */
@@ -117,6 +119,9 @@ export class Replaced extends Error {
 export class Disconnected extends Error {
   override readonly name = "Disconnected";
 }
+
+/** A call wasn't sent, as the sign-in had expired and couldn't be renewed, though the connection is up. */
+export class NotRenewed extends Disconnected {}
 
 /** The parts of a browser WebSocket a {@link WebSocketSession} uses. */
 export interface Socket {
@@ -253,6 +258,10 @@ export class WebSocketSession implements VolumeSession {
       session.close();
       throw err;
     }
+  }
+
+  get ended(): boolean {
+    return this.closed;
   }
 
   async lookup(path: readonly string[]): Promise<LookupResult> {
@@ -552,7 +561,7 @@ export class WebSocketSession implements VolumeSession {
         this.close();
         throw new Disconnected("the Session's sign-in couldn't be renewed");
       case "unavailable":
-        throw new Disconnected(`the Session's sign-in couldn't be renewed: ${renewal.reason}`);
+        throw new NotRenewed(`the Session's sign-in couldn't be renewed: ${renewal.reason}`);
       default: {
         const unhandled: never = renewal;
         throw new Error(`unhandled renewal ${JSON.stringify(unhandled)}`);
