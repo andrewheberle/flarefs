@@ -70,50 +70,101 @@ export function checkWriter(
 }
 
 /**
+ * What a Handle keeps of its Open having created its file, for when the file
+ * is deleted without being saved (ADR 0022).
+ */
+export interface CreatedBy {
+  /** The record of the deleted file whose history the file took over with its name, as history.ts's `returned` gives it, or `null`. */
+  readonly departed: string | null;
+}
+
+/** A Handle, or a Session's Handles, on a file that have been released. */
+export interface Released {
+  readonly ino: number;
+  /** Set if the Open of one of them created the file. */
+  readonly created: CreatedBy | null;
+}
+
+/**
  * Registers a Handle on `ino` for `session`. Check it with {@link checkShare}
  * first.
  *
+ * @param created - Set if the Open created the file.
  * @returns The Handle's ID, which is never reused.
  */
-export function addHandle(sql: SqlStorage, session: string, ino: number, open: ShareAccess): number {
+export function addHandle(
+  sql: SqlStorage,
+  session: string,
+  ino: number,
+  open: ShareAccess,
+  created: CreatedBy | null,
+): number {
   return sql
     .exec<{ handle: number }>(
-      "INSERT INTO handles (session, ino, access, share) VALUES (?, ?, ?, ?) RETURNING handle",
+      "INSERT INTO handles (session, ino, access, share, created, departed) VALUES (?, ?, ?, ?, ?, ?) RETURNING handle",
       session,
       ino,
       open.access & ALL,
       open.share & ALL,
+      created === null ? 0 : 1,
+      created?.departed ?? null,
     )
     .one().handle;
 }
 
 /**
+ * Keeps `departed`, the record of the deleted file whose history file `ino`
+ * took over as it was renamed, with the Handle whose Open created `ino`, if
+ * that's still open (see {@link CreatedBy}).
+ */
+export function keepDeparted(sql: SqlStorage, ino: number, departed: string): void {
+  sql.exec("UPDATE handles SET departed = ? WHERE ino = ? AND created = 1", departed, ino);
+}
+
+/** A row of `handles`, as releasing it returns it. */
+interface ReleasedRow extends Record<string, SqlStorageValue> {
+  ino: number;
+  created: number;
+  departed: string | null;
+}
+
+function toReleased(row: ReleasedRow): Released {
+  return { ino: row.ino, created: row.created === 1 ? { departed: row.departed } : null };
+}
+
+/**
  * Releases a Handle. One that `session` doesn't hold is left as it is.
  *
- * @returns The ID of the file it was on, or `null` if nothing was released.
+ * @returns The Handle, or `null` if nothing was released.
  */
-export function releaseHandle(sql: SqlStorage, session: string, handle: number): number | null {
+export function releaseHandle(sql: SqlStorage, session: string, handle: number): Released | null {
   const row = sql
-    .exec<{ ino: number }>(
-      "DELETE FROM handles WHERE handle = ? AND session = ? RETURNING ino",
+    .exec<ReleasedRow>(
+      "DELETE FROM handles WHERE handle = ? AND session = ? RETURNING ino, created, departed",
       handle,
       session,
     )
     .toArray()[0];
-  return row?.ino ?? null;
+  return row === undefined ? null : toReleased(row);
 }
 
 /**
  * Releases all of a Session's Handles, when it ends.
  *
- * @returns The IDs of the files they were on.
+ * @returns The files they were on, each once.
  */
-export function releaseSessionHandles(sql: SqlStorage, session: string): number[] {
-  const inos = sql
-    .exec<{ ino: number }>("DELETE FROM handles WHERE session = ? RETURNING ino", session)
-    .toArray()
-    .map((row) => row.ino);
-  return [...new Set(inos)];
+export function releaseSessionHandles(sql: SqlStorage, session: string): Released[] {
+  const files = new Map<number, Released>();
+  for (const row of sql
+    .exec<ReleasedRow>("DELETE FROM handles WHERE session = ? RETURNING ino, created, departed", session)
+    .toArray()) {
+    // They all close at once, so the one that created the file was open to the end.
+    const released = toReleased(row);
+    if (released.created !== null || !files.has(row.ino)) {
+      files.set(row.ino, released);
+    }
+  }
+  return [...files.values()];
 }
 
 /** Reports whether any Handle, in any Session, refers to file `ino`. */

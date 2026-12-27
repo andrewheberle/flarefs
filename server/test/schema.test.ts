@@ -1,10 +1,12 @@
 import { env } from "cloudflare:workers";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
+import { Disposition, Want } from "../src/gen/flarefs/v1/flarefs_pb";
 import { deletedFiles } from "../src/volume/content";
 import { keptGeneration, type Deleted } from "../src/volume/history";
 import { MIGRATIONS, migrate, type Migration } from "../src/volume/schema";
-import { unlink } from "../src/volume/volume";
+import { ALL } from "../src/volume/share";
+import { open, release, setDelete, unlink } from "../src/volume/volume";
 
 // Two test steps after the real ones, which the object has already applied
 // when it started. They're applied only to objects that are never restarted,
@@ -104,6 +106,32 @@ describe("step 28, deleted folders", () => {
       before: [],
       after: [{ kind: "folder", id: 7, path: ["old"], attributes: 2, createdNs: 1n, writtenNs: 2n, deletedNs: 4n }],
     });
+  });
+});
+
+describe("step 29, files deleted without being saved", () => {
+  it("records the delete of a file that was open during the upgrade, and not of one created after it", async () => {
+    const stub = env.VOLUMES.get(env.VOLUMES.newUniqueId());
+    const result = await runInDurableObject(stub, async (_, { storage }) => {
+      const { sql } = storage;
+      await storage.deleteAll();
+      migrate(storage, MIGRATIONS.slice(0, 28));
+      sql.exec("INSERT INTO inodes (ino, type, btime_ns, mtime_ns, ctime_ns) VALUES (7, 1, 1, 2, 3)");
+      sql.exec("INSERT INTO dirents (parent, name_key, name, ino) VALUES (1, 'OLD', 'old', 7)");
+      sql.exec("INSERT INTO handles (handle, session, ino, access, share) VALUES (5, 'a', 7, 7, 7)");
+      const applied = migrate(storage, MIGRATIONS);
+      const made = open(
+        sql,
+        { session: "a", path: ["new"], disposition: Disposition.CREATE, want: Want.FILE, attributes: 0, access: ALL, share: ALL, posix: false },
+        4n,
+      );
+      for (const { id, handle } of [{ id: 7, handle: 5 }, { id: made.entry.id, handle: made.handle }]) {
+        setDelete(sql, { session: "a", id, handle, deletePending: true }, 5n);
+        release(sql, "a", handle, 6n);
+      }
+      return { applied, listed: deletedFiles(sql, { prefix: [], limit: 0, afterDeletedNs: 0n, afterId: 0 }).files.map((f) => f.path) };
+    });
+    expect(result).toEqual({ applied: MIGRATIONS.length - 28, listed: [["old"]] });
   });
 });
 

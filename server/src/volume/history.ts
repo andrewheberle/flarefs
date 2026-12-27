@@ -1,4 +1,4 @@
-import { recordFolderRecordGone, recordHistoryChange } from "./changes";
+import { recordFolderRecordGone, recordHistoryChange, recordNamesRemoved } from "./changes";
 import { removeExtents } from "./extents";
 import { nameKey } from "./names";
 
@@ -19,7 +19,8 @@ import { nameKey } from "./names";
  *
  * An empty Generation is captured only as a file whose history holds
  * nothing is deleted, so the delete is recorded and the file can be
- * restored. Otherwise it holds no content, and the one an overwrite at Open
+ * restored, and not if it was never saved and the Handle that created it is
+ * the last to close (#714). Otherwise it holds no content, and the one an overwrite at Open
  * or a create makes is never content anyone saved. Each Generation is kept
  * with the file's attributes as it was superseded.
  *
@@ -162,6 +163,29 @@ export function expireNamesLeft(sql: SqlStorage, before: bigint, limit: number):
     .toArray().length;
 }
 
+/** An hour, which a Backup's export has a record of the names left in. SQLite divides by it as an integer only if it's written in the query. */
+export const HOUR_NS = 60n * 60n * 1_000_000_000n;
+
+/**
+ * Removes the names file `ino`, which was never saved, has left since it was
+ * created, and records which hours lost any. It reads only the names files
+ * have left since then.
+ */
+export function forgetNamesLeft(sql: SqlStorage, ino: number, now: bigint): void {
+  const hours = sql
+    .exec<{ hour: number }>(
+      `DELETE FROM names_left WHERE left_ns >= (SELECT became_ns FROM inodes WHERE ino = ?) AND ino = ?
+       RETURNING left_ns / ${HOUR_NS.toString()} AS hour`,
+      ino,
+      ino,
+    )
+    .toArray()
+    .map((row) => row.hour);
+  for (const hour of new Set(hours)) {
+    recordNamesRemoved(sql, ino, hour, now);
+  }
+}
+
 /** A name a file left, as {@link listNamesLeft} returns it. */
 export interface NameLeft {
   /** On the object's clock. */
@@ -285,12 +309,13 @@ export function tunneled(sql: SqlStorage, parent: number, name: string, now: big
  * The file's own history joins it, and so do the records of departures that
  * still point at that history. If another file shares the history, only the
  * Generations `ino` itself made go, and the rest stay with that file.
+ *
+ * @returns The record of the file being deleted whose history it was, which
+ * went (see {@link returned}), or `null` if there was none.
  */
-export function arrive(sql: SqlStorage, ino: number, parent: number, name: string, now: bigint): void {
+export function arrive(sql: SqlStorage, ino: number, parent: number, name: string, now: bigint): string | null {
   const inherited = tunneled(sql, parent, name, now);
-  if (inherited !== null) {
-    inherit(sql, ino, inherited, now);
-  }
+  return inherited === null ? null : inherit(sql, ino, inherited, now);
 }
 
 /**
@@ -300,13 +325,15 @@ export function arrive(sql: SqlStorage, ino: number, parent: number, name: strin
  * being deleted goes, since a file with a name has it again. The caller
  * records the change to the file, and so to the history it now has, and this
  * records the one to the history it leaves.
+ *
+ * @returns That record, as {@link returned} gives it.
  */
-export function inherit(sql: SqlStorage, ino: number, inherited: number, now: bigint): void {
+export function inherit(sql: SqlStorage, ino: number, inherited: number, now: bigint): string | null {
   const own = lineageOf(sql, ino);
   if (own === inherited) {
-    return;
+    return null;
   }
-  returned(sql, inherited);
+  const departed = returned(sql, inherited);
   sql.exec("UPDATE inodes SET lineage = ? WHERE ino = ?", inherited, ino);
   if (sql.exec("SELECT 1 FROM history WHERE lineage = ? LIMIT 1", own).toArray().length > 0) {
     recordHistoryChange(sql, ino, own, now);
@@ -316,11 +343,12 @@ export function inherit(sql: SqlStorage, ino: number, inherited: number, now: bi
     .toArray().length > 0;
   if (shared) {
     sql.exec("UPDATE history SET lineage = ? WHERE lineage = ? AND ino = ?", inherited, own, ino);
-    return;
+    return departed;
   }
   sql.exec("UPDATE history SET lineage = ? WHERE lineage = ?", inherited, own);
   // A name this file left moments ago, as it did this one, keeps leading to its history.
   sql.exec("UPDATE tunnels SET lineage = ? WHERE lineage = ?", inherited, own);
+  return departed;
 }
 
 /** Returns file `ino`'s lineage: the ID of the file whose history it has. */
@@ -445,8 +473,7 @@ export function keptGeneration(sql: SqlStorage, lineage: number, from: number, g
       };
 }
 
-const NS_PER_HOUR = 60n * 60n * 1_000_000_000n;
-const NS_PER_DAY = 24n * NS_PER_HOUR;
+const NS_PER_DAY = 24n * HOUR_NS;
 
 /** How many of a file's newest earlier Generations are kept whatever their age (ADR 0022). */
 export const KEEP_NEWEST = 10;
@@ -465,7 +492,7 @@ export const DELETED_KEPT_NS = 30n * NS_PER_DAY;
  */
 export const SCHEDULE: readonly { readonly until: bigint; readonly every: bigint }[] = [
   { until: NS_PER_DAY, every: 0n },
-  { until: 7n * NS_PER_DAY, every: NS_PER_HOUR },
+  { until: 7n * NS_PER_DAY, every: HOUR_NS },
   { until: 30n * NS_PER_DAY, every: NS_PER_DAY },
   { until: 180n * NS_PER_DAY, every: 7n * NS_PER_DAY },
 ];
@@ -679,9 +706,68 @@ export function settle(sql: SqlStorage, lineage: number): void {
   );
 }
 
-/** Drops the record of lineage `lineage`'s file being deleted, as a file with a name has its history again. */
-export function returned(sql: SqlStorage, lineage: number): void {
-  sql.exec("DELETE FROM departed WHERE lineage = ?", lineage);
+/**
+ * Drops the record of lineage `lineage`'s file being deleted, as a file with
+ * a name has its history again.
+ *
+ * @returns The record as JSON, which only {@link canReinstate} and
+ * {@link reinstate} read, or `null` if there was none.
+ */
+export function returned(sql: SqlStorage, lineage: number): string | null {
+  return (
+    sql
+      .exec<{ record: string }>(
+        `DELETE FROM departed WHERE lineage = ?
+         RETURNING json_object('lineage', lineage, 'ino', ino, 'path', path, 'path_key', path_key, 'deleted_ns', deleted_ns,
+           'principal', principal, 'device', device, 'machine', machine) AS record`,
+        lineage,
+      )
+      .toArray()[0]?.record ?? null
+  );
+}
+
+/**
+ * Whether `record`, from {@link returned}, still says how the history of
+ * `lineage` was left: it's that history's, and no other file has added to
+ * it since the delete it records. If one has, that content is kept from
+ * its own delete, not the earlier one.
+ */
+export function canReinstate(sql: SqlStorage, record: string, lineage: number): boolean {
+  return (
+    sql
+      .exec(
+        `SELECT 1 FROM (SELECT ? AS record) WHERE record ->> 'lineage' = ?
+           AND NOT EXISTS (SELECT 1 FROM history
+                           WHERE lineage = ? AND ino <> record ->> 'ino' AND superseded_ns > record ->> 'deleted_ns')`,
+        record,
+        lineage,
+        lineage,
+      )
+      .toArray().length > 0
+  );
+}
+
+/**
+ * Puts back `record`, which {@link canReinstate} accepted, as file `ino`,
+ * which took over its history with its name, has gone without being saved.
+ * It's put in place of a record of the delete of `ino`. Nothing is put back if a
+ * file with a name still has the history, another file's delete is recorded
+ * since, or there's no history left and no file to add any.
+ */
+export function reinstate(sql: SqlStorage, record: string, ino: number): void {
+  sql.exec(
+    `INSERT OR REPLACE INTO departed (lineage, ino, path, path_key, deleted_ns, principal, device, machine)
+     SELECT r.lineage, record ->> 'ino', record ->> 'path', record ->> 'path_key', record ->> 'deleted_ns',
+       record ->> 'principal', record ->> 'device', record ->> 'machine'
+     FROM (SELECT ?1 AS record, ?1 ->> 'lineage' AS lineage) r
+     WHERE NOT EXISTS (SELECT 1 FROM departed o WHERE o.lineage = r.lineage AND o.ino <> ?2)
+       AND NOT EXISTS (SELECT 1 FROM inodes i JOIN dirents d ON d.ino = i.ino
+                       WHERE (i.ino = r.lineage AND i.lineage IS NULL) OR i.lineage = r.lineage)
+       AND (EXISTS (SELECT 1 FROM history h WHERE h.lineage = r.lineage)
+         OR EXISTS (SELECT 1 FROM inodes i WHERE (i.ino = r.lineage AND i.lineage IS NULL) OR i.lineage = r.lineage))`,
+    record,
+    ino,
+  );
 }
 
 /** A deleted file's history, as {@link deletedHistory} finds it. */

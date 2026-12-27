@@ -3,6 +3,7 @@ import { recordHistoryChange } from "./changes";
 import {
   MADE_BY,
   arrive,
+  canReinstate,
   capture,
   depart,
   deletedFolders,
@@ -11,10 +12,12 @@ import {
   departing,
   folderDeletedAt,
   folderReturned,
+  forgetNamesLeft,
   leave,
   lineageOf,
   pathOf,
   recordNameLeft,
+  reinstate,
   returned,
   sessionBy,
   settle,
@@ -30,12 +33,15 @@ import {
   checkShare,
   checkWriter,
   hasHandles,
+  keepDeparted,
   otherDeniesDelete,
   otherHasHandle,
   otherHasHandleInside,
   releaseHandle,
   releaseSessionHandles,
   requireHandle,
+  type CreatedBy,
+  type Released,
 } from "./handles";
 import { Refusal } from "./refusal";
 import { ALL, DELETE, WRITE, effectiveAccess, registers } from "./share";
@@ -195,8 +201,8 @@ export function open(sql: SqlStorage, request: OpenRequest, now: bigint): OpenRe
     share: request.posix ? ALL : request.share & ALL,
   };
   const register = registers(shareAccess);
-  const handleOn = (ino: number): number =>
-    register ? addHandle(sql, request.session, ino, shareAccess) : 0;
+  const handleOn = (ino: number, made: CreatedBy | null): number =>
+    register ? addHandle(sql, request.session, ino, shareAccess, made) : 0;
 
   const parent = resolveFolders(sql, path.slice(0, -1));
   const name = path.at(-1);
@@ -233,7 +239,7 @@ export function open(sql: SqlStorage, request: OpenRequest, now: bigint): OpenRe
       checkWriter(sql, request.session, existing, "opened for writing");
     }
     const entry = overwrites ? overwrite(sql, request.session, existing, request.attributes, now) : existing;
-    return { entry, created: false, handle: handleOn(entry.id) };
+    return { entry, created: false, handle: handleOn(entry.id, null) };
   }
 
   if (disposition === Disposition.OPEN || disposition === Disposition.OVERWRITE) {
@@ -248,8 +254,8 @@ export function open(sql: SqlStorage, request: OpenRequest, now: bigint): OpenRe
   }
   checkNotDeletePending(sql, parent.id);
   const kind = want === Want.FOLDER ? Kind.FOLDER : Kind.FILE;
-  const entry = create(sql, request.session, parent.id, name, kind, request.attributes, now);
-  return { entry, created: true, handle: handleOn(entry.id) };
+  const { entry, departed } = create(sql, request.session, parent.id, name, kind, request.attributes, now);
+  return { entry, created: true, handle: handleOn(entry.id, { departed }) };
 }
 
 /** What {@link restoreFolder} makes: the deleted folder with an ID, at its path, or the folders missing from a path. */
@@ -571,16 +577,16 @@ export function unlink(sql: SqlStorage, request: UnlinkRequest, now: bigint): nu
  * a Handle the Session doesn't hold does nothing.
  */
 export function release(sql: SqlStorage, session: string, handle: number, now: bigint): void {
-  const ino = releaseHandle(sql, session, handle);
-  if (ino !== null) {
-    collect(sql, ino, now);
+  const released = releaseHandle(sql, session, handle);
+  if (released !== null) {
+    collect(sql, released, now);
   }
 }
 
 /** Releases all of a Session's Handles, as {@link release} does each one. */
 export function releaseSession(sql: SqlStorage, session: string, now: bigint): void {
-  for (const ino of releaseSessionHandles(sql, session)) {
-    collect(sql, ino, now);
+  for (const released of releaseSessionHandles(sql, session)) {
+    collect(sql, released, now);
   }
 }
 
@@ -780,7 +786,11 @@ function move(sql: SqlStorage, session: string, source: Entry, folder: number, n
     source.id,
   );
   if (newName) {
-    arrive(sql, source.id, folder, name, now);
+    const departed = arrive(sql, source.id, folder, name, now);
+    // Put back if the file is deleted without being saved, so never for one that has been.
+    if (departed !== null && source.generation === 0) {
+      keepDeparted(sql, source.id, departed);
+    }
   }
   sql.exec("UPDATE inodes SET ctime_ns = CAST(? AS INTEGER) WHERE ino = ?", now.toString(), source.id);
   touchFolder(sql, source.parent, now);
@@ -797,19 +807,30 @@ function move(sql: SqlStorage, session: string, source: Entry, folder: number, n
  * inherits that history (history.ts). When `deleted`, as for a delete rather
  * than a rename onto the name, an empty file whose history holds nothing
  * joins it too, if it goes now, so the delete is recorded, as made `by`. So
- * is a folder's, here, as nothing can take over what it had.
+ * is a folder's, here, as nothing can take over what it had. A file that
+ * `unsaved` describes is one {@link collect} found to be unsaved.
  *
  * @returns Where a file was, for the caller to record its delete with
  * {@link depart} once nothing else in the call can give its history a
  * name, or `null` for a folder.
  */
-function removeName(sql: SqlStorage, entry: Entry, now: bigint, deleted: boolean, by: ChangedBy): Departure | null {
+function removeName(
+  sql: SqlStorage,
+  entry: Entry,
+  now: bigint,
+  deleted: boolean,
+  by: ChangedBy,
+  unsaved: Unsaved | null = null,
+): Departure | null {
   let departure: Departure | null = null;
   const held = hasHandles(sql, entry.id);
   if (entry.kind === Kind.FILE) {
     // A file a Handle keeps is captured as it goes, by then perhaps with content.
-    capture(sql, entry.id, now, deleted && !held);
-    leave(sql, entry.id, entry.parent, entry.name, now);
+    capture(sql, entry.id, now, deleted && !held && unsaved === null);
+    // The earlier file whose record is put back is still the last to have left the name.
+    if ((unsaved?.departed ?? null) === null) {
+      leave(sql, entry.id, entry.parent, entry.name, now);
+    }
     departure = departing(sql, entry.id, by);
   } else if (deleted) {
     const { id, attributes, createdNs, writtenNs } = entry;
@@ -824,11 +845,32 @@ function removeName(sql: SqlStorage, entry: Entry, now: bigint, deleted: boolean
   return departure;
 }
 
+/** A deleted file that was never saved, and whose last Handle to close is the one that created it. */
+interface Unsaved {
+  /** The record to put back of the deleted file whose history it took over with its name, or `null`. */
+  readonly departed: string | null;
+}
+
 /**
- * Removes file `ino` once no Handle refers to it, if it's Delete pending or
- * has lost its name.
+ * Returns what to do about `entry`, which is about to go with its last
+ * Handle, if its delete isn't to be recorded, or `null` if it is (ADR 0022):
+ * only a file still at Generation 0 whose last Handle is the one that
+ * created it leaves nothing. Its history may still hold what another file
+ * saved, which is recorded as deleted as for any other file.
  */
-function collect(sql: SqlStorage, ino: number, now: bigint): void {
+function unsavedFile(sql: SqlStorage, entry: Entry, created: CreatedBy | null): Unsaved | null {
+  if (created === null || entry.kind !== Kind.FILE || entry.generation !== 0) {
+    return null;
+  }
+  const { departed } = created;
+  return { departed: departed !== null && canReinstate(sql, departed, lineageOf(sql, entry.id)) ? departed : null };
+}
+
+/**
+ * Removes a file once no Handle refers to it, the last having just been
+ * released, if it's Delete pending or has lost its name.
+ */
+function collect(sql: SqlStorage, { ino, created }: Released, now: bigint): void {
   if (hasHandles(sql, ino)) {
     return;
   }
@@ -836,20 +878,38 @@ function collect(sql: SqlStorage, ino: number, now: bigint): void {
   if (entry === null) {
     return;
   }
+  const nameless = entry.id !== ROOT && entry.parent === 0;
+  if (!nameless && !entry.deletePending) {
+    return;
+  }
+  const unsaved = unsavedFile(sql, entry, created);
+  if (unsaved !== null) {
+    forgetNamesLeft(sql, entry.id, now);
+  }
+  const earlier = unsaved?.departed ?? null;
   // A file that lost its name, even one Delete pending too, had its delete
   // recorded as it lost it.
-  if (entry.id !== ROOT && entry.parent === 0) {
+  if (nameless) {
     // A Commit since the file lost its name may have left a Generation its
     // history doesn't have yet. If it stayed empty and its own delete was
     // recorded, rather than it being replaced by a rename, its empty
-    // Generation is captured, so the delete stays recorded.
+    // Generation is captured, so the delete stays recorded. One that was
+    // never saved isn't, and settling drops the record of its delete.
     const lineage = lineageOf(sql, entry.id);
-    capture(sql, entry.id, now, deletedHistory(sql, entry.id) !== null);
+    capture(sql, entry.id, now, unsaved === null && deletedHistory(sql, entry.id) !== null);
     removeInode(sql, entry.id);
+    if (earlier !== null) {
+      reinstate(sql, earlier, entry.id);
+    }
     settle(sql, lineage);
     recordHistoryChange(sql, entry.id, lineage, now);
-  } else if (entry.deletePending) {
-    depart(sql, removeName(sql, entry, now, true, markedBy(sql, ino)), now);
+    return;
+  }
+  const departure = removeName(sql, entry, now, true, markedBy(sql, ino), unsaved);
+  if (earlier !== null) {
+    reinstate(sql, earlier, entry.id);
+  } else {
+    depart(sql, departure, now);
   }
 }
 
@@ -895,6 +955,9 @@ function checkWant(entry: Entry, want: Want): void {
 /**
  * Creates a file or folder. A file's first Generation, empty, is Session
  * `session`'s, from `now`, which its history records if it's deleted empty.
+ *
+ * @returns The entry, and the record of a deleted file whose history a file
+ * takes over with its name, which goes (see {@link returned}), or `null`.
  */
 function create(
   sql: SqlStorage,
@@ -904,16 +967,14 @@ function create(
   kind: Kind.FILE | Kind.FOLDER,
   attributes: number,
   now: bigint,
-): Entry {
+): { readonly entry: Entry; readonly departed: string | null } {
   const time = now.toString();
   const attrs = (attributes & SETTABLE_ATTRIBUTES) | (kind === Kind.FILE ? ARCHIVE : 0);
   // A file taking a name another left moments ago inherits its history (history.ts).
   const file = kind === Kind.FILE;
   const lineage = file ? tunneled(sql, parent, name, now) : null;
   const by = file ? sessionBy(sql, session) : UNKNOWN;
-  if (lineage !== null) {
-    returned(sql, lineage);
-  }
+  const departed = lineage === null ? null : returned(sql, lineage);
   const row = sql
     .exec<{ ino: number }>(
       `INSERT INTO inodes (type, win_attrs, btime_ns, mtime_ns, ctime_ns, lineage, became_ns, principal, device, machine)
@@ -940,7 +1001,7 @@ function create(
   );
   touchFolder(sql, parent, now);
   recordChange(sql, row.ino, parent, ChangeKind.CREATED, now);
-  return entryById(sql, row.ino);
+  return { entry: entryById(sql, row.ino), departed };
 }
 
 /**

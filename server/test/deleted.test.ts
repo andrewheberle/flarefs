@@ -275,6 +275,8 @@ describe("recording deleted files", () => {
     const result = await inVolume((sql) => {
       const kept = openAt(sql, ["kept"], NOW);
       save(sql, kept, 1, NOW);
+      // Closed since it was created, or its delete would leave nothing.
+      write(sql, ["empty"], [], NOW);
       const empty = openAt(sql, ["empty"], NOW);
       remove(sql, ROOT, "kept", NOW + seconds(1));
       remove(sql, ROOT, "empty", NOW + seconds(1));
@@ -869,6 +871,7 @@ describe("deletes of files open without a name", () => {
     const result = await inVolume((sql) => {
       const a = openAt(sql, ["doc"], NOW);
       remove(sql, ROOT, "doc", NOW + seconds(1));
+      write(sql, ["doc"], [], NOW + seconds(2));
       const b = openAt(sql, ["doc"], NOW + seconds(2));
       save(sql, a, 1, NOW + seconds(3));
       remove(sql, ROOT, "doc", NOW + seconds(4));
@@ -1170,6 +1173,8 @@ describe("deleted empty files", () => {
     { name: "the deleted file closes first", replacedFirst: false },
   ])("captures only the deleted file's empty Generation, not that of the empty file it replaced, when $name", async ({ replacedFirst }) => {
     const result = await inVolume((sql) => {
+      write(sql, ["doc"], [], NOW);
+      write(sql, ["doc.tmp"], [], NOW);
       const replaced = openAt(sql, ["doc"], NOW);
       const deleted = openAt(sql, ["doc.tmp"], NOW);
       // The rename's file takes the replaced file's history, and is then deleted while open.
@@ -1199,6 +1204,311 @@ describe("deleted empty files", () => {
     expect(result.lineage).toBe(result.id);
     expect(result.departed).toEqual([]);
     expect(result.listed).toEqual([]);
+  });
+});
+
+/** Marks the open file Delete pending through its Handle, in the Session that has it. */
+function markDeleted(sql: SqlStorage, file: OpenResult, now: bigint, session = "a"): void {
+  setDelete(sql, { session, id: file.entry.id, handle: file.handle, deletePending: true }, now);
+}
+
+/** Opens `path` as {@link openAt} does, in Session `session`, to read and delete, as only one Session can write a file. */
+function openIn(sql: SqlStorage, session: string, path: string[], now: bigint, disposition = Disposition.OPEN): OpenResult {
+  return open(
+    sql,
+    { session, path, disposition, want: Want.FILE, attributes: 0, access: READ | DELETE, share: ALL, posix: false },
+    now,
+  );
+}
+
+/** Rows that `act` writes. */
+function rowsWrittenBy(sql: SqlStorage, act: () => void): number {
+  const cursors: SqlStorageCursor<Record<string, SqlStorageValue>>[] = [];
+  const exec = sql.exec.bind(sql);
+  const spy = vi.spyOn(sql, "exec").mockImplementation((query: string, ...bindings: unknown[]) => {
+    const cursor = exec(query, ...bindings);
+    cursors.push(cursor);
+    return cursor;
+  });
+  act();
+  spy.mockRestore();
+  return cursors.reduce((n, c) => n + c.rowsWritten, 0);
+}
+
+describe("deleting a file that was never saved", () => {
+  /** What's left of the deletes that `act` makes. */
+  async function left(act: (sql: SqlStorage) => void): Promise<{ listed: string[]; records: number; history: number; names: number }> {
+    return inVolume((sql) => {
+      act(sql);
+      return {
+        listed: listedAll(sql).map((f) => `${f.path} ${String(f.size)}`),
+        records: departed(sql).length,
+        history: sql.exec("SELECT 1 FROM history").toArray().length,
+        names: sql.exec("SELECT 1 FROM names_left").toArray().length,
+      };
+    });
+  }
+
+  const at = (n: number): bigint => NOW + seconds(n);
+
+  it.each<{ name: string; act: (sql: SqlStorage) => void }>([
+    {
+      name: "through the open that created it",
+      act: (sql) => {
+        const file = openAt(sql, ["temp"], NOW);
+        markDeleted(sql, file, at(1));
+        release(sql, "a", file.handle, at(2));
+      },
+    },
+    {
+      name: "on Linux while the program that created it has it open",
+      act: (sql) => {
+        const file = openAt(sql, ["temp"], NOW);
+        remove(sql, ROOT, "temp", at(1));
+        release(sql, "a", file.handle, at(2));
+      },
+    },
+    {
+      name: "after another Session opened it and closed it first",
+      act: (sql) => {
+        const file = openAt(sql, ["temp"], NOW);
+        const other = openIn(sql, "b", ["temp"], at(1));
+        markDeleted(sql, file, at(2));
+        release(sql, "b", other.handle, at(3));
+        release(sql, "a", file.handle, at(4));
+      },
+    },
+    {
+      name: "after it was renamed",
+      act: (sql) => {
+        const file = openAt(sql, ["temp"], NOW);
+        rename(sql, { session: "a", id: file.entry.id, handle: file.handle, to: ["temp2"], replace: false }, at(1));
+        markDeleted(sql, file, at(2));
+        release(sql, "a", file.handle, at(3));
+      },
+    },
+    {
+      name: "after it was renamed, on Linux",
+      act: (sql) => {
+        const file = openAt(sql, ["temp"], NOW);
+        posixRename(sql, { session: "a", folder: ROOT, name: "temp", toFolder: ROOT, toName: "temp2" }, at(1));
+        remove(sql, ROOT, "temp2", at(2));
+        release(sql, "a", file.handle, at(3));
+      },
+    },
+    {
+      name: "after its attributes were changed",
+      act: (sql) => {
+        const file = openAt(sql, ["temp"], NOW);
+        setInfo(sql, { id: file.entry.id, attributes: 0x2 }, at(1));
+        markDeleted(sql, file, at(2));
+        release(sql, "a", file.handle, at(3));
+      },
+    },
+    {
+      name: "as its Session's grace runs out after the delete was asked for",
+      act: (sql) => {
+        const file = openAt(sql, ["temp"], NOW);
+        markDeleted(sql, file, at(1));
+        releaseSession(sql, "a", at(60));
+      },
+    },
+  ])("leaves nothing when it's deleted $name", async ({ act }) => {
+    expect(await left(act)).toEqual({ listed: [], records: 0, history: 0, names: 0 });
+  });
+
+  it.each<{ name: string; act: (sql: SqlStorage) => void; listed: string }>([
+    {
+      name: "that's saved before its last close, though deleted while open",
+      act: (sql) => {
+        const file = openAt(sql, ["doc"], NOW);
+        remove(sql, ROOT, "doc", at(1));
+        save(sql, file, 1, at(2));
+        release(sql, "a", file.handle, at(3));
+      },
+      listed: "doc 100",
+    },
+    {
+      name: "that's saved empty",
+      act: (sql) => {
+        const file = openAt(sql, ["doc"], NOW);
+        commit(sql, { session: "a", id: file.entry.id, handle: file.handle, baseGeneration: 0, size: 0, extents: [] }, at(1));
+        markDeleted(sql, file, at(2));
+        release(sql, "a", file.handle, at(3));
+      },
+      listed: "doc 0",
+    },
+    {
+      name: "that's closed, then deleted moments later",
+      act: (sql) => {
+        write(sql, ["doc"], [], NOW);
+        const file = openAt(sql, ["doc"], at(1));
+        markDeleted(sql, file, at(1));
+        release(sql, "a", file.handle, at(1));
+      },
+      listed: "doc 0",
+    },
+    {
+      name: "that's overwritten at a second open",
+      act: (sql) => {
+        const file = openAt(sql, ["doc"], NOW);
+        const second = openAt(sql, ["doc"], at(1), { disposition: Disposition.OVERWRITE });
+        markDeleted(sql, file, at(2));
+        release(sql, "a", second.handle, at(3));
+        release(sql, "a", file.handle, at(4));
+      },
+      listed: "doc 0",
+    },
+    {
+      name: "that another Session closes last",
+      act: (sql) => {
+        const file = openAt(sql, ["doc"], NOW);
+        const other = openIn(sql, "b", ["doc"], at(1));
+        markDeleted(sql, file, at(2));
+        release(sql, "a", file.handle, at(3));
+        release(sql, "b", other.handle, at(4));
+      },
+      listed: "doc 0",
+    },
+    {
+      name: "that a new Session opens again and deletes, as its first was lost",
+      act: (sql) => {
+        openAt(sql, ["doc"], NOW);
+        releaseSession(sql, "a", at(60));
+        const again = openIn(sql, "b", ["doc"], at(61), Disposition.OPEN_IF);
+        markDeleted(sql, again, at(62), "b");
+        release(sql, "b", again.handle, at(63));
+      },
+      listed: "doc 0",
+    },
+  ])("records a file $name", async ({ act, listed }) => {
+    expect(await left(act)).toEqual({ listed: [listed], records: 1, history: 1, names: 0 });
+  });
+
+  /** Creates a file at `name` for a restore of Generation 77 of the file `id`, which is refused, and removes it as the client does. */
+  function refusedRestore(sql: SqlStorage, id: number, name: string, now: bigint): void {
+    const made = openAt(sql, [name], now, { disposition: Disposition.CREATE });
+    expect(() =>
+      restore(
+        sql,
+        { session: "a", id: made.entry.id, handle: made.handle, baseGeneration: 0, historyId: id, fromId: id, fromGeneration: 77, created: true },
+        now,
+      ),
+    ).toThrow(Refusal);
+    markDeleted(sql, made, now + seconds(1));
+    release(sql, "a", made.handle, now + seconds(1));
+  }
+
+  it.each([
+    { name: "beside it", target: "doc (restored)", after: NS_PER_DAY },
+    { name: "to its own path a day after the delete", target: "doc", after: NS_PER_DAY },
+    { name: "to its own path within 15 seconds, when the new file takes over its history", target: "doc", after: seconds(5) },
+  ])("leaves a deleted file's history and record as they were after a refused restore $name", async ({ target, after }) => {
+    const result = await inVolume((sql) => {
+      sql.exec("INSERT INTO sessions (session, principal, machine, connected) VALUES ('b', 'ben@example.com', 'desk-2', 1)");
+      const id = write(sql, ["doc"], [1], NOW).id;
+      unlink(sql, { session: "b", folder: ROOT, name: "doc", isFolder: false }, at(1));
+      const state = (): unknown => ({
+        listed: deletedFiles(sql, { prefix: [], limit: 0, afterDeletedNs: 0n, afterId: 0 }).files,
+        history: sql.exec("SELECT * FROM history").toArray(),
+        departed: sql.exec("SELECT * FROM departed").toArray(),
+      });
+      const before = state();
+      refusedRestore(sql, id, target, at(1) + after);
+      return { id, before, after: state(), listed: listedAll(sql) };
+    });
+    expect(result.after).toEqual(result.before);
+    expect(result.listed).toEqual([{ id: result.id, path: "doc", size: 100, generation: 1 }]);
+  });
+
+  it.each<{ name: string; act: (sql: SqlStorage) => void }>([
+    {
+      name: "is deleted on Linux while it's open",
+      act: (sql) => {
+        const file = openAt(sql, ["doc"], at(2));
+        remove(sql, ROOT, "doc", at(3));
+        release(sql, "a", file.handle, at(4));
+      },
+    },
+    {
+      name: "is renamed to it, not created at it",
+      act: (sql) => {
+        const file = openAt(sql, ["temp"], at(2));
+        rename(sql, { session: "a", id: file.entry.id, handle: file.handle, to: ["doc"], replace: false }, at(3));
+        markDeleted(sql, file, at(4));
+        release(sql, "a", file.handle, at(5));
+      },
+    },
+  ])("gives back the record of the deleted file whose name it took when it $name", async ({ act }) => {
+    const result = await inVolume((sql) => {
+      const id = write(sql, ["doc"], [1], NOW).id;
+      remove(sql, ROOT, "doc", at(1));
+      act(sql);
+      return { id, departed: departed(sql), sizes: keptSizes(sql, id) };
+    });
+    expect(result.departed).toEqual([{ lineage: result.id, ino: result.id, path: "doc", deleted: at(1) }]);
+    expect(result.sizes).toEqual([100]);
+  });
+
+  it("still records content that only its history holds", async () => {
+    const result = await inVolume((sql) => {
+      write(sql, ["doc"], [1], NOW);
+      const temp = openAt(sql, ["temp"], at(1));
+      // It takes the history of the file it replaces, whose own delete isn't recorded.
+      rename(sql, { session: "a", id: temp.entry.id, handle: temp.handle, to: ["doc"], replace: true }, at(2));
+      markDeleted(sql, temp, at(3));
+      release(sql, "a", temp.handle, at(4));
+      return listedAll(sql).map((f) => `${f.path} ${String(f.size)}`);
+    });
+    expect(result).toEqual(["doc 100"]);
+  });
+
+  it("records content saved to its name since, from when that was deleted, rather than the earlier delete", async () => {
+    const result = await inVolume((sql) => {
+      write(sql, ["doc"], [1], NOW);
+      remove(sql, ROOT, "doc", at(1));
+      const temp = openAt(sql, ["doc"], at(2));
+      rename(sql, { session: "a", id: temp.entry.id, handle: temp.handle, to: ["temp"], replace: false }, at(3));
+      write(sql, ["doc"], [2], at(4));
+      remove(sql, ROOT, "doc", at(5));
+      markDeleted(sql, temp, at(6));
+      release(sql, "a", temp.handle, at(7));
+      return departed(sql).map((d) => d.deleted);
+    });
+    expect(result).toEqual([at(7)]);
+  });
+
+  it("writes 7 rows fewer than for one closed first, 5 fewer on Linux while it's open, and creating a file writes no more", async () => {
+    const result = await inVolume((sql) => {
+      const log = (): number => sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM changes").one().n;
+      /** Rows written for one file's delete, its expiry, and the removal of what they log. */
+      const cost = (del: () => void): number => {
+        const logged = log();
+        const deleting = rowsWrittenBy(sql, del);
+        const expiry = rowsWrittenBy(sql, () => { expireAll(sql, NOW + 2n * DELETED_KEPT_NS); });
+        return deleting + expiry + log() - logged;
+      };
+      const classic = (file: OpenResult): number =>
+        cost(() => {
+          markDeleted(sql, file, at(1));
+          release(sql, "a", file.handle, at(1));
+        });
+      const posix = (file: OpenResult, name: string): number =>
+        cost(() => {
+          remove(sql, ROOT, name, at(1));
+          release(sql, "a", file.handle, at(1));
+        });
+      const reopened = (name: string): OpenResult => {
+        write(sql, [name], [], NOW);
+        return openAt(sql, [name], NOW);
+      };
+      return {
+        classic: classic(reopened("a")) - classic(openAt(sql, ["b"], NOW)),
+        posix: posix(reopened("c"), "c") - posix(openAt(sql, ["d"], NOW), "d"),
+        create: rowsWrittenBy(sql, () => { openAt(sql, ["e"], NOW); }),
+      };
+    });
+    expect(result).toEqual({ classic: 7, posix: 5, create: 11 });
   });
 });
 
@@ -1634,18 +1944,7 @@ describe("restoring deleted folders over a Session", () => {
 describe("what recording a deleted folder costs", () => {
   it("is 5 rows written: one at the delete, three as it expires and that's logged, and one as the log row goes", async () => {
     const rows = await inVolume((sql) => {
-      const written = (act: () => void): number => {
-        const cursors: SqlStorageCursor<Record<string, SqlStorageValue>>[] = [];
-        const exec = sql.exec.bind(sql);
-        const spy = vi.spyOn(sql, "exec").mockImplementation((query: string, ...bindings: unknown[]) => {
-          const cursor = exec(query, ...bindings);
-          cursors.push(cursor);
-          return cursor;
-        });
-        act();
-        spy.mockRestore();
-        return cursors.reduce((n, c) => n + c.rowsWritten, 0);
-      };
+      const written = (act: () => void): number => rowsWrittenBy(sql, act);
       const { id } = mkdir(sql, ["doc"], NOW);
       const record = { id, path: ["doc"], attributes: 0, createdNs: NOW, writtenNs: NOW, deletedNs: NOW, deletedBy: UNKNOWN };
       return {
