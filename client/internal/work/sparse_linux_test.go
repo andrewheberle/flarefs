@@ -71,6 +71,9 @@ func TestSparseFailedWriteReachesSnapshot(t *testing.T) {
 	const size = 2 << 20
 	m := sparseModel(t, randomBytes(size, 1))
 	const k = 100 // the block written first
+	// Dirty first, as checkCutShort does.
+	m.write(m.b[:1], 0)
+	m.c.dir.flushes.Wait()
 	restore := limitFileSize(t, headerSize+k*slotSize+slotSize+2048)
 	_, err := m.c.WriteAt(t.Context(), randomBytes(3*blockSize, 2), k*blockSize)
 	restore()

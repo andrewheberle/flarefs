@@ -66,8 +66,13 @@ func TestCopyChangeCutShort(t *testing.T) {
 	}
 }
 
-// fileSizeLimit is a limiter that lowers the file size limit.
-func fileSizeLimit(t *testing.T, _ *model, limit int64) func() { return limitFileSize(t, limit) }
+// fileSizeLimit is a limiter that lowers the file size limit. It waits for
+// a sparse fill's background save first: go test logs each file opened, and
+// the limit would fail its log's writes too.
+func fileSizeLimit(t *testing.T, m *model, limit int64) func() {
+	m.c.dir.flushes.Wait()
+	return limitFileSize(t, limit)
+}
 
 // TestCopyExtendTornTail checks that a write that covers a torn last block
 // whole, and makes it longer, replaces it, as it doesn't need what it held.
