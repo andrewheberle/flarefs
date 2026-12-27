@@ -105,6 +105,15 @@ func (c *Content) hasSize(size uint64) error {
 	return nil
 }
 
+// since is the Generation to ask for changes to c since, or 0, for the whole
+// list, if c has no extents.
+func (c Content) since() uint64 {
+	if len(c.Extents) == 0 {
+		return 0
+	}
+	return c.Generation
+}
+
 // locate returns the index of the extent holding byte off, or
 // len(c.Extents) if off is at or past the end.
 func (c Content) locate(off int64) int {
@@ -427,10 +436,7 @@ func (c Content) newSince(before Content) []Extent {
 // sent it again after the reconnect, so changes it gives may be to other
 // content than held, and the whole list is asked for.
 func (x *ExtentCache) fetch(ctx context.Context, id uint64, held Content, resets uint64) (Content, error) {
-	var since uint64
-	if len(held.Extents) > 0 {
-		since = held.Generation
-	}
+	since := held.since()
 	r, err := x.ask(ctx, id, since)
 	if err != nil {
 		return Content{}, err
@@ -499,13 +505,10 @@ type Holding struct {
 	resets uint64
 }
 
-// Since is the Generation to ask for changes since: 0, for the whole list,
-// if the cache holds no extents.
+// Since is the Generation for the Open to ask for changes since, or 0 for
+// the whole list.
 func (h Holding) Since() uint64 {
-	if len(h.content.Extents) == 0 {
-		return 0
-	}
-	return h.content.Generation
+	return h.content.since()
 }
 
 // Opening returns what the cache holds of the file an Open is expected to

@@ -3577,9 +3577,9 @@ type GetExtentsResult struct {
 	Size uint64 `protobuf:"varint,2,opt,name=size,proto3" json:"size,omitempty"`
 	// The whole content, in order. Empty with a delta.
 	Extents []*Extent `protobuf:"bytes,3,rep,name=extents,proto3" json:"extents,omitempty"`
-	// In place of extents: what changed since since_generation. Not given when
-	// the server no longer keeps that Generation, or when the delta would be no
-	// smaller than the whole list.
+	// In place of extents: what changed since since_generation, or the Open's
+	// extents_since. Not given when the server no longer keeps that Generation,
+	// or when the delta would be no smaller than the whole list.
 	Delta *Delta `protobuf:"bytes,4,opt,name=delta,proto3" json:"delta,omitempty"`
 	// When the Generation became the file's content, on the server's clock,
 	// and the Principal, Device and machine of the Session that made it, as
@@ -3923,8 +3923,8 @@ func (x *Commit) GetDelta() *Delta {
 }
 
 // New content as changes to the extent list of a base Generation: a Commit's
-// base_generation, or a GetExtents's since_generation. With no splices, the
-// content is the base Generation's.
+// base_generation, a GetExtents's since_generation, or an Open's
+// extents_since. With no splices, the content is the base Generation's.
 type Delta struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// In ascending order, and not overlapping. They insert at most 400,000
