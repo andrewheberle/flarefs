@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 
 /** The native hostname, which is also the Worker's OAuth server. */
@@ -87,4 +88,116 @@ for (const width of [390, 1280]) {
     );
     expect(inside).toEqual([true, true, true]);
   });
+}
+
+/** The web app's address for a sign-in's answer. Opened by itself, it shows the error page. */
+const CALLBACK = "/login/callback";
+
+/** One of the Worker's own pages, with every part its colours apply to. */
+const PAGES = [
+  { name: "consent", open: (page: Page) => openConsent(page, "An agent", "http://127.0.0.1:9/callback") },
+  {
+    name: "error",
+    open: async (page: Page) => {
+      await page.goto(CALLBACK);
+      await expect(page.getByRole("heading", { name: "This sign-in can't go on" })).toBeVisible();
+    },
+  },
+] as const;
+
+/** The logo each setting shows, as the brand kit has it. */
+const LOGOS = {
+  light: readFileSync(new URL("../../docs/brand/lockups/flarefs-horizontal.svg", import.meta.url), "utf8"),
+  dark: readFileSync(new URL("../../docs/brand/lockups/flarefs-horizontal-reversed-transparent.svg", import.meta.url), "utf8"),
+};
+
+/** A pair of colours on the page, and their contrast. */
+interface Pair {
+  readonly what: string;
+  readonly colours: string;
+  readonly ratio: number;
+}
+
+/**
+ * Measures the contrast of what's on the page, as the browser computed it:
+ * of each text with what's behind it, and of each button's edge or fill, and
+ * the focus ring of each link and button, with what's around it.
+ */
+function measure(page: Page): Promise<{ text: Pair[]; edges: Pair[]; rings: Pair[] }> {
+  return page.evaluate(() => {
+    const rgb = (colour: string): number[] => (colour.match(/[\d.]+/g) ?? []).map(Number);
+    const luminance = (colour: string): number => {
+      const [r = 0, g = 0, b = 0] = rgb(colour).map((v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4));
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const pair = (what: string, a: string, b: string): { what: string; colours: string; ratio: number } => {
+      const [dark = 0, light = 0] = [luminance(a), luminance(b)].sort((x, y) => x - y);
+      return { what, colours: `${a} on ${b}`, ratio: Math.floor(((light + 0.05) / (dark + 0.05)) * 100) / 100 };
+    };
+    const behind = (element: Element | null): string => {
+      for (let e = element; e !== null; e = e.parentElement) {
+        const colour = getComputedStyle(e).backgroundColor;
+        if (rgb(colour)[3] !== 0) {
+          return colour;
+        }
+      }
+      return "rgb(255, 255, 255)";
+    };
+    const label = (e: Element): string => `${e.localName}${e.className === "" ? "" : `.${e.className}`} "${e.textContent.trim().slice(0, 20)}"`;
+    const all = Array.from(document.querySelectorAll("main *"));
+    const text = all
+      .filter((e) => Array.from(e.childNodes).some((n) => n.nodeType === Node.TEXT_NODE && n.nodeValue?.trim() !== ""))
+      .map((e) => pair(label(e), getComputedStyle(e).color, behind(e)));
+    const edges = all
+      .filter((e) => e.localName === "button")
+      .map((e) => pair(label(e), getComputedStyle(e).borderTopColor, behind(e.parentElement)));
+    const rings = all
+      .filter((e): e is HTMLElement => e instanceof HTMLElement && e.matches("a, button"))
+      .map((e) => {
+        e.focus({ focusVisible: true });
+        const style = getComputedStyle(e);
+        return pair(`${label(e)}, ${style.outlineStyle} ${style.outlineWidth}`, style.outlineColor, behind(e.parentElement));
+      });
+    return { text, edges, rings };
+  });
+}
+
+for (const { name, open } of PAGES) {
+  for (const colorScheme of ["light", "dark"] as const) {
+    for (const width of [390, 1280]) {
+      test(`the ${name} page follows a ${colorScheme} browser, and can be read, ${String(width)} px wide`, async ({ page }, info) => {
+        await page.emulateMedia({ colorScheme });
+        await page.setViewportSize({ width, height: 844 });
+        const requests: string[] = [];
+        page.on("request", (r) => requests.push(new URL(r.url()).protocol === "data:" ? "data:" : r.resourceType()));
+        await open(page);
+        expect(requests.filter((r) => r !== "data:")).toEqual(["document"]);
+
+        // The page behind everything is light or dark, and so are the browser's own parts.
+        const [background = 0] = await page.evaluate(() => (getComputedStyle(document.body).backgroundColor.match(/\d+/g) ?? []).map(Number));
+        expect(background > 127).toBe(colorScheme === "light");
+        expect(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme)).toBe("light dark");
+
+        // The logo is the one for that background, and is announced once.
+        const logo = page.getByRole("img", { name: "FlareFS" });
+        await expect(logo).toHaveCount(1);
+        await expect(logo).toBeVisible();
+        const shown = await logo.evaluate((e) => (e instanceof HTMLImageElement && e.naturalWidth > 0 ? e.currentSrc : ""));
+        expect(Buffer.from(shown.replace("data:image/svg+xml;base64,", ""), "base64").toString()).toBe(LOGOS[colorScheme]);
+        expect((await page.locator("body").ariaSnapshot()).split("\n").filter((line) => /^\s*- (img .*FlareFS|text: FlareFS$)/.test(line))).toHaveLength(1);
+
+        const { text, edges, rings } = await measure(page);
+        await info.attach("contrast", { body: JSON.stringify({ text, edges, rings }, null, 2), contentType: "application/json" });
+        expect(text.length).toBeGreaterThan(2);
+        expect(text.filter((p) => p.ratio < 4.5)).toEqual([]);
+        expect(edges.filter((p) => p.ratio < 3)).toEqual([]);
+        if (colorScheme === "dark") {
+          expect(rings.length).toBeGreaterThan(0);
+          expect(rings.filter((p) => p.ratio < 3)).toEqual([]);
+        }
+        // No wider than the window, so nothing scrolls sideways.
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+      });
+    }
+  }
 }
