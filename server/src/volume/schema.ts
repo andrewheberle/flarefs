@@ -540,7 +540,8 @@ export const MIGRATIONS: readonly Migration[] = [
   // A file's `renamed` is 1 once it has left a name by a rename or a move,
   // so `tunnels` rows may lead to its history. Adding the column writes no
   // row. Files renamed before this step that `tunnels` still has rows for
-  // are marked here.
+  // are marked here, by lineage too, as another file that left the same name
+  // since has replaced the row's `ino`.
   (sql: SqlStorage): void => {
     sql.exec(`CREATE TABLE joined_lineages (
       lineage      INTEGER PRIMARY KEY,
@@ -548,7 +549,7 @@ export const MIGRATIONS: readonly Migration[] = [
       joined_ns    INTEGER NOT NULL
     ) WITHOUT ROWID`);
     sql.exec("ALTER TABLE inodes ADD COLUMN renamed INTEGER NOT NULL DEFAULT 0 CHECK (renamed IN (0, 1))");
-    sql.exec("UPDATE inodes SET renamed = 1 WHERE ino IN (SELECT ino FROM tunnels)");
+    sql.exec("UPDATE inodes SET renamed = 1 WHERE ino IN (SELECT ino FROM tunnels UNION SELECT lineage FROM tunnels)");
   },
 ];
 

@@ -608,8 +608,8 @@ export class VolumeObject extends DurableObject<Env> {
       }
       this.clearAt ??= toMs(tunnelsClearNs(sql));
       this.clearing = this.clearAt !== null;
-      const next = [nextGraceEnd(sql), this.clearAt].filter((at) => at !== null);
-      await (next.length === 0 ? this.ctx.storage.deleteAlarm() : this.ctx.storage.setAlarm(Math.min(...next)));
+      const due = [nextGraceEnd(sql), this.clearAt].filter((at) => at !== null);
+      await (due.length === 0 ? this.ctx.storage.deleteAlarm() : this.ctx.storage.setAlarm(Math.min(...due)));
     });
     this.alarms = next.catch(() => undefined);
     return next;
@@ -3169,7 +3169,7 @@ function fromBits(bits: number): { read: boolean; write: boolean; delete: boolea
   return { read: (bits & READ) !== 0, write: (bits & WRITE) !== 0, delete: (bits & DELETE) !== 0 };
 }
 
-/** The kinds of change in which a file leaves its name, which `tunnels` records (history.ts). A folder's are the same. */
+/** The kinds of change in which a file leaves its name, which `tunnels` records (history.ts). A folder's are the same, and only cost an alarm that finds nothing. */
 const LEAVES_NAME: ReadonlySet<ChangeKind> = new Set([ChangeKind.RENAMED_FROM, ChangeKind.UNLINKED]);
 
 /** The kinds of change pushed with the file's entry, when it still has a name. */
