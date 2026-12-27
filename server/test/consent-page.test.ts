@@ -59,13 +59,14 @@ describe("a client's name on the consent page", () => {
     { name: "joined emoji", given: `Agent ${"👩\u200d".repeat(5000)}👩` },
   ])("takes out what counts as one character but is made of thousands of $name", async ({ given }) => {
     expect(await shownName(given)).toBe("Agent");
+    expect(await shownName(`${given} two`)).toBe("Agent two");
   });
 
   it.each([
     { name: "empty", given: "" },
     { name: "only spaces", given: " \u00a0\u3000" },
     { name: "only characters to take out", given: "\u0000\r\n\u202e\u2069" },
-    { name: "only characters that don't show", given: "\u200b \u200d\u2060\u00ad\u3164" },
+    { name: "only characters that don't show", given: "\u200b \u200d\u2060\u00ad\u3164\u2800" },
   ])("says so when the name is $name", async ({ given }) => {
     expect(await shownName(given)).toBe("An app without a name");
   });

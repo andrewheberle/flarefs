@@ -88,7 +88,8 @@ export function shownClientName(name: string): string {
   let shown = "";
   let characters = 0;
   for (const { segment } of new Intl.Segmenter("en", { granularity: "grapheme" }).segment(clean)) {
-    if (Array.from(segment).length > MAX_CHARACTER_CODE_POINTS) {
+    // Leaving a character out can bring two spaces together.
+    if (Array.from(segment).length > MAX_CHARACTER_CODE_POINTS || (segment === " " && shown.endsWith(" "))) {
       continue;
     }
     if (characters === MAX_NAME_CHARACTERS) {
@@ -98,8 +99,8 @@ export function shownClientName(name: string): string {
     shown += segment;
     characters += 1;
   }
-  // Joiners and the like are kept, as some scripts need them, but show nothing by themselves.
-  return /[^\s\p{Default_Ignorable_Code_Point}]/u.test(shown) ? shown.trim() : "An app without a name";
+  // Joiners and the like are kept, as some scripts need them, but show nothing by themselves. Nor does U+2800, a Braille blank.
+  return /[^\s\u2800\p{Default_Ignorable_Code_Point}]/u.test(shown) ? shown.trim() : "An app without a name";
 }
 
 /** A link on a page, such as to sign in again. */
