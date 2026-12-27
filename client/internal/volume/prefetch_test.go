@@ -528,3 +528,70 @@ func TestPrefetchAfterAnOpenDuringOne(t *testing.T) {
 		}
 	})
 }
+
+// TestPrefetchAfterALatePush checks that a push of a version that a program
+// here has opened already, as its own call overtook the push, doesn't stop the
+// next save from being prefetched.
+func TestPrefetchAfterALatePush(t *testing.T) {
+	const saved = unrelated // not open yet
+	// byPath opens the file as Windows does, which gets its content only at
+	// the first read.
+	byPath := func(t *testing.T, f *FS) vfs.Handle {
+		t.Helper()
+		_, h, err := f.Open(t.Context(), vfs.OpenRequest{Path: []string{"2.bin"}, Disposition: vfs.DispositionOpen, Access: vfs.Access{Read: true}, Share: vfs.ShareAll})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	read := func(t *testing.T, h vfs.Handle) {
+		t.Helper()
+		if _, err := h.ReadAt(t.Context(), make([]byte, 1), 0); err != nil {
+			t.Error(err)
+		}
+	}
+	tests := []struct {
+		name string
+		// open opens and reads the version that late is the push of.
+		open func(t *testing.T, f *FS, late func())
+	}{
+		{"after an open", func(t *testing.T, f *FS, late func()) {
+			openSlow(t, f, saved)
+			late()
+		}},
+		{"after an open by path was read", func(t *testing.T, f *FS, late func()) {
+			read(t, byPath(t, f))
+			late()
+		}},
+		{"during the first read of an open by path", func(t *testing.T, f *FS, late func()) {
+			h := byPath(t, f)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				read(t, h)
+			}()
+			time.Sleep(slowCall * 3 / 4) // the answer is on its way
+			late()
+			<-done
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f, s := newSlow(t, 0)
+				// Has the root cached, so that opens by path make no call.
+				if _, err := f.Resolve(t.Context(), []string{"2.bin"}); err != nil {
+					t.Fatal(err)
+				}
+				late := s.save(saved, slowChunks)
+				tt.open(t, f, func() { f.Apply(late) })
+				f.refreshes.Wait()
+				saveElsewhere(f, s, saved, 5)
+				f.refreshes.Wait()
+				if got := s.of(saved, 3); got != 5 {
+					t.Errorf("%d chunks of the next save were prefetched, want 5", got)
+				}
+			})
+		})
+	}
+}

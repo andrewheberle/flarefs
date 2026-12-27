@@ -3,6 +3,7 @@ package volume
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/andrewheberle/flarefs/client/internal/data"
@@ -65,11 +66,7 @@ func (f *FS) prefetchOpen(changes []*flarefsv1.Change, held []data.Content) {
 		if c.GetKind() != flarefsv1.ChangeKind_CHANGE_KIND_CONTENT {
 			continue
 		}
-		// There's nothing to prefetch of an empty file, as when Windows
-		// truncates one it overwrites, a push before the one of the content
-		// written.
-		e := c.GetEntry()
-		if p := f.beginPrefetch(c.GetId(), e != nil && e.GetSize() == 0, held[i]); p != nil {
+		if p := f.beginPrefetch(c.GetId(), c.GetEntry(), held[i]); p != nil {
 			f.refreshes.Go(func() { f.prefetch(c.GetId(), p) })
 		}
 	}
@@ -77,16 +74,22 @@ func (f *FS) prefetchOpen(changes []*flarefsv1.Change, held []data.Content) {
 
 // beginPrefetch returns the prefetch to run for a file that another Session
 // has changed from the content before, or nil if there's none to. It tells one
-// that's running of the change.
-func (f *FS) beginPrefetch(id uint64, empty bool, before data.Content) *prefetching {
+// that's running of the change. e is the entry the push gave, or nil.
+func (f *FS) beginPrefetch(id uint64, e *flarefsv1.Entry, before data.Content) *prefetching {
+	// There's nothing to prefetch of an empty file, as when Windows truncates
+	// one it overwrites, a push before the one of the content written.
+	empty := e != nil && e.GetSize() == 0
 	f.hmu.Lock()
 	defer f.hmu.Unlock()
 	open := len(f.handles[id]) > 0
+	// An open can get a version before the push of it comes. It's then an open
+	// since this change, so the next save is prefetched too.
+	opened := e != nil && slices.ContainsFunc(f.handles[id], func(h *handle) bool { return h.newest() >= e.GetGeneration() })
 	p := f.prefetches[id]
 	if p != nil && p.running {
-		// An open since it began was of a version before this one. Once the
-		// file is closed, it's forgotten all the same.
-		p.empty, p.forget = empty, !open
+		// Another open since it began was of a version before this one. Once
+		// the file is closed, it's forgotten all the same.
+		p.empty, p.forget = empty, !open || opened
 		select {
 		case p.newer <- struct{}{}:
 		default: // It hasn't got to the last one yet.
@@ -100,7 +103,7 @@ func (f *FS) beginPrefetch(id uint64, empty bool, before data.Content) *prefetch
 		p = &prefetching{newer: make(chan struct{}, 1), before: before, left: prefetchLimit}
 		f.prefetches[id] = p
 	}
-	p.running, p.empty = true, false
+	p.running, p.empty, p.forget = true, false, opened
 	return p
 }
 

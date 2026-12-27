@@ -456,7 +456,26 @@ func (h *handle) serverContent(ctx context.Context) (*data.File, error) {
 	}
 	content = h.content
 	h.mu.Unlock()
+	if c.Generation > gen {
+		// Another Session saved the file since the open, or its push is still
+		// on its way. The open goes on to read that version, as if opened
+		// since, so the next save is prefetched too.
+		h.fs.hmu.Lock()
+		h.fs.forgetPrefetch(h.id)
+		h.fs.hmu.Unlock()
+	}
 	return content, nil
+}
+
+// newest is the newest Generation of the file that h is known to have opened,
+// or to read.
+func (h *handle) newest() uint64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.content != nil {
+		return max(h.gen, h.content.Content().Generation)
+	}
+	return h.gen
 }
 
 // WriteAt implements vfs.File. A write that fails after the application has
