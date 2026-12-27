@@ -122,7 +122,7 @@ func (m *mountSession) use(s *session.Session, signOuts uint64) (letIn bool, err
 	m.caller.s.Store(s)
 	m.mu.Unlock()
 	if m.resumed {
-		// A new Session has none of the last one's Handles.
+		// Unless it was resumed, it has none of the last one's Handles.
 		m.fsys.Reconnected(s.Info().Resumed)
 	} else if err := m.fsys.Recover(m.ctx); err != nil {
 		// Before any file is opened. If the mount is shut out meanwhile,
@@ -189,9 +189,8 @@ func (m *mountSession) goLocked(f func()) bool {
 
 // check is for a file system call while the mount is shut out: it looks
 // whether it can go on, unless the last look was less than the interval ago.
-// With wait
-// set, it returns once that look, or one under way, has ended, or ctx has;
-// otherwise at once.
+// With wait set, it returns once that look, or one under way, has ended, or
+// ctx has; otherwise at once.
 func (m *mountSession) check(ctx context.Context, wait bool) {
 	m.mu.Lock()
 	if m.checking == nil && time.Since(m.checked) < m.interval {
@@ -235,8 +234,8 @@ func (m *mountSession) checkSignIn(ctx context.Context) bool {
 	return !m.fsys.ShutOut()
 }
 
-// lookLocked starts a look at whether the mount can go on, unless one is under way, and
-// returns what's closed at its end. m.mu is held.
+// lookLocked starts a look at whether the mount can go on, unless one is under
+// way, and returns what's closed at its end. m.mu is held.
 func (m *mountSession) lookLocked() <-chan struct{} {
 	if m.checking != nil {
 		return m.checking

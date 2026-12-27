@@ -338,11 +338,18 @@ func TestMountSignedInAsSomeoneRefused(t *testing.T) {
 		name string
 		// ask is askInterval, long if the mount isn't to need it.
 		ask  time.Duration
-		then func(m *signedInMount)
+		then func(m *signedInMount, token string)
 	}{
-		{"let in later", time.Millisecond, func(m *signedInMount) { m.refuse(nil) }},
-		{"another signs in", time.Hour, func(m *signedInMount) {
-			m.refuse(nil)
+		{"let in later", time.Millisecond, func(m *signedInMount, _ string) { m.refuse(nil) }},
+		{"another signs in", time.Hour, func(m *signedInMount, token string) {
+			// The first person is still refused.
+			answer := func(ctx context.Context, tokens session.TokenSource) error {
+				if got, err := tokens.Token(ctx); err != nil || got == token {
+					return errNotListed
+				}
+				return nil
+			}
+			m.answer.Store(&answer)
 			m.command("login", m.f.URL)
 		}},
 	} {
@@ -350,14 +357,18 @@ func TestMountSignedInAsSomeoneRefused(t *testing.T) {
 			m := newSignedInMount(t, -time.Minute)
 			askInterval = tt.ask
 			m.f.FailRefreshes("invalid_grant")
-			if err := m.mount(func(ctx context.Context, _ mountConfig, v *volume.Volume) {
+			if err := m.mount(func(ctx context.Context, cfg mountConfig, v *volume.Volume) {
 				if !v.SignedOut() {
 					t.Error("not Signed out at the start")
 				}
 				m.refuse(errNotListed)
 				m.command("login", m.f.URL)
 				losesAccess(ctx, t, v)
-				tt.then(m)
+				token, err := cfg.tokens.Token(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				tt.then(m, token)
 				resumes(ctx, t, v)
 			}); err != nil {
 				t.Errorf("mount = %v", err)

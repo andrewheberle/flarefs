@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"sync/atomic"
+	"time"
 
 	"github.com/coder/websocket"
 )
@@ -36,32 +37,41 @@ type WebSocketDialer struct {
 	// follows no redirects, whatever its CheckRedirect.
 	HTTPClient *http.Client
 
-	// renewalRefused is set once the server has refused a token just
-	// renewed, until it accepts one.
-	renewalRefused atomic.Bool
+	// renewedInVain is when the server last refused a token just renewed, in
+	// Unix nanoseconds, or 0 if it has answered otherwise since.
+	renewedInVain atomic.Int64
 }
+
+// renewAgainAfter is how long a Dial doesn't renew a refused token for, once
+// the server has refused one just renewed. Renewing is how a client finds out
+// that its sign-in has ended, so it's still tried now and then.
+const renewAgainAfter = 10 * time.Minute
 
 // Dial implements Dialer. A 4xx answer to the upgrade, other than 408 or
 // 429, wraps ErrRejected, and says what a 401, 403 or 404 means. A token
 // refused with a 401 is renewed through Tokens, and the upgrade tried once
-// more. If that's refused too, renewing doesn't help, so until the server
-// accepts a token, a later Dial makes only the one request. A redirect isn't followed, as it would take the token with it, and
-// fails with an error worth retrying, as it may be brief.
+// more. If that gets a 401 too, renewing doesn't help, so a later Dial that
+// gets one makes only the one request, for renewAgainAfter. A redirect isn't
+// followed, as it would take the token with it, and fails with an error worth
+// retrying, as it may be brief.
 func (d *WebSocketDialer) Dial(ctx context.Context) (Transport, error) {
 	token, err := d.Tokens.Token(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("getting the token: %w", err)
 	}
 	t, status, err := d.dial(ctx, token)
-	if status == http.StatusUnauthorized && !d.renewalRefused.Load() {
+	if status != http.StatusUnauthorized {
+		d.renewedInVain.Store(0)
+	} else if vain := d.renewedInVain.Load(); vain == 0 || time.Since(time.Unix(0, vain)) >= renewAgainAfter {
 		if token, err = d.Tokens.Refresh(ctx, token); err != nil {
 			return nil, fmt.Errorf("renewing the refused token: %w", err)
 		}
 		t, status, err = d.dial(ctx, token)
-		d.renewalRefused.Store(status == http.StatusUnauthorized)
-	}
-	if err == nil {
-		d.renewalRefused.Store(false)
+		if status == http.StatusUnauthorized {
+			d.renewedInVain.Store(time.Now().UnixNano())
+		} else {
+			d.renewedInVain.Store(0)
+		}
 	}
 	return t, err
 }

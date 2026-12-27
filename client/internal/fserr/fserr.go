@@ -94,8 +94,8 @@ var codes = map[flarefsv1.Code]Status{
 // ended connection, or a chunk transfer that kept failing, EIO and
 // STATUS_UNEXPECTED_NETWORK_ERROR; a file from before the Volume was rolled
 // back, ESTALE and STATUS_FILE_INVALID; a mount that's Signed out or has No
-// access, EACCES and STATUS_ACCESS_DENIED; this machine's own disk being full, ENOSPC, or EDQUOT
-// for a quota, and STATUS_DISK_FULL; and anything else EIO.
+// access, EACCES and STATUS_ACCESS_DENIED; this machine's own disk being full,
+// ENOSPC, or EDQUOT for a quota, and STATUS_DISK_FULL; and anything else EIO.
 func Of(err error) Status {
 	if err == nil {
 		return Status{0, StatusSuccess}

@@ -796,7 +796,8 @@ func (s *Session) hello(h *flarefsv1.HelloResult, since *position, ahead []*flar
 	return info.CaughtUp
 }
 
-// resumeOf returns the resume for a reconnect's Hello: the Session `prev`
+// resumeOf returns the resume for a Hello after another Session's or
+// connection's: the Session `prev`
 // describes, its secret, and the Handles the client still holds. It returns
 // nil if there's nothing to resume, or the client keeps no Handles.
 func (s *Session) resumeOf(prev *Info) *flarefsv1.Resume {

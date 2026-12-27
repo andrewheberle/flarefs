@@ -341,12 +341,16 @@ func TestWebSocketDialerRenewsARefusedToken(t *testing.T) {
 
 // TestWebSocketDialerRefusedAfterRenewing checks that a server that refuses
 // renewed tokens too gets one request for each later dial, with no renewal,
-// until it lets one in.
+// until it lets one in, answers otherwise, or renewAgainAfter has passed.
 func TestWebSocketDialerRefusedAfterRenewing(t *testing.T) {
 	var requests atomic.Int32
-	var letsIn atomic.Bool
+	var letsIn, unknown atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
+		if unknown.Load() {
+			http.NotFound(w, r)
+			return
+		}
 		if !letsIn.Load() {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
@@ -384,6 +388,14 @@ func TestWebSocketDialerRefusedAfterRenewing(t *testing.T) {
 	dial(1, 0)
 	letsIn.Store(false)
 	dial(2, 1)
+	dial(1, 0)
+	unknown.Store(true)
+	dial(1, 0)
+	unknown.Store(false)
+	dial(2, 1)
+	d.renewedInVain.Add(-int64(renewAgainAfter))
+	dial(2, 1)
+	dial(1, 0)
 }
 
 // staticTokens hands out one token, and the same one again when it's

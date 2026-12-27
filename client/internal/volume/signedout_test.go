@@ -187,8 +187,18 @@ func refusesEveryCall(t *testing.T, refused bool, want error) {
 // answered, by ID, by path and through an open, whether or not they're
 // cached, without waiting for a look for a new sign-in.
 func TestSignedOutRoot(t *testing.T) {
-	for i := range 2 * len(shutOuts) {
-		cached, state := i%2 == 1, shutOuts[i/2]
+	type test struct {
+		name    string
+		refused bool
+		want    error
+		cached  bool
+	}
+	var tests []test
+	for _, s := range shutOuts {
+		tests = append(tests, test{s.name, s.refused, s.want, false}, test{s.name, s.refused, s.want, true})
+	}
+	for _, state := range tests {
+		cached := state.cached
 		t.Run(fmt.Sprintf("%s, cached %t", state.name, cached), func(t *testing.T) {
 			ctx := t.Context()
 			so := newSigningOut(t)

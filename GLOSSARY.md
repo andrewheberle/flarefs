@@ -61,7 +61,7 @@ The state of a mount whose sign-in has ended: it stays mounted, refuses every ca
 _Avoid_: Logged out, expired, disconnected (Offline is a dropped connection that's reconnecting)
 
 **No access**:
-The state of a mount that the server refuses while its sign-in or key is still good, as when its **Principal** isn't on the **Volume**'s `users` list. It behaves as a **Signed out** one does, but signing in again doesn't help: it asks the server again while it's used, and goes on by itself once the server lets it in (ADR 0044).
+The state of a mount that the server refuses while its sign-in or key is still good, as when its **Principal** isn't on the **Volume**'s `users` or `viewers` list. It behaves as a **Signed out** one does, but signing in again doesn't help: it asks the server again while it's used, and goes on by itself once the server lets it in (ADR 0044).
 _Avoid_: Signed out (its user can end that, by signing in), forbidden, locked out, revoked
 
 **Handle**:
