@@ -97,7 +97,11 @@ func (f *FS) Open(ctx context.Context, req vfs.OpenRequest) (vfs.Entry, vfs.Hand
 	replaced := func(e vfs.Entry, r *flarefsv1.OpenResult) bool {
 		return !r.GetCreated() && !e.Folder && replaces(req.Disposition)
 	}
-	r, err := f.open(ctx, o, func(e vfs.Entry, r *flarefsv1.OpenResult) {
+	var known uint64
+	if e, ok := f.Cached(req.Path); ok {
+		known = e.ID
+	}
+	r, err := f.openContent(ctx, o, known, func(e vfs.Entry, r *flarefsv1.OpenResult) {
 		f.Created(e)
 		if replaced(e, r) {
 			// The content cached is gone.

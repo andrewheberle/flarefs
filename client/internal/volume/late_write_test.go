@@ -233,9 +233,10 @@ func TestWritesAfterCleanupRefusedNamesTheWriter(t *testing.T) {
 }
 
 // TestFirstWriteAfterCleanupAndAnotherSessionsChange checks that an open that
-// never read or wrote its file can't be written once another Session has
-// changed it: there's no telling which version its view shows (#434). Windows
-// reads a page before it changes part of it, so it shouldn't happen.
+// never read or wrote its file can't be written once this Session knows that
+// another has changed it: there's no telling which version its view shows
+// (#434). Windows reads a page before it changes part of it, so it shouldn't
+// happen.
 func TestFirstWriteAfterCleanupAndAnotherSessionsChange(t *testing.T) {
 	s := newServer()
 	var logged logBuffer
@@ -245,6 +246,7 @@ func TestFirstWriteAfterCleanupAndAnotherSessionsChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.commitElsewhere(3, []byte("theirs"))
+	fsys.Apply([]*flarefsv1.Change{s.contentChange(3)})
 	// The kernel writes a view back in pieces, each of which is refused.
 	for range 3 {
 		if _, err := h.WriteAt(t.Context(), []byte("late"), 0); !errors.Is(err, vfs.ErrChangedElsewhere) {
@@ -260,5 +262,35 @@ func TestFirstWriteAfterCleanupAndAnotherSessionsChange(t *testing.T) {
 	}
 	if got, _ := s.content(3); got != "theirs" {
 		t.Errorf("the file has %q, want the other Session's change", got)
+	}
+}
+
+// TestFirstWriteAfterCleanupBeforeThePush checks that such a write that comes
+// before the push of the other Session's change goes on the version opened,
+// whose extents came with the Open (#512), and so to a Conflicted copy.
+func TestFirstWriteAfterCleanupBeforeThePush(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	_, h := mustOpen(t, fsys, vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen, Access: vfs.Access{Read: true, Write: true}, Share: shareRead})
+	if err := h.Cleanup(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	s.commitElsewhere(3, []byte("theirs"))
+	mustWrite(t, h, "late", 0)
+	if err := h.Flush(t.Context()); !errors.Is(err, vfs.ErrChangedElsewhere) {
+		t.Errorf("Flush = %v, want vfs.ErrChangedElsewhere", err)
+	}
+	if err := h.Close(); err != nil {
+		t.Error(err)
+	}
+	if got, _ := s.content(3); got != "theirs" {
+		t.Errorf("the file has %q, want the other Session's change", got)
+	}
+	names := s.copies("conflicted copy")
+	if len(names) != 1 {
+		t.Fatalf("Conflicted copies %q, want one", names)
+	}
+	if got, _ := s.named(2, names[0]); got != "lateinal" {
+		t.Errorf("the Conflicted copy has %q, want the write on the version opened", got)
 	}
 }

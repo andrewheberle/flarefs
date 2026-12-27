@@ -2,7 +2,7 @@ import { create, toBinary } from "@bufbuild/protobuf";
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
-import { Disposition, ServerMessageSchema, type GetExtentsResult } from "../src/gen/flarefs/v1/flarefs_pb";
+import { Disposition, ServerMessageSchema, Want, type GetExtentsResult, type OpenResult } from "../src/gen/flarefs/v1/flarefs_pb";
 import { recordChunk } from "../src/volume/chunks";
 import { getExtentsSince, type ContentSince } from "../src/volume/content";
 import { cutPages, openBase, readExtents, splicesBetween, writeExtents, type Extent } from "../src/volume/extents";
@@ -196,8 +196,9 @@ describe("GetExtents since a Generation", () => {
         return { rowsRead: cursors.reduce((n, cursor) => n + cursor.rowsRead, 0), content };
       };
       // Each reads the file's row again, for when its Generation became its content and who made it.
-      expect(cost(0)).toMatchObject({ rowsRead: 22, content: { kind: "whole" } });
+      expect(cost(0)).toMatchObject({ rowsRead: 21, content: { kind: "whole" } });
       expect(cost(1)).toMatchObject({ rowsRead: 6, content: { kind: "delta" } });
+      expect(cost(2)).toMatchObject({ rowsRead: 3, content: { kind: "delta", delta: { splices: [] } } });
     });
   });
 
@@ -235,5 +236,98 @@ describe("GetExtents since a Generation", () => {
     const whole = await ask(1n);
     expect(whole).toMatchObject({ generation: 2n, size: 0n, extents: [] });
     expect(whole.delta).toBeUndefined();
+  });
+});
+
+describe("Open with the extents the client holds", () => {
+  const BASE = listOf(0, 3000);
+  const CHANGED = BASE.with(1500, { ...extentOf(3000), length: BASE[1500]?.length ?? 1 });
+  const SHARE = { read: true, write: true, delete: true };
+
+  interface Asked {
+    path: string[];
+    disposition: Disposition;
+    want: Want;
+    access: { read?: boolean; write?: boolean; delete?: boolean };
+    extentsSince?: bigint;
+  }
+
+  /** A Volume with a file `f` whose last two Generations are `BASE` and `CHANGED`, and a folder `d`. */
+  async function volumeOf(): Promise<(asked: Partial<Asked>) => Promise<OpenResult>> {
+    const volume = `open-extents-${crypto.randomUUID()}`;
+    const client = await connect({}, toVolume(volume));
+    await client.call(hello());
+    await runInDurableObject(env.VOLUMES.get(env.VOLUMES.idFromName(volume)), (_, { storage }) => {
+      for (const { sha256, length } of [...BASE, ...CHANGED]) {
+        recordChunk(storage.sql, sha256.toHex(), length, 1n, true);
+      }
+    });
+    const open = async (asked: Partial<Asked>): Promise<OpenResult> => {
+      const { result } = await client.call({
+        case: "open",
+        value: { path: ["f"], disposition: Disposition.OPEN, access: { read: true, write: true }, share: SHARE, ...asked },
+      });
+      if (result.case !== "open") {
+        throw new Error(`expected open, got ${String(result.case)}`);
+      }
+      return result.value;
+    };
+    await open({ path: ["d"], disposition: Disposition.CREATE, want: Want.FOLDER, access: {} });
+    const { entry, handle } = await open({ disposition: Disposition.CREATE });
+    for (const [i, extents] of [BASE, CHANGED].entries()) {
+      const { result } = await client.call({
+        case: "commit",
+        value: {
+          id: entry?.id ?? 0n,
+          handle,
+          baseGeneration: (entry?.generation ?? 0n) + BigInt(i),
+          size: BigInt(extents.reduce((n, e) => n + e.length, 0)),
+          extents,
+        },
+      });
+      expect(result.case).toBe("commit");
+    }
+    return open;
+  }
+
+  it("gives the whole list to a client that holds none, of the entry's Generation", async () => {
+    const open = await volumeOf();
+    const { entry, extents, handle } = await open({ extentsSince: 0n });
+    expect(handle).not.toBe(0n);
+    expect(extents).toMatchObject({ generation: entry?.generation, size: entry?.size });
+    expect(extents?.delta).toBeUndefined();
+    expect(plain(extents?.extents ?? [])).toEqual(plain(CHANGED));
+  });
+
+  it("gives what changed since the Generation the client holds", async () => {
+    const open = await volumeOf();
+    const generation = (await open({})).entry?.generation ?? 0n;
+    const { extents } = await open({ extentsSince: generation - 1n });
+    expect(extents).toMatchObject({ generation, extents: [], delta: { extents: 3000 } });
+    expect(plain(applied(BASE, extents?.delta?.splices ?? []))).toEqual(plain(CHANGED));
+    expect((await open({ extentsSince: generation })).extents).toMatchObject({ generation, delta: { splices: [], extents: 3000 } });
+  });
+
+  it.each<{ name: string; asked: Partial<Asked>; given: boolean }>([
+    { name: "an open to read", asked: { access: { read: true } }, given: true },
+    { name: "an open to write", asked: { access: { write: true } }, given: true },
+    { name: "an open-if of a file that's there", asked: { disposition: Disposition.OPEN_IF }, given: true },
+    { name: "a client that doesn't ask", asked: { extentsSince: undefined }, given: false },
+    { name: "an open only to delete", asked: { access: { delete: true } }, given: false },
+    { name: "an open for neither", asked: { access: {} }, given: false },
+    { name: "a file it creates", asked: { path: ["new"], disposition: Disposition.OPEN_IF }, given: false },
+    { name: "a folder", asked: { path: ["d"] }, given: false },
+    { name: "an overwrite", asked: { disposition: Disposition.OVERWRITE }, given: false },
+    { name: "an overwrite-if", asked: { disposition: Disposition.OVERWRITE_IF }, given: false },
+    { name: "a supersede", asked: { disposition: Disposition.SUPERSEDE }, given: false },
+  ])("for $name: $given", async ({ asked, given }) => {
+    const open = await volumeOf();
+    const { extents } = await open({ extentsSince: 0n, ...asked });
+    expect(extents !== undefined).toBe(given);
+  });
+
+  it("refuses a Generation beyond any there can be", async () => {
+    const open = await volumeOf();
+    await expect(open({ extentsSince: 1n << 60n })).rejects.toThrow("expected open, got error");
   });
 });

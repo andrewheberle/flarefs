@@ -2621,7 +2621,14 @@ type Open struct {
 	Share *Access `protobuf:"bytes,6,opt,name=share,proto3" json:"share,omitempty"`
 	// An open from Linux or macOS, which have no Share modes: its Handle shares
 	// read, write and delete.
-	Posix         bool `protobuf:"varint,7,opt,name=posix,proto3" json:"posix,omitempty"`
+	Posix bool `protobuf:"varint,7,opt,name=posix,proto3" json:"posix,omitempty"`
+	// Asks for the file's extents in the reply, which saves the GetExtents that
+	// a first read or write would wait for: the Generation of the file whose
+	// extents the client holds, as GetExtents's since_generation, or 0 if it
+	// holds none. Unset to get no extents. The client doesn't know which file
+	// the path names until the reply, so if that's another file than the one
+	// whose extents it holds, a delta in the reply is of no use to it.
+	ExtentsSince  *uint64 `protobuf:"varint,8,opt,name=extents_since,json=extentsSince,proto3,oneof" json:"extents_since,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2705,6 +2712,13 @@ func (x *Open) GetPosix() bool {
 	return false
 }
 
+func (x *Open) GetExtentsSince() uint64 {
+	if x != nil && x.ExtentsSince != nil {
+		return *x.ExtentsSince
+	}
+	return 0
+}
+
 // Read, write and delete, as an open's access or its Share mode. Windows'
 // FILE_READ_DATA and FILE_EXECUTE count as read, FILE_WRITE_DATA and
 // FILE_APPEND_DATA as write, and DELETE as delete. Other access, such as to
@@ -2777,7 +2791,14 @@ type OpenResult struct {
 	// The Handle registered for the open, never reused; 0 when there's none,
 	// because the open asks for none of read, write and delete, or only reads
 	// and shares all three (ADR 0006).
-	Handle        uint64 `protobuf:"varint,3,opt,name=handle,proto3" json:"handle,omitempty"`
+	Handle uint64 `protobuf:"varint,3,opt,name=handle,proto3" json:"handle,omitempty"`
+	// The file's extents, read in the same transaction as the Handle, so they're
+	// of the entry's Generation. Given only when extents_since was set and the
+	// open found a file, asks to read or write it, and didn't overwrite it: one
+	// it created or overwrote is empty. When the Generation became the content,
+	// and who made it, are left out. A server older than extents_since gives
+	// none, and the client then calls GetExtents.
+	Extents       *GetExtentsResult `protobuf:"bytes,4,opt,name=extents,proto3" json:"extents,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2831,6 +2852,13 @@ func (x *OpenResult) GetHandle() uint64 {
 		return x.Handle
 	}
 	return 0
+}
+
+func (x *OpenResult) GetExtents() *GetExtentsResult {
+	if x != nil {
+		return x.Extents
+	}
+	return nil
 }
 
 // Creates a file with its content, in one transaction (ADR 0050), as an Open
@@ -5358,7 +5386,7 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\aReadDir\x12\x16\n" +
 	"\x06folder\x18\x01 \x01(\x04R\x06folder\"<\n" +
 	"\rReadDirResult\x12+\n" +
-	"\aentries\x18\x01 \x03(\v2\x11.flarefs.v1.EntryR\aentries\"\x87\x02\n" +
+	"\aentries\x18\x01 \x03(\v2\x11.flarefs.v1.EntryR\aentries\"\xc3\x02\n" +
 	"\x04Open\x12\x12\n" +
 	"\x04path\x18\x01 \x03(\tR\x04path\x129\n" +
 	"\vdisposition\x18\x02 \x01(\x0e2\x17.flarefs.v1.DispositionR\vdisposition\x12$\n" +
@@ -5368,16 +5396,19 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"attributes\x12*\n" +
 	"\x06access\x18\x05 \x01(\v2\x12.flarefs.v1.AccessR\x06access\x12(\n" +
 	"\x05share\x18\x06 \x01(\v2\x12.flarefs.v1.AccessR\x05share\x12\x14\n" +
-	"\x05posix\x18\a \x01(\bR\x05posix\"J\n" +
+	"\x05posix\x18\a \x01(\bR\x05posix\x12(\n" +
+	"\rextents_since\x18\b \x01(\x04H\x00R\fextentsSince\x88\x01\x01B\x10\n" +
+	"\x0e_extents_since\"J\n" +
 	"\x06Access\x12\x12\n" +
 	"\x04read\x18\x01 \x01(\bR\x04read\x12\x14\n" +
 	"\x05write\x18\x02 \x01(\bR\x05write\x12\x16\n" +
-	"\x06delete\x18\x03 \x01(\bR\x06delete\"g\n" +
+	"\x06delete\x18\x03 \x01(\bR\x06delete\"\x9f\x01\n" +
 	"\n" +
 	"OpenResult\x12'\n" +
 	"\x05entry\x18\x01 \x01(\v2\x11.flarefs.v1.EntryR\x05entry\x12\x18\n" +
 	"\acreated\x18\x02 \x01(\bR\acreated\x12\x16\n" +
-	"\x06handle\x18\x03 \x01(\x04R\x06handle\"\xfb\x01\n" +
+	"\x06handle\x18\x03 \x01(\x04R\x06handle\x126\n" +
+	"\aextents\x18\x04 \x01(\v2\x1c.flarefs.v1.GetExtentsResultR\aextents\"\xfb\x01\n" +
 	"\n" +
 	"CreateFile\x12\x12\n" +
 	"\x04path\x18\x01 \x03(\tR\x04path\x12\x12\n" +
@@ -5788,30 +5819,31 @@ var file_flarefs_v1_flarefs_proto_depIdxs = []int32{
 	25, // 61: flarefs.v1.Open.access:type_name -> flarefs.v1.Access
 	25, // 62: flarefs.v1.Open.share:type_name -> flarefs.v1.Access
 	19, // 63: flarefs.v1.OpenResult.entry:type_name -> flarefs.v1.Entry
-	36, // 64: flarefs.v1.CreateFile.extents:type_name -> flarefs.v1.Extent
-	36, // 65: flarefs.v1.GetExtentsResult.extents:type_name -> flarefs.v1.Extent
-	42, // 66: flarefs.v1.GetExtentsResult.delta:type_name -> flarefs.v1.Delta
-	36, // 67: flarefs.v1.Commit.extents:type_name -> flarefs.v1.Extent
-	42, // 68: flarefs.v1.Commit.delta:type_name -> flarefs.v1.Delta
-	43, // 69: flarefs.v1.Delta.splices:type_name -> flarefs.v1.Splice
-	36, // 70: flarefs.v1.Splice.insert:type_name -> flarefs.v1.Extent
-	46, // 71: flarefs.v1.ListGenerationsResult.generations:type_name -> flarefs.v1.HistoricGeneration
-	46, // 72: flarefs.v1.ListGenerationsResult.current:type_name -> flarefs.v1.HistoricGeneration
-	50, // 73: flarefs.v1.ListDeletedResult.files:type_name -> flarefs.v1.DeletedFile
-	46, // 74: flarefs.v1.DeletedFile.newest:type_name -> flarefs.v1.HistoricGeneration
-	51, // 75: flarefs.v1.DeletedFile.folder:type_name -> flarefs.v1.DeletedFolder
-	54, // 76: flarefs.v1.RestoreFolderResult.folders:type_name -> flarefs.v1.RestoredFolder
-	19, // 77: flarefs.v1.RestoredFolder.entry:type_name -> flarefs.v1.Entry
-	59, // 78: flarefs.v1.ListHoldersResult.holders:type_name -> flarefs.v1.Holder
-	8,  // 79: flarefs.v1.RenewResult.usage:type_name -> flarefs.v1.Usage
-	2,  // 80: flarefs.v1.RenewResult.role:type_name -> flarefs.v1.Role
-	25, // 81: flarefs.v1.Holder.access:type_name -> flarefs.v1.Access
-	25, // 82: flarefs.v1.Holder.share:type_name -> flarefs.v1.Access
-	83, // [83:83] is the sub-list for method output_type
-	83, // [83:83] is the sub-list for method input_type
-	83, // [83:83] is the sub-list for extension type_name
-	83, // [83:83] is the sub-list for extension extendee
-	0,  // [0:83] is the sub-list for field type_name
+	38, // 64: flarefs.v1.OpenResult.extents:type_name -> flarefs.v1.GetExtentsResult
+	36, // 65: flarefs.v1.CreateFile.extents:type_name -> flarefs.v1.Extent
+	36, // 66: flarefs.v1.GetExtentsResult.extents:type_name -> flarefs.v1.Extent
+	42, // 67: flarefs.v1.GetExtentsResult.delta:type_name -> flarefs.v1.Delta
+	36, // 68: flarefs.v1.Commit.extents:type_name -> flarefs.v1.Extent
+	42, // 69: flarefs.v1.Commit.delta:type_name -> flarefs.v1.Delta
+	43, // 70: flarefs.v1.Delta.splices:type_name -> flarefs.v1.Splice
+	36, // 71: flarefs.v1.Splice.insert:type_name -> flarefs.v1.Extent
+	46, // 72: flarefs.v1.ListGenerationsResult.generations:type_name -> flarefs.v1.HistoricGeneration
+	46, // 73: flarefs.v1.ListGenerationsResult.current:type_name -> flarefs.v1.HistoricGeneration
+	50, // 74: flarefs.v1.ListDeletedResult.files:type_name -> flarefs.v1.DeletedFile
+	46, // 75: flarefs.v1.DeletedFile.newest:type_name -> flarefs.v1.HistoricGeneration
+	51, // 76: flarefs.v1.DeletedFile.folder:type_name -> flarefs.v1.DeletedFolder
+	54, // 77: flarefs.v1.RestoreFolderResult.folders:type_name -> flarefs.v1.RestoredFolder
+	19, // 78: flarefs.v1.RestoredFolder.entry:type_name -> flarefs.v1.Entry
+	59, // 79: flarefs.v1.ListHoldersResult.holders:type_name -> flarefs.v1.Holder
+	8,  // 80: flarefs.v1.RenewResult.usage:type_name -> flarefs.v1.Usage
+	2,  // 81: flarefs.v1.RenewResult.role:type_name -> flarefs.v1.Role
+	25, // 82: flarefs.v1.Holder.access:type_name -> flarefs.v1.Access
+	25, // 83: flarefs.v1.Holder.share:type_name -> flarefs.v1.Access
+	84, // [84:84] is the sub-list for method output_type
+	84, // [84:84] is the sub-list for method input_type
+	84, // [84:84] is the sub-list for extension type_name
+	84, // [84:84] is the sub-list for extension extendee
+	0,  // [0:84] is the sub-list for field type_name
 }
 
 func init() { file_flarefs_v1_flarefs_proto_init() }
@@ -5874,6 +5906,7 @@ func file_flarefs_v1_flarefs_proto_init() {
 	file_flarefs_v1_flarefs_proto_msgTypes[8].OneofWrappers = []any{}
 	file_flarefs_v1_flarefs_proto_msgTypes[10].OneofWrappers = []any{}
 	file_flarefs_v1_flarefs_proto_msgTypes[12].OneofWrappers = []any{}
+	file_flarefs_v1_flarefs_proto_msgTypes[18].OneofWrappers = []any{}
 	file_flarefs_v1_flarefs_proto_msgTypes[21].OneofWrappers = []any{}
 	file_flarefs_v1_flarefs_proto_msgTypes[29].OneofWrappers = []any{}
 	file_flarefs_v1_flarefs_proto_msgTypes[32].OneofWrappers = []any{}

@@ -93,10 +93,13 @@ export function getExtents(sql: SqlStorage, id: number): Content {
   };
 }
 
-/** A file's content, whole, or as what changed since a Generation the client holds. */
-export type ContentSince =
-  | ({ readonly kind: "whole" } & Content)
-  | { readonly kind: "delta"; readonly generation: number; readonly size: number; readonly delta: Delta; readonly made: Made };
+/** A file's extents, whole, or as what changed since a Generation the client holds. */
+export type ExtentsSince =
+  | { readonly kind: "whole"; readonly generation: number; readonly size: number; readonly extents: Extent[] }
+  | { readonly kind: "delta"; readonly generation: number; readonly size: number; readonly delta: Delta };
+
+/** {@link ExtentsSince}, with when the Generation became the file's content, and who made it. */
+export type ContentSince = ExtentsSince & { readonly made: Made };
 
 /**
  * Returns file `id`'s content, as {@link getExtents} does, or what changed in
@@ -106,17 +109,27 @@ export type ContentSince =
  * @throws {@link Refusal} as {@link getExtents} does.
  */
 export function getExtentsSince(sql: SqlStorage, id: number, since: number): ContentSince {
-  const { generation, size } = fileById(sql, id);
+  return { ...extentsSince(sql, fileById(sql, id), since), made: currentGeneration(sql, id) };
+}
+
+/**
+ * Returns the extents of `file`'s current Generation, or what changed in them
+ * since Generation `since`, as {@link getExtentsSince} does. `file` is as it
+ * was read in the same transaction.
+ */
+export function extentsSince(sql: SqlStorage, file: Pick<Entry, "id" | "generation" | "size">, since: number): ExtentsSince {
+  const { id, generation, size } = file;
   const read = pageReader(sql);
   const before = openBase(sql, id, since, read);
   if (before.length > 0) {
-    const after = openBase(sql, id, generation, read);
+    // Most opens of a file the client has used before are at the Generation it holds.
+    const after = since === generation ? before : openBase(sql, id, generation, read);
     const splices = splicesBetween(before, after);
     if (splices !== null) {
-      return { kind: "delta", generation, size, delta: { splices, extents: after.length }, made: currentGeneration(sql, id) };
+      return { kind: "delta", generation, size, delta: { splices, extents: after.length } };
     }
   }
-  return { kind: "whole", ...getExtents(sql, id) };
+  return { kind: "whole", generation, size, extents: readExtents(sql, id, generation) };
 }
 
 /**

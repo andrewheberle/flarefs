@@ -156,7 +156,7 @@ func TestNamespaceCalls(t *testing.T) {
 				return h.Close()
 			},
 			want: []*flarefsv1.ClientMessage{
-				call(posix(&flarefsv1.Open{Path: []string{"Docs", "a.txt"}, Disposition: flarefsv1.Disposition_DISPOSITION_OPEN, Want: flarefsv1.Want_WANT_FILE, Access: &flarefsv1.Access{Write: true}})),
+				call(posix(&flarefsv1.Open{Path: []string{"Docs", "a.txt"}, Disposition: flarefsv1.Disposition_DISPOSITION_OPEN, Want: flarefsv1.Want_WANT_FILE, Access: &flarefsv1.Access{Write: true}, ExtentsSince: proto.Uint64(0)})),
 				call(&flarefsv1.Release{Handle: 77}),
 			},
 		},
@@ -168,7 +168,7 @@ func TestNamespaceCalls(t *testing.T) {
 				return err
 			},
 			want: []*flarefsv1.ClientMessage{
-				call(posix(&flarefsv1.Open{Path: []string{"Docs", "a.txt"}, Disposition: flarefsv1.Disposition_DISPOSITION_OPEN, Want: flarefsv1.Want_WANT_FILE, Access: &flarefsv1.Access{Read: true, Write: true}})),
+				call(posix(&flarefsv1.Open{Path: []string{"Docs", "a.txt"}, Disposition: flarefsv1.Disposition_DISPOSITION_OPEN, Want: flarefsv1.Want_WANT_FILE, Access: &flarefsv1.Access{Read: true, Write: true}, ExtentsSince: proto.Uint64(0)})),
 			},
 		},
 		{
@@ -184,7 +184,7 @@ func TestNamespaceCalls(t *testing.T) {
 				return nil
 			},
 			want: []*flarefsv1.ClientMessage{
-				call(posix(&flarefsv1.Open{Path: []string{"Docs", "a.txt"}, Disposition: flarefsv1.Disposition_DISPOSITION_OPEN, Want: flarefsv1.Want_WANT_FILE, Access: &flarefsv1.Access{Write: true}})),
+				call(posix(&flarefsv1.Open{Path: []string{"Docs", "a.txt"}, Disposition: flarefsv1.Disposition_DISPOSITION_OPEN, Want: flarefsv1.Want_WANT_FILE, Access: &flarefsv1.Access{Write: true}, ExtentsSince: proto.Uint64(0)})),
 				call(&flarefsv1.Release{Handle: 77}),
 			},
 			check: func(t *testing.T, f *FS) {
@@ -228,7 +228,7 @@ func TestNamespaceCalls(t *testing.T) {
 				return err
 			},
 			want: []*flarefsv1.ClientMessage{
-				call(posix(&flarefsv1.Open{Path: []string{"Docs", "a.txt"}, Disposition: flarefsv1.Disposition_DISPOSITION_OPEN_IF, Want: flarefsv1.Want_WANT_FILE, Access: &flarefsv1.Access{Write: true}})),
+				call(posix(&flarefsv1.Open{Path: []string{"Docs", "a.txt"}, Disposition: flarefsv1.Disposition_DISPOSITION_OPEN_IF, Want: flarefsv1.Want_WANT_FILE, Access: &flarefsv1.Access{Write: true}, ExtentsSince: proto.Uint64(0)})),
 			},
 		},
 		{
