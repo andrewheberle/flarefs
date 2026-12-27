@@ -10,7 +10,9 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
@@ -696,6 +698,212 @@ func TestHistoryLeavesAFoldersTimeAfterARollback(t *testing.T) {
 			}
 		})
 	}
+}
+
+// historyConns gives the history command connections to a historyServer. The
+// first drops as the call named dropsAt is sent, with the Volume rolled back if
+// rollsBack is set, and interrupt is called as the call named interruptsAt is.
+type historyConns struct {
+	*historyServer
+	dropsAt, interruptsAt string
+	rollsBack             bool
+	interrupt             context.CancelFunc
+	// conns counts the connections made.
+	conns int
+}
+
+func (d *historyConns) Dial(context.Context) (session.Transport, error) {
+	d.conns++
+	return &historyConn{d: d, n: d.conns, replies: make(chan []byte, 100), closed: make(chan struct{})}, nil
+}
+
+// historyConn is the nth connection historyConns made.
+type historyConn struct {
+	d       *historyConns
+	n       int
+	replies chan []byte
+	closed  chan struct{}
+	once    sync.Once
+}
+
+func (c *historyConn) Read(ctx context.Context) ([]byte, error) {
+	select {
+	case b := <-c.replies:
+		return b, nil
+	case <-c.closed:
+		return nil, errors.New("the connection dropped")
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (c *historyConn) Write(ctx context.Context, b []byte) error {
+	var m flarefsv1.ClientMessage
+	if err := proto.Unmarshal(b, &m); err != nil {
+		return err
+	}
+	kind := session.CallKind(&m)
+	if c.n == 1 && kind == c.d.dropsAt {
+		_ = c.Close()
+	}
+	select {
+	case <-c.closed:
+		return errors.New("the connection dropped")
+	default:
+	}
+	var reply *flarefsv1.Reply
+	if m.GetHello() != nil {
+		incarnation := "one"
+		if c.n > 1 && c.d.rollsBack {
+			incarnation = "two"
+		}
+		reply = &flarefsv1.Reply{Result: &flarefsv1.Reply_Hello{Hello: &flarefsv1.HelloResult{
+			Session: fmt.Sprintf("s%d", c.n), Incarnation: []byte(incarnation), CacheKey: bytes.Repeat([]byte{7}, session.CacheKeyLength),
+		}}}
+	} else {
+		var err error
+		reply, err = c.d.Call(ctx, &m)
+		var refusal *session.RefusalError
+		if errors.As(err, &refusal) {
+			reply = refusedWith(refusal.Code)
+		} else if err != nil {
+			return err
+		}
+	}
+	if kind == c.d.interruptsAt {
+		c.d.interrupt()
+	}
+	reply.Id = m.GetId()
+	b, err := proto.Marshal(&flarefsv1.ServerMessage{Kind: &flarefsv1.ServerMessage_Reply{Reply: reply}})
+	if err != nil {
+		return err
+	}
+	c.replies <- b
+	return nil
+}
+
+// Credential is the token it was opened with, so that the Session has none to
+// renew.
+func (c *historyConn) Credential() string { return testAccess }
+
+func (c *historyConn) Ping(context.Context) error { return nil }
+
+func (c *historyConn) Close() error {
+	c.once.Do(func() { close(c.closed) })
+	return nil
+}
+
+// history runs the history command with args after the server and the Volume,
+// and returns what it printed to stdout.
+func (d *historyConns) history(ctx context.Context, args ...string) (string, error) {
+	var out bytes.Buffer
+	env := fakeEnv(true, &bytes.Buffer{})
+	env.stdout = &out
+	env.newDialer = func(mountConfig) session.Dialer { return d }
+	err := run(ctx, append([]string{"history", "https://flarefs.example.com", "home"}, args...), env)
+	return out.String(), err
+}
+
+// TestHistoryRestoreNoticesARollback drops the connection as a call that tidies
+// up after a restore is sent. With the same Incarnation after, the restore ends
+// as it would have. With another, it says so, as the Rollback may have undone
+// the restore (ADR 0027).
+func TestHistoryRestoreNoticesARollback(t *testing.T) {
+	inFolder := historyServer{deleted: deletedFiles()[2:], restoredFolders: []*flarefsv1.RestoredFolder{{Entry: &flarefsv1.Entry{Id: 51, WrittenNs: 51e9}, Recorded: true}}}
+	refused := historyServer{refuseRestore: flarefsv1.Code_CODE_NOT_FOUND}
+	for _, tt := range []struct {
+		name    string
+		server  historyServer
+		dropsAt string
+		args    []string
+		// says is what it prints if the Volume wasn't rolled back, or nothing
+		// if the restore is refused.
+		says string
+	}{
+		{name: "in place", dropsAt: "release", args: []string{"Docs/report.docx", "--restore", "12:4"}, says: "Restored 12:4 to Docs/report.docx\n"},
+		{name: "beside", dropsAt: "release", args: []string{"Docs/report.docx", "--restore", "12:4", "--beside"}, says: "Restored 12:4 to Docs/report (restored 12-4).docx\n"},
+		{name: "as JSON", dropsAt: "release", args: []string{"Docs/report.docx", "--restore", "12:4", "--json"}, says: `{"generation":"12:4","path":"Docs/report.docx"}` + "\n"},
+		{name: "a deleted file", server: inFolder, dropsAt: "release", args: []string{"--deleted", "/", "--restore", "12"}, says: "Restored deleted file 12, as 9:3, to Docs/Old/report.docx\n"},
+		{name: "a deleted file, at its folder's time", server: inFolder, dropsAt: "set_info", args: []string{"--deleted", "/", "--restore", "12"}, says: "Restored deleted file 12, as 9:3, to Docs/Old/report.docx\n"},
+		{name: "refused", server: refused, dropsAt: "set_delete", args: []string{"Docs/report.docx", "--restore", "12:4", "--beside"}},
+	} {
+		for _, rollsBack := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, rolled back %t", tt.name, rollsBack), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					server := tt.server
+					d := &historyConns{historyServer: &server, dropsAt: tt.dropsAt, rollsBack: rollsBack}
+					out, err := d.history(t.Context(), tt.args...)
+					if d.conns != 2 {
+						t.Errorf("%d connections, want 2", d.conns)
+					}
+					switch {
+					case rollsBack:
+						if !errors.Is(err, errRolledBack) || exitStatus(err) != 1 {
+							t.Errorf("err = %v, want %v, with exit status 1", err, errRolledBack)
+						}
+						if out != "" {
+							t.Errorf("printed %q, want nothing", out)
+						}
+					case tt.says == "":
+						if !isRefusal(flarefsv1.Code_CODE_NOT_FOUND)(err) || out != "" {
+							t.Errorf("err = %v and printed %q, want the refusal and nothing", err, out)
+						}
+					case err != nil || out != tt.says:
+						t.Errorf("err = %v and printed %q, want %q", err, out, tt.says)
+					}
+				})
+			})
+		}
+	}
+}
+
+// answeringServer ends the command as openSession does for a Rollback, just
+// after the call named at was answered.
+type answeringServer struct {
+	*historyServer
+	at   string
+	stop context.CancelCauseFunc
+}
+
+func (s *answeringServer) Call(ctx context.Context, msg *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
+	reply, err := s.historyServer.Call(ctx, msg)
+	if session.CallKind(msg) == s.at {
+		s.stop(errRolledBack)
+	}
+	return reply, err
+}
+
+// TestHistoryRestoresNoFolderAfterARollback checks that a folder isn't reported
+// as restored if the Volume was rolled back since the server's answer, which no
+// call follows.
+func TestHistoryRestoresNoFolderAfterARollback(t *testing.T) {
+	ctx, stop := context.WithCancelCause(t.Context())
+	defer stop(nil)
+	folder := deletedFolder()
+	s := &answeringServer{at: "restore_folder", stop: stop, historyServer: &historyServer{deleted: []*flarefsv1.DeletedFile{folder}}}
+	var out bytes.Buffer
+	err := rolledBack(ctx, runHistory(ctx, s, historyConfig{deleted: &deletedConfig{restore: folder.GetId()}}, &out))
+	if !errors.Is(err, errRolledBack) || out.Len() != 0 {
+		t.Errorf("err = %v and printed %q, want %v and nothing", err, out.String(), errRolledBack)
+	}
+}
+
+// TestHistoryRestoreInterrupted checks that a restore stopped as Ctrl-C does
+// still releases its Handle. A call that has been sent is waited for, so the
+// restore is reported too.
+func TestHistoryRestoreInterrupted(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, interrupt := context.WithCancel(t.Context())
+		defer interrupt()
+		d := &historyConns{historyServer: &historyServer{}, interruptsAt: "restore", interrupt: interrupt}
+		out, err := d.history(ctx, "Docs/report.docx", "--restore", "12:4")
+		if want := "Restored 12:4 to Docs/report.docx\n"; err != nil || out != want {
+			t.Errorf("err = %v and printed %q, want %q", err, out, want)
+		}
+		if got := d.find("release").GetRelease().GetHandle(); got != 77 {
+			t.Errorf("calls %v, want Handle 77 released", d.kinds())
+		}
+	})
 }
 
 func TestNewHistoryConfigDeleted(t *testing.T) {
