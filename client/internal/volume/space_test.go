@@ -873,3 +873,55 @@ func TestNothingCountedForAnEarlierVersion(t *testing.T) {
 		})
 	}
 }
+
+// TestLateWritesStopCountingOnceLeft has late writes to a file that another
+// Session then shrinks. Once this machine goes on to the new version, they're
+// an earlier version's, to be saved as a Conflicted copy, so another file can
+// use the space before that save.
+func TestLateWritesStopCountingOnceLeft(t *testing.T) {
+	tests := []struct {
+		name string
+		do   func(t *testing.T, fsys *FS, view vfs.Handle)
+	}{
+		{"by an open to read", func(t *testing.T, fsys *FS, _ vfs.Handle) { mustOpen(t, fsys, classicRead) }},
+		{"by an open to write", func(t *testing.T, fsys *FS, _ vfs.Handle) { mustOpen(t, fsys, classicWrite) }},
+		{"by a later late write", func(t *testing.T, _ *FS, view vfs.Handle) { mustWrite(t, view, "later", 0) }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newServer()
+			c := &thenElsewhere{server: s}
+			v := testVolumeOn(t, c, s, t.TempDir())
+			find(t, v, "Docs", "a.txt")
+			tellUsage(v, s)
+			fsys := v.cur.Load().fs
+			_, view := mustOpen(t, fsys, classicWrite)
+			_, w := mustOpen(t, fsys, classicWrite)
+			mustWrite(t, view, strings.Repeat("x", 50), 0)
+			if err := view.Cleanup(t.Context(), false); err != nil {
+				t.Fatal(err)
+			}
+			mustWrite(t, w, "yy", 0)
+			c.elsewhere = func() { mustWrite(t, view, "late", 0) }
+			c.is = func(m *flarefsv1.ClientMessage) bool { return m.GetCommit() != nil }
+			if err := errors.Join(w.Cleanup(t.Context(), false), w.Close()); err != nil {
+				t.Fatal(err)
+			}
+			s.commitElsewhere(3, []byte("tt"))
+			tellUsage(v, s)
+			v.Apply([]*flarefsv1.Change{s.contentChange(3)})
+			tt.do(t, fsys, view)
+			if got := v.Space().Free; got != 86 {
+				t.Errorf("%d bytes free, want 86, with 14 of 100 used", got)
+			}
+			_, other, err := v.Create(t.Context(), 2, "b.txt", vfs.CreateOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = other.Close() }()
+			if _, err := other.WriteAt(t.Context(), bytes.Repeat([]byte("o"), 86), 0); err != nil {
+				t.Errorf("a write to another file, of what's free: %v", err)
+			}
+		})
+	}
+}

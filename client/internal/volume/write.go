@@ -160,6 +160,7 @@ func (f *FS) acquire(id, gen uint64) (c *work.Copy, behind bool) {
 		f.work.Release(c)
 		c, behind = f.work.AcquireAt(id, gen)
 	}
+	f.resettle(id)
 	return c, behind
 }
 
@@ -586,6 +587,7 @@ func (h *handle) leaveIfMovedOn(ctx context.Context) {
 		return
 	}
 	h.fs.work.LeaveCopy(h.copy, gen)
+	h.fs.resettle(h.id)
 }
 
 // older reports whether the Working copy is an older version's.

@@ -223,7 +223,9 @@ func (s *space) fitsLocked(g *growth) bool {
 // resized counts again the tracked files whose new sizes the changes bring,
 // from a push or a reconnect's catch-up (#748). It's called once the cache has
 // the changes, so that a file tracked meanwhile finds them there
-// (growthLocked). It doesn't block, and makes no calls.
+// (growthLocked). It counts from the sizes last noted, not from the Working
+// copies: the Dir's lock can be held while the disk is asked, and this runs on
+// the Session's reading goroutine.
 func (f *FS) resized(changes []*flarefsv1.Change) {
 	s := &f.space
 	s.mu.Lock()
@@ -235,7 +237,7 @@ func (f *FS) resized(changes []*flarefsv1.Change) {
 			continue
 		}
 		g.commit(e.GetGeneration(), e.GetSize())
-		s.settleLocked(id, g, f.growthOf(id))
+		s.recountLocked(g)
 	}
 }
 
@@ -263,8 +265,9 @@ func (f *FS) savedCopy(id, gen, committed uint64, c *work.Copy) {
 }
 
 // resettle sets the file id's growth from its current Working copy, if it's
-// tracked: the changes of an earlier version's, which may have been counted
-// while that was current, have been saved elsewhere.
+// tracked, once another may have become current, or an earlier version's
+// changes were saved elsewhere: those may have been counted while that was
+// current. A reservation is kept.
 func (f *FS) resettle(id uint64) {
 	s := &f.space
 	s.mu.Lock()
