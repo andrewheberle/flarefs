@@ -60,18 +60,19 @@ func (d *WebSocketDialer) Dial(ctx context.Context) (Transport, error) {
 		return nil, fmt.Errorf("getting the token: %w", err)
 	}
 	t, status, err := d.dial(ctx, token)
-	if status != http.StatusUnauthorized {
-		d.renewedInVain.Store(0)
-	} else if vain := d.renewedInVain.Load(); vain == 0 || time.Since(time.Unix(0, vain)) >= renewAgainAfter {
+	if vain := d.renewedInVain.Load(); status == http.StatusUnauthorized && (vain == 0 || time.Since(time.Unix(0, vain)) >= renewAgainAfter) {
 		if token, err = d.Tokens.Refresh(ctx, token); err != nil {
 			return nil, fmt.Errorf("renewing the refused token: %w", err)
 		}
 		t, status, err = d.dial(ctx, token)
 		if status == http.StatusUnauthorized {
 			d.renewedInVain.Store(time.Now().UnixNano())
-		} else {
-			d.renewedInVain.Store(0)
 		}
+	}
+	// No answer at all, as when the network is down, says nothing about the
+	// token.
+	if answered := err == nil || status != 0; answered && status != http.StatusUnauthorized {
+		d.renewedInVain.Store(0)
 	}
 	return t, err
 }

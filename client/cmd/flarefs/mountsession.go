@@ -40,7 +40,8 @@ type mountSession struct {
 	// tokens is the sign-in, or nil with a service key, whose mount ends
 	// when it's refused.
 	tokens *oauth.Source
-	// open opens a Session, which tells ended of its end.
+	// open opens a Session, which tells opened of itself first, and ended of
+	// its end.
 	open func(context.Context, openOptions) (*session.Session, error)
 	// setUp does what waits for the first Session: it unlocks the caches,
 	// and applies the Device settings.
@@ -103,7 +104,29 @@ func (m *mountSession) start(ctx context.Context) error {
 	return err
 }
 
-// use makes s the mount's Session, and lets the file system's calls through
+// opened is for a Session's OnOpen. If the mount has been signed in before,
+// it goes on with s from here, as after a reconnect. That's before s can
+// connect again by itself: if it did first, its own Reconnected would come
+// before this one, which would then take the Handles s kept for lost ones.
+func (m *mountSession) opened(s *session.Session) {
+	if m.resumed {
+		m.adopt(s)
+		// Unless it was resumed, it has none of the last one's Handles.
+		m.fsys.Reconnected(s.Info().Resumed)
+	}
+}
+
+// adopt has the mount's calls go to s.
+func (m *mountSession) adopt(s *session.Session) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if old := m.caller.s.Load(); old != nil {
+		m.past = append(m.past, old)
+	}
+	m.caller.s.Store(s)
+}
+
+// use makes s the mount's Session, unless opened has, and lets the file system's calls through
 // if the mount hasn't been shut out since signOuts, which it reports.
 // Otherwise it closes s. It closes s if it fails, too.
 func (m *mountSession) use(s *session.Session, signOuts uint64) (letIn bool, err error) {
@@ -114,20 +137,13 @@ func (m *mountSession) use(s *session.Session, signOuts uint64) (letIn bool, err
 		}
 		m.ready = true
 	}
-	m.mu.Lock()
-	if old := m.caller.s.Load(); old != nil {
-		m.past = append(m.past, old)
-	}
-	// Before Reconnected, whose calls to register Handles again go at once.
-	m.caller.s.Store(s)
-	m.mu.Unlock()
-	if m.resumed {
-		// Unless it was resumed, it has none of the last one's Handles.
-		m.fsys.Reconnected(s.Info().Resumed)
-	} else if err := m.fsys.Recover(m.ctx); err != nil {
+	if !m.resumed {
+		m.adopt(s)
 		// Before any file is opened. If the mount is shut out meanwhile,
 		// it's done again at the next Session.
-		m.log.Error("can't look for changes a crash left", logattr.Local("err", err))
+		if err := m.fsys.Recover(m.ctx); err != nil {
+			m.log.Error("can't look for changes a crash left", logattr.Local("err", err))
+		}
 	}
 	if !m.fsys.SignIn(signOuts) {
 		_ = s.Close()

@@ -183,6 +183,12 @@ type Config struct {
 	// set, everything cached before may be stale, as pushes were missed. It
 	// must not block for long or make calls.
 	OnHello func(Info)
+	// OnOpen is called once, before Open returns, with the Session it then
+	// returns, which can make calls. However soon the connection drops, the
+	// Session connects again, and calls OnReconnect, only after OnOpen has
+	// returned. It must not call Close, or wait for a call: that could wait
+	// for a reconnect.
+	OnOpen func(*Session)
 	// OnReconnect is called after the Session has connected again, before
 	// any call is sent on the new connection. resumed says the
 	// reconnect resumed the Session (ADR 0040), keeping every Handle that
@@ -376,6 +382,9 @@ func Open(ctx context.Context, cfg Config) (*Session, error) {
 	}
 	s.conn, s.info = conn, info
 	close(s.up)
+	if cfg.OnOpen != nil {
+		cfg.OnOpen(s)
+	}
 	go s.supervise(conn)
 	return s, nil
 }

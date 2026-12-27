@@ -222,7 +222,7 @@ func (f *FS) registerOne(ctx context.Context, round uint64, h *handle) error {
 		f.releaseQuietly(ctx, r.GetHandle())
 		err = fmt.Errorf("another file has its name: %w", fs.ErrNotExist)
 	}
-	if err != nil && code(err) == flarefsv1.Code_CODE_UNSPECIFIED && !errors.Is(err, fs.ErrNotExist) {
+	if err != nil && !refusedOpen(err) {
 		return err
 	}
 

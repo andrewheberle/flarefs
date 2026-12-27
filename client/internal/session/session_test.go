@@ -1040,14 +1040,27 @@ func TestOnEnd(t *testing.T) {
 				defer mu.Unlock()
 				return slices.Clone(ends)
 			}
+			opened := make(chan *Session, 1)
 			cfg.OnEnd = func(err error) {
-				// Long enough for a call to fail first, if it could.
-				time.Sleep(20 * time.Millisecond)
+				// What a waiting call fails by.
+				s := <-opened
+				s.mu.Lock()
+				over, up := s.err, s.up
+				s.mu.Unlock()
+				select {
+				case <-up:
+					t.Error("OnEnd was called after the calls waiting were let go")
+				default:
+				}
+				if over != nil {
+					t.Errorf("OnEnd was called once calls fail with %v", over)
+				}
 				mu.Lock()
 				defer mu.Unlock()
 				ends = append(ends, err)
 			}
 			s := open(t, cfg)
+			opened <- s
 			tt.fail(f)
 			nextConn(t, f).drop()
 			_, err := s.Call(t.Context(), lookup("x"))
@@ -1066,6 +1079,33 @@ func TestOnEnd(t *testing.T) {
 				t.Errorf("OnEnd was given %v by the time the call failed with %v; want the refusal, once", got, err)
 			}
 		})
+	}
+}
+
+// TestOnOpenComesBeforeAReconnect checks that a Session whose connection drops
+// as it's opened connects again only once OnOpen has returned.
+func TestOnOpenComesBeforeAReconnect(t *testing.T) {
+	f := newFakeServer()
+	cfg := testConfig(f)
+	reconnected := make(chan struct{})
+	cfg.OnReconnect = func(bool) { close(reconnected) }
+	var given *Session
+	cfg.OnOpen = func(s *Session) {
+		given = s
+		nextConn(t, f).drop()
+		select {
+		case <-reconnected:
+			t.Error("OnReconnect was called before OnOpen returned")
+		case <-time.After(50 * time.Millisecond): // only a wrong order ends it sooner
+		}
+	}
+	if s := open(t, cfg); s != given {
+		t.Error("OnOpen was given another Session than Open returned")
+	}
+	select {
+	case <-reconnected:
+	case <-time.After(10 * time.Second):
+		t.Error("no reconnect 10 s after OnOpen returned")
 	}
 }
 

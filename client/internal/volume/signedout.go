@@ -183,8 +183,15 @@ func (o op) cutShort(err error) error {
 // the client's protocol version at a reconnect's Hello, which ends the
 // Session and fails the calls waiting for it.
 func refusedCall(err error) bool {
-	var r *session.RefusalError
-	return errors.As(err, &r) && r.Code != flarefsv1.Code_CODE_UNSUPPORTED_PROTOCOL
+	c := code(err)
+	return c != flarefsv1.Code_CODE_UNSPECIFIED && c != flarefsv1.Code_CODE_UNSUPPORTED_PROTOCOL
+}
+
+// refusedOpen reports whether err, from opening a file by its path, is about
+// that file, which the server refused or which has gone. Any other may pass,
+// so the file can be tried again on the next connection.
+func refusedOpen(err error) bool {
+	return refusedCall(err) || errors.Is(err, fs.ErrNotExist)
 }
 
 // over returns why the mount is shut out if it was since the call began, even
@@ -404,7 +411,7 @@ func (u unsavedCopy) saveClosed(ctx context.Context, c *work.Copy) error {
 			return err
 		case err == nil:
 			_ = h.Close()
-		case code(err) == flarefsv1.Code_CODE_UNSPECIFIED && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, vfs.ErrDeletePending):
+		case !refusedOpen(err) && !errors.Is(err, vfs.ErrDeletePending):
 			return err
 		}
 		refused = err

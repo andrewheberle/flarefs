@@ -481,6 +481,7 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 			OnUsage:          fsys.SetUsage,
 			Handles:          fsys.ResumeHandles,
 			OnHello:          hello.hello,
+			OnOpen:           sessions.opened,
 			OnReconnect:      fsys.Reconnected,
 			OnEnd:            sessions.ended,
 			Tokens:           sessionTokenSource(cfg),

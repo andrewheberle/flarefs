@@ -341,12 +341,16 @@ func TestWebSocketDialerRenewsARefusedToken(t *testing.T) {
 
 // TestWebSocketDialerRefusedAfterRenewing checks that a server that refuses
 // renewed tokens too gets one request for each later dial, with no renewal,
-// until it lets one in, answers otherwise, or renewAgainAfter has passed.
+// until it lets one in, answers otherwise, or renewAgainAfter has passed. A
+// dial that gets no answer changes nothing.
 func TestWebSocketDialerRefusedAfterRenewing(t *testing.T) {
 	var requests atomic.Int32
-	var letsIn, unknown atomic.Bool
+	var letsIn, unknown, down atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
+		if down.Load() {
+			panic(http.ErrAbortHandler) // drops the connection
+		}
 		if unknown.Load() {
 			http.NotFound(w, r)
 			return
@@ -360,6 +364,8 @@ func TestWebSocketDialerRefusedAfterRenewing(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
+	// Or the HTTP client itself tries again on a reused connection that drops.
+	srv.Config.SetKeepAlivesEnabled(false)
 	server, err := url.Parse(srv.URL)
 	if err != nil {
 		t.Fatal(err)
@@ -374,7 +380,7 @@ func TestWebSocketDialerRefusedAfterRenewing(t *testing.T) {
 		if err == nil {
 			_ = tr.Close()
 		}
-		if letsIn.Load() != (err == nil) || err != nil && !errors.Is(err, ErrRejected) {
+		if letsIn.Load() != (err == nil) || err != nil && errors.Is(err, ErrRejected) == down.Load() {
 			t.Errorf("Dial = %v with the server letting it in: %t", err, letsIn.Load())
 		}
 		if n, r := requests.Load(), tokens.refreshes.Load(); n != wantRequests || r != wantRefreshes {
@@ -383,6 +389,10 @@ func TestWebSocketDialerRefusedAfterRenewing(t *testing.T) {
 	}
 	dial(2, 1)
 	dial(1, 0)
+	dial(1, 0)
+	down.Store(true)
+	dial(1, 0)
+	down.Store(false)
 	dial(1, 0)
 	letsIn.Store(true)
 	dial(1, 0)
