@@ -255,6 +255,15 @@ describe("the Rollback route", () => {
     };
   }
 
+  it("goes back to a time 29 days ago, within the 30 days the docs promise", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const ms = Date.now() - 29 * 24 * 60 * 60 * 1000;
+    const begin = vi.fn<RollbackSteps["begin"]>(() => Promise.resolve(begun));
+    const response = await serveAdmin(rollbackRequest("dev", { time: new Date(ms).toISOString() }), TEST_ADMIN_TOKEN, [volumeWith({ begin })]);
+    expect(response.status).toBe(200);
+    expect(begin).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ms }));
+  });
+
   it("tries the second step again, and restarts again an object that hadn't gone back", async () => {
     vi.spyOn(console, "log").mockImplementation(() => undefined);
     const restarts: string[] = [];
