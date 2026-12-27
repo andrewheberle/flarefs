@@ -147,11 +147,20 @@ func (c *historyCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, ar
 		return err
 	}
 	defer func() { _ = s.Close() }()
-	return rolledBack(ctx, runHistory(ctx, s, cfg, c.env.stdout))
+	err = rolledBack(ctx, runHistory(ctx, s, cfg, c.env.stdout))
+	if errors.Is(err, errRolledBack) && (cfg.restore != nil || cfg.deleted != nil && cfg.deleted.restore != 0) {
+		return errHistoryRolledBack
+	}
+	return err
 }
 
 // errRolledBack ends a command whose Volume was rolled back while it ran.
 var errRolledBack = errors.New("the Volume was rolled back while this ran, so what it found may be out of date: run it again")
+
+// errHistoryRolledBack ends a restore from history whose Volume was rolled back
+// while it ran. Unlike errRolledBack it doesn't say to run it again, as the ID
+// it was given may now be another file's.
+var errHistoryRolledBack = errors.New("the Volume was rolled back while this ran, so the restore may have been undone, and the IDs in an earlier listing may now be other files': list the history again, and check what to restore")
 
 // rolledBack returns errRolledBack in place of err, if err came of
 // openSession stopping ctx for a Rollback.

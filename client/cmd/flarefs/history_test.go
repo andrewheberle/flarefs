@@ -786,10 +786,10 @@ func (d *historyConns) history(ctx context.Context, args ...string) (string, err
 	return out.String(), err
 }
 
-// TestHistoryRestoreNoticesARollback drops the connection as a call that tidies
-// up after a restore is sent. With the same Incarnation after, the restore ends
-// as it would have. With another, it says so, as the Rollback may have undone
-// the restore (ADR 0027).
+// TestHistoryRestoreNoticesARollback drops the connection as a call a restore
+// makes is sent, most of them those that tidy up after it. With the same
+// Incarnation after, the restore ends as it would have. With another, it says
+// so, as the Rollback may have undone the restore (ADR 0027).
 func TestHistoryRestoreNoticesARollback(t *testing.T) {
 	inFolder := historyServer{deleted: deletedFiles()[2:], restoredFolders: []*flarefsv1.RestoredFolder{{Entry: &flarefsv1.Entry{Id: 51, WrittenNs: 51e9}, Recorded: true}}}
 	refused := historyServer{refuseRestore: flarefsv1.Code_CODE_NOT_FOUND}
@@ -806,6 +806,7 @@ func TestHistoryRestoreNoticesARollback(t *testing.T) {
 		{name: "beside", dropsAt: "release", args: []string{"Docs/report.docx", "--restore", "12:4", "--beside"}, says: "Restored 12:4 to Docs/report (restored 12-4).docx\n"},
 		{name: "as JSON", dropsAt: "release", args: []string{"Docs/report.docx", "--restore", "12:4", "--json"}, says: `{"generation":"12:4","path":"Docs/report.docx"}` + "\n"},
 		{name: "a deleted file", server: inFolder, dropsAt: "release", args: []string{"--deleted", "/", "--restore", "12"}, says: "Restored deleted file 12, as 9:3, to Docs/Old/report.docx\n"},
+		{name: "a deleted file, before it's restored", server: inFolder, dropsAt: "open", args: []string{"--deleted", "/", "--restore", "12"}, says: "Restored deleted file 12, as 9:3, to Docs/Old/report.docx\n"},
 		{name: "a deleted file, at its folder's time", server: inFolder, dropsAt: "set_info", args: []string{"--deleted", "/", "--restore", "12"}, says: "Restored deleted file 12, as 9:3, to Docs/Old/report.docx\n"},
 		{name: "refused", server: refused, dropsAt: "set_delete", args: []string{"Docs/report.docx", "--restore", "12:4", "--beside"}},
 	} {
@@ -820,8 +821,8 @@ func TestHistoryRestoreNoticesARollback(t *testing.T) {
 					}
 					switch {
 					case rollsBack:
-						if !errors.Is(err, errRolledBack) || exitStatus(err) != 1 {
-							t.Errorf("err = %v, want %v, with exit status 1", err, errRolledBack)
+						if !errors.Is(err, errHistoryRolledBack) || exitStatus(err) != 1 {
+							t.Errorf("err = %v, want %v, with exit status 1", err, errHistoryRolledBack)
 						}
 						if out != "" {
 							t.Errorf("printed %q, want nothing", out)
@@ -859,7 +860,7 @@ func TestHistoryRestoresNoFolderAfterARollback(t *testing.T) {
 // that has been sent is waited for, so the restore ends as it would have.
 func TestHistoryRestoreInterrupted(t *testing.T) {
 	refused := flarefsv1.Code_CODE_NOT_FOUND
-	saysRollback := func(err error) bool { return errors.Is(err, errRolledBack) }
+	saysRollback := func(err error) bool { return errors.Is(err, errHistoryRolledBack) }
 	for _, tt := range []struct {
 		name      string
 		refuse    flarefsv1.Code
