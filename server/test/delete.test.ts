@@ -96,6 +96,15 @@ const READONLY = 0x1;
 /** Office's open of a document for editing: read and write, denying write and delete. */
 const EDIT = { access: READ | WRITE, share: READ };
 
+/**
+ * Handles that deny delete without writing, so that only their Share mode can
+ * refuse a delete or a replace, and not the one-writer rule (ADR 0043).
+ */
+const DENYING_DELETE = [
+  { kind: "a file", isFolder: false, want: Want.FILE, held: { access: READ, share: READ | WRITE } },
+  { kind: "an empty folder", isFolder: true, want: Want.FOLDER, held: { access: DELETE, share: READ | WRITE } },
+];
+
 describe("SetDelete", () => {
   it("marks a file Delete pending, refusing new opens in every Session", async () => {
     const result = await inVolume((sql) => {
@@ -463,6 +472,15 @@ describe("POSIX Unlink", () => {
     expect(result).toEqual({ refused: Code.SHARING_VIOLATION, names: 1 });
   });
 
+  it.each(DENYING_DELETE)("is refused while another Session's Handle on $kind denies delete without writing", async ({ isFolder, want, held }) => {
+    const result = await inVolume((sql) => {
+      const { id } = openAt(sql, ["x"], { session: "b", want, ...held }).entry;
+      const refused = codeOf(() => { unlink(sql, { session: "a", folder: ROOT, name: "x", isFolder }, NOW); });
+      return { refused, kept: lookup(sql, ["x"]).entry.id === id };
+    });
+    expect(result).toEqual({ refused: Code.SHARING_VIOLATION, kept: true });
+  });
+
   it.each([
     { name: "a folder with entries", path: "d", isFolder: true, code: Code.NOT_EMPTY },
     { name: "a file as a folder", path: "f", isFolder: true, code: Code.NOT_A_FOLDER },
@@ -518,6 +536,20 @@ describe("POSIX Rename", () => {
       return codeOf(() => posixRename(sql, { session: "a", folder: ROOT, name: "f", toFolder: ROOT, toName: "g" }, NOW));
     });
     expect(result).toBe(Code.SHARING_VIOLATION);
+  });
+
+  it.each(DENYING_DELETE)("is refused while another Session's Handle on $kind it would replace denies delete without writing", async ({ want, held }) => {
+    const result = await inVolume((sql) => {
+      const source = openAt(sql, ["x"], { want, access: 0 }).entry.id;
+      const target = openAt(sql, ["y"], { session: "b", want, ...held }).entry.id;
+      const refused = codeOf(() => posixRename(sql, { session: "a", folder: ROOT, name: "x", toFolder: ROOT, toName: "y" }, NOW));
+      return {
+        refused,
+        sourceKept: lookup(sql, ["x"]).entry.id === source,
+        targetKept: lookup(sql, ["y"]).entry.id === target,
+      };
+    });
+    expect(result).toEqual({ refused: Code.SHARING_VIOLATION, sourceKept: true, targetKept: true });
   });
 
   it("moves a folder with a document open inside it", async () => {
