@@ -161,6 +161,10 @@ The five default labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready
 
 Several agents work on this repo at once, each on files no other is changing. See `docs/agents/lanes.md` before writing an agent brief, which needs a **Touches** list, and before starting an issue that isn't already yours.
 
+### Interface
+
+Before changing what someone sees in `web/` or in the Worker's own pages (`server/src/pages.ts`), read `docs/brand/INTERFACE.md`. Follow it, and say in the PR where the change departs from it.
+
 ### Domain docs
 
 Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
