@@ -152,6 +152,22 @@ func TestStoreCached(t *testing.T) {
 			t.Error("the damaged copy is still cached")
 		}
 	})
+	t.Run("drops a copy that opens but holds other content", func(t *testing.T) {
+		s := openStore(t, t.TempDir(), 1<<20, newFakeFetcher())
+		// Put takes the caller's word for the hash.
+		if err := s.Put(hash, []byte("other content!")); err != nil {
+			t.Fatal(err)
+		}
+		if !s.Has(hash) {
+			t.Fatal("the wrong copy isn't cached")
+		}
+		if got, err := s.Cached(t.Context(), hash); !errors.Is(err, ErrNotCached) {
+			t.Fatalf("Cached = %q, %v, want ErrNotCached", got, err)
+		}
+		if s.Has(hash) {
+			t.Error("the wrong copy is still cached")
+		}
+	})
 	t.Run("forgets a copy removed behind its back", func(t *testing.T) {
 		s := openStore(t, t.TempDir(), 1<<20, newFakeFetcher())
 		if err := s.Put(hash, chunk); err != nil {

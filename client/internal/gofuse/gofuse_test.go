@@ -207,22 +207,32 @@ func (f *fakeFS) lookupCount(name string) int {
 	return f.lookups[name]
 }
 
-// mount mounts fsys in a temporary folder, or skips the test where FUSE
-// isn't available.
+// cantMount skips a test that can't mount here, giving the reason. In CI,
+// where a skip wouldn't show, it fails the test.
+func cantMount(t *testing.T, reason string) {
+	t.Helper()
+	if os.Getenv("CI") != "" {
+		t.Fatalf("can't mount here: %s", reason)
+	}
+	t.Skipf("can't mount here: %s", reason)
+}
+
+// mount mounts fsys in a temporary folder. Where FUSE isn't available, it
+// skips the test, or fails it in CI.
 func mount(t *testing.T, fsys vfs.FileSystem, timeout time.Duration) (string, *Mount) {
 	t.Helper()
 	if _, err := os.Stat("/dev/fuse"); err != nil {
-		t.Skip("no /dev/fuse")
+		cantMount(t, "no /dev/fuse")
 	}
 	if _, err := exec.LookPath("fusermount3"); err != nil {
 		if _, err := exec.LookPath("fusermount"); err != nil {
-			t.Skip("no fusermount")
+			cantMount(t, "no fusermount")
 		}
 	}
 	dir := t.TempDir()
 	m, err := New(dir, fsys, Options{UID: uint32(os.Getuid()), GID: uint32(os.Getgid()), Timeout: timeout})
 	if err != nil {
-		t.Skipf("can't mount here: %v", err)
+		cantMount(t, err.Error())
 	}
 	t.Cleanup(func() {
 		if err := m.Unmount(); err != nil {

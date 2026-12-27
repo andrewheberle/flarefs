@@ -124,6 +124,21 @@ func TestRefusesWhatsDamaged(t *testing.T) {
 	}
 }
 
+// TestRefusesAChunkHoldingOtherContent checks that a chunk whose seal opens,
+// but whose content isn't what its hash says, is refused.
+func TestRefusesAChunkHoldingOtherContent(t *testing.T) {
+	f := newSealedFixture(t)
+	content := []byte("a chunk's content")
+	sum := sha256.Sum256(content)
+	info := chunkKeyInfo + string(sum[:])
+	if got, err := f.cipher.openChunk(sum, f.seal(info, sum[:], content)); err != nil || !bytes.Equal(got, content) {
+		t.Fatalf("the right content opens as %q, %v, want %q", got, err, content)
+	}
+	if got, err := f.cipher.openChunk(sum, f.seal(info, sum[:], []byte("other content"))); err == nil {
+		t.Errorf("a chunk holding other content opened: %q", got)
+	}
+}
+
 func TestParseMasterKey(t *testing.T) {
 	good := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
 	k, err := ParseMasterKey(good)

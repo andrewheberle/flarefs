@@ -105,6 +105,41 @@ func TestStoreRefetchesAlteredChunks(t *testing.T) {
 	}
 }
 
+// TestStoreRefetchesWrongContent checks that a cached file that opens, but
+// holds other content than its name says, is dropped and the chunk fetched
+// again.
+func TestStoreRefetchesWrongContent(t *testing.T) {
+	data := pattern(80)
+	c, chunks := contentOf(data, 40, 40)
+	e, wrong := c.Extents[0], chunks[1]
+	dir := t.TempDir()
+	f := newFakeFetcher(chunks...)
+	// Put takes the caller's word for the hash, so it seals the wrong content
+	// under the chunk's name.
+	if err := openStore(t, dir, 1<<20, f).Put(e.Hash, wrong); err != nil {
+		t.Fatal(err)
+	}
+
+	// Opened again, as only a chunk cached before this run is checked.
+	s := openStore(t, dir, 1<<20, f)
+	if !s.Has(e.Hash) {
+		t.Fatal("the wrong copy isn't cached")
+	}
+	got := make([]byte, 40)
+	if _, err := s.ReadAt(t.Context(), e, got, 0); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, chunks[0]) {
+		t.Error("read the wrong copy")
+	}
+	if n := f.count(e.Hash); n != 1 {
+		t.Errorf("fetched %d times, want 1", n)
+	}
+	if n := s.Stats().Damaged; n != 1 {
+		t.Errorf("%d chunks counted as damaged, want 1", n)
+	}
+}
+
 // TestStoreOtherKey checks that a cache opened with another key reads
 // nothing it holds: a Device given a new key fetches its chunks again.
 func TestStoreOtherKey(t *testing.T) {
