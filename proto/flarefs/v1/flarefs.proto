@@ -493,6 +493,13 @@ message Open {
   // An open from Linux or macOS, which have no Share modes: its Handle shares
   // read, write and delete.
   bool posix = 7;
+  // Asks for the file's extents in the reply, which saves the GetExtents that
+  // a first read or write would wait for: the Generation of the file whose
+  // extents the client holds, as GetExtents's since_generation, or 0 if it
+  // holds none. Unset to get no extents. The client doesn't know which file
+  // the path names until the reply, so if that's another file than the one
+  // whose extents it holds, a delta in the reply is of no use to it.
+  optional uint64 extents_since = 8;
 }
 
 // Read, write and delete, as an open's access or its Share mode. Windows'
@@ -538,6 +545,13 @@ message OpenResult {
   // because the open asks for none of read, write and delete, or only reads
   // and shares all three (ADR 0006).
   uint64 handle = 3;
+  // The file's extents, read in the same transaction as the Handle, so they're
+  // of the entry's Generation. Given only when extents_since was set and the
+  // open found a file, asks to read or write it, and didn't overwrite it: one
+  // it created or overwrote is empty. When the Generation became the content,
+  // and who made it, are left out. A server older than extents_since gives
+  // none, and the client then calls GetExtents.
+  GetExtentsResult extents = 4;
 }
 
 // Creates a file with its content, in one transaction (ADR 0050), as an Open
@@ -666,9 +680,9 @@ message GetExtentsResult {
   uint64 size = 2;
   // The whole content, in order. Empty with a delta.
   repeated Extent extents = 3;
-  // In place of extents: what changed since since_generation. Not given when
-  // the server no longer keeps that Generation, or when the delta would be no
-  // smaller than the whole list.
+  // In place of extents: what changed since since_generation, or the Open's
+  // extents_since. Not given when the server no longer keeps that Generation,
+  // or when the delta would be no smaller than the whole list.
   Delta delta = 4;
   // When the Generation became the file's content, on the server's clock,
   // and the Principal, Device and machine of the Session that made it, as
@@ -734,8 +748,8 @@ message Commit {
 }
 
 // New content as changes to the extent list of a base Generation: a Commit's
-// base_generation, or a GetExtents's since_generation. With no splices, the
-// content is the base Generation's.
+// base_generation, a GetExtents's since_generation, or an Open's
+// extents_since. With no splices, the content is the base Generation's.
 message Delta {
   // In ascending order, and not overlapping. They insert at most 400,000
   // extents between them.

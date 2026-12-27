@@ -276,6 +276,11 @@ export class Writer {
     await this.call({ case: "posixRename", value: { folder, name, toFolder: folder, toName: to } });
   }
 
+  /** Moves `name` from folder `folder` to folder `to`, keeping its name, as a POSIX rename. */
+  async move(folder: bigint, name: string, to: bigint): Promise<void> {
+    await this.call({ case: "posixRename", value: { folder, name, toFolder: to, toName: name } });
+  }
+
   /** Removes `name` from folder `folder`, as a POSIX delete. */
   async unlink(folder: bigint, name: string): Promise<void> {
     await this.call({ case: "unlink", value: { folder, name } });

@@ -5,7 +5,6 @@
 refused windows b list_holders 1
 refused windows b open 1
 readonly windows b download 1
-readonly windows b get_extents 1
 readonly windows b open 1
 readonly windows b read_dir 1
 readonly windows b release 1

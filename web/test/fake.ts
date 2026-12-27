@@ -14,7 +14,7 @@ import {
 import type { Piece } from "../src/chunker";
 import type { ChunkStore } from "../src/chunkstore";
 import { hex } from "../src/hex";
-import { Refused, Replaced, type OpenFile, type VolumeSession } from "../src/session";
+import { Disconnected, Refused, Replaced, type OpenFile, type VolumeSession } from "../src/session";
 
 /** An entry, with the fields a listing uses. */
 export function entry(
@@ -77,6 +77,8 @@ export class FakeSession implements VolumeSession {
   private nextId = 1000;
   private readonly listeners = new Set<(changes: readonly Change[]) => void>();
   private held: Promise<void> | null = null;
+  private dropHeld: (err: Error) => void = () => undefined;
+  ended = false;
 
   constructor(
     entries: readonly Entry[] = [],
@@ -91,13 +93,25 @@ export class FakeSession implements VolumeSession {
   /** Holds every call until the returned function is called. */
   hold(): () => void {
     let release = (): void => undefined;
-    this.held = new Promise((resolve) => {
+    this.held = new Promise((resolve, reject) => {
       release = resolve;
+      this.dropHeld = reject;
     });
+    // Rejected with no call waiting for it, it isn't a failure.
+    this.held.catch(() => undefined);
     return () => {
       this.held = null;
       release();
     };
+  }
+
+  /** Drops the connection: calls held, and those made from now on, fail. */
+  drop(): void {
+    this.ended = true;
+    if (this.held === null) {
+      this.hold();
+    }
+    this.dropHeld(new Disconnected("the Session's connection ended"));
   }
 
   async lookup(path: readonly string[]): Promise<LookupResult> {

@@ -469,7 +469,10 @@ func TestLargeFileSavesSendWhatChanged(t *testing.T) {
 	if n := len(sent); n < 3 || sent[n-2] > small || sent[n-1] > small {
 		t.Errorf("the Commits' messages were %.0f bytes, want the last two to carry only what changed", sent)
 	}
-	got := spanAttribute[float64](t, readTrace, "call get_extents", "flarefs.reply_bytes")
+	// They come with the Open where there is one (#512): on Windows, as Linux
+	// makes none for an open that only reads.
+	got := append(spanAttribute[float64](t, readTrace, "call open", "flarefs.reply_bytes"),
+		spanAttribute[float64](t, readTrace, "call get_extents", "flarefs.reply_bytes")...)
 	if n := len(got); n < 2 || slices.Max(got) <= small || got[n-1] > small {
 		t.Errorf("the other mount's extents came in %.0f bytes, want the whole list, then only what changed", got)
 	}

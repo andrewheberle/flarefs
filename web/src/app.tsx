@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/ho
 import { Fragment, type JSX } from "preact";
 import { SignedOut, fetchAccount, renewSession, signIn, type Account } from "./api";
 import { chunkStore } from "./chunkstore";
-import { DeleteDialog, MoveDialog, NewFolderDialog, RenameDialog } from "./dialogs";
+import { DeleteDialog, MoveDialog, NewFolderDialog, RenameDialog, type Through } from "./dialogs";
 import { bringsFiles, droppedFiles } from "./drop";
 import { Folder, type FolderState } from "./folder";
 import { formatSize, formatTime } from "./format";
@@ -79,7 +79,8 @@ export function App(): JSX.Element {
     case "start":
       return <StartPage navigate={navigate} />;
     case "folder":
-      return <VolumePage volume={route.volume} path={route.path} navigate={navigate} hiddenFiles={hiddenFiles} uploading={uploading} />;
+      // One page for each Volume, so that nothing of one shows in another.
+      return <VolumePage key={route.volume} volume={route.volume} path={route.path} navigate={navigate} hiddenFiles={hiddenFiles} uploading={uploading} />;
     case "unknown":
       return (
         <main>
@@ -167,7 +168,10 @@ type Connection =
   | { readonly status: "connected"; readonly session: WebSocketSession }
   | { readonly status: "waiting"; readonly reason: string };
 
-/** A Volume's folder, over a Session that reconnects when it drops. */
+/**
+ * A Volume's folder, over a Session that reconnects when it drops. The folder
+ * stays on the page meanwhile, unless someone else signs in.
+ */
 function VolumePage({
   volume,
   path,
@@ -183,6 +187,13 @@ function VolumePage({
   readonly uploading: { current: boolean };
 }): JSX.Element {
   const [connection, setConnection] = useState<Connection>({ status: "connecting" });
+  // Known from the check before each connection, and not shown until then.
+  const [label, setLabel] = useState<string | null>(null);
+  // Who the folder shown is for, once it has been connected to.
+  const [shownTo, setShownTo] = useState<string | null>(null);
+  // Whether the folder has something of the user's that outlasts a dropped
+  // connection, which its view sets.
+  const holding = useRef(false);
   // Counts renewals that said the folder may have missed changes, each of
   // which loads it again.
   const [reloads, setReloads] = useState(0);
@@ -216,8 +227,8 @@ function VolumePage({
   }, [busy]);
   useEffect(() => {
     // A browser leaves the page to open a file dropped on it. The folder
-    // takes those it can, and this stops the rest, such as while the Session
-    // reconnects and there's no folder to take them.
+    // takes those it can, and this stops the rest, such as before the first
+    // Session, when there's no folder to take them.
     const refuse = (event: DragEvent): void => {
       if (bringsFiles(event) && !event.defaultPrevented) {
         event.preventDefault();
@@ -249,13 +260,17 @@ function VolumePage({
     // Handles, and stops a call still on its way.
     let dropped: Resumable | null = null;
     // Who the last attempt was signed in as. Another tab can sign the browser
-    // in as someone else, who didn't choose the files waiting to upload.
+    // in as someone else, who didn't choose the files waiting to upload, nor
+    // what's selected or typed.
     let email: string | null = null;
-    const signedInAs = (now: string): void => {
+    const signedInAs = (account: Account): void => {
+      const now = account.email;
       if (email !== null && email !== now) {
         uploads.changeAccount(now);
+        setShownTo((before) => (before === null ? null : now));
       }
       email = now;
+      setLabel(account.volumes.find((v) => v.id === volume)?.label ?? null);
     };
     // A page that goes with a Handle open would leave its file Locked for the
     // Session's grace (ADR 0040), as a browser closes its WebSocket with
@@ -285,7 +300,7 @@ function VolumePage({
           if (stopped) {
             return;
           }
-          signedInAs(account.email);
+          signedInAs(account);
           if (account.volumes.some((v) => v.id === volume)) {
             open();
           } else {
@@ -331,19 +346,35 @@ function VolumePage({
             }
           });
           stopRenewing = keepRenewed(s, browserPage());
-          setConnection({ status: "connected", session: s });
-          if (uploads.items.every(({ state }) => state.status === "done")) {
+          s.onClose(() => {
+            current = null;
+            dropped = s.resumable;
+            uploads.connect(null);
+            if (!stopped) {
+              retry("The connection dropped.");
+            }
+          });
+          const show = (): void => {
+            if (stopped || current !== s) {
+              return;
+            }
+            setShownTo(email);
+            setConnection({ status: "connected", session: s });
             uploads.connect(s);
+          };
+          if (!holding.current && uploads.items.every(({ state }) => state.status === "done")) {
+            show();
           } else {
             // The browser can have signed in as someone else since the check
             // before this Session, which is then theirs. So it's asked again
-            // before the Session takes uploads from before it.
+            // before the Session takes what's left from before it: uploads,
+            // the selection and an open dialog.
             fetchAccount().then(
               (account) => {
                 if (!stopped && current === s) {
-                  signedInAs(account.email);
-                  uploads.connect(s);
+                  signedInAs(account);
                 }
+                show();
               },
               () => {
                 // Reconnects, which checks the sign-in again.
@@ -353,14 +384,6 @@ function VolumePage({
               },
             );
           }
-          s.onClose(() => {
-            current = null;
-            dropped = s.resumable;
-            uploads.connect(null);
-            if (!stopped) {
-              retry("The connection dropped.");
-            }
-          });
         },
         (err: unknown) => {
           if (!stopped) {
@@ -378,9 +401,8 @@ function VolumePage({
     return stop;
   }, [volume, uploads]);
 
-  const label = connection.status === "connected" ? connection.session.label : volume;
   useEffect(() => {
-    document.title = path.length === 0 ? `${label} · FlareFS` : `${path[path.length - 1] ?? ""} · ${label} · FlareFS`;
+    document.title = [path.at(-1), label, "FlareFS"].filter((part) => part != null).join(" · ");
   }, [label, path]);
 
   return (
@@ -389,13 +411,17 @@ function VolumePage({
         <Link href="/" navigate={navigate}>
           Volumes
         </Link>
-        <span aria-hidden="true">›</span>
-        {path.length === 0 ? (
-          <span aria-current="page">{label}</span>
-        ) : (
-          <Link href={folderHref(volume, [])} navigate={navigate}>
-            {label}
-          </Link>
+        {label === null ? null : (
+          <>
+            <span aria-hidden="true">›</span>
+            {path.length === 0 ? (
+              <span aria-current="page">{label}</span>
+            ) : (
+              <Link href={folderHref(volume, [])} navigate={navigate}>
+                {label}
+              </Link>
+            )}
+          </>
         )}
         {path.map((name, i) => (
           <Fragment key={i}>
@@ -410,11 +436,16 @@ function VolumePage({
           </Fragment>
         ))}
       </nav>
-      {connection.status === "connected" ? (
+      {connection.status === "unavailable" ? (
+        <p role="alert">This Volume doesn't exist, or isn't on the web for you.</p>
+      ) : shownTo !== null ? (
+        // Afresh for each person, so that nothing of the last one's is left.
         <FolderView
-          session={connection.session}
+          key={shownTo}
+          session={connection.status === "connected" ? connection.session : null}
           reloads={reloads}
-          label={label}
+          holding={holding}
+          label={label ?? ""}
           volume={volume}
           path={path}
           navigate={navigate}
@@ -423,12 +454,10 @@ function VolumePage({
             uploads.add(folder, files);
           }}
         />
-      ) : connection.status === "unavailable" ? (
-        <p role="alert">This Volume doesn't exist, or isn't on the web for you.</p>
-      ) : connection.status === "connecting" ? (
-        <p>Connecting…</p>
-      ) : (
+      ) : connection.status === "waiting" ? (
         <p role="status">{connection.reason} Reconnecting…</p>
+      ) : (
+        <p>Connecting…</p>
       )}
       <UploadList uploads={uploads} items={items} />
     </main>
@@ -442,15 +471,25 @@ type OpenDialog =
   | { readonly kind: "move"; readonly items: readonly Item[] }
   | { readonly kind: "delete"; readonly items: readonly Item[] };
 
+/** What a folder's view shows, and the Session it was read on. */
+interface Listing {
+  readonly state: FolderState;
+  readonly readOn: WebSocketSession | null;
+}
+
+const UNREAD: Listing = { state: { status: "loading" }, readOn: null };
+
 /**
  * A folder's listing, sorted as the user picks and kept up to date, without
  * its hidden files unless the user asks for them. The user picks items to
  * rename, move or delete, each through a dialog, and chooses files to upload
- * to it, or drags them onto it or a folder in it.
+ * to it, or drags them onto it or a folder in it. While the connection is
+ * down everything stays as it was, but nothing can be changed.
  */
 function FolderView({
   session,
   reloads,
+  holding,
   label,
   volume,
   path,
@@ -458,9 +497,12 @@ function FolderView({
   hiddenFiles,
   upload,
 }: {
-  readonly session: WebSocketSession;
+  /** `null` while the connection is down. */
+  readonly session: WebSocketSession | null;
   /** Changes when the folder may have missed changes, and is to be read again. */
   readonly reloads: number;
+  /** Set while something is selected or a dialog is open. */
+  readonly holding: { current: boolean };
   readonly label: string;
   readonly volume: string;
   readonly path: readonly string[];
@@ -469,23 +511,38 @@ function FolderView({
   /** Uploads files to the folder with this path. */
   readonly upload: (folder: readonly string[], files: readonly File[]) => void;
 }): JSX.Element {
-  const [state, setState] = useState<FolderState>({ status: "loading" });
+  // What's shown, and the Session it was read on: `null` until it's read.
+  const [{ state, readOn }, setListing] = useState<Listing>(UNREAD);
   const [sort, setSort] = useState<Sort>({ key: "name", descending: false });
   const [selected, setSelected] = useState<ReadonlySet<bigint>>(new Set());
   const [dialog, setDialog] = useState<OpenDialog | null>(null);
   const picker = useRef<HTMLInputElement>(null);
   // Where files dragged over the page would go: this folder, or one in it.
   const [target, setTarget] = useState<"here" | bigint | null>(null);
-  const [droppedFolders, setDroppedFolders] = useState(false);
+  // Why what the user last dropped or chose wasn't all taken for upload.
+  const [refused, setRefused] = useState<string | null>(null);
   const key = path.join("/");
   useEffect(() => {
+    setListing(UNREAD);
     setSelected(new Set());
     setDialog(null);
-    setDroppedFolders(false);
-  }, [session, key]);
+    setRefused(null);
+  }, [key]);
   useEffect(() => {
-    const folder = new Folder(session, path, setState);
-    setState(folder.current);
+    if (session === null) {
+      return;
+    }
+    // What's shown stays until this one has read the folder.
+    let read = false;
+    const folder = new Folder(session, path, (state) => {
+      setListing({ state, readOn: session });
+      if (!read && state.status === "ready") {
+        // What went meanwhile isn't selected if it comes back.
+        const here = new Set(state.entries.map((e) => e.id));
+        setSelected((before) => new Set([...before].filter((id) => here.has(id))));
+      }
+      read = true;
+    });
     void folder.start();
     return () => {
       folder.stop();
@@ -493,23 +550,38 @@ function FolderView({
     // The path's joined form stands for the path, which is a new array on
     // each render.
   }, [session, key, reloads]);
+  // The connection is down, or is back and the listing isn't up to date yet.
+  const down = session === null || (readOn !== null && readOn !== session);
+  const through: Through =
+    session === null || down
+      ? { session: null, why: "The connection dropped. Reconnecting…" }
+      : state.status === "failed"
+        ? { session: null, why: "This folder couldn't be listed, so nothing can be changed in it now." }
+        : { session };
+  const holds = selected.size > 0 || dialog !== null;
+  useLayoutEffect(() => {
+    holding.current = holds;
+    return () => {
+      holding.current = false;
+    };
+  }, [holds]);
   // Files dropped anywhere on the page go in this folder, as a browser would
   // otherwise leave the page to open them.
-  const ready = state.status === "ready" && dialog === null;
+  const ready = !down && state.status === "ready" && dialog === null;
   const drop = (event: DragEvent, folder: readonly string[]): void => {
     event.preventDefault();
     setTarget(null);
     if (ready) {
       const { files, folders } = droppedFiles(event.dataTransfer);
-      setDroppedFolders(folders);
+      setRefused(folders ? "Folders can't be uploaded, only files." : null);
       if (files.length > 0) {
         upload(folder, files);
       }
     }
   };
-  // A layout effect, so the listeners go with the folder: an effect's cleanup
-  // runs only after the next paint, and a file dropped just as the connection
-  // goes would be taken for upload (#625).
+  // A layout effect, so the listeners change with the folder: an effect runs
+  // only after the next paint, and a file dropped just as the connection goes
+  // would be taken for upload (#625).
   useLayoutEffect(() => {
     const onDragOver = (event: DragEvent): void => {
       if (bringsFiles(event)) {
@@ -539,7 +611,7 @@ function FolderView({
       document.removeEventListener("dragleave", onDragLeave);
       document.removeEventListener("drop", onDrop);
     };
-  }, [session, key, ready]);
+  }, [key, ready]);
   const { shown, show } = hiddenFiles;
   const entries = useMemo(
     () => (state.status === "ready" ? sortEntries(shown ? state.entries : state.entries.filter((e) => !isHidden(e)), sort) : []),
@@ -547,35 +619,41 @@ function FolderView({
   );
   // Only what's listed counts as selected, so nothing out of sight is changed.
   const picked = entries.filter((e) => selected.has(e.id));
+  /** Opens a dialog to change something, unless the connection is down. */
+  const openDialog = (wanted: OpenDialog): void => {
+    if (!down) {
+      setDialog(wanted);
+    }
+  };
   const close = (): void => {
     setDialog(null);
   };
   // Shown whatever the listing's state, so that a dialog outlives a reload.
   const open =
-    dialog === null ? null : <Fragment key="dialog">{dialogOver(dialog, { session, label, path, showHidden: shown, onClose: close })}</Fragment>;
+    dialog === null ? null : <Fragment key="dialog">{dialogOver(dialog, { through, label, path, showHidden: shown, onClose: close })}</Fragment>;
+
+  // The same three children whatever the state, so that an open dialog stays
+  // where it is in the document: moving it would close it.
+  const page = (listing: JSX.Element): JSX.Element => (
+    <>
+      {down ? (
+        <p role="status" class="notice">
+          <strong>The connection dropped.</strong> Reconnecting…
+          {state.status === "ready" ? " You can't make changes until it's back, and this list may be out of date." : ""}
+        </p>
+      ) : null}
+      {listing}
+      {open}
+    </>
+  );
 
   switch (state.status) {
     case "loading":
-      return (
-        <>
-          <p>Loading…</p>
-          {open}
-        </>
-      );
+      return page(<p>Loading…</p>);
     case "missing":
-      return (
-        <>
-          <p role="alert">This folder doesn't exist, or has been moved or deleted.</p>
-          {open}
-        </>
-      );
+      return page(<p role="alert">This folder doesn't exist, or has been moved or deleted.</p>);
     case "failed":
-      return (
-        <>
-          <p role="alert">Couldn't list this folder: {state.error}</p>
-          {open}
-        </>
-      );
+      return page(<p role="alert">Couldn't list this folder: {state.error}</p>);
     case "ready":
       break;
     default: {
@@ -597,21 +675,32 @@ function FolderView({
       </button>
     </th>
   );
-  return (
+  return page(
     <>
       <div class="toolbar">
+        {/* Off with aria-disabled while the connection is down, as a button
+            that's disabled loses the focus. */}
         <div role="toolbar" aria-label="Changes" class="buttons">
           {picked.length === 0 ? (
             <>
               <button
                 type="button"
+                aria-disabled={down}
                 onClick={() => {
-                  setDialog({ kind: "new-folder" });
+                  openDialog({ kind: "new-folder" });
                 }}
               >
                 New folder
               </button>
-              <button type="button" onClick={() => picker.current?.click()}>
+              <button
+                type="button"
+                aria-disabled={down}
+                onClick={() => {
+                  if (!down) {
+                    picker.current?.click();
+                  }
+                }}
+              >
                 Upload
               </button>
             </>
@@ -623,8 +712,9 @@ function FolderView({
                     <button
                       key="rename"
                       type="button"
+                      aria-disabled={down}
                       onClick={() => {
-                        setDialog({ kind: "rename", item });
+                        openDialog({ kind: "rename", item });
                       }}
                     >
                       Rename
@@ -633,17 +723,19 @@ function FolderView({
                 : null}
               <button
                 type="button"
+                aria-disabled={down}
                 onClick={() => {
-                  setDialog({ kind: "move", items: itemsIn(path, picked) });
+                  openDialog({ kind: "move", items: itemsIn(path, picked) });
                 }}
               >
                 Move
               </button>
               <button
                 type="button"
+                aria-disabled={down}
                 class="danger"
                 onClick={() => {
-                  setDialog({ kind: "delete", items: itemsIn(path, picked) });
+                  openDialog({ kind: "delete", items: itemsIn(path, picked) });
                 }}
               >
                 Delete
@@ -659,7 +751,13 @@ function FolderView({
           hidden
           aria-label="Files to upload"
           onChange={(event) => {
-            upload(path, [...(event.currentTarget.files ?? [])]);
+            if (down) {
+              // It was open when the connection dropped.
+              setRefused("Those files weren't uploaded, as the connection dropped. Choose them again once it's back.");
+            } else {
+              setRefused(null);
+              upload(path, [...(event.currentTarget.files ?? [])]);
+            }
             // So that choosing the same file again is a change.
             event.currentTarget.value = "";
           }}
@@ -675,8 +773,8 @@ function FolderView({
           Show hidden files
         </label>
       </div>
-      {droppedFolders ? <p role="alert">Folders can't be uploaded, only files.</p> : null}
-      <table class={target === "here" ? "listing target" : "listing"}>
+      {refused === null ? null : <p role="alert">{refused}</p>}
+      <table class={`listing${target === "here" ? " target" : ""}${down ? " stale" : ""}`}>
         <thead>
           <tr>
             <th class="select">
@@ -746,8 +844,7 @@ function FolderView({
           )}
         </tbody>
       </table>
-      {open}
-    </>
+    </>,
   );
 }
 
@@ -755,23 +852,23 @@ function FolderView({
 function dialogOver(
   dialog: OpenDialog,
   over: {
-    readonly session: WebSocketSession;
+    readonly through: Through;
     readonly label: string;
     readonly path: readonly string[];
     readonly showHidden: boolean;
     readonly onClose: () => void;
   },
 ): JSX.Element {
-  const { session, label, path, showHidden, onClose } = over;
+  const { through, label, path, showHidden, onClose } = over;
   switch (dialog.kind) {
     case "new-folder":
-      return <NewFolderDialog session={session} path={path} onClose={onClose} />;
+      return <NewFolderDialog through={through} path={path} onClose={onClose} />;
     case "rename":
-      return <RenameDialog session={session} item={dialog.item} onClose={onClose} />;
+      return <RenameDialog through={through} item={dialog.item} onClose={onClose} />;
     case "move":
-      return <MoveDialog session={session} label={label} from={path} items={dialog.items} showHidden={showHidden} onClose={onClose} />;
+      return <MoveDialog through={through} label={label} from={path} items={dialog.items} showHidden={showHidden} onClose={onClose} />;
     case "delete":
-      return <DeleteDialog session={session} items={dialog.items} onClose={onClose} />;
+      return <DeleteDialog through={through} items={dialog.items} onClose={onClose} />;
     default: {
       const unhandled: never = dialog;
       throw new Error(`unhandled dialog ${JSON.stringify(unhandled)}`);

@@ -72,7 +72,9 @@ const (
 // row is one action's time and main's, as the report gives them.
 type row struct {
 	Platform, Action string
-	Now              float64
+	// Now is the action's fastest measured run, the one that's judged.
+	// Median and Slowest are only shown beside it.
+	Now, Median, Slowest float64
 	// Last is main's latest time, and Lo and Hi the range of main's latest
 	// Runs times, Last's among them. They're zero when Runs is.
 	Last, Lo, Hi float64
@@ -203,6 +205,7 @@ func compare(h *history, results map[string]*scenario.Results, all []*scenario.S
 		for _, p := range series(res) {
 			row := r.judge(p.Value, past[p.Name])
 			row.Platform, row.Action = platform, p.Name
+			row.Median, row.Slowest = p.median, p.slowest
 			rep.rows = append(rep.rows, row)
 		}
 	}
@@ -247,7 +250,7 @@ func (rep *report) changes() string {
 	for _, n := range rep.notes {
 		b.WriteString(n + "\n\n")
 	}
-	fmt.Fprintf(&b, "Each action is judged against its last %d runs on `main`: a change is a time more than %s outside their range. An action with fewer runs is judged against its last: a change is %g times slower or faster. An action whose time moved more than %s from one of those runs to the next %d times or more is too noisy to judge.\n\n",
+	fmt.Fprintf(&b, "Each action is judged on its fastest measured run, against its last %d runs on `main`: a change is a time more than %s outside their range. An action with fewer runs is judged against its last: a change is %g times slower or faster. An action whose time moved more than %s from one of those runs to the next %d times or more is too noisy to judge. The median and slowest run aren't judged.\n\n",
 		rep.rule.runs, percent(rep.rule.margin), rep.rule.ratio, percent(rep.rule.jump), rep.rule.jumps)
 	slow, fast := rep.changed(slower), rep.changed(faster)
 	if len(slow)+len(fast) == 0 {
@@ -310,7 +313,7 @@ func (rep *report) comment() string {
 // table of one platform's every action marks the ratios of those that
 // changed in bold, and of those too noisy to judge as noisy.
 func writeTable(b *strings.Builder, rows []row, runs int, changes bool) {
-	fmt.Fprintf(b, "| Action | `main` last (ms) | `main` range (ms) | Now (ms) | Ratio |\n|-|-|-|-|-|\n")
+	fmt.Fprintf(b, "| Action | `main` last (ms) | `main` range (ms) | Fastest now (ms) | Median now (ms) | Slowest now (ms) | Ratio |\n|-|-|-|-|-|-|-|\n")
 	for _, r := range rows {
 		action := "`" + r.Action + "`"
 		if changes {
@@ -339,7 +342,7 @@ func writeTable(b *strings.Builder, rows []row, runs int, changes bool) {
 				ratio += ", noisy"
 			}
 		}
-		fmt.Fprintf(b, "| %s | %s | %s | %s | %s |\n", action, last, span, ms1(r.Now), ratio)
+		fmt.Fprintf(b, "| %s | %s | %s | %s | %s | %s | %s |\n", action, last, span, ms1(r.Now), ms1(r.Median), ms1(r.Slowest), ratio)
 	}
 	b.WriteString("\n")
 }
@@ -374,13 +377,15 @@ func runCompare(ctx context.Context, args []string, stdout, stderr io.Writer) er
 	flags.Usage = func() {
 		_, _ = fmt.Fprint(stderr, `Usage: flarefs-bench compare [flags] DATA.js RESULTS-DIR
 
-Judges the times in RESULTS-DIR's scenarios-linux.json and
-scenarios-windows.json, either of which may be missing, against main's in
-github-action-benchmark's DATA.js. An action changed when its time is more
-than -margin outside the range of its last -runs times on main, or, with
-fewer, past -ratio of the last of them either way. One whose time moved by
-more than -jump from one of those runs to the next -jumps times or more is
-too noisy to judge. It writes the report as Markdown, and never fails for a
+Judges each action's fastest measured run in RESULTS-DIR's
+scenarios-linux.json and scenarios-windows.json, either of which may be
+missing, against main's times in github-action-benchmark's DATA.js. An action
+changed when its time is more than -margin outside the range of its last
+-runs times on main, or, with fewer, past -ratio of the last of them either
+way. One whose time moved by more than -jump from one of those runs to the
+next -jumps times or more is too noisy to judge. The report also shows each
+action's median and slowest run. They aren't judged, so a slowdown in only
+some of its runs isn't flagged. It's Markdown, and compare never fails for a
 change.
 
 `)

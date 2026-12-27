@@ -47,6 +47,9 @@ type server struct {
 	heldElsewhere map[uint64]bool
 	nextID        uint64
 	nextH         uint64
+	// noOpenExtents has Open give no extents, as a server before #512
+	// doesn't.
+	noOpenExtents bool
 	// hideMissing has the next MissingChunks report nothing missing.
 	hideMissing bool
 	// hideRemoved leaves out of replies which file a call removed.
@@ -608,7 +611,16 @@ func (s *server) answer(ctx context.Context, m *flarefsv1.ClientMessage) (*flare
 			s.handles[h] = id
 			s.deleters[h] = o.GetAccess().GetDelete() || d == flarefsv1.Disposition_DISPOSITION_SUPERSEDE
 		}
-		return &flarefsv1.Reply{Result: &flarefsv1.Reply_Open{Open: &flarefsv1.OpenResult{Entry: s.entry(id), Created: created, Handle: h}}}, nil
+		r := &flarefsv1.OpenResult{Entry: s.entry(id), Created: created, Handle: h}
+		if f := s.files[id]; o.ExtentsSince != nil && !s.noOpenExtents && !created && !f.folder {
+			r.Extents = &flarefsv1.GetExtentsResult{Generation: f.gen, Size: uint64(len(f.content)), Extents: f.extents}
+			// All but what's changed since is a delta's to leave out: here,
+			// only for a client that holds the current Generation.
+			if o.GetExtentsSince() == f.gen && len(f.extents) > 0 {
+				r.Extents.Extents, r.Extents.Delta = nil, &flarefsv1.Delta{Extents: uint32(len(f.extents))}
+			}
+		}
+		return &flarefsv1.Reply{Result: &flarefsv1.Reply_Open{Open: r}}, nil
 	case *flarefsv1.ClientMessage_Release:
 		id, held := s.handles[c.Release.GetHandle()]
 		delete(s.handles, c.Release.GetHandle())

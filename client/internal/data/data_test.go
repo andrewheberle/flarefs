@@ -344,6 +344,114 @@ func TestExtentCacheAsksForWhatChanged(t *testing.T) {
 	}
 }
 
+// TestExtentCacheOpened checks what becomes of the extents that come with a
+// file's Open (#512): they save the call for them, whole or as what changed
+// since those held, unless they're changes to something else.
+func TestExtentCacheOpened(t *testing.T) {
+	const id, other = 7, 8
+	ext := func(name byte, length uint32) *flarefsv1.Extent {
+		return &flarefsv1.Extent{Sha256: bytes.Repeat([]byte{name}, 32), Length: length}
+	}
+	first := &flarefsv1.GetExtentsResult{Generation: 1, Size: 3, Extents: []*flarefsv1.Extent{ext('a', 1), ext('b', 2)}}
+	// What GetExtents gives by the time of the Open.
+	asked := &flarefsv1.GetExtentsResult{Generation: 2, Size: 9, Extents: []*flarefsv1.Extent{ext('w', 9)}}
+	whole := &flarefsv1.GetExtentsResult{Generation: 2, Size: 7, Extents: []*flarefsv1.Extent{ext('p', 7)}}
+	delta := &flarefsv1.GetExtentsResult{Generation: 2, Size: 6, Delta: &flarefsv1.Delta{Extents: 2, Splices: []*flarefsv1.Splice{{At: 1, Remove: 1, Insert: []*flarefsv1.Extent{ext('x', 5)}}}}}
+	misfit := &flarefsv1.GetExtentsResult{Generation: 2, Size: 6, Delta: &flarefsv1.Delta{Extents: 9}}
+	stale := func(x *ExtentCache) {
+		x.Apply([]*flarefsv1.Change{{Id: id, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}})
+	}
+	tests := []struct {
+		name string
+		// held is whether the cache has first as the file is opened.
+		held bool
+		// before runs before the Open is sent, and during before its reply.
+		before, during func(*ExtentCache)
+		// opened is the file the Open finds.
+		opened uint64
+		reply  *flarefsv1.GetExtentsResult
+		// since is what the Open asks for changes since, want the extents a
+		// read then gets, and calls how many calls that makes.
+		since uint64
+		want  string
+		calls int
+	}{
+		{name: "the whole list, with none held", opened: id, reply: whole, want: "p"},
+		{name: "what changed since a stale list", held: true, before: stale, opened: id, reply: delta, since: 1, want: "ax"},
+		{name: "what changed, the push of it still to come", held: true, opened: id, reply: delta, since: 1, want: "ax"},
+		{name: "the whole list, as the changes are no smaller", held: true, before: stale, opened: id, reply: whole, since: 1, want: "p"},
+		{name: "changes to another file, which has the path now", held: true, opened: other, reply: delta, since: 1, want: "w", calls: 1},
+		{name: "the whole list of another file", held: true, opened: other, reply: whole, since: 1, want: "p"},
+		{name: "changes after a Reset", held: true, during: (*ExtentCache).Reset, opened: id, reply: delta, since: 1, want: "w", calls: 1},
+		{name: "changes that don't fit", held: true, before: stale, opened: id, reply: misfit, since: 1, want: "w", calls: 1},
+		{name: "changes nobody asked for", opened: id, reply: delta, want: "w", calls: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := &fakeCaller{results: map[uint64]*flarefsv1.GetExtentsResult{id: first}}
+			x := NewExtentCache(f, nil)
+			if tt.held {
+				if _, err := x.Get(t.Context(), id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.results = map[uint64]*flarefsv1.GetExtentsResult{id: asked, other: asked}
+			f.calls = 0
+			if tt.before != nil {
+				tt.before(x)
+			}
+			from := x.Opening(id)
+			if from.Since() != tt.since {
+				t.Errorf("the Open asks for changes since %d, want %d", from.Since(), tt.since)
+			}
+			if tt.during != nil {
+				tt.during(x)
+			}
+			x.Opened(tt.opened, from, tt.reply)
+			c, err := x.Get(t.Context(), tt.opened)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got string
+			for _, e := range c.Extents {
+				got += string(e.Hash[:1])
+			}
+			if got != tt.want || c.Generation != 2 || c.ID != tt.opened {
+				t.Errorf("read extents %q of file %d at Generation %d, want %q of %d at 2", got, c.ID, c.Generation, tt.want, tt.opened)
+			}
+			if f.calls != tt.calls {
+				t.Errorf("the read made %d calls, want %d", f.calls, tt.calls)
+			}
+		})
+	}
+}
+
+// TestExtentCacheOpenedDuringAnothersGet checks that an Open doesn't keep the
+// answer to a Get of another file, asked before it, out of the cache.
+func TestExtentCacheOpenedDuringAnothersGet(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := &gatedCaller{gate: make(chan struct{}), result: func() *flarefsv1.GetExtentsResult {
+			return &flarefsv1.GetExtentsResult{Generation: 1, Size: 3, Extents: []*flarefsv1.Extent{{Sha256: make([]byte, 32), Length: 3}}}
+		}}
+		x := NewExtentCache(g, nil)
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			if _, err := x.Get(t.Context(), 8); err != nil {
+				t.Error(err)
+			}
+		})
+		synctest.Wait()
+		x.Opened(7, x.Opening(7), g.result())
+		close(g.gate)
+		wg.Wait()
+		for _, id := range []uint64{7, 8} {
+			if _, ok := x.Peek(id); !ok {
+				t.Errorf("file %d's extents aren't cached", id)
+			}
+		}
+	})
+}
+
 // TestExtentCacheChangesDuringCall checks what becomes of changes the server
 // gives when something happens while they're asked for. After a reconnect they
 // may be to other content that has the same Generation, so they aren't used

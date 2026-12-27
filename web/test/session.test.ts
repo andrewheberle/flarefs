@@ -158,6 +158,7 @@ describe("WebSocketSession", () => {
     await expect(call).rejects.toBeInstanceOf(Disconnected);
     await expect(session.readDir(1n)).rejects.toBeInstanceOf(Disconnected);
     expect(closed).toBe(1);
+    expect(session.ended).toBe(true);
   });
 
   it.each([
@@ -585,6 +586,7 @@ describe("renewing a WebSocketSession's sign-in (ADR 0041)", () => {
     await expect(session.renew()).rejects.toBeInstanceOf(Disconnected);
     expect(socket.closed).toBe(true);
     expect(closed).toBe(1);
+    expect(session.ended).toBe(true);
   });
 
   it("keeps its Session open when the renewal may pass", async () => {
@@ -592,6 +594,16 @@ describe("renewing a WebSocketSession's sign-in (ADR 0041)", () => {
     const session = await openedWith(socket, renewer({ kind: "unavailable", reason: "503", retryMs: 30_000 }).renew);
     await expect(session.renew()).rejects.toBeInstanceOf(Disconnected);
     expect(socket.closed).toBe(false);
+  });
+
+  it("fails a call that waits for a renewal when its connection drops, without waiting for the renewal", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: 1_000_000_000 });
+    const socket = new FakeSocket(renewingServer(Date.now() + 60_000));
+    const session = await openedWith(socket, () => new Promise<Renewal>(() => undefined));
+    const call = session.createFolder(["a"]);
+    socket.emit("close");
+    await expect(call).rejects.toBeInstanceOf(Disconnected);
+    expect(socket.sent.map((m) => m.call.case)).toEqual(["hello"]);
   });
 
   it("tells no one what a renewal that settles after it closed says", async () => {

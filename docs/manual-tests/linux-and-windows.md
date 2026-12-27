@@ -95,6 +95,16 @@ Then on Windows run `$f.Close()`, with no error, and `Test-Path X:\cross\share.t
 2. On Windows, run `Get-Content replaced.txt`. It fails with "being used by another process", because Windows could otherwise mix up the two files' content (ADR 0006).
 3. On Windows, run `$f.Close()`, then `Get-Content replaced.txt` again. It prints `new`. If it's still refused, try again a moment later, as Windows can take a little longer to let go of the old file.
 
+**C4. A Windows open that only reads, and denies deleting.** C1's open also writes, and only one machine at a time can write a file (ADR 0043), so that alone would refuse its `rm`. Here only the **Share mode** can (ADR 0007). On Linux: `echo base > viewed.txt; echo new > other.txt`. On Windows: `$f = [IO.File]::Open("X:\cross\viewed.txt", "Open", "Read", "ReadWrite")`. Then on Linux:
+
+| Linux | Expected |
+|---|---|
+| `rm viewed.txt` | `Device or resource busy` |
+| `mv other.txt viewed.txt` | `Device or resource busy` |
+| `cat viewed.txt other.txt` | `base`, then `new`. Both files are as they were. |
+
+Then on Windows run `$f.Close()`, and on Linux run `mv other.txt viewed.txt; cat viewed.txt`. It prints `new`.
+
 ## 5. Share modes: Linux holds the file
 
 A Linux open has no Share mode of its own. An open that writes registers a **Handle** that shares reading, writing and deleting, so its **Share mode** never blocks another open. But only one machine at a time can write a file (ADR 0043), so it blocks another machine from opening the file for writing, deleting it or replacing it. It also blocks a Windows open that denies writing.

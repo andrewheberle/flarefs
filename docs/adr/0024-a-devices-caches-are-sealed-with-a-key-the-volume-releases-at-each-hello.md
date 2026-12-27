@@ -14,13 +14,17 @@ A **Device** keeps a **Volume**'s content on its disk: up to 10 GiB of cached ch
   - There's no offline lease, as Microsoft's Rights Management offers, because mounting already needs the server.
 - **Revoking access stops the key being released.**
   - Today every client shares one token, so revoking means rotating it. Every client given the new token keeps its cache.
-  - Once Cloudflare Access gives each person their own credentials (Phase 3), deleting one **Device**'s key makes that **Device**'s caches unreadable on their own.
+  - Once Cloudflare Access gives each person their own credentials (Phase 3), one **Device** can be cut off on its own.
+  - *Amended by #791:* revoking is what cuts a **Device** off, and keys aren't deleted. This first said that deleting a **Device**'s key would make its caches unreadable, but nothing was built to delete one.
+    - Revoking the **Grants** made on a **Device** (ADR 0034), or its **Service account**'s keys (ADR 0036), stops its key being given out. Its caches then stay sealed once its client has stopped. A client still running holds the key in memory.
+    - What remains is that the **Volume** keeps the key, and gives it out again to someone who signs in, with access to the **Volume**, as that **Device**. With the **Device**'s disk too, they can open its caches.
+    - Deleting the key would close only that, and gain little. Someone who can sign in can read the **Volume** anyway, so the old caches add only that **Device**'s unsaved changes, and cached content the **Volume** no longer has. Deleting the wrong **Device**'s key would destroy someone's unsaved work.
 - **What the client seals, with only Go's standard library:**
   - **Cached chunks** are sealed whole with AES-256-GCM, and each file is named by an HMAC of the chunk's hash under a key derived from the cache key.
   - **Working copies and their snapshots at Commit** are written at any offset, so they're stored in 4 KiB blocks, each sealed with AES-GCM and a fresh nonce on every write. That adds about 0.7% to their size. A write covering only part of a block reads, re-seals and writes back that block. Each file has its own key, derived from the cache key, so GCM's limit on random nonces applies per file rather than per **Device**.
   - **The `.json` state files** are sealed whole.
 - **A revoked Device loses what it never committed.**
-  - A **Working copy** or **Pending commit** not committed before revocation becomes unreadable for good.
+  - A **Working copy** or **Pending commit** not committed before revocation becomes unreadable, until someone with access to the **Volume** signs in again as that **Device**. *(Before #791, this said for good.)*
   - **Recovered copies** are made only after a `Hello` succeeds, so a **Device** without access makes none.
   - The client never wipes its caches when it's refused. Encryption already makes them unreadable, and a wipe after a server mistake, or after a token rotated before the **Device** was given the new one, would destroy unsaved work.
 - **Logs and traces keep names out by default.**
