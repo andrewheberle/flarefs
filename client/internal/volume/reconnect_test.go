@@ -196,7 +196,22 @@ func TestCloseWhileRegisteringAgain(t *testing.T) {
 	}
 }
 
+// TestReconnectAgainWhileRegistering checks that a Handle whose registration
+// the connection's end cuts short isn't lost, but registered at the next one,
+// also when the next Hello was refused, which fails the calls waiting for it.
 func TestReconnectAgainWhileRegistering(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		err  error
+	}{
+		{"dropped", session.ErrConnectionLost},
+		{"the server too old at the next Hello", fmt.Errorf("saying hello: %w", refusal(flarefsv1.Code_CODE_UNSUPPORTED_PROTOCOL))},
+	} {
+		t.Run(tt.name, func(t *testing.T) { reconnectAgainWhileRegistering(t, tt.err) })
+	}
+}
+
+func reconnectAgainWhileRegistering(t *testing.T, cutShort error) {
 	s := newServer()
 	fsys := newWriteFS(t, s, t.TempDir())
 	ctx := t.Context()
@@ -207,7 +222,7 @@ func TestReconnectAgainWhileRegistering(t *testing.T) {
 	mustWrite(t, h, "mine", 0)
 
 	// The connection drops again during the Open that registers it.
-	s.setOnOpen(func(*flarefsv1.Open) error { return session.ErrConnectionLost })
+	s.setOnOpen(func(*flarefsv1.Open) error { return cutShort })
 	s.dropSession()
 	fsys.Reconnected(false)
 	err = h.Flush(ctx)

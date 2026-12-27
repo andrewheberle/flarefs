@@ -77,7 +77,7 @@ type Source struct {
 	// stored is the value Store held when last read or written.
 	stored string
 	// refused is set once the OAuth server has refused to renew, until
-	// CheckStored takes up another sign-in.
+	// CheckStored or TakeUpStored takes up another sign-in.
 	refused error
 }
 
@@ -247,8 +247,8 @@ func (s *Source) takeUp(stored string) error {
 
 // CheckStored reports whether the Source has a sign-in to use. If the one
 // it had was refused, it reads the Store, and goes on with the sign-in
-// stored there if that's another: `flarefs login` stored it. Nothing else
-// takes a Source out of being refused. It makes no request.
+// stored there if that's another: `flarefs login` stored it. Nothing but it
+// and TakeUpStored takes a Source out of being refused. It makes no request.
 func (s *Source) CheckStored(ctx context.Context) (bool, error) {
 	if err := s.lock(ctx); err != nil {
 		return false, err
@@ -257,6 +257,24 @@ func (s *Source) CheckStored(ctx context.Context) (bool, error) {
 	if s.refused == nil {
 		return true, nil
 	}
+	return s.takeUpAnother()
+}
+
+// TakeUpStored reads the Store, and goes on with the sign-in stored there if
+// it's another than the Source's, which it reports, even if the Source's
+// hasn't been refused: the server may let in the other. One that another
+// process renewed since counts as another, as they can't be told apart. It
+// makes no request.
+func (s *Source) TakeUpStored(ctx context.Context) (bool, error) {
+	if err := s.lock(ctx); err != nil {
+		return false, err
+	}
+	defer s.unlock()
+	return s.takeUpAnother()
+}
+
+// takeUpAnother is TakeUpStored with the Source's state held.
+func (s *Source) takeUpAnother() (bool, error) {
 	stored, err := s.store.Get()
 	if errors.Is(err, ErrNotStored) {
 		return false, nil
@@ -266,22 +284,12 @@ func (s *Source) CheckStored(ctx context.Context) (bool, error) {
 	}
 	c, err := Decode(stored)
 	if err != nil || c.RefreshToken == s.cred.RefreshToken || c.RefreshToken == s.replaced {
-		// A shared token, a damaged sign-in, or the one refused.
+		// A shared token, a damaged sign-in, or the one it has.
 		return false, nil
 	}
 	s.cred, s.stored = c, stored
 	s.unsaved, s.replaced, s.refused = false, "", nil
 	return true, nil
-}
-
-// End marks the sign-in as refused, for err, as when the server turns away
-// its access token for good. It doesn't call OnRefused.
-func (s *Source) End(err error) {
-	s.sem <- struct{}{}
-	defer s.unlock()
-	if s.refused == nil {
-		s.refused = fmt.Errorf("%w: %w", ErrRefused, err)
-	}
 }
 
 // refuse marks the sign-in as ended, for err.

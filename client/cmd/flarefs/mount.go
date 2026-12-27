@@ -375,9 +375,11 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 	// The chunk client takes its Chunk pass from the Session too, and the
 	// file system makes its calls on it.
 	caller := &lazyCaller{}
-	sessions := &mountSession{server: cfg.server, log: logger, caller: caller, interval: signInCheckInterval}
+	sessions := &mountSession{server: cfg.server, log: logger, caller: caller, interval: signInCheckInterval, askInterval: askInterval}
 	// A sign-in the server refuses to renew leaves the mount Signed out,
-	// until its user signs in again (ADR 0044).
+	// until its user signs in again (ADR 0044). One that the server refuses
+	// for another reason has No access, until the server lets it in
+	// (mountSession.ended).
 	if cfg.signIn != nil {
 		cfg.tokens = cfg.signIn.source(logger, sessions.refused)
 		sessions.tokens = cfg.tokens
@@ -460,12 +462,17 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 	defer stopHealing()
 	hello := &firstHello{next: fsys.Hello}
 	sessions.fsys = fsys
-	sessions.open = func(ctx context.Context, kept *session.Cursor, restore func([]byte) error) (*session.Session, error) {
+	// One for every Session, as it remembers whether renewing a refused token
+	// helped.
+	dialer := c.env.newDialer(cfg)
+	sessions.open = func(ctx context.Context, opts openOptions) (*session.Session, error) {
 		return session.Open(ctx, session.Config{
-			Dialer:           c.env.newDialer(cfg),
+			Dialer:           dialer,
 			Machine:          machine,
 			DeviceID:         deviceID,
 			ReconnectTimeout: cfg.reconnectTimeout,
+			SingleTry:        opts.singleTry,
+			Resume:           opts.resume,
 			Logger:           logger,
 			OnChanges:        fsys.Apply,
 			OnCatchUp:        fsys.CatchUp,
@@ -474,11 +481,13 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 			OnUsage:          fsys.SetUsage,
 			Handles:          fsys.ResumeHandles,
 			OnHello:          hello.hello,
+			OnOpen:           sessions.opened,
 			OnReconnect:      fsys.Reconnected,
+			OnEnd:            sessions.ended,
 			Tokens:           sessionTokenSource(cfg),
 			OnCachesStale:    fsys.Reset,
-			Kept:             kept,
-			Restore:          restore,
+			Kept:             opts.kept,
+			Restore:          opts.restore,
 		})
 	}
 	cfg.device = deviceID
@@ -816,7 +825,7 @@ func machineName(hostname func() (string, error)) string {
 
 // webSocketDialer dials the Session endpoint the configuration names.
 func webSocketDialer(cfg mountConfig) session.Dialer {
-	return session.WebSocketDialer{Server: cfg.server, Volume: cfg.volume, Tokens: sessionTokenSource(cfg)}
+	return &session.WebSocketDialer{Server: cfg.server, Volume: cfg.volume, Tokens: sessionTokenSource(cfg)}
 }
 
 // sessionTokenSource returns where the Session's credential comes from: the

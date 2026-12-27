@@ -404,7 +404,7 @@ func (h *handle) openToSave(ctx context.Context) error {
 		h.fs.releaseQuietly(ctx, r.GetHandle())
 		err = fmt.Errorf("another file has its name: %w", fs.ErrNotExist)
 	}
-	if err != nil && code(err) == flarefsv1.Code_CODE_UNSPECIFIED && !errors.Is(err, fs.ErrNotExist) {
+	if err != nil && !refusedOpen(err) {
 		return fmt.Errorf("opening file %d again to save writes made after its close: %w", h.id, err)
 	}
 	h.mu.Lock()

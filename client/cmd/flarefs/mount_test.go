@@ -138,6 +138,8 @@ type helloDialer struct {
 	// since is what the last Hello asked to catch up from: its since_seq
 	// and Incarnation, or "none".
 	since atomic.Value
+	// resume is the Session the last Hello offered to resume, or "".
+	resume atomic.Value
 }
 
 func (d *helloDialer) Dial(context.Context) (session.Transport, error) {
@@ -187,8 +189,9 @@ func (t *helloTransport) Write(_ context.Context, b []byte) error {
 			since = fmt.Sprintf("%d %s", h.GetSinceSeq(), h.GetIncarnation())
 		}
 		t.d.since.Store(since)
+		t.d.resume.Store(h.GetResume().GetSession())
 	}
-	result := &flarefsv1.HelloResult{Session: "s1", VolumeLabel: "Home", DeviceSettings: t.d.settings, Seq: t.d.seq}
+	result := &flarefsv1.HelloResult{Session: "s1", VolumeLabel: "Home", ResumeSecret: []byte("secret"), DeviceSettings: t.d.settings, Seq: t.d.seq}
 	if i, ok := t.d.incarnation.Load().(string); ok {
 		result.Incarnation = []byte(i)
 	}

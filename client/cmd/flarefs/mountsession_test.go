@@ -13,9 +13,11 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/andrewheberle/flarefs/client/internal/credential"
+	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/oauth"
 	"github.com/andrewheberle/flarefs/client/internal/oauth/oauthtest"
 	"github.com/andrewheberle/flarefs/client/internal/session"
@@ -77,17 +79,54 @@ type signedInMount struct {
 	dir    string
 	env    environment
 	stderr *syncBuffer
-	// rejects, while set, makes the server turn away every connection.
-	rejects atomic.Bool
-	dials   atomic.Int32
+	// answer, if set, is what the server answers every connection with
+	// instead of a Session, given where the mount's credential comes from.
+	answer atomic.Pointer[func(context.Context, session.TokenSource) error]
+	dials  atomic.Int32
+	// last is the last connection.
+	last atomic.Pointer[helloTransport]
 }
+
+// refuse has the server answer every connection with err, or a Session again
+// if it's nil.
+func (m *signedInMount) refuse(err error) {
+	if err == nil {
+		m.answer.Store(nil)
+		return
+	}
+	answer := func(context.Context, session.TokenSource) error { return err }
+	m.answer.Store(&answer)
+}
+
+// unauthorized has the server answer every connection with a 401, on which
+// the real dialer renews the credential and tries once more.
+func (m *signedInMount) unauthorized() {
+	answer := func(ctx context.Context, tokens session.TokenSource) error {
+		token, err := tokens.Token(ctx)
+		if err == nil {
+			_, err = tokens.Refresh(ctx, token)
+		}
+		if err != nil {
+			return err
+		}
+		return fmt.Errorf("%w: the token was refused (401 Unauthorized)", session.ErrRejected)
+	}
+	m.answer.Store(&answer)
+}
+
+// drop drops the mount's connection.
+func (m *signedInMount) drop() { _ = m.last.Load().Close() }
+
+// errNotListed is the server's refusal of someone who isn't on the Volume's
+// users list.
+var errNotListed = fmt.Errorf("%w: the server has no Volume \"home\" (404 Not Found)", session.ErrRejected)
 
 // newSignedInMount returns one whose access token expires in expiry.
 func newSignedInMount(t *testing.T, expiry time.Duration) *signedInMount {
 	t.Helper()
-	interval := signInCheckInterval
-	signInCheckInterval = time.Millisecond
-	t.Cleanup(func() { signInCheckInterval = interval })
+	interval, ask := signInCheckInterval, askInterval
+	signInCheckInterval, askInterval = time.Millisecond, time.Millisecond
+	t.Cleanup(func() { signInCheckInterval, askInterval = interval, ask })
 	m := &signedInMount{t: t, f: oauthtest.NewServer(t), store: &sharedStore{m: memStore{}}, d: &helloDialer{}, dir: t.TempDir(), stderr: &syncBuffer{}}
 	storedSignIn(m.f, m.store.m, m.f.URL, time.Now().Add(expiry))
 	m.env = signInEnv(t, m.dir, m.store.m, &bytes.Buffer{}, m.stderr)
@@ -96,10 +135,17 @@ func newSignedInMount(t *testing.T, expiry time.Duration) *signedInMount {
 	m.env.newDialer = func(cfg mountConfig) session.Dialer {
 		return dialerFunc(func(ctx context.Context) (session.Transport, error) {
 			m.dials.Add(1)
-			if m.rejects.Load() {
-				return nil, fmt.Errorf("%w: 404 Not Found", session.ErrRejected)
+			tokens := sessionTokenSource(cfg)
+			if answer := m.answer.Load(); answer != nil {
+				if err := (*answer)(ctx, tokens); err != nil {
+					return nil, err
+				}
 			}
-			return tokenDialer{tokens: sessionTokens{cfg.tokens}, d: m.d}.Dial(ctx)
+			tr, err := tokenDialer{tokens: tokens, d: m.d}.Dial(ctx)
+			if err == nil {
+				m.last.Store(tr.(*helloTransport))
+			}
+			return tr, err
 		})
 	}
 	return m
@@ -133,10 +179,35 @@ func (m *signedInMount) mount(serve func(ctx context.Context, cfg mountConfig, v
 	return run(m.t.Context(), []string{"mount", m.f.URL, "home", "/mnt", "--cache-dir", filepath.Join(m.dir, "cache")}, m.env)
 }
 
-// refused reports whether a file system call is refused as Signed out.
+// withKey has the mount use a service account's key instead.
+func (m *signedInMount) withKey() {
+	m.env.getenv = func(name string) string {
+		if name == serviceKeyEnv {
+			return testKey
+		}
+		return ""
+	}
+}
+
+// refused reports whether a file system call is refused as the mount is shut
+// out.
 func refused(ctx context.Context, v *volume.Volume) bool {
 	_, err := v.ReadDir(ctx, vfs.RootID)
-	return errors.Is(err, vfs.ErrSignedOut)
+	return vfs.IsShutOut(err)
+}
+
+// losesAccess waits for the mount to have No access.
+func losesAccess(ctx context.Context, t *testing.T, v *volume.Volume) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+		_, err := v.ReadDir(ctx, vfs.RootID)
+		if errors.Is(err, vfs.ErrNoAccess) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("a call 10 s after the server refused the mount = %v, want vfs.ErrNoAccess", err)
+		}
+	}
 }
 
 // resumes waits for the file system calls to get through again.
@@ -144,7 +215,7 @@ func resumes(ctx context.Context, t *testing.T, v *volume.Volume) {
 	t.Helper()
 	for deadline := time.Now().Add(10 * time.Second); refused(ctx, v); time.Sleep(time.Millisecond) {
 		if time.Now().After(deadline) {
-			t.Fatal("still Signed out 10 s after a new sign-in")
+			t.Fatal("still shut out after 10 s")
 		}
 	}
 }
@@ -259,31 +330,236 @@ func TestMountWithNoSignIn(t *testing.T) {
 	}
 }
 
-// TestMountSignedInAsSomeoneRefused checks that a mount stays Signed out if
-// the server turns the new sign-in away for good, and tries again only once
-// another is stored.
+// TestMountSignedInAsSomeoneRefused checks that a Signed out mount whose new
+// sign-in the server turns away has No access, and goes on once the server
+// lets that person in, or another who's let in signs in instead.
 func TestMountSignedInAsSomeoneRefused(t *testing.T) {
-	m := newSignedInMount(t, -time.Minute)
-	m.f.FailRefreshes("invalid_grant")
-	if err := m.mount(func(ctx context.Context, _ mountConfig, v *volume.Volume) {
-		m.rejects.Store(true)
-		dials := m.dials.Load()
-		m.command("login", m.f.URL)
-		for range 20 {
-			time.Sleep(2 * time.Millisecond)
-			if !refused(ctx, v) {
-				t.Error("signed in with a sign-in the server refused")
+	for _, tt := range []struct {
+		name string
+		// ask is askInterval, long if the mount isn't to need it.
+		ask  time.Duration
+		then func(m *signedInMount, token string)
+	}{
+		{"let in later", time.Millisecond, func(m *signedInMount, _ string) { m.refuse(nil) }},
+		{"another signs in", time.Hour, func(m *signedInMount, token string) {
+			// The first person is still refused.
+			answer := func(ctx context.Context, tokens session.TokenSource) error {
+				if got, err := tokens.Token(ctx); err != nil || got == token {
+					return errNotListed
+				}
+				return nil
+			}
+			m.answer.Store(&answer)
+			m.command("login", m.f.URL)
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m := newSignedInMount(t, -time.Minute)
+			askInterval = tt.ask
+			m.f.FailRefreshes("invalid_grant")
+			if err := m.mount(func(ctx context.Context, cfg mountConfig, v *volume.Volume) {
+				if !v.SignedOut() {
+					t.Error("not Signed out at the start")
+				}
+				m.refuse(errNotListed)
+				m.command("login", m.f.URL)
+				losesAccess(ctx, t, v)
+				token, err := cfg.tokens.Token(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				tt.then(m, token)
+				resumes(ctx, t, v)
+			}); err != nil {
+				t.Errorf("mount = %v", err)
+			}
+		})
+	}
+}
+
+// TestMountNoAccess checks that a running mount the server refuses for good
+// stays up with No access, whatever the reason and whoever it's for, and goes
+// on once it's let in, with no new sign-in.
+func TestMountNoAccess(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		key    bool
+		refuse func(m *signedInMount)
+		reason string
+	}{
+		{"off the users list", false, func(m *signedInMount) { m.refuse(errNotListed) }, "404 Not Found"},
+		{"a service account off the users list", true, func(m *signedInMount) { m.refuse(errNotListed) }, "404 Not Found"},
+		{"forbidden", false, func(m *signedInMount) {
+			m.refuse(fmt.Errorf("%w: access was refused (403 Forbidden)", session.ErrRejected))
+		}, "403 Forbidden"},
+		{"a renewed token refused", false, (*signedInMount).unauthorized, "401 Unauthorized"},
+		{"a server too old for the protocol", false, func(m *signedInMount) {
+			m.refuse(&session.RefusalError{Code: flarefsv1.Code_CODE_UNSUPPORTED_PROTOCOL})
+		}, "CODE_UNSUPPORTED_PROTOCOL"},
+		{"a server that gives no cache key", false, func(m *signedInMount) { m.refuse(session.ErrNoCacheKey) }, "needs upgrading"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m := newSignedInMount(t, time.Hour)
+			if tt.key {
+				m.withKey()
+			}
+			if err := m.mount(func(ctx context.Context, _ mountConfig, v *volume.Volume) {
+				if refused(ctx, v) {
+					t.Error("shut out before the server refused it")
+				}
+				tt.refuse(m)
+				m.drop()
+				losesAccess(ctx, t, v)
+				if _, err := v.GetInfo(ctx, vfs.RootID); err != nil {
+					t.Errorf("the root's attributes = %v, want them answered", err)
+				}
+				tries := func(what string) {
+					t.Helper()
+					before := m.dials.Load()
+					for deadline := time.Now().Add(10 * time.Second); m.dials.Load() < before+3; time.Sleep(time.Millisecond) {
+						if _, err := v.ReadDir(ctx, vfs.RootID); !errors.Is(err, vfs.ErrNoAccess) {
+							t.Fatalf("a call while %s = %v, want vfs.ErrNoAccess", what, err)
+						}
+						if time.Now().After(deadline) {
+							t.Fatalf("the server wasn't asked again while %s", what)
+						}
+					}
+				}
+				tries("refused")
+				m.refuse(errors.New("dial tcp: connect: network is unreachable"))
+				tries("the network is down")
+				m.refuse(nil)
+				resumes(ctx, t, v)
+				if got := m.d.resume.Load(); got != "s1" {
+					t.Errorf("offered to resume Session %q, want s1, whose Handles the server may still hold", got)
+				}
+			}); err != nil {
+				t.Errorf("mount = %v", err)
+			}
+			log := m.stderr.String()
+			began, _, _ := strings.Cut(log[max(strings.Index(log, "no access: "), 0):], "\n")
+			if n := strings.Count(log, "no access: "); n != 1 || !strings.Contains(began, tt.reason) || !strings.Contains(began, "users list") {
+				t.Errorf("the log says %d times that access was lost, first %q; want once, with %q and the users list", n, began, tt.reason)
+			}
+			if n := strings.Count(log, "let the mount in again"); n != 1 {
+				t.Errorf("the log says %d times that the mount was let in again, want once", n)
+			}
+			if strings.Contains(log, "flarefs login") {
+				t.Errorf("the log says to sign in again:\n%s", log)
+			}
+		})
+	}
+}
+
+// TestMountCredentialsEndWithNoAccess checks that a mount with No access whose
+// sign-in ends is Signed out, and that one whose service key is refused ends.
+func TestMountCredentialsEndWithNoAccess(t *testing.T) {
+	t.Run("sign-in", func(t *testing.T) {
+		m := newSignedInMount(t, time.Hour)
+		if err := m.mount(func(ctx context.Context, _ mountConfig, v *volume.Volume) {
+			m.refuse(errNotListed)
+			m.drop()
+			losesAccess(ctx, t, v)
+			m.f.FailRefreshes("invalid_grant")
+			m.unauthorized()
+			for deadline := time.Now().Add(10 * time.Second); !v.SignedOut(); time.Sleep(time.Millisecond) {
+				if !refused(ctx, v) {
+					t.Fatal("let in with a sign-in that has ended")
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("not Signed out 10 s after the sign-in ended")
+				}
+			}
+			// The server isn't asked for a sign-in that has ended.
+			m.refuse(nil)
+			dials := m.dials.Load()
+			for range 20 {
+				time.Sleep(time.Millisecond)
+				if !refused(ctx, v) {
+					t.Fatal("let in with no new sign-in")
+				}
+			}
+			if n := m.dials.Load() - dials; n != 0 {
+				t.Errorf("dialled %d times while Signed out, want none", n)
+			}
+			m.command("login", m.f.URL)
+			resumes(ctx, t, v)
+		}); err != nil {
+			t.Errorf("mount = %v", err)
+		}
+		if log := m.stderr.String(); !strings.Contains(log, `run \"flarefs login `) {
+			t.Errorf("the log doesn't say to sign in again:\n%s", log)
+		}
+	})
+	t.Run("service key", func(t *testing.T) {
+		m := newSignedInMount(t, time.Hour)
+		m.withKey()
+		m.env.serve = func(ctx context.Context, _ mountConfig, v *volume.Volume, _ *slog.Logger, _ opObserver) error {
+			m.refuse(errNotListed)
+			m.drop()
+			losesAccess(ctx, t, v)
+			m.unauthorized()
+			for deadline := time.Now().Add(10 * time.Second); ctx.Err() == nil; time.Sleep(time.Millisecond) {
+				_ = refused(ctx, v)
+				if time.Now().After(deadline) {
+					t.Fatal("still mounted 10 s after the service key was refused")
+				}
+			}
+			return nil
+		}
+		err := run(t.Context(), []string{"mount", m.f.URL, "home", "/mnt", "--cache-dir", filepath.Join(m.dir, "cache")}, m.env)
+		if exitStatus(err) != exitKeyRefused {
+			t.Errorf("mount = %v, with status %d; want %d", err, exitStatus(err), exitKeyRefused)
+		}
+	})
+}
+
+// TestNoAccessPace checks that calls to a mount with No access have it ask the
+// server at most once a minute, with one try each time, and that it doesn't
+// ask while nothing calls.
+func TestNoAccessPace(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var sessions *mountSession
+		v := volume.NewVolume(&lazyCaller{}, volume.Options{CheckSignIn: func(ctx context.Context, wait bool) { sessions.check(ctx, wait) }})
+		defer v.Close()
+		asks := 0
+		sessions = &mountSession{log: slog.New(slog.DiscardHandler), fsys: v, caller: &lazyCaller{}, interval: signInCheckInterval, askInterval: askInterval}
+		sessions.open = func(_ context.Context, opts openOptions) (*session.Session, error) {
+			if asks++; !opts.singleTry {
+				t.Error("asked with more than a single try")
+			}
+			if asks%2 == 0 {
+				return nil, errors.New("503 Service Unavailable")
+			}
+			return nil, errNotListed
+		}
+		sessions.ctx, sessions.stop = context.WithCancel(t.Context())
+		defer sessions.close()
+		sessions.ended(errNotListed)
+
+		calls := func(d time.Duration) {
+			for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+				if !refused(t.Context(), v) {
+					t.Fatal("a call wasn't refused")
+				}
+				_, _ = v.GetInfo(t.Context(), vfs.RootID)
 			}
 		}
-		if n := m.dials.Load() - dials; n != 1 {
-			t.Errorf("dialled %d times for the sign-in, want once", n)
+		calls(59 * time.Second)
+		if asks != 0 {
+			t.Errorf("asked %d times in the first 59 s, want none", asks)
 		}
-		m.rejects.Store(false)
-		m.command("login", m.f.URL)
-		resumes(ctx, t, v)
-	}); err != nil {
-		t.Errorf("mount = %v", err)
-	}
+		calls(10 * time.Minute)
+		// The store is looked at every 5 s, which each ask waits for.
+		if asks < 9 || asks > 10 {
+			t.Errorf("asked %d times in 10 minutes of calls, want once a minute", asks)
+		}
+		before := asks
+		time.Sleep(24 * time.Hour)
+		if asks != before {
+			t.Errorf("asked %d times with no calls, want none", asks-before)
+		}
+	})
 }
 
 // TestMountRefusedForAnotherReason checks that a mount whose sign-in is good
@@ -291,7 +567,7 @@ func TestMountSignedInAsSomeoneRefused(t *testing.T) {
 // still exits.
 func TestMountRefusedForAnotherReason(t *testing.T) {
 	m := newSignedInMount(t, time.Hour)
-	m.rejects.Store(true)
+	m.refuse(errNotListed)
 	err := m.mount(func(context.Context, mountConfig, *volume.Volume) { t.Error("mounted") })
 	if !errors.Is(err, session.ErrRejected) {
 		t.Errorf("mount = %v, want session.ErrRejected", err)

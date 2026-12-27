@@ -162,25 +162,15 @@ func setUp(tmp string) error {
 // for the harness's own: wrangler.log and state. It returns its address
 // and process ID, which killTree stops.
 func startWrangler(tmp, name string, vars ...string) (string, int, error) {
-	logName, stateName := "wrangler.log", "state"
-	if name != "" {
-		logName, stateName = "wrangler-"+name+".log", "state-"+name
-	}
 	port, err := freePort()
 	if err != nil {
 		return "", 0, err
 	}
-	log, err := os.Create(filepath.Join(tmp, logName))
-	if err != nil {
-		return "", 0, err
-	}
-	// Its own token, from --var rather than .dev.vars, and its own state,
-	// so a developer's local Volume is left alone.
 	server, err := filepath.Abs("../../../server")
 	if err != nil {
 		return "", 0, err
 	}
-	state := filepath.Join(tmp, stateName)
+	_, state := wranglerFiles(tmp, name)
 	// A master key of its own (ADR 0023), in the Secrets Store wrangler dev
 	// emulates in that state, under the names server/wrangler.jsonc binds.
 	key := make([]byte, 32)
@@ -193,6 +183,32 @@ func startWrangler(tmp, name string, vars ...string) (string, int, error) {
 		return "", 0, fmt.Errorf("creating the master key: %w\n%s", err, out)
 	}
 	if err := os.WriteFile(masterKeyFile(tmp, name), []byte(base64.StdEncoding.EncodeToString(key)), 0o600); err != nil {
+		return "", 0, err
+	}
+	return runWrangler(tmp, name, port, vars...)
+}
+
+// wranglerFiles returns where startWrangler, given the same tmp and name, puts
+// the server's log and state.
+func wranglerFiles(tmp, name string) (log, state string) {
+	if name == "" {
+		return filepath.Join(tmp, "wrangler.log"), filepath.Join(tmp, "state")
+	}
+	return filepath.Join(tmp, "wrangler-"+name+".log"), filepath.Join(tmp, "state-"+name)
+}
+
+// runWrangler runs the wrangler dev startWrangler describes at port, on the
+// state that's there already.
+func runWrangler(tmp, name string, port int, vars ...string) (string, int, error) {
+	logName, state := wranglerFiles(tmp, name)
+	log, err := os.OpenFile(logName, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return "", 0, err
+	}
+	// Its own token, from --var rather than .dev.vars, and its own state,
+	// so a developer's local Volume is left alone.
+	server, err := filepath.Abs("../../../server")
+	if err != nil {
 		return "", 0, err
 	}
 	// The OAuth server, for Volumes that let testUser in.
@@ -265,6 +281,35 @@ func startOwnServer(t *testing.T, name string, vars ...string) (addr, key string
 		}
 	})
 	return addr, masterKeyFile(dir, name), stop
+}
+
+// restartOwnServer starts the server that startOwnServer returned addr and key
+// for again, at the same address and on the same state, once its stop has been
+// called. vars come after those it always has, so they can replace them.
+func restartOwnServer(t *testing.T, name, addr, key string, vars ...string) (stop func()) {
+	t.Helper()
+	_, p, err := net.SplitHostPort(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 20*time.Second, "the stopped server letting go of its port", func() bool {
+		ln, err := net.Listen("tcp", addr)
+		if err == nil {
+			_ = ln.Close()
+		}
+		return err == nil
+	})
+	_, pid, err := runWrangler(filepath.Dir(key), name, port, vars...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop = sync.OnceFunc(func() { killTree(pid) })
+	t.Cleanup(stop)
+	return stop
 }
 
 // masterKeyFile is where startWrangler, given the same tmp and name, puts
