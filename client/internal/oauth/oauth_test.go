@@ -3,8 +3,10 @@ package oauth
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"html"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -135,21 +137,7 @@ func TestSignInLoopback(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	page := make(chan string, 1)
-	s := SignIn{Server: srv, DeviceID: strings.Repeat("a", 32), Out: &out,
-		OpenBrowser: func(ctx context.Context, address string) error {
-			// As a browser does, in the background, showing the page.
-			go func() {
-				var b bytes.Buffer
-				resp, err := http.Get(address)
-				if err == nil {
-					_, _ = b.ReadFrom(resp.Body)
-					_ = resp.Body.Close()
-				}
-				page <- b.String()
-			}()
-			return nil
-		},
+	s := SignIn{Server: srv, DeviceID: strings.Repeat("a", 32), Out: &out, OpenBrowser: oauthtest.Browser,
 		// No input to paste from, as under a service manager: the browser
 		// still signs in.
 		Paste: func(context.Context) (string, error) { return "", io.EOF },
@@ -167,8 +155,92 @@ func TestSignInLoopback(t *testing.T) {
 	if f.Device(c.RefreshToken) != strings.Repeat("a", 32) {
 		t.Errorf("the Grant isn't tied to the Device")
 	}
-	if p := <-page; !strings.Contains(p, "signed in</h1>") || !strings.Contains(p, "<svg") {
-		t.Errorf("the loopback page = %q, want the branded success page", p)
+}
+
+// TestSignInPage checks the page the browser ends on, whether or not the
+// sign-in worked: it follows the browser's light or dark setting, names the
+// logo once, and runs and fetches nothing.
+func TestSignInPage(t *testing.T) {
+	logo := func(file string) string {
+		b, err := os.ReadFile("../../../docs/brand/lockups/" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString(b)
+	}
+	light, dark := logo("flarefs-horizontal.svg"), logo("flarefs-horizontal-reversed-transparent.svg")
+	for _, tt := range []struct {
+		name, refusal, heading string
+	}{
+		{name: "signed in", heading: "You're signed in"},
+		{name: "refused", refusal: "access_denied", heading: "The sign-in didn't finish"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := oauthtest.NewServer(t)
+			if tt.refusal != "" {
+				f.FailAuthorize(tt.refusal)
+			}
+			srv, err := Discover(t.Context(), nil, serverURL(t, f))
+			if err != nil {
+				t.Fatal(err)
+			}
+			type answer struct {
+				header http.Header
+				body   string
+				err    error
+			}
+			answers := make(chan answer, 1)
+			var out bytes.Buffer
+			_, err = SignIn{Server: srv, DeviceID: strings.Repeat("e", 32), Out: &out,
+				OpenBrowser: func(_ context.Context, address string) error {
+					go func() {
+						resp, err := http.Get(address)
+						if err != nil {
+							answers <- answer{err: err}
+							return
+						}
+						b, err := io.ReadAll(resp.Body)
+						_ = resp.Body.Close()
+						answers <- answer{resp.Header, string(b), err}
+					}()
+					return nil
+				},
+			}.Run(t.Context())
+			if (err != nil) != (tt.refusal != "") {
+				t.Fatalf("Run = %v", err)
+			}
+			a := <-answers
+			if a.err != nil {
+				t.Fatal(a.err)
+			}
+			// html/template writes + as an entity in an attribute.
+			page := html.UnescapeString(a.body)
+			for what, want := range map[string]string{
+				"the heading":             "<h1>" + tt.heading + "</h1>",
+				"both colour schemes":     "color-scheme:light dark",
+				"the dark palette":        "@media (prefers-color-scheme:dark){:root{--page:#0f1829;--raised:#18243c;--ink:#eef2f9}}",
+				"the page's colours":      "body{margin:0;background:var(--page);color:var(--ink);",
+				"the box's colour":        "padding:2rem;background:var(--raised);",
+				"the logo":                `<img src="` + light + `" alt="FlareFS">`,
+				"the logo on a dark page": `<source media="(prefers-color-scheme: dark)" srcset="` + dark + `">`,
+			} {
+				if !strings.Contains(page, want) {
+					t.Errorf("the page lacks %s: %q", what, want)
+				}
+			}
+			// An inline logo would be announced by its own title as well.
+			for _, no := range []string{"<svg", "<script", "http:", "https:"} {
+				if strings.Contains(page, no) {
+					t.Errorf("the page has %q", no)
+				}
+			}
+			_, nonce, _ := strings.Cut(page, `<style nonce="`)
+			nonce, _, _ = strings.Cut(nonce, `"`)
+			want := "default-src 'none'; style-src 'nonce-" + nonce + "'; img-src data:; form-action 'none'; frame-ancestors 'none'; base-uri 'none'"
+			if got := a.header.Get("Content-Security-Policy"); nonce == "" || got != want {
+				t.Errorf("the security policy = %q, want %q", got, want)
+			}
+		})
 	}
 }
 
@@ -380,8 +452,9 @@ func TestRevoke(t *testing.T) {
 // docs/brand/.
 func TestBrandMatches(t *testing.T) {
 	for embedded, original := range map[string]string{
-		"brand/favicon.svg":            "../../../docs/brand/web/favicon.svg",
-		"brand/flarefs-horizontal.svg": "../../../docs/brand/lockups/flarefs-horizontal.svg",
+		"brand/favicon.svg":                                 "../../../docs/brand/web/favicon.svg",
+		"brand/flarefs-horizontal.svg":                      "../../../docs/brand/lockups/flarefs-horizontal.svg",
+		"brand/flarefs-horizontal-reversed-transparent.svg": "../../../docs/brand/lockups/flarefs-horizontal-reversed-transparent.svg",
 	} {
 		a, err := os.ReadFile(embedded)
 		if err != nil {
