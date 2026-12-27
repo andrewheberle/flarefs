@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/andrewheberle/flarefs/client/internal/backup"
+	"github.com/bep/simplecobra"
+	"github.com/spf13/cobra"
 )
 
 func TestNewPruneConfig(t *testing.T) {
@@ -18,7 +20,7 @@ func TestNewPruneConfig(t *testing.T) {
 		flags   backupPruneFlags
 		wantErr string
 	}{
-		{name: "the defaults", args: []string{"/backups/dev"}, flags: backupPruneFlags{daily: keepDaily, monthly: keepMonthly}},
+		{name: "the defaults", args: []string{"/backups/dev"}, flags: backupPruneFlags{daily: 30, monthly: 12}},
 		{name: "only the newest", args: []string{"/backups/dev"}, flags: backupPruneFlags{dryRun: true}},
 		{name: "no folder", wantErr: "got 0 arguments"},
 		{name: "an empty folder", args: []string{""}, wantErr: "the folder is empty"},
@@ -42,6 +44,22 @@ func TestNewPruneConfig(t *testing.T) {
 				t.Errorf("config %+v", cfg)
 			}
 		})
+	}
+}
+
+// TestBackupPruneDefaults checks that a prune keeps 30 days and 12 months by
+// default, as docs/operating.md says. They're written out, so changing one by
+// accident, which would delete snapshots for good, fails.
+func TestBackupPruneDefaults(t *testing.T) {
+	cmd := newBackupPruneCommand(keyEnv(nil, nil, &bytes.Buffer{}))
+	cd := &simplecobra.Commandeer{Command: cmd, CobraCommand: &cobra.Command{}}
+	if err := cmd.Init(cd); err != nil {
+		t.Fatal(err)
+	}
+	for flag, want := range map[string]string{"keep-daily": "30", "keep-monthly": "12"} {
+		if got := cd.CobraCommand.Flags().Lookup(flag).DefValue; got != want {
+			t.Errorf("--%s defaults to %s, want %s", flag, got, want)
+		}
 	}
 }
 

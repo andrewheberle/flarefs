@@ -21,9 +21,9 @@ function startOf(unit: bigint, n: bigint): bigint {
   return (NOW / unit - n) * unit;
 }
 
-/** `n` times, each a minute apart, within the last hour, newest first: enough to fill the newest kept. */
-function recent(n = KEEP_NEWEST): bigint[] {
-  return Array.from({ length: n }, (_, i) => NOW - BigInt(i + 1) * 60n * NS_PER_SECOND);
+/** `n` times, each a minute apart, within the hour before `now`, newest first: enough to fill the newest kept. */
+function recent(n = KEEP_NEWEST, now = NOW): bigint[] {
+  return Array.from({ length: n }, (_, i) => now - BigInt(i + 1) * 60n * NS_PER_SECOND);
 }
 
 describe("the retention schedule", () => {
@@ -41,6 +41,8 @@ describe("the retention schedule", () => {
         startOf(NS_PER_HOUR, 48n) + 20n * 60n * NS_PER_SECOND,
         startOf(NS_PER_HOUR, 48n) + 10n * 60n * NS_PER_SECOND,
         startOf(NS_PER_HOUR, 49n) + 10n * 60n * NS_PER_SECOND,
+        // A third hour, as two in a row can fall in different spans of two hours.
+        startOf(NS_PER_HOUR, 50n) + 10n * 60n * NS_PER_SECOND,
       ],
       expired: [11, 12],
     },
@@ -61,6 +63,8 @@ describe("the retention schedule", () => {
         startOf(NS_PER_WEEK, 10n) + 5n * NS_PER_DAY,
         startOf(NS_PER_WEEK, 10n) + NS_PER_DAY,
         startOf(NS_PER_WEEK, 11n) + NS_PER_DAY,
+        // A third week, as with the hours.
+        startOf(NS_PER_WEEK, 12n) + NS_PER_DAY,
       ],
       expired: [11],
     },
@@ -77,6 +81,23 @@ describe("the retention schedule", () => {
     if (want !== undefined) {
       expect(gone.flatMap((g, i) => (g ? [i] : []))).toEqual(want);
     }
+  });
+
+  // 3 days and half an hour on, so that each step but the last ends partway
+  // through an hour, a day or a week of the next.
+  const midway = NOW + 3n * NS_PER_DAY + 30n * 60n * NS_PER_SECOND;
+
+  it.each([
+    { name: "every Generation until a day", days: 1n, apart: 10n * 60n * NS_PER_SECOND },
+    { name: "one an hour until 7 days", days: 7n, apart: NS_PER_HOUR },
+    { name: "one a day until 30 days", days: 30n, apart: NS_PER_DAY },
+    { name: "one a week until 180 days", days: 180n, apart: NS_PER_WEEK },
+  ])("keeps $name, and not past it", ({ days, apart }) => {
+    // The step keeps the two inside its end. The next, if there is one,
+    // keeps only the newest of the three, as they share its hour, day or week.
+    const end = midway - days * NS_PER_DAY;
+    const times = [...recent(KEEP_NEWEST, midway), end + apart, end + 60n * NS_PER_SECOND, end - apart];
+    expect(expired(times, midway, null).slice(KEEP_NEWEST)).toEqual([false, false, true]);
   });
 
   it("keeps the newest 10 Generations whatever their age", () => {
