@@ -187,19 +187,21 @@ func TestSignInPage(t *testing.T) {
 			type answer struct {
 				header http.Header
 				body   string
+				err    error
 			}
 			answers := make(chan answer, 1)
 			var out bytes.Buffer
 			_, err = SignIn{Server: srv, DeviceID: strings.Repeat("e", 32), Out: &out,
 				OpenBrowser: func(_ context.Context, address string) error {
 					go func() {
-						var a answer
-						if resp, err := http.Get(address); err == nil {
-							b, _ := io.ReadAll(resp.Body)
-							_ = resp.Body.Close()
-							a = answer{resp.Header, string(b)}
+						resp, err := http.Get(address)
+						if err != nil {
+							answers <- answer{err: err}
+							return
 						}
-						answers <- a
+						b, err := io.ReadAll(resp.Body)
+						_ = resp.Body.Close()
+						answers <- answer{resp.Header, string(b), err}
 					}()
 					return nil
 				},
@@ -208,12 +210,17 @@ func TestSignInPage(t *testing.T) {
 				t.Fatalf("Run = %v", err)
 			}
 			a := <-answers
+			if a.err != nil {
+				t.Fatal(a.err)
+			}
 			// html/template writes + as an entity in an attribute.
 			page := html.UnescapeString(a.body)
 			for what, want := range map[string]string{
 				"the heading":             "<h1>" + tt.heading + "</h1>",
 				"both colour schemes":     "color-scheme:light dark",
-				"the dark palette":        "@media (prefers-color-scheme:dark)",
+				"the dark palette":        "@media (prefers-color-scheme:dark){:root{--page:#0f1829;--raised:#18243c;--ink:#eef2f9}}",
+				"the page's colours":      "body{margin:0;background:var(--page);color:var(--ink);",
+				"the box's colour":        "padding:2rem;background:var(--raised);",
 				"the logo":                `<img src="` + light + `" alt="FlareFS">`,
 				"the logo on a dark page": `<source media="(prefers-color-scheme: dark)" srcset="` + dark + `">`,
 			} {

@@ -23,7 +23,8 @@ var (
 // page is the loopback address's page, branded as the Worker's sign-in
 // pages are (server/src/pages.ts), and as strict: no script, nothing
 // fetched, no framing. It follows the browser's light or dark setting, with
-// the dark colours from docs/brand/INTERFACE.md. The logo is one image with
+// the dark colours from docs/brand/INTERFACE.md. The light ones are the
+// page's own until it gets the new look (#879). The logo is one image with
 // one name, so a screen reader says it once.
 var page = template.Must(template.New("page").Parse(`<!doctype html>
 <html lang="en">
