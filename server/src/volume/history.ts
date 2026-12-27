@@ -48,7 +48,11 @@ export const TUNNEL_NS = 15n * 1_000_000_000n;
  */
 export const TUNNEL_KEPT_NS = 60n * 60n * 1_000_000_000n;
 
-/** The least time between two clear-outs of the records {@link TUNNEL_KEPT_NS} keeps, which each read all of them: an hour. */
+/**
+ * The least time between two alarms set to clear the records that
+ * {@link TUNNEL_KEPT_NS} keeps, which each read all of them: an hour. The
+ * first alarm after the object starts clears them too, whatever it's for.
+ */
 export const TUNNEL_CLEAR_NS = 60n * 60n * 1_000_000_000n;
 
 /**

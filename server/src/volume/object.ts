@@ -544,7 +544,9 @@ export class VolumeObject extends DurableObject<Env> {
       // scheduling it, or the records are from before alarms cleared them.
       void ctx.blockConcurrencyWhile(async () => {
         if ((await ctx.storage.getAlarm()) === null) {
-          await ctx.storage.setAlarm(Date.now() + (batches ? GC_START_MS : TUNNEL_CLEAR_MS));
+          // When the oldest record is due, at once if that has passed. The run's alarm clears them too.
+          const clearAt = batches ? null : toMs(tunnelsClearNs(ctx.storage.sql));
+          await ctx.storage.setAlarm(clearAt ?? Date.now() + GC_START_MS);
         }
       });
     }
@@ -1003,7 +1005,13 @@ export class VolumeObject extends DurableObject<Env> {
     const { sql } = this.ctx.storage;
     this.endGraces();
     if (this.clearAt === null || Date.now() >= this.clearAt) {
-      this.clearAt = toMs(this.ctx.storage.transactionSync(() => clearTunnels(sql, nowNs())));
+      try {
+        this.clearAt = toMs(this.ctx.storage.transactionSync(() => clearTunnels(sql, nowNs())));
+      } catch (err) {
+        // Tried again later, so it holds up nothing else the alarm is due for.
+        this.clearAt = Date.now() + GC_RETRY_MS;
+        console.error({ message: "clearing names left", error: err instanceof Error ? err.message : String(err) });
+      }
     }
     // Before anything is awaited, so a call in the meantime that leaves the first name sets an alarm itself.
     this.clearing = this.clearAt !== null;
@@ -1495,7 +1503,11 @@ export class VolumeObject extends DurableObject<Env> {
     }
     if (!this.clearing && changes.some(({ kind }) => LEAVES_NAME.has(kind))) {
       this.clearing = true;
-      void this.wake(Date.now() + TUNNEL_CLEAR_MS);
+      this.wake(Date.now() + TUNNEL_CLEAR_MS).catch((err: unknown) => {
+        // The next name left tries again.
+        this.clearing = false;
+        console.error({ message: "scheduling the clearing of names left", error: err instanceof Error ? err.message : String(err) });
+      });
     }
     const message = changesMessage(changeMessages(sql, changes));
     for (const ws of this.ctx.getWebSockets()) {
