@@ -44,7 +44,7 @@ func TestChunkRequestsTakeTheSessionsChunkPass(t *testing.T) {
 	}
 	tokens := fixedToken(cred.AccessToken)
 	s, err := session.Open(ctx, session.Config{
-		Dialer:           session.WebSocketDialer{Server: server, Volume: volume, Tokens: tokens},
+		Dialer:           &session.WebSocketDialer{Server: server, Volume: volume, Tokens: tokens},
 		Machine:          "chunk-pass",
 		DeviceID:         id,
 		ReconnectTimeout: 10 * time.Second,

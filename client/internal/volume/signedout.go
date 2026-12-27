@@ -19,15 +19,19 @@ import (
 	"github.com/andrewheberle/flarefs/client/internal/work"
 )
 
-// signIn is whether the mount's sign-in lasts. Once it ends, the mount is
-// Signed out (ADR 0044): every call fails with vfs.ErrSignedOut, those under
-// way included, until SignIn. Two exceptions keep the mount itself usable:
-// the root's attributes are answered, so a drive can still be mapped, and so
-// is the Volume's size and free space, as last known.
+// signIn is whether the server lets the mount in. It's shut out once its
+// sign-in ends, Signed out, or the server refuses it for another reason, with
+// No access (ADR 0044): every call fails with vfs.ErrSignedOut or
+// vfs.ErrNoAccess, those under way included, until SignIn. Two exceptions
+// keep the mount itself usable: the root's attributes are answered, so a
+// drive can still be mapped, and so is the Volume's size and free space, as
+// last known.
 type signIn struct {
-	out atomic.Bool
-	// ended counts the times the sign-in has ended, so a call finds out that
-	// it did meanwhile, even if there's another by the time it fails.
+	// out is why the mount is shut out, or nil while it isn't, and last is
+	// why it last was.
+	out, last atomic.Pointer[error]
+	// ended counts the times the mount was shut out, so a call finds out
+	// that it was meanwhile, even if it's let in again by the time it fails.
 	ended atomic.Uint64
 
 	// mu guards the changes to the above, and unsaved.
@@ -43,7 +47,8 @@ type signIn struct {
 	since time.Time
 }
 
-// unsavedCopy is a Working copy whose save failed while Signed out.
+// unsavedCopy is a Working copy whose save failed while the mount was shut
+// out.
 type unsavedCopy struct {
 	e *era
 	// id is the server's, and path where the file was, if that's known.
@@ -54,59 +59,85 @@ type unsavedCopy struct {
 // SignOut makes every call fail with vfs.ErrSignedOut until SignIn, and has
 // the kernel forget the content it has cached of open files, which it would
 // go on answering reads from. It doesn't block.
-func (v *Volume) SignOut() {
+func (v *Volume) SignOut() { v.shutOut(vfs.ErrSignedOut) }
+
+// LoseAccess is SignOut for a server that refuses the mount for reason, where
+// signing in again wouldn't help: calls fail with vfs.ErrNoAccess. It reports
+// whether the mount had access, or was Signed out, until now.
+func (v *Volume) LoseAccess(reason error) bool {
+	// Not wrapped, as a call would then be taken to fail for the reason.
+	was := v.shutOut(fmt.Errorf("%w (%v)", vfs.ErrNoAccess, reason))
+	return was == nil || !errors.Is(*was, vfs.ErrNoAccess)
+}
+
+// shutOut makes every call fail with err until SignIn, and returns what they
+// failed with until now, or nil.
+func (v *Volume) shutOut(err error) (was *error) {
 	v.signIn.mu.Lock()
 	defer v.signIn.mu.Unlock()
-	// In this order, for begin: once ended counts it, out is set.
-	v.signIn.out.Store(true)
+	// In this order, for begin: once ended counts it, out and last are set.
+	v.signIn.last.Store(&err)
+	was = v.signIn.out.Swap(&err)
 	v.signIn.ended.Add(1)
 	if v.signIn.dropper != nil {
 		v.signIn.dropper.DropContent()
 	}
+	return was
 }
 
-// SignedOut reports whether the mount is Signed out.
-func (v *Volume) SignedOut() bool { return v.signIn.out.Load() }
+// ShutOut reports whether the mount is Signed out or has No access.
+func (v *Volume) ShutOut() bool { return v.shutOutBy() != nil }
 
-// SignOuts counts the calls to SignOut, for SignIn. It waits for one under
-// way.
+// SignedOut reports whether the mount is Signed out.
+func (v *Volume) SignedOut() bool { return errors.Is(v.shutOutBy(), vfs.ErrSignedOut) }
+
+// NoAccess reports whether the mount has No access.
+func (v *Volume) NoAccess() bool { return errors.Is(v.shutOutBy(), vfs.ErrNoAccess) }
+
+// shutOutBy returns what calls fail with while the mount is shut out, or nil.
+func (v *Volume) shutOutBy() error {
+	if err := v.signIn.out.Load(); err != nil {
+		return *err
+	}
+	return nil
+}
+
+// SignOuts counts the calls to SignOut and LoseAccess, for SignIn. It waits
+// for one under way.
 func (v *Volume) SignOuts() uint64 {
 	v.signIn.mu.Lock()
 	defer v.signIn.mu.Unlock()
 	return v.signIn.ended.Load()
 }
 
-// SignIn lets calls through again, once the Session for a new sign-in is
-// open and Reconnected has been called for it, and saves in the background
-// what couldn't be saved while Signed out. signOuts is what SignOuts was
-// before that sign-in was used: if it has ended since too, the mount stays
-// Signed out, and SignIn returns false.
+// SignIn lets calls through again, once the server has let the mount in with
+// a new Session and Reconnected has been called for it, and saves in the
+// background what couldn't be saved while it was shut out. signOuts is what
+// SignOuts was before that Session was opened: if the mount has been shut out
+// since too, it stays so, and SignIn returns false.
 func (v *Volume) SignIn(signOuts uint64) bool {
 	v.signIn.mu.Lock()
 	defer v.signIn.mu.Unlock()
 	if v.signIn.ended.Load() != signOuts {
 		return false
 	}
-	v.signIn.out.Store(false)
+	v.signIn.out.Store(nil)
 	if len(v.signIn.unsaved) > 0 {
 		v.wg.Go(v.saveUnsaved)
 	}
 	return true
 }
 
-// signedIn returns nil unless the mount is Signed out. If it is, it asks
-// whether there's a new sign-in first, waiting for the answer.
-func (v *Volume) signedIn(ctx context.Context) error {
-	if !v.SignedOut() {
+// letIn returns nil unless the mount is shut out. If it is, it asks whether
+// it's let in again first, waiting for the answer.
+func (v *Volume) letIn(ctx context.Context) error {
+	if !v.ShutOut() {
 		return nil
 	}
 	if v.opts.CheckSignIn != nil {
 		v.opts.CheckSignIn(ctx, true)
 	}
-	if !v.SignedOut() {
-		return nil
-	}
-	return vfs.ErrSignedOut
+	return v.shutOutBy()
 }
 
 // op is one call on the Volume, in the era it began in.
@@ -118,53 +149,61 @@ type op struct {
 }
 
 // newOp returns a call on e that begins now, whether or not the mount is
-// Signed out.
+// shut out.
 func (v *Volume) newOp(e *era) op { return op{era: e, v: v, ended: v.signIn.ended.Load()} }
 
-// begin starts a call on e, or refuses it if the mount is Signed out.
+// begin starts a call on e, or refuses it if the mount is shut out.
 func (v *Volume) begin(ctx context.Context, e *era) (op, error) {
-	// Before asking whether it's signed in, so a sign-in that ends in between
-	// is one that ended during the call.
+	// Before asking whether it's let in, so if it's shut out in between, that
+	// was during the call.
 	o := v.newOp(e)
-	if err := v.signedIn(ctx); err != nil {
+	if err := v.letIn(ctx); err != nil {
 		return op{}, err
 	}
 	return o, nil
 }
 
-// failed returns err, or why it is if that's a Rollback or the sign-in's end
-// meanwhile. What the server or the file itself refused stays as it is.
-func (o op) failed(err error) error { return o.signedOut(o.era.failed(err)) }
+// failed returns err, or why it is if that's a Rollback or the mount being
+// shut out meanwhile. What the server or the file itself refused stays as it
+// is.
+func (o op) failed(err error) error { return o.cutShort(o.era.failed(err)) }
 
-// signedOut is failed for the sign-in's end alone.
-func (o op) signedOut(err error) error {
-	var r *session.RefusalError
+// cutShort is failed for the mount being shut out alone.
+func (o op) cutShort(err error) error {
 	if err == nil || o.v.signIn.ended.Load() == o.ended || errors.Is(err, vfs.ErrRolledBack) ||
-		errors.Is(err, vfs.ErrChangedElsewhere) || errors.As(err, &r) {
+		errors.Is(err, vfs.ErrChangedElsewhere) || refusedCall(err) {
 		return err
 	}
 	// Alone, as what err wraps, such as a lost connection, would be taken
 	// for the reason.
-	return fmt.Errorf("%w (%v)", vfs.ErrSignedOut, err)
+	return fmt.Errorf("%w (%v)", *o.v.signIn.last.Load(), err)
 }
 
-// over returns vfs.ErrSignedOut if the sign-in has ended since the call
-// began, even if it succeeded, for a read, whose content is then not to be
-// given out.
+// refusedCall reports whether err is the server refusing a call, rather than
+// the client's protocol version at a reconnect's Hello, which ends the
+// Session and fails the calls waiting for it.
+func refusedCall(err error) bool {
+	var r *session.RefusalError
+	return errors.As(err, &r) && r.Code != flarefsv1.Code_CODE_UNSUPPORTED_PROTOCOL
+}
+
+// over returns why the mount is shut out if it was since the call began, even
+// if the call succeeded, for a read, whose content is then not to be given
+// out.
 func (o op) over() error {
 	if o.v.signIn.ended.Load() == o.ended {
 		return nil
 	}
-	return fmt.Errorf("%w: during a read", vfs.ErrSignedOut)
+	return fmt.Errorf("%w: during a read", *o.v.signIn.last.Load())
 }
 
-// signedOutRoot returns the root's entry while the mount is Signed out: as
-// last cached, or without what isn't known. ok is false if the mount isn't
-// Signed out. It starts a look for a new sign-in, without waiting for it, as
-// the WinFsp network provider gives a new mount only so long to answer for
+// shutOutRoot returns the root's entry while the mount is shut out: as last
+// cached, or without what isn't known. ok is false if the mount isn't shut
+// out. It starts a look at whether it's let in again, without waiting for it,
+// as the WinFsp network provider gives a new mount only so long to answer for
 // its root (ADR 0032).
-func (v *Volume) signedOutRoot(ctx context.Context) (_ vfs.Entry, ok bool) {
-	if !v.SignedOut() {
+func (v *Volume) shutOutRoot(ctx context.Context) (_ vfs.Entry, ok bool) {
+	if !v.ShutOut() {
 		return vfs.Entry{}, false
 	}
 	if v.opts.CheckSignIn != nil {
@@ -177,31 +216,35 @@ func (v *Volume) signedOutRoot(ctx context.Context) (_ vfs.Entry, ok bool) {
 	return vfs.Entry{ID: vfs.RootID, Folder: true, Created: t, Written: t, Changed: t}, true
 }
 
-// rootInfo returns the root's entry from get, or as signedOutRoot gives it if
-// the mount is Signed out, or is once get fails.
+// rootInfo returns the root's entry from get, or as shutOutRoot gives it if
+// the mount is shut out, or is once get fails.
 func (v *Volume) rootInfo(ctx context.Context, get func() (vfs.Entry, error)) (vfs.Entry, error) {
-	if e, ok := v.signedOutRoot(ctx); ok {
+	if e, ok := v.shutOutRoot(ctx); ok {
 		return e, nil
 	}
 	e, err := get()
-	if errors.Is(err, vfs.ErrSignedOut) {
-		if e, ok := v.signedOutRoot(ctx); ok {
+	if vfs.IsShutOut(err) {
+		if e, ok := v.shutOutRoot(ctx); ok {
 			return e, nil
 		}
 	}
 	return e, err
 }
 
-// openSignedOutRoot answers req, an open of the root while the mount is
-// Signed out, with no Handle registered and no call. The open does nothing
-// but give the root's attributes until the mount is signed in again.
-func (v *Volume) openSignedOutRoot(ctx context.Context, req vfs.OpenRequest) (_ vfs.Entry, _ vfs.Handle, ok bool, err error) {
-	root, ok := v.signedOutRoot(ctx)
+// openShutOutRoot answers req, an open of the root while the mount is
+// shut out, with no Handle registered and no call. The open does nothing but
+// give the root's attributes until the mount is let in again.
+func (v *Volume) openShutOutRoot(ctx context.Context, req vfs.OpenRequest) (_ vfs.Entry, _ vfs.Handle, ok bool, err error) {
+	root, ok := v.shutOutRoot(ctx)
 	if !ok {
 		return vfs.Entry{}, nil, false, nil
 	}
 	if req.Disposition != vfs.DispositionOpen && req.Disposition != vfs.DispositionOpenIf {
-		return vfs.Entry{}, nil, true, vfs.ErrSignedOut
+		err := v.shutOutBy()
+		if err == nil {
+			return vfs.Entry{}, nil, false, nil // let in again since
+		}
+		return vfs.Entry{}, nil, true, err
 	}
 	if err := check(root, req.Want); err != nil {
 		return vfs.Entry{}, nil, true, fmt.Errorf("opening the root: %w", err)
@@ -213,16 +256,16 @@ func (v *Volume) openSignedOutRoot(ctx context.Context, req vfs.OpenRequest) (_ 
 }
 
 // saveFailed notes that h's changes couldn't be saved, if err says that's
-// because the mount is Signed out, for saveUnsaved. It returns err.
+// because the mount is shut out, for saveUnsaved. It returns err.
 func (v *Volume) saveFailed(ctx context.Context, e *era, h *handle, err error) error {
-	if errors.Is(err, vfs.ErrSignedOut) && h.unsaved() {
+	if vfs.IsShutOut(err) && h.unsaved() {
 		v.keepUnsaved(ctx, e, h.id, h.copy)
 	}
 	return err
 }
 
 // keepUnsaved notes that c, the Working copy of e's file id, couldn't be
-// saved while the mount is Signed out.
+// saved while the mount is shut out.
 func (v *Volume) keepUnsaved(ctx context.Context, e *era, id uint64, c *work.Copy) {
 	// Looked up first, as it can need a call, which fails at once here.
 	path, err := e.fs.Path(ctx, id)
@@ -232,23 +275,23 @@ func (v *Volume) keepUnsaved(ctx context.Context, e *era, id uint64, c *work.Cop
 	v.signIn.mu.Lock()
 	defer v.signIn.mu.Unlock()
 	if _, ok := v.signIn.unsaved[c]; !ok {
-		v.log.WarnContext(ctx, "signed out: can't save this machine's changes to the file, which are kept until the mount is signed in again or the next start",
+		v.log.WarnContext(ctx, "the server doesn't let the mount in: can't save this machine's changes to the file, which are kept until it does or the next start",
 			slog.Uint64("id", id), tracing.LogPath("file", path))
 	}
 	if v.signIn.unsaved == nil {
 		v.signIn.unsaved = map[*work.Copy]*unsavedCopy{}
 	}
 	v.signIn.unsaved[c] = &unsavedCopy{e: e, id: id, path: path}
-	if !v.SignedOut() && v.ctx.Err() == nil {
-		// Signed in again before this save failed.
+	if !v.ShutOut() && v.ctx.Err() == nil {
+		// Let in again before this save failed.
 		v.wg.Go(v.saveUnsaved)
 	}
 }
 
-// saveUnsaved saves what couldn't be saved while the mount was Signed out,
-// now that it's signed in again. If the connection drops, it tries again. If
-// the sign-in ends again, what's left waits for the next, and what fails for
-// any other reason stays on this machine, for its next save or the next
+// saveUnsaved saves what couldn't be saved while the mount was shut out, now
+// that it's let in again. If the connection drops, it tries again. If it's
+// shut out again, what's left waits for the next time, and what fails for any
+// other reason stays on this machine, for its next save or the next
 // start.
 func (v *Volume) saveUnsaved() {
 	v.signIn.saving.Lock()
@@ -263,12 +306,12 @@ func (v *Volume) saveUnsaved() {
 		again := false
 		for c, u := range left {
 			o := v.newOp(u.e)
-			if v.SignedOut() {
+			if v.ShutOut() {
 				return
 			}
 			err := o.failed(u.save(v.ctx, c))
 			switch {
-			case v.ctx.Err() != nil || errors.Is(err, vfs.ErrSignedOut):
+			case v.ctx.Err() != nil || vfs.IsShutOut(err):
 				return
 			case disconnected(err) || errors.Is(err, session.ErrNoReply) || errors.Is(err, data.ErrTransferFailed):
 				again = true
@@ -276,7 +319,7 @@ func (v *Volume) saveUnsaved() {
 			case err == nil, errors.Is(err, vfs.ErrChangedElsewhere), errors.Is(err, vfs.ErrNoSpace), errors.Is(err, vfs.ErrRolledBack):
 				// Saved, or if not, logged, or being recovered.
 			default:
-				v.log.ErrorContext(v.ctx, "can't save changes made to a file before the mount was signed out: they're kept on this machine, for its next save or the next start",
+				v.log.ErrorContext(v.ctx, "can't save changes made to a file before the server stopped letting the mount in: they're kept on this machine, for its next save or the next start",
 					tracing.LogPath("file", u.path), slog.Any("err", err))
 			}
 			v.signIn.mu.Lock()
@@ -367,7 +410,7 @@ func (u unsavedCopy) saveClosed(ctx context.Context, c *work.Copy) error {
 		refused = err
 	}
 	if refused != nil {
-		f.log.InfoContext(ctx, "can't open a file to save the changes made before the mount was signed out: they go to a Conflicted copy",
+		f.log.InfoContext(ctx, "can't open a file to save the changes made before the server stopped letting the mount in: they go to a Conflicted copy",
 			tracing.LogPath("file", u.path), slog.Any("err", refused))
 	}
 	_, err := f.commit(ctx, c, u.id, 0, true)

@@ -103,7 +103,7 @@ func TestWebSocketDialer(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			d := WebSocketDialer{Server: server, Volume: tt.volume, Tokens: staticTokens(tt.token)}
+			d := &WebSocketDialer{Server: server, Volume: tt.volume, Tokens: staticTokens(tt.token)}
 			tr, err := d.Dial(context.Background())
 			tt.check(t, tr, err)
 		})
@@ -134,7 +134,7 @@ func TestWebSocketPingTimeoutKeepsTheConnection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tr, err := WebSocketDialer{Server: server, Volume: "home", Tokens: staticTokens("t")}.Dial(t.Context())
+	tr, err := (&WebSocketDialer{Server: server, Volume: "home", Tokens: staticTokens("t")}).Dial(t.Context())
 	if err != nil {
 		t.Fatalf("Dial: %v", err)
 	}
@@ -182,7 +182,7 @@ func TestOpenOverWebSocket(t *testing.T) {
 				t.Fatal(err)
 			}
 			s, err := Open(t.Context(), Config{
-				Dialer:           WebSocketDialer{Server: server, Volume: "home", Tokens: staticTokens("t")},
+				Dialer:           &WebSocketDialer{Server: server, Volume: "home", Tokens: staticTokens("t")},
 				ReconnectTimeout: 200 * time.Millisecond,
 				MinBackoff:       time.Millisecond,
 				MaxBackoff:       5 * time.Millisecond,
@@ -243,9 +243,9 @@ func TestWebSocketDialerFollowsNoRedirect(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			d := WebSocketDialer{Server: server, Volume: "home", Tokens: staticTokens("t")}
+			d := &WebSocketDialer{Server: server, Volume: "home", Tokens: staticTokens("t")}
 			_, err = d.Dial(t.Context())
-			if err == nil || permanent(err) || !strings.Contains(err.Error(), "redirected (307 Temporary Redirect), so check its URL") {
+			if err == nil || Permanent(err) || !strings.Contains(err.Error(), "redirected (307 Temporary Redirect), so check its URL") {
 				t.Errorf("err = %v, want one worth retrying that says the server redirected", err)
 			}
 			if n := followed.Load(); n != 0 {
@@ -265,7 +265,7 @@ func TestWebSocketDialerUnreachable(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
 	server, _ := url.Parse(srv.URL)
 	srv.Close() // nothing listens there now
-	_, err := WebSocketDialer{Server: server, Volume: "home", Tokens: staticTokens("t")}.Dial(context.Background())
+	_, err := (&WebSocketDialer{Server: server, Volume: "home", Tokens: staticTokens("t")}).Dial(context.Background())
 	if err == nil || errors.Is(err, ErrRejected) {
 		t.Fatalf("err = %v, want a retryable error", err)
 	}
@@ -322,7 +322,7 @@ func TestWebSocketDialerRenewsARefusedToken(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			tr, err := WebSocketDialer{Server: server, Volume: "home", Tokens: tt.tokens}.Dial(t.Context())
+			tr, err := (&WebSocketDialer{Server: server, Volume: "home", Tokens: tt.tokens}).Dial(t.Context())
 			if tt.rejected {
 				if !errors.Is(err, ErrRejected) {
 					t.Errorf("Dial = %v, want ErrRejected", err)
@@ -337,6 +337,53 @@ func TestWebSocketDialerRenewsARefusedToken(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestWebSocketDialerRefusedAfterRenewing checks that a server that refuses
+// renewed tokens too gets one request for each later dial, with no renewal,
+// until it lets one in.
+func TestWebSocketDialerRefusedAfterRenewing(t *testing.T) {
+	var requests atomic.Int32
+	var letsIn atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if !letsIn.Load() {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if c, err := websocket.Accept(w, r, nil); err == nil {
+			_ = c.CloseNow()
+		}
+	}))
+	defer srv.Close()
+	server, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokens := &fakeTokens{token: "old", renewed: "new"}
+	d := &WebSocketDialer{Server: server, Volume: "home", Tokens: tokens}
+	dial := func(wantRequests, wantRefreshes int32) {
+		t.Helper()
+		requests.Store(0)
+		tokens.refreshes.Store(0)
+		tr, err := d.Dial(t.Context())
+		if err == nil {
+			_ = tr.Close()
+		}
+		if letsIn.Load() != (err == nil) || err != nil && !errors.Is(err, ErrRejected) {
+			t.Errorf("Dial = %v with the server letting it in: %t", err, letsIn.Load())
+		}
+		if n, r := requests.Load(), tokens.refreshes.Load(); n != wantRequests || r != wantRefreshes {
+			t.Errorf("%d requests and %d renewals, want %d and %d", n, r, wantRequests, wantRefreshes)
+		}
+	}
+	dial(2, 1)
+	dial(1, 0)
+	dial(1, 0)
+	letsIn.Store(true)
+	dial(1, 0)
+	letsIn.Store(false)
+	dial(2, 1)
 }
 
 // staticTokens hands out one token, and the same one again when it's

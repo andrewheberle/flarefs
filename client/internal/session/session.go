@@ -119,6 +119,10 @@ type Config struct {
 	// ReconnectTimeout is how long calls wait for a dropped connection to
 	// come back before failing with ErrDisconnected.
 	ReconnectTimeout time.Duration
+	// SingleTry has Open try to connect once, for up to the reconnect
+	// timeout, rather than again after a failure that may pass. Reconnects
+	// still try until they succeed.
+	SingleTry bool
 	// PingInterval is how often a connection is pinged, and how long each
 	// ping may take before the connection is dropped, unless a reply to a
 	// call arrived meanwhile.
@@ -162,6 +166,12 @@ type Config struct {
 	// each reconnect, before its Hello, and must not block for long or make
 	// calls. Without it, a reconnect starts a new Session.
 	Handles func() []uint64
+	// Resume, if set, is the Info of a Session that ended for good, as the
+	// server refused its reconnect. Open's Hello offers to resume it, as a
+	// reconnect's does with Handles, so one let back in within its grace keeps
+	// them, rather than finding its files held by its old self. The Info then
+	// says whether it was resumed.
+	Resume *Info
 	// OnHello receives what each connection's Hello was answered with: the
 	// first before Open returns, and each reconnect's before OnReconnect.
 	// It's called before anything else the connection brings is handled,
@@ -179,6 +189,12 @@ type Config struct {
 	// Handles gave; otherwise it's a new Session, and the server released
 	// them all.
 	OnReconnect func(resumed bool)
+	// OnEnd is called once, with the reason, if the Session ends for good by
+	// itself rather than by Close: the server refused a reconnect in a way
+	// that Permanent reports, or the sign-in ended (Tokens). A refused
+	// reconnect is told of before any call fails because of it. It must not
+	// block for long, make calls or call Close, which waits for it.
+	OnEnd func(err error)
 	// Tokens, if set, is where the Dialer's credential comes from. The
 	// Session then renews its sign-in in place as the credential changes
 	// (ADR 0041), rather than being closed when it expires. It should be
@@ -296,8 +312,8 @@ type Session struct {
 // or boot that runs before the network is up, or a 5xx or 429 from the
 // server, is retried with backoff for up to the reconnect timeout, counted
 // from the call (ADR 0032). A permanent failure, such as a refused token or
-// an unknown Volume, is returned at once. After that, the Session
-// reconnects by itself until Close.
+// an unknown Volume, is returned at once, as is any with Config.SingleTry.
+// After that, the Session reconnects by itself until Close.
 func Open(ctx context.Context, cfg Config) (*Session, error) {
 	if cfg.Dialer == nil {
 		return nil, errors.New("session: no Dialer")
@@ -719,7 +735,7 @@ func (s *Session) connect(ctx context.Context, prev *Info) (*connection, Info, e
 	} else {
 		attrs := []any{slog.String("session", info.SessionID), slog.String("volume_label", info.VolumeLabel),
 			slog.Bool("holds_commits", info.HoldsCommits), slog.Bool("accepts_deltas", info.AcceptsDeltas)}
-		if prev == nil {
+		if prev == nil || prev == s.cfg.Resume { // Open's
 			// Whether the caches kept on disk were caught up, as the
 			// reconnected line says for a reconnect.
 			attrs = append(attrs, slog.Bool("caught_up", info.CaughtUp), slog.Int("changes", caught))
@@ -813,14 +829,14 @@ func (s *Session) open(parent context.Context) (*connection, Info, error) {
 	// says less about why.
 	var last error
 	for attempt := 1; ; attempt++ {
-		conn, info, err := s.connect(ctx, nil)
+		conn, info, err := s.connect(ctx, s.cfg.Resume)
 		if err == nil {
 			if attempt > 1 {
 				s.log.Info("the server answered", slog.Int("attempt", attempt))
 			}
 			return conn, info, nil
 		}
-		if permanent(err) {
+		if Permanent(err) || s.cfg.SingleTry {
 			return nil, Info{}, err
 		}
 		if last == nil || ctx.Err() == nil {
@@ -890,6 +906,9 @@ func (s *Session) supervise(conn *connection) {
 			next, info, err = s.reconnect()
 		}
 		if err != nil {
+			if s.cfg.OnEnd != nil && !errors.Is(err, ErrClosed) {
+				s.cfg.OnEnd(err) // before the calls waiting on up fail
+			}
 			s.mu.Lock()
 			if s.err == nil {
 				s.err = err
@@ -944,7 +963,7 @@ func (s *Session) reconnect() (*connection, Info, error) {
 			return nil, Info{}, ErrClosed
 		default:
 		}
-		if permanent(err) {
+		if Permanent(err) {
 			return nil, Info{}, err
 		}
 		s.log.Warn("reconnect failed", slog.Int("attempt", attempt), slog.Any("err", err))
@@ -957,8 +976,10 @@ func (s *Session) reconnect() (*connection, Info, error) {
 	}
 }
 
-// permanent reports whether retrying err can't help.
-func permanent(err error) bool {
+// Permanent reports whether err, why a Session ended or couldn't be opened,
+// is the server refusing it for good, so that trying again at once can't
+// help: ErrRejected, ErrNoCacheKey or a protocol version it doesn't speak.
+func Permanent(err error) bool {
 	if errors.Is(err, ErrRejected) || errors.Is(err, ErrNoCacheKey) {
 		return true
 	}

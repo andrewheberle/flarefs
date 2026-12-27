@@ -73,6 +73,7 @@ func TestSignedOut(t *testing.T) {
 		// Windows reports no failure at a close.
 		_ = f.Close()
 		refusesAll(t, m, "read.bin")
+		saysToSignIn(t, m)
 		eventually(t, 5*time.Second, "reads of a file already open being refused", func() bool {
 			_, err := open.ReadAt(make([]byte, 100), 0)
 			// Some Linux kernels make any failure to fill their cache EIO.
@@ -115,6 +116,7 @@ func TestSignedOut(t *testing.T) {
 		expire(t, store, addr)
 		m = mountOn(t, addr, m.cache, m.dir, m.point, m.extra, environ, nil)
 		refusesAll(t, m, "read.bin")
+		saysToSignIn(t, m)
 
 		logIn(t, environ, server)
 		resumesAfterLogin(t, m)
@@ -132,9 +134,93 @@ func TestSignedOut(t *testing.T) {
 			t.Fatalf("logout: %v\n%s", err, out)
 		}
 		refusesAll(t, m, "read.bin")
+		saysToSignIn(t, m)
 		logIn(t, environ, server)
 		resumesAfterLogin(t, m)
 	})
+}
+
+// TestSignedOutOffTheUsersList checks that a mount whose user is taken off the
+// Volume's users list stays mounted with No access, refusing every call, and
+// goes on once they're put back, with no remount and no new sign-in (ADR
+// 0044). CI's Windows job picks it by the start of its name, as TestSignedOut.
+func TestSignedOutOffTheUsersList(t *testing.T) {
+	const name = "users-list"
+	addr, key, stop := startOwnServer(t, name)
+	server := "http://" + addr
+	environ, _ := ownSignIns(t, server)
+	logIn(t, environ, server)
+	mount := func() *mount {
+		t.Helper()
+		dir, point, extra := newMountpoint(t)
+		return mountOn(t, addr, "", dir, point, extra, environ, nil)
+	}
+	m := mount()
+	want := randomBytes(300 << 10)
+	if err := writeFile(m.path("read.bin"), want); err != nil {
+		t.Fatal(err)
+	}
+	if !contentIs(m.path("read.bin"), want) {
+		t.Fatal("the file doesn't hold what was written")
+	}
+	f, err := os.Create(m.path("unsaved.bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	if _, err := f.Write(want); err != nil {
+		t.Fatal(err)
+	}
+
+	// Restarting the server stands in for a deploy.
+	stop()
+	stop = restartOwnServer(t, name, addr, key, fmt.Sprintf(`FLAREFS_VOLUMES:[{"id":%q,"label":"FlareFS dev","users":["someone-else@example.com"]}]`, volume))
+	// The mount waits up to 10 s between reconnects, and its calls up to 30 s
+	// for one.
+	eventually(t, time.Minute, "the mount being refused", func() bool { return strings.Contains(m.logText(), "no access: ") })
+	if err := f.Sync(); !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("saving a file with No access = %v, want access denied", err)
+	}
+	// Windows reports no failure at a close.
+	_ = f.Close()
+	refusesAll(t, m, "read.bin")
+
+	stop()
+	restartOwnServer(t, name, addr, key)
+	// It asks at most once a minute.
+	took := eventually(t, 100*time.Second, "the mount going on once its user is back on the list", func() bool {
+		_, err := os.ReadDir(m.dir)
+		return err == nil
+	})
+	t.Logf("let in %s after the server was back", took.Round(time.Millisecond))
+	if !contentIs(m.path("read.bin"), want) {
+		t.Error("the mount doesn't read its file once let in again")
+	}
+	if err := writeFile(m.path("after.txt"), []byte("after")); err != nil {
+		t.Errorf("writing once let in again: %v", err)
+	}
+	other := mount()
+	eventually(t, 20*time.Second, "the save made with No access", func() bool {
+		return contentIs(other.path("unsaved.bin"), want)
+	})
+	log := m.logText()
+	if n := strings.Count(log, "msg=mounted"); n != 1 {
+		t.Errorf("mounted %d times, want once", n)
+	}
+	if n := strings.Count(log, "no access: "); n != 1 {
+		t.Errorf("the log says %d times that access was lost, want once", n)
+	}
+	if strings.Contains(log, "flarefs login") {
+		t.Error("the log says to sign in again, which doesn't help")
+	}
+}
+
+// saysToSignIn checks that m's log says to run flarefs login.
+func saysToSignIn(t *testing.T, m *mount) {
+	t.Helper()
+	if !strings.Contains(m.logText(), "flarefs login http://"+m.addr) {
+		t.Errorf("the log doesn't say to run flarefs login:\n%s", m.logText())
+	}
 }
 
 // refusesAll checks that m stays mounted and refuses every call but for the
@@ -147,24 +233,21 @@ func refusesAll(t *testing.T, m *mount, name string) {
 		return errors.Is(err, fs.ErrPermission)
 	})
 	if _, err := os.ReadFile(m.path(name)); !errors.Is(err, fs.ErrPermission) {
-		t.Errorf("reading a file while Signed out = %v, want access denied", err)
+		t.Errorf("reading a file while shut out = %v, want access denied", err)
 	}
 	if err := writeFile(m.path("refused.txt"), []byte("x")); !errors.Is(err, fs.ErrPermission) {
-		t.Errorf("creating a file while Signed out = %v, want access denied", err)
+		t.Errorf("creating a file while shut out = %v, want access denied", err)
 	}
 	if _, err := os.ReadDir(m.dir); !errors.Is(err, fs.ErrPermission) {
-		t.Errorf("listing the root while Signed out = %v, want access denied", err)
+		t.Errorf("listing the root while shut out = %v, want access denied", err)
 	}
 	if info, err := os.Stat(m.dir); err != nil || !info.IsDir() {
-		t.Errorf("the root's attributes while Signed out = %v, %v; want them answered", info, err)
+		t.Errorf("the root's attributes while shut out = %v, %v; want them answered", info, err)
 	}
 	select {
 	case <-m.done:
 		t.Fatalf("the mount exited:\n%s", m.logText())
 	default:
-	}
-	if !strings.Contains(m.logText(), "flarefs login http://"+m.addr) {
-		t.Errorf("the log doesn't say to run flarefs login:\n%s", m.logText())
 	}
 }
 

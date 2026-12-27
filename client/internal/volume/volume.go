@@ -55,8 +55,9 @@ type Options struct {
 	// each connection.
 	AcceptsDeltas func() bool
 	// CheckSignIn, if set, is called at each call while the mount is Signed
-	// out (Volume.SignOut), to look for a new sign-in and call
-	// Volume.SignIn. With wait set it returns once it has the answer, or
+	// out (Volume.SignOut) or has No access (Volume.LoseAccess), to look
+	// for a new sign-in or ask the server again, and call Volume.SignIn if
+	// that lets the mount in. With wait set it returns once it has the answer, or
 	// ctx ends; otherwise at once.
 	CheckSignIn func(ctx context.Context, wait bool)
 	// IncarnationFile is where a Volume remembers its Incarnation across

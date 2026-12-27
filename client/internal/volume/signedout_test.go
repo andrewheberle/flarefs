@@ -25,7 +25,23 @@ type signingOut struct {
 	ended atomic.Bool
 	// calls counts the calls that reach the Session, over or not.
 	calls atomic.Int32
+	// refused has end leave the mount with No access, rather than Signed out.
+	refused bool
 }
+
+// shutOuts are the ways a mount is shut out, and what its calls then fail
+// with.
+var shutOuts = []struct {
+	name    string
+	refused bool
+	want    error
+}{
+	{"Signed out", false, vfs.ErrSignedOut},
+	{"No access", true, vfs.ErrNoAccess},
+}
+
+// errNoVolume is a Session the server refused for good.
+var errNoVolume = fmt.Errorf("connecting: %w: the server has no such Volume", session.ErrRejected)
 
 func newSigningOut(t *testing.T) *signingOut {
 	t.Helper()
@@ -40,9 +56,14 @@ func newSigningOut(t *testing.T) *signingOut {
 	return so
 }
 
-// end ends the sign-in, and with it the Session, which releases its Handles.
+// end ends the sign-in, or has the server refuse the mount, and with it the
+// Session, which releases its Handles.
 func (so *signingOut) end() {
-	so.SignOut()
+	if so.refused {
+		so.LoseAccess(errNoVolume)
+	} else {
+		so.SignOut()
+	}
 	so.ended.Store(true)
 	so.s.dropSession()
 }
@@ -71,11 +92,18 @@ func (so *signingOut) open(t *testing.T, access vfs.Access) vfs.Handle {
 	return h
 }
 
-// TestSignedOutRefusesEveryCall checks that every call fails while Signed
-// out, though the cache could answer some, and works again once signed in.
+// TestSignedOutRefusesEveryCall checks that every call fails while the mount
+// is shut out, though the cache could answer some, and works again after.
 func TestSignedOutRefusesEveryCall(t *testing.T) {
+	for _, tt := range shutOuts {
+		t.Run(tt.name, func(t *testing.T) { refusesEveryCall(t, tt.refused, tt.want) })
+	}
+}
+
+func refusesEveryCall(t *testing.T, refused bool, want error) {
 	ctx := t.Context()
 	so := newSigningOut(t)
+	so.refused = refused
 	id := find(t, so.Volume, "Docs", "a.txt").ID
 	if _, err := so.ReadDir(ctx, 2); err != nil {
 		t.Fatal(err)
@@ -136,18 +164,18 @@ func TestSignedOutRefusesEveryCall(t *testing.T) {
 	before := so.calls.Load()
 	for _, all := range []map[string]func() error{calls, refusedOnly} {
 		for name, call := range all {
-			if err := call(); !errors.Is(err, vfs.ErrSignedOut) {
-				t.Errorf("%s while Signed out = %v, want vfs.ErrSignedOut", name, err)
+			if err := call(); !errors.Is(err, want) || errors.Is(err, session.ErrRejected) {
+				t.Errorf("%s while shut out = %v, want %v alone", name, err, want)
 			}
 		}
 	}
 	if n := so.calls.Load() - before; n != 0 {
-		t.Errorf("%d calls made while Signed out, want none", n)
+		t.Errorf("%d calls made while shut out, want none", n)
 	}
 	so.resume(t, false)
 	for name, call := range calls {
 		if err := call(); err != nil {
-			t.Errorf("%s once signed in again = %v", name, err)
+			t.Errorf("%s once let in again = %v", name, err)
 		}
 	}
 	if got := readAll(t, h); got != "original" {
@@ -159,10 +187,12 @@ func TestSignedOutRefusesEveryCall(t *testing.T) {
 // answered, by ID, by path and through an open, whether or not they're
 // cached, without waiting for a look for a new sign-in.
 func TestSignedOutRoot(t *testing.T) {
-	for _, cached := range []bool{false, true} {
-		t.Run(fmt.Sprintf("cached %t", cached), func(t *testing.T) {
+	for i := range 2 * len(shutOuts) {
+		cached, state := i%2 == 1, shutOuts[i/2]
+		t.Run(fmt.Sprintf("%s, cached %t", state.name, cached), func(t *testing.T) {
 			ctx := t.Context()
 			so := newSigningOut(t)
+			so.refused = state.refused
 			if cached {
 				find(t, so.Volume)
 			}
@@ -189,8 +219,8 @@ func TestSignedOutRoot(t *testing.T) {
 				t.Errorf("%d looks for a new sign-in, waited for: %t; want some, and no wait", looks, waited)
 			}
 			// Nothing else is let through it.
-			if _, err := h.SetDelete(ctx, true); !errors.Is(err, vfs.ErrSignedOut) {
-				t.Errorf("SetDelete = %v, want vfs.ErrSignedOut", err)
+			if _, err := h.SetDelete(ctx, true); !errors.Is(err, state.want) {
+				t.Errorf("SetDelete = %v, want %v", err, state.want)
 			}
 			if err := errors.Join(h.Cleanup(ctx, false), h.Close()); err != nil {
 				t.Errorf("closing the root = %v", err)
@@ -269,6 +299,37 @@ func TestReadAsTheSignInEnds(t *testing.T) {
 	}
 }
 
+// TestShutOutStates checks which state the mount is in as it's refused and its
+// sign-in ends, in either order.
+func TestShutOutStates(t *testing.T) {
+	so := newSigningOut(t)
+	state := func(when string, signedOut, noAccess bool) {
+		t.Helper()
+		if so.SignedOut() != signedOut || so.NoAccess() != noAccess || so.ShutOut() != (signedOut || noAccess) {
+			t.Errorf("%s: Signed out %t, No access %t, shut out %t; want %t and %t", when, so.SignedOut(), so.NoAccess(), so.ShutOut(), signedOut, noAccess)
+		}
+	}
+	state("at first", false, false)
+	if !so.LoseAccess(errNoVolume) {
+		t.Error("the first LoseAccess = false, want true")
+	}
+	if so.LoseAccess(errNoVolume) {
+		t.Error("LoseAccess again = true, want false")
+	}
+	state("refused", false, true)
+	if _, err := so.ReadDir(t.Context(), vfs.RootID); !strings.Contains(fmt.Sprint(err), "no such Volume") || strings.Contains(fmt.Sprint(err), "sign in") {
+		t.Errorf("a call = %v, want the server's reason, and nothing about signing in", err)
+	}
+	so.SignOut()
+	state("the sign-in ended", true, false)
+	if !so.LoseAccess(errNoVolume) {
+		t.Error("LoseAccess once Signed out = false, want true")
+	}
+	state("the next one refused", false, true)
+	so.SignIn(so.SignOuts())
+	state("let in", false, false)
+}
+
 // TestSignOutDropsContent checks that the kernel is told to forget what it
 // has cached of open files, once per sign-out.
 func TestSignOutDropsContent(t *testing.T) {
@@ -278,6 +339,10 @@ func TestSignOutDropsContent(t *testing.T) {
 	so.SignOut()
 	if d.drops != 1 {
 		t.Errorf("told %d times, want once", d.drops)
+	}
+	so.LoseAccess(errNoVolume)
+	if d.drops != 2 {
+		t.Errorf("told %d times once access is lost too, want twice", d.drops)
 	}
 }
 
@@ -326,12 +391,17 @@ func TestSignInThatEndedMeanwhile(t *testing.T) {
 func TestCallCutShortByTheSignInsEnd(t *testing.T) {
 	for _, tt := range []struct {
 		name string
+		// lost says the mount loses access, rather than its sign-in ending.
+		lost bool
 		err  error
 		want error
 	}{
-		{"the Session ended", session.ErrClosed, vfs.ErrSignedOut},
-		{"a chunk transfer failed", data.ErrTransferFailed, vfs.ErrSignedOut},
-		{"refused", refusal(flarefsv1.Code_CODE_NOT_EMPTY), refusal(flarefsv1.Code_CODE_NOT_EMPTY)},
+		{"the Session ended", false, session.ErrClosed, vfs.ErrSignedOut},
+		{"a chunk transfer failed", false, data.ErrTransferFailed, vfs.ErrSignedOut},
+		{"refused", false, refusal(flarefsv1.Code_CODE_NOT_EMPTY), refusal(flarefsv1.Code_CODE_NOT_EMPTY)},
+		{"the reconnect refused", true, errNoVolume, vfs.ErrNoAccess},
+		{"the reconnect refused as the server is too old", true, refusal(flarefsv1.Code_CODE_UNSUPPORTED_PROTOCOL), vfs.ErrNoAccess},
+		{"refused as access is lost", true, refusal(flarefsv1.Code_CODE_NOT_EMPTY), refusal(flarefsv1.Code_CODE_NOT_EMPTY)},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var v *Volume
@@ -340,7 +410,11 @@ func TestCallCutShortByTheSignInsEnd(t *testing.T) {
 				if m.GetUnlink() == nil {
 					return false, nil
 				}
-				v.SignOut()
+				if tt.lost {
+					v.LoseAccess(tt.err)
+				} else {
+					v.SignOut()
+				}
 				v.SignIn(v.SignOuts())
 				return true, tt.err
 			}}, s, t.TempDir())
@@ -348,10 +422,10 @@ func TestCallCutShortByTheSignInsEnd(t *testing.T) {
 			err := v.Unlink(t.Context(), 2, "a.txt", false)
 			var r *session.RefusalError
 			if errors.As(tt.want, &r) {
-				if code(err) != r.Code || errors.Is(err, vfs.ErrSignedOut) {
+				if code(err) != r.Code || vfs.IsShutOut(err) {
 					t.Errorf("Unlink = %v, want %v", err, tt.want)
 				}
-			} else if !errors.Is(err, tt.want) || errors.Is(err, tt.err) {
+			} else if !errors.Is(err, tt.want) || errors.Is(err, tt.err) || code(err) != flarefsv1.Code_CODE_UNSPECIFIED {
 				t.Errorf("Unlink = %v, want %v alone", err, tt.want)
 			}
 		})
@@ -369,6 +443,8 @@ func TestSignedOutSaves(t *testing.T) {
 		// meanwhile is what happens before the mount is signed in again.
 		meanwhile func(s *server)
 		caughtUp  bool
+		// refused has the mount lose access, rather than be Signed out.
+		refused bool
 		// original is what the file then holds, and copied whether the
 		// changes are in a Conflicted copy.
 		original string
@@ -376,6 +452,7 @@ func TestSignedOutSaves(t *testing.T) {
 	}{
 		{name: "flushed, and still open", close: func(*testing.T, vfs.Handle) {}, original: "mineinal"},
 		{name: "closed", close: closeHandle, original: "mineinal"},
+		{name: "closed with No access", close: closeHandle, refused: true, original: "mineinal"},
 		{name: "closed, with the caches kept", close: closeHandle, caughtUp: true, original: "mineinal"},
 		{
 			name: "closed, and changed elsewhere", close: closeHandle,
@@ -403,12 +480,13 @@ func TestSignedOutSaves(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := t.Context()
 			so := newSigningOut(t)
+			so.refused = tt.refused
 			find(t, so.Volume, "Docs", "a.txt")
 			h := so.open(t, vfs.Access{Read: true, Write: true})
 			mustWrite(t, h, "mine", 0)
 			so.end()
-			if err := h.Flush(ctx); !errors.Is(err, vfs.ErrSignedOut) {
-				t.Fatalf("Flush = %v, want vfs.ErrSignedOut", err)
+			if err := h.Flush(ctx); !vfs.IsShutOut(err) {
+				t.Fatalf("Flush = %v, want it shut out", err)
 			}
 			tt.close(t, h)
 			if tt.meanwhile != nil {
@@ -436,8 +514,8 @@ func TestSignedOutSaves(t *testing.T) {
 // Handle, then Close.
 func closeHandle(t *testing.T, h vfs.Handle) {
 	t.Helper()
-	if err := h.Cleanup(t.Context(), false); !errors.Is(err, vfs.ErrSignedOut) {
-		t.Errorf("Cleanup = %v, want vfs.ErrSignedOut", err)
+	if err := h.Cleanup(t.Context(), false); !vfs.IsShutOut(err) {
+		t.Errorf("Cleanup = %v, want it shut out", err)
 	}
 	if err := h.Close(); err != nil {
 		t.Errorf("Close = %v", err)
@@ -523,7 +601,7 @@ func TestSignedOutSaveLogged(t *testing.T) {
 	so.end()
 	_ = h.Flush(t.Context())
 	closeHandle(t, h)
-	if n := strings.Count(log.String(), "signed out: can't save"); n != 1 {
+	if n := strings.Count(log.String(), "can't save this machine"); n != 1 {
 		t.Errorf("%d lines about the save, want 1:\n%s", n, log.String())
 	}
 }

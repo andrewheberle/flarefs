@@ -57,6 +57,17 @@ var ErrRolledBack = errors.New("the Volume was rolled back: open the file again"
 // sign-in ended, and it waits for its user to sign in again (ADR 0044).
 var ErrSignedOut = errors.New("signed out: sign in again to use the Volume")
 
+// ErrNoAccess is returned for every call while the mount has No access: the
+// server refuses it, where signing in again wouldn't help, and it waits for
+// the server to let it in (ADR 0044).
+var ErrNoAccess = errors.New("no access: the server refused this mount, and the operator may need to put its user on the Volume's users list")
+
+// IsShutOut reports whether err is a call refused because the mount is
+// Signed out or has No access.
+func IsShutOut(err error) bool {
+	return errors.Is(err, ErrSignedOut) || errors.Is(err, ErrNoAccess)
+}
+
 // Space is a mounted Volume's size and free space, in bytes, as the
 // adapters report them.
 type Space struct {
