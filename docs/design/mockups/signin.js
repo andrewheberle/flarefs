@@ -13,7 +13,8 @@ const signIn = (ticked) => small("Sign in to FlareFS", `<form><label class="keep
 const ended = (title, text, why = "", next = to("Sign in again", "in", "main")) => small(title, `<p>${text}</p>${next}${why ? support(why, { copy: false }) : ""}`);
 function consentPage(name, where, { site = "", warn = "" } = {}) {
   return small(`Allow ${name} to read your files?`, `<p>It could read every file in the FlareFS Volumes you can use, for as long as you keep using it. Where you can edit, that includes earlier versions and deleted files. It can't change or delete anything.</p>
-  <dl class="facts"><dt>${site ? "Its address" : "Its name"}</dt><dd>${site || `${name}<br><span class="muted">It chose this name, and FlareFS hasn't checked it</span>`}</dd><dt>Access goes to</dt><dd>${where}</dd></dl>
+  <p>It could also see the emails of other people who have files open and, where you can edit, of those who saved or deleted them.</p>
+  <dl class="facts"><dt>Its name</dt><dd>${name}<br><span class="muted">It chose this name, and FlareFS hasn't checked it</span></dd>${site ? `<dt>Its address</dt><dd>${site}</dd>` : ""}<dt>Access goes to</dt><dd>${where}</dd></dl>
   ${warn ? `<p class="note">${warn}</p>` : ""}
   <form class="btns">${btn("Allow", "Allow", "main")}${btn("Deny", "Deny")}</form><p class="w-more muted">If you allow it, you'll sign in next.</p>`);
 }

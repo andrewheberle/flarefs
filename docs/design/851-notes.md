@@ -7,7 +7,7 @@ Working notes from the design session, to be turned into the issue's outcome. No
 1. **Mock-ups live in `docs/design/`** while the design is worked on. Once it's built, only the rules and pictures are kept.
 2. **Direction:** A (Deep Ink header over a neutral page), with the gold selection bar from C. The folder tabs of C were turned down.
 3. **Admin page:** the same components as the file browser, with a clearly marked header.
-4. **Locked in the listing is left out of this design.** The server doesn't tell the app that a file is **Locked** until it refuses a change, so it needs an issue of its own. Read-only can be shown now, from the entry's attributes.
+4. **Locked in the listing is left out of this design.** A listing doesn't say which files are **Locked**, so it needs a change on the server and an issue of its own. Read-only can be shown now, from the entry's attributes.
 5. **#822 and #324 wait for this design. #773 can go ahead,** as it mostly removes buttons. Both were marked as blocked by #851 on GitHub on 2026-12-27.
 
 ## Faults found (for `fix` issues)
@@ -51,9 +51,9 @@ Clicking a file's name opens a dialog about it, where now it opens or downloads 
 | Preview of an image | The download route already sends images inline. Each preview reads the whole file, so a limit on size needs weighing |
 | Last saved by, and on which machine | `ListGenerations` already gives them for the current **Generation**, where they were recorded |
 | Earlier versions, and restoring one | #324, which has the brief. The dialog would be where a file's history lives. Its brief leaves out who saved each version, which the server now gives |
-| Locked, by whom and where | New on the server, which tells nobody until it refuses a change. An issue of its own |
+| Locked, by whom and where | Nothing new on the server: `ListHolders` gives each holder, their machine and **Share mode**, and a **Viewer** may call it. An issue of its own |
 
-- A **Viewer** gets no changes, earlier versions or names of who saved or has the file open, as `GLOSSARY.md` says a **Viewer** can't see who saved what. A **Viewer** is told that someone is editing a file, without a name (agreed 2026-12-27).
+- A **Viewer** gets no changes, earlier versions or names of who saved the file, as `GLOSSARY.md` says a **Viewer** can't see who saved what. A **Viewer** is told who has a file open, and on which machine, as an **Editor** is: ADR 0043 lets whoever can read a file look that up, and the server allows it. (Decided by the maintainer in the review of #853, in place of an earlier answer to leave the name out.)
 - "Earlier versions" is what the page says for **Generation history**. The glossary avoids "versions" as a term, so the interface's wording rules should say that this is on purpose.
 - The brand guide says never to put gold on white. The maintainer accepted Deep Ink text on gold (9.7:1) for the selection bar and the admin strip, with a thin (1 px) Deep Ink edge on the bar. Add a line to the guide's rule for this.
 
@@ -91,7 +91,7 @@ Differences from the briefs, all accepted by the maintainer on 2026-12-27:
 1. **An old sign-in (#820, #821):** one notice at the top with one **Sign in again** button, and the change buttons gone until then. The brief has every change button say it.
 2. **Grants opens with everyone (#821).** The maintainer asked on 2026-12-27 for a paged list of people, narrowed by any part of an email, so that someone whose surname isn't known can be found. The same field takes a **Device** ID. #821 has such a list out of scope, so it has to change. The server's part is #852: no route lists everyone yet, though the keys in KV give each email and its number of **Grants**. Only emails can be searched, as names aren't kept.
 3. **What an account can do (#820)** is one choice of four, so `backup` can't be picked with another scope.
-4. **A key close to expiring** is marked with the days it has left. The mock-up marks it at 18 days; The limit is 30 days.
+4. **A key close to expiring** is marked with the days it has left. The mark appears once 30 days or fewer are left. The mock-up's example has 18.
 
 What building them needs:
 
@@ -118,7 +118,7 @@ Differences from today, all accepted by the maintainer on 2026-12-27:
    - A long lifetime for the app's files with a hash in their name, which `serveApp` doesn't set today. That would also save checking the script and styles again on each visit.
    - The font on the API's hostname too, for the consent page and the sign-in errors there. Only the web hostname serves the app's files (ADR 0026), so this is a small exception to it, for the fonts alone. A browser keeps a copy for each hostname.
    - **Cloudflare Fonts was weighed and turned down.** It only rewrites links to Google Fonts in a page, to serve them from the site's own zone. It puts its styles inside the page, which both the app's policy and the Worker's pages' refuse, each operator would have to turn it on for their zone, and where it can't act the page falls back to Google. Files of our own give the same result with a stricter policy.
-2. **Consent says more:** that the agent can also read earlier versions and deleted files where the person can edit, that it can't change anything, and that it chose its own name and nobody has checked it. Today's page says none of these.
+2. **Consent says more:** that the agent can also read earlier versions and deleted files where the person can edit, that it can't change anything, whose emails it could see, and that it chose its own name and nobody has checked it. Today's page says none of these. #854 limits how long a name can be.
 3. **Signed out** says that the person may still be signed in to the account they used, as signing out of FlareFS doesn't end that.
 4. **Each ending has a button,** where today it's a link, and says what to do next.
 
@@ -138,7 +138,8 @@ The maintainer asked on 2026-12-27 for the split into issues to say which parts 
 | Preview of an image in that dialog | New `feat`, after the dialog. Needs a limit on size |
 | Last saved by, and on which machine | New `feat`, after the dialog. The server already gives it |
 | Earlier versions in that dialog, and restoring one | #324, whose brief needs the dialog, and who saved each version |
-| **Locked** in the listing and the dialog, and "Someone is editing this file" for a **Viewer** | New `feat`, with a server part, as the app isn't told until a change is refused |
+| **Locked** in the dialog, with who has the file open and where, for an **Editor** and a **Viewer** | New `feat`, after the dialog. `ListHolders` already gives it |
+| **Locked** in the listing | New `feat`, with a server part, as a listing doesn't say it |
 | The app asks before signing in again, when uploads would be lost | New `feat` |
 | The app's own dialog on leaving a **Volume** while uploading | New `feat` |
 | Uploads that need an answer come first, with a count | New `feat` |

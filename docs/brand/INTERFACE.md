@@ -1,8 +1,8 @@
 # FlareFS interface rules
 
-How the web app, its admin page and the Worker's own pages look, behave and speak. `GUIDELINES.md` covers the logo. The design was agreed in #851, and the app is moving to it one issue at a time, so a page that isn't there yet isn't a reason to depart from these rules.
+How the web app, its admin page, the Worker's own pages and the page that `flarefs login` ends on look, behave and speak. `GUIDELINES.md` covers the logo. The design was agreed in #851, and the app is moving to it one issue at a time, so a page that isn't there yet isn't a reason to depart from these rules.
 
-Follow them for anything someone sees in `web/` or in `server/src/pages.ts`. If a change needs something they don't cover, or has to break one, say so in its PR.
+Follow them for anything someone sees in `web/`, in `server/src/pages.ts` or in `client/internal/oauth/page.go`. If a change needs something they don't cover, or has to break one, say so in its PR.
 
 ## 1. Principles
 
@@ -57,7 +57,7 @@ Contrast, measured. Text needs 4.5:1, and edges, icons and the focus ring need 3
 - **The admin strip:** Deep Ink text on Flare Gold (9.7:1), so an admin always knows where they are.
 - **The selection bar:** the same pair, with a 1 px Deep Ink edge, as gold alone is too faint against white.
 
-Flare Gold is never text, an icon or a line on a light page.
+Flare Gold is never text or an icon on a light page, nor a line that someone has to see. As decoration, it may be the edge of a warning, and of an upload that needs an answer. It's 1.6:1 on white and 1.5:1 on `--warn-bg`, so the words carry the meaning, and nothing is lost if the edge isn't seen.
 
 Colour is never the only sign of something. A chosen row also has its tick, and an error has its words.
 
@@ -94,9 +94,11 @@ Noto Sans, regular and semibold, from the site's own files (Latin only, 27 KB to
 
 **Where you are.** The folders above, as links, then this one as the heading. On the admin page, the strip has the sections, and someone's **Grants** have a way back to the list.
 
-**Buttons.** One main button at most in any place, filled. Others have an edge. One that leads to something that can't be undone has red text, and the one that does it, in its dialog, is filled red. A button that can't be used now is turned off if it's soon to be back, and left out if the person can never use it.
+**Buttons.** One main button at most in any place, filled. Others have an edge. One that leads to something that can't be undone has red text, and the one that does it, in its dialog, is filled red. In the selection bar, **Delete** is filled Deep Ink with white text instead, as red on gold is only 4.05:1. A button that can't be used now is turned off if it's soon to be back, and left out if the person can never use it.
 
-**The list of files.** Names are links, so that Ctrl-click and middle-click work. Rows highlight when chosen, Escape clears the choice, and what can be done with it is in the selection bar at the foot of the window.
+**Links.** Whatever leads to a place with its own address is a link, so that Ctrl-click and middle-click open it in a new tab: a **Volume**, a folder, a file's name, the folders above, and the admin page's sections. A button does something.
+
+**The list of files.** Rows highlight when chosen, Escape clears the choice, and what can be done with it is in the selection bar at the foot of the window.
 
 **Dialogs.** The heading asks the question or names the thing. Focus starts in the first text field, or on the dialog. Escape and **Cancel** close it, and focus goes back to what opened it. The main button is last.
 
@@ -117,6 +119,8 @@ Noto Sans, regular and semibold, from the site's own files (Latin only, 27 KB to
 **Uploads.** The ones that need an answer come first, with a count.
 
 **Focus** goes to the new page's heading on moving, and to the results after a search. After something is removed, it goes to the notice or the next row, never to a button that does something else.
+
+**Nothing covers the focus.** What has the focus is scrolled clear of anything that floats or sticks, such as the toolbar, the selection bar and the upload list, however tall it is at the time. Browsers don't do this by themselves, and axe can't detect it (WCAG 2.4.11).
 
 **Screen readers** are told of loading, the connection, how many are chosen, and what was done, as status messages. Only what needs someone at once is an alert.
 
@@ -158,16 +162,17 @@ The glossary avoids "versions" as a term, as the code and docs need one name for
 - "There's no bin here", as people expect one: say how long a deleted file can be got back, and how.
 - Dates as "27 Dec 2026, 4:12 pm" in the person's own time, and UTC only in details for support.
 
-## 8. The Worker's own pages
+## 8. The pages around signing in
 
-Signing in, giving an agent access, signing out and errors. They have the same header, colours and type, but no script, as their security policy forbids it.
+The Worker's own: signing in, giving an agent access, signing out and errors. The client's: the page that `flarefs login` ends on. They have the same header, colours and type, but no script, as their security policy forbids it.
 
-- **Giving access** says what the agent could read, that it can't change anything, where the access goes, and that nobody has checked the name it gave itself.
+- **Giving access** says what the agent could read, whose emails it could see, that it can't change anything, and where the access goes. It always says that nobody has checked the name the agent gave itself, even when its address is known.
 - **Signed out** says that the account used to sign in may still be signed in.
 
 ## 9. Checking a change
 
 - At 1280 and 390 px wide, in light and dark.
-- By keyboard alone: everything can be reached, focus is always visible, and never lost.
+- By keyboard alone: everything can be reached, and focus is always visible and never lost.
+- With Tab and with Shift+Tab, through a list longer than the window, with files chosen and with uploads showing: nothing that floats or sticks covers what has the focus.
 - With axe, for WCAG 2.2 AA and its best practices. The end-to-end tests are the place for it.
 - With a very long name, an empty list, thousands of items, a dropped connection, and as a **Viewer**.

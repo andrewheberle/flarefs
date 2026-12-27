@@ -55,9 +55,12 @@ const picked = () => ITEMS.filter((x) => s.sel.has(x.i));
 const btn = (label, act, cls = "", ic = "") => `<button type="button" class="btn ${cls}" data-act="${act}">${ic ? icon(ic) : ""}${label}</button>`;
 const to = (label, screen, cls = "", ic = "") => `<button type="button" class="btn ${cls}" data-go="${screen}">${ic ? icon(ic) : ""}${label}</button>`;
 const check = (x) => `<label class="check"><input type="checkbox" data-sel="${x.i}" ${s.sel.has(x.i) ? "checked" : ""} aria-label="Select ${x.name}"></label>`;
+// A place with an address of its own is a link, so that Ctrl-click and
+// middle-click open it in a new tab.
+const place = (label, screen, cls = "", more = "") => `<a href="#${screen}" ${cls ? `class="${cls}"` : ""} data-go="${screen}" ${more}>${label}</a>`;
 // A file's name is a link to the file, so that Ctrl-click and middle-click
 // open it as they do any link. A plain click opens the dialog.
-const name = (x) => `${x.kind === "folder" ? `<button type="button" class="name folder-name" data-go="${x.name === "Photos" ? "empty" : "folder"}">${x.name}</button>` : `<a class="name" href="#open-${x.i}" data-file="${x.i}" aria-haspopup="dialog">${x.name}</a>`}${x.tag ? ` <span class="tag">${x.tag}</span>` : ""}`;
+const name = (x) => `${x.kind === "folder" ? place(x.name, x.name === "Photos" ? "empty" : "folder", "name folder-name") : `<a class="name" href="#open-${x.i}" data-file="${x.i}" aria-haspopup="dialog">${x.name}</a>`}${x.tag ? ` <span class="tag">${x.tag}</span>` : ""}`;
 const down = (x) => (x.kind === "folder" ? "" : `<button type="button" class="icon-btn" data-act="Download ${x.name}" aria-label="Download ${x.name}">${icon("down")}</button>`);
 const hidden = () => `<label class="toggle"><input type="checkbox" data-k="hidden"> Show hidden files</label>`;
 const all = () => `<input type="checkbox" data-all aria-label="Select all" ${s.sel.size === (s.screen === "big" ? MANY : ITEMS).length ? "checked" : ""}>`;
@@ -84,7 +87,7 @@ const editor = () => s.role === "editor";
 const lockTag = (x) => (s.full && LOCKED[x.i] ? ` <span class="tag">Locked</span>` : "");
 const head = (end) => `<header class="a-top on-ink"><div class="in"><span class="logo">${logo()}</span><span class="who">ana@example.com</span>${end}</div></header>`;
 const signOut = () => to("Sign out", "out");
-const crumbs = (path) => `<nav class="a-crumbs" aria-label="Folders"><button type="button" data-go="start">Volumes</button> /${path.slice(0, -1).map((x) => ` <button type="button" data-go="folder">${x}</button> /`).join("")}</nav><h1>${path[path.length - 1]}</h1>`;
+const crumbs = (path) => `<nav class="a-crumbs" aria-label="Folders">${place("Volumes", "start")} /${path.slice(0, -1).map((x) => ` ${place(x, "folder")} /`).join("")}</nav><h1>${path[path.length - 1]}</h1>`;
 const page = (path, body) => `${head(signOut())}<main class="a-body">${crumbs(path)}${body}</main>`;
 const start = (body) => `${head(`${to("Admin", "admin", "admin-link")}${signOut()}`)}<main class="a-body"><h1>Your Volumes</h1>${body}</main>`;
 const state = (text, cls = "", role = "") => `<p class="state ${cls}" ${role ? `role="${role}"` : ""}><span>${text}</span></p>`;
@@ -113,7 +116,7 @@ const folder = (extra = "", cls = "") => page(PATH, `${viewer()}${extra}${tools(
 
 // What's behind each screen. The dialogs are over the folder.
 const PAGES = {
-  start: () => start(`<ul class="vols">${VOLUMES.map((v) => `<li><button type="button" data-go="folder">${icon("drive")}${v.label}</button></li>`).join("")}</ul>`),
+  start: () => start(`<ul class="vols">${VOLUMES.map((v) => `<li>${place(`${icon("drive")}${v.label}`, "folder")}</li>`).join("")}</ul>`),
   "start-none": () => start(blank("There's nothing here for you yet", "No Volume is set up for ana@example.com on the web. Ask whoever runs FlareFS for you to add you to one.")),
   "start-loading": () => start(`<p class="muted" role="status" style="margin-bottom:1rem">Loading your Volumes…</p>${ghosts(3)}`),
   "start-failed": () => start(trouble("Your Volumes couldn't be loaded. Try again in a minute.", to("Try again", "start", "main"), support("Error 500, loading the Volumes"))),
@@ -170,7 +173,7 @@ const from = (label, screen, x, cls = "") => to(label, screen, cls).replace("<bu
 function fileDialog(x) {
   const h = HISTORY[x.i], lock = s.full ? LOCKED[x.i] : undefined, pic = s.full && x.kind === "image", ro = x.tag === "Read-only", who = s.full && editor();
   const now = lock
-    ? `<p class="state lock">${icon("lock")}<span>${editor() ? `<strong>Locked.</strong> ${lock.by} has this open on ${lock.on}. You can download it, but it can't be renamed, moved or deleted until it's closed.` : `<strong>Someone is editing this file.</strong> You'll get the last saved version.`}</span></p>`
+    ? `<p class="state lock">${icon("lock")}<span>${editor() ? `<strong>Locked.</strong> ${lock.by} has this open on ${lock.on}. You can download it, but it can't be renamed, moved or deleted until it's closed.` : `<strong>Locked.</strong> ${lock.by} has this open on ${lock.on}. You'll get the last saved version.`}</span></p>`
     : ro ? `<p class="state">${icon("lock")}<span><strong>Read-only.</strong> ${editor() ? "This file can't be replaced or deleted." : "This file is set not to be changed."}</span></p>` : "";
   const list = `<dl class="facts"><dt>Size</dt><dd>${x.size}</dd><dt>Modified</dt><dd>${h?.at ?? x.date}</dd>${who ? `<dt>Last saved by</dt><dd>${h ? `${h.by}<br><span class="muted">on ${h.on}</span>` : "Not recorded"}</dd>` : ""}<dt>Created</dt><dd>28 Oct 2026</dd><dt>Folder</dt><dd>${PATH.join(" / ")}</dd></dl>`;
   const vers = !who ? "" : `<section class="vers"><h3>Earlier versions</h3>${!h ? `<p class="muted">There are none. When someone saves over this file, the version before is kept for 30 days.</p>`
@@ -202,12 +205,17 @@ function draw() {
   <span class="grp"><span class="lab">Signed in as</span>${b("editor", "Editor", editor())}${b("viewer", "Viewer", !editor())}</span><span class="grp"><span class="lab">File details</span>${b("basic", "Now", !s.full)}${b("full", "Later", s.full)}</span>
   <span class="grp">${b("light", "Light", s.theme === "light")}${b("dark", "Dark", s.theme === "dark")}</span><span class="grp wide-only">${b("desktop", "Desktop", !s.phone)}${b("phone", "Phone", s.phone)}</span><span id="say" role="status">${s.say || "Pick a screen, or click through it."}</span>`;
   app.scrollTop = y; const sc = over.querySelector(".scroll"); if (sc) sc.scrollTop = y2;
+  room();
   if (inBar) { bar.querySelector(key)?.focus(); return; }
   if (html === "") { if (key) app.querySelector(key)?.focus({ preventScroll: true }); return; }
   const back = inOver && key ? over.querySelector(key) : null, input = over.querySelector("input[type=text]");
   if (back) back.focus({ preventScroll: true });
   else if (input) { input.focus(); const dot = input.value.lastIndexOf("."); input.setSelectionRange(0, dot > 0 ? dot : input.value.length); } else over.querySelector(".file").focus();
 }
+// Tells the stylesheet how much the sticky toolbar and the bars at the foot
+// cover, so that what gets the focus is scrolled clear of them.
+function room() { for (const [name, el] of [["--over-top", ".a-tools"], ["--over-foot", ".dock"]]) app.style.setProperty(name, `${app.querySelector(el)?.offsetHeight ?? 0}px`); }
+new ResizeObserver(room).observe(stage);
 // Sets up what a screen needs, such as which files are selected, and shows it.
 function go(screen, { keep = false, about = null, who = null, search = false } = {}) {
   s.screen = screen; s.about = about; s.who = who;
@@ -238,7 +246,7 @@ function fromHash() { const id = location.hash.slice(1); go(NAMES[id] || fileOf(
 document.addEventListener("click", (e) => {
   if (e.target === over && s.screen !== "signed-out") return shut();
   const t = e.target.closest("button, a"); if (!t) return; const d = t.dataset; s.say = "";
-  if (t.matches("a")) { e.preventDefault(); if (e.ctrlKey || e.metaKey || e.shiftKey) return direct(t); }
+  if (t.matches("a")) { const apart = e.ctrlKey || e.metaKey || e.shiftKey; if (apart && d.file === undefined) return; e.preventDefault(); if (apart) return direct(t); }
   if (d.bar) {
     if (d.bar === "prev") return step(-1); if (d.bar === "next") return step(1);
     if (d.bar === "light" || d.bar === "dark") s.theme = d.bar; else if (d.bar === "basic" || d.bar === "full") s.full = d.bar === "full";

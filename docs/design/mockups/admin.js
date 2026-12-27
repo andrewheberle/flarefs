@@ -40,8 +40,8 @@ const ask = (label, screen, on, cls = "", said = "") => `<button type="button" c
 
 const SECTIONS = { Volumes: "admin", "Service accounts": "accounts", Grants: "grants" };
 const adminPage = (tab, body, end = "", title = tab) => `${head(to("Back to files", "start"))}
-  <nav class="a-admin" aria-label="Admin"><div class="in"><strong>Admin</strong>${Object.entries(SECTIONS).map(([x, id]) => `<button type="button" data-go="${id}" ${x === tab ? 'aria-current="page"' : ""}>${x}</button>`).join("")}</div></nav>
-  <main class="a-body">${title === tab ? "" : `<nav class="a-crumbs" aria-label="Back"><button type="button" data-go="${SECTIONS[tab]}" data-back>${tab}</button> /</nav>`}<div class="a-head"><h1>${title}</h1>${end}</div>${body}</main>`;
+  <nav class="a-admin" aria-label="Admin"><div class="in"><strong>Admin</strong>${Object.entries(SECTIONS).map(([x, id]) => place(x, id, "", x === tab ? 'aria-current="page"' : "")).join("")}</div></nav>
+  <main class="a-body">${title === tab ? "" : `<nav class="a-crumbs" aria-label="Back">${place(tab, SECTIONS[tab], "", "data-back")} /</nav>`}<div class="a-head"><h1>${title}</h1>${end}</div>${body}</main>`;
 const lead = (text) => `<p class="lead muted">${text}</p>`;
 const done = (text) => `<p class="state done" role="status"><span>${text}</span></p>`;
 const again = () => `<div class="state lock"><div><p><strong>Sign in again to make changes.</strong> Changes need a sign-in from the last hour. You'll come back to this page.</p>${btn("Sign in again", "Sign in again", "main")}</div></div>`;

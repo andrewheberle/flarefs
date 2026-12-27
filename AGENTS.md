@@ -163,7 +163,7 @@ Several agents work on this repo at once, each on files no other is changing. Se
 
 ### Interface
 
-Before changing what someone sees in `web/` or in the Worker's own pages (`server/src/pages.ts`), read `docs/brand/INTERFACE.md`. Follow it, and say in the PR where the change departs from it.
+Before changing what someone sees in `web/`, in the Worker's own pages (`server/src/pages.ts`) or on the page that `flarefs login` ends on (`client/internal/oauth/page.go`), read `docs/brand/INTERFACE.md`. Follow it, and say in the PR where the change departs from it.
 
 ### Domain docs
 

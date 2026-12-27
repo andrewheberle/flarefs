@@ -78,12 +78,12 @@ h1:focus-visible, .done:focus-visible { outline: none; }
 .a-admin { background: #ffc233; color: #16233b; }
 .a-admin .in { display: flex; align-items: center; gap: .25rem 1.5rem; flex-wrap: wrap; max-width: 1080px; margin: auto; padding: 0 1.25rem; }
 .a-admin strong { padding: .6rem 0; }
-.a-admin button { min-height: 44px; border: 0; background: none; padding: 0 .1rem; color: #16233b; border-bottom: 3px solid transparent; }
-.a-admin button[aria-current] { border-color: #16233b; font-weight: 600; }
+.a-admin a { display: inline-flex; align-items: center; text-decoration: none; min-height: 44px; border: 0; background: none; padding: 0 .1rem; color: #16233b; border-bottom: 3px solid transparent; }
+.a-admin a[aria-current] { border-color: #16233b; font-weight: 600; }
 .a-admin :focus-visible { outline-color: #16233b; }
 .a-body { max-width: 1080px; margin: auto; padding: 1.1rem 1.25rem 3rem; }
 .a-crumbs { display: flex; flex-wrap: wrap; align-items: baseline; gap: .1rem .5rem; color: var(--muted); }
-.a-crumbs button { border: 0; background: none; padding: .2rem 0; text-decoration: underline; text-underline-offset: 3px; color: var(--ink); }
+.a-crumbs button, .a-crumbs a { border: 0; background: none; padding: .2rem 0; text-decoration: underline; text-underline-offset: 3px; color: var(--ink); }
 .a-body h1 { font-size: 1.6rem; line-height: 1.25; margin: .1rem 0 .7rem; }
 .a-tools { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; min-height: 56px; background: var(--page); border-bottom: 1px solid var(--line); }
 .a-tools .end { margin-left: auto; }
@@ -135,7 +135,9 @@ h1:focus-visible, .done:focus-visible { outline: none; }
 .tray .btn.bad { background: #16233b; color: #fff; }
 .tray .btn.bad:hover { background: #26375a; }
 .tray :focus-visible { outline-color: #16233b; }
-#app.picking { scroll-padding-bottom: 90px; }
+/* What gets the focus is never left under the toolbar or these bars. */
+.a-list a, .a-list button, .a-list input { scroll-margin: calc(var(--over-top, 0px) + 12px) 0 calc(var(--over-foot, 0px) + 28px); }
+.up li button { scroll-margin-top: 60px; }
 .view-note { margin: .2rem 0 1rem; color: var(--muted); }
 
 /* ---------- A file's dialog ---------- */
@@ -180,8 +182,8 @@ h1:focus-visible, .done:focus-visible { outline: none; }
 /* ---------- Start page ---------- */
 .vols { border-top: 1px solid var(--line); }
 .vols li { border-bottom: 1px solid var(--line); }
-.vols button { display: flex; align-items: center; gap: .9rem; width: 100%; min-height: 64px; padding: .5rem .75rem; border: 0; background: none; text-align: left; font-size: 1.1rem; font-weight: 600; }
-.vols button:hover { background: var(--hover); }
+.vols a { color: inherit; text-decoration: none; display: flex; align-items: center; gap: .9rem; width: 100%; min-height: 64px; padding: .5rem .75rem; border: 0; background: none; text-align: left; font-size: 1.1rem; font-weight: 600; }
+.vols a:hover { background: var(--hover); }
 
 /* ---------- Nothing to list, and things that went wrong ---------- */
 .blank { padding: 3.5rem 1rem; display: grid; justify-items: center; gap: .9rem; text-align: center; }
