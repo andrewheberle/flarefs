@@ -511,13 +511,25 @@ export class WebSocketSession implements VolumeSession {
     if (renewer === undefined) {
       return Promise.resolve();
     }
-    this.renewing ??= renewer(this.id)
-      .then((renewal) => {
-        this.renewed(renewal);
-      })
-      .finally(() => {
+    if (this.renewing === null) {
+      let dropped = (): void => undefined;
+      this.renewing = new Promise<void>((resolve, reject) => {
+        // The request can outlast the connection, and what waits for it
+        // mustn't.
+        dropped = () => {
+          reject(new Disconnected("the Session's connection ended"));
+        };
+        this.onClose(dropped);
+        renewer(this.id)
+          .then((renewal) => {
+            this.renewed(renewal);
+          })
+          .then(resolve, reject);
+      }).finally(() => {
+        this.closeListeners.delete(dropped);
         this.renewing = null;
       });
+    }
     return this.renewing;
   }
 

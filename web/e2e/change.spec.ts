@@ -1,5 +1,5 @@
 import { expect, test, type BrowserContext, type Locator, type Page } from "@playwright/test";
-import { dropAt, droppable, stayDown } from "./connection";
+import { dropAt, droppable, stayDown, troubleReading } from "./connection";
 import { Writer, writerKey } from "./writer";
 
 /** The native hostname, where the writer uploads chunks with a service account's key. */
@@ -409,7 +409,46 @@ test("a deletion cut off as it checks what's inside checks again, and one cut of
   expect((await writer.list(["Going", "Full"])).map((e) => e.name)).toEqual(["Inside"]);
 });
 
-test("files chosen after the connection drops aren't uploaded, now or later, and the page says so", async ({ context, page }) => {
+test("Move here waits for the folder to move to to be read again once the connection is back", async ({ context, page }) => {
+  const trouble = await troubleReading(page, "Target", "held");
+  const writer = await start(context, page);
+  await writer.mkdir(["Reread"]);
+  await writer.mkdir(["Reread", "Target"]);
+  await writer.writeFile(["Reread", "a.txt"], "a");
+  await page.goto("/v/dev/Reread/");
+  await select(page, "a.txt");
+  await toolbar(page, "Move").click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Target" }).click();
+  const move = dialog.getByRole("button", { name: "Move here" });
+  await expect(move).toBeEnabled();
+  await trouble.drop();
+  await expect(page.getByText(DOWN)).not.toHaveCount(0);
+  await expect(page.getByText(DOWN)).toHaveCount(0);
+  await expect(move).toBeDisabled();
+  await trouble.release();
+  await expect(move).toBeEnabled();
+});
+
+test("an open dialog can't change a folder that couldn't be read again", async ({ context, page }) => {
+  const trouble = await troubleReading(page, "Unread", "refused");
+  const writer = await start(context, page);
+  await writer.mkdir(["Unread"]);
+  await page.goto("/v/dev/Unread/");
+  await toolbar(page, "New folder").click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Name").fill("Mine");
+  await trouble.drop();
+  await expect(dialog.getByText("This folder couldn't be listed, so nothing can be changed in it now.")).toBeVisible();
+  await expect(dialog.getByText(DOWN)).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "Create" })).toBeDisabled();
+  await page.keyboard.press("Enter");
+  await expect(dialog.getByLabel("Name")).toHaveValue("Mine");
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
+  expect(await writer.list(["Unread"])).toEqual([]);
+});
+
+test("files chosen while the connection is down aren't uploaded, now or later, and the page says so", async ({ context, page }) => {
   const drop = await droppable(page);
   const writer = await start(context, page);
   await writer.mkdir(["Late"]);
@@ -426,6 +465,17 @@ test("files chosen after the connection drops aren't uploaded, now or later, and
   await expect(toolbar(page, "Upload")).toBeEnabled();
   await expect(page.getByRole("region", { name: "Uploads" })).toHaveCount(0);
   expect(await writer.list(["Late"])).toEqual([]);
+
+  // Chosen once it's back, they're taken, though the connection dropped
+  // while they were being chosen.
+  const openedAgain = page.waitForEvent("filechooser");
+  await toolbar(page, "Upload").click();
+  const second = await openedAgain;
+  await drop();
+  await expect(page.getByText(DOWN)).toBeVisible();
+  await expect(page.getByText(DOWN)).toHaveCount(0);
+  await second.setFiles({ name: "late.txt", mimeType: "text/plain", buffer: Buffer.from("late") });
+  await expect(link(page, "late.txt")).toBeVisible();
 });
 
 for (const when of ["before", "after"] as const) {

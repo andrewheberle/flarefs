@@ -1,6 +1,6 @@
-import { fromBinary } from "@bufbuild/protobuf";
-import type { Page } from "@playwright/test";
-import { ClientMessageSchema, ServerMessageSchema } from "../src/gen/flarefs/v1/flarefs_pb";
+import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
+import { expect, type Page } from "@playwright/test";
+import { ClientMessageSchema, Code, ServerMessageSchema } from "../src/gen/flarefs/v1/flarefs_pb";
 
 /** Puts the page's Session through the test, and returns what drops its connection, as a network failure would. */
 export async function droppable(page: Page): Promise<() => Promise<void>> {
@@ -51,6 +51,53 @@ export async function dropAt(page: Page, call: "createFile" | "commit" | "rename
     });
   });
   return () => page.unroute(/\/api\/volumes$/);
+}
+
+/**
+ * Puts the page's Session through the test, and returns what drops its
+ * connection. On the next one, the page's first Lookup of a path that ends in
+ * `name` is refused, or held back until the returned function is called.
+ */
+export async function troubleReading(
+  page: Page,
+  name: string,
+  trouble: "refused" | "held",
+): Promise<{ readonly drop: () => Promise<void>; readonly release: () => Promise<void> }> {
+  let connections = 0;
+  let drop = (): Promise<void> => Promise.reject(new Error("there's no connection to drop"));
+  let late: (() => void) | null = null;
+  await page.routeWebSocket(/\/session$/, (ws) => {
+    const server = ws.connectToServer();
+    const reconnected = ++connections === 2;
+    let done = false;
+    drop = async () => {
+      await server.close({ code: 3001 });
+      await ws.close({ code: 3001 });
+    };
+    ws.onMessage((message) => {
+      const { id, call } = typeof message === "string" ? { id: 0n, call: { case: undefined } } : fromBinary(ClientMessageSchema, message);
+      if (!reconnected || done || call.case !== "lookup" || call.value.path.at(-1) !== name) {
+        server.send(message);
+        return;
+      }
+      done = true;
+      if (trouble === "held") {
+        late = () => {
+          server.send(message);
+        };
+        return;
+      }
+      const reply = { id, result: { case: "error" as const, value: { code: Code.ACCESS_DENIED, detail: "refused by the test" } } };
+      ws.send(Buffer.from(toBinary(ServerMessageSchema, create(ServerMessageSchema, { kind: { case: "reply", value: reply } }))));
+    });
+  });
+  return {
+    drop: () => drop(),
+    release: async () => {
+      await expect.poll(() => late !== null).toBe(true);
+      late?.();
+    },
+  };
 }
 
 /** Keeps the page from reconnecting, until the returned function is called. */

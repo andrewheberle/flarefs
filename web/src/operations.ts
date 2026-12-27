@@ -22,6 +22,19 @@ export interface Failure {
   readonly path: readonly string[];
   /** Why, in a sentence for the user. */
   readonly message: string;
+  /** Whether it may have been changed after all, as the connection dropped before the **Volume** answered. */
+  readonly unsure: boolean;
+}
+
+/** Says how many items weren't changed, and how many may not have been. */
+export function failuresTitle(action: Action, failures: readonly Failure[]): string {
+  const items = (n: number): string => `${String(n)} item${n === 1 ? "" : "s"}`;
+  const unsure = failures.filter((f) => f.unsure).length;
+  const refused = failures.length - unsure;
+  if (unsure === 0) {
+    return `${items(refused)} not ${action}`;
+  }
+  return refused === 0 ? `${items(unsure)} may not have been ${action}` : `${items(refused)} not ${action}, and ${String(unsure)} more may not have been`;
 }
 
 /** The items a user picked in folder `path`. */
@@ -91,7 +104,7 @@ export async function moveItems(session: VolumeSession, items: readonly Item[], 
     try {
       await session.rename(path, entry, [...to, entry.name]);
     } catch (err) {
-      failures.push({ path, message: changeProblem("moved", entry, err) });
+      failures.push({ path, message: changeProblem("moved", entry, err), unsure: unanswered(err) });
     }
   }
   return failures;
@@ -177,7 +190,7 @@ export async function runDelete(
         // that folder's own failure says once for everything in it.
         const covered = code === Code.DELETE_PENDING || (code === Code.PATH_NOT_FOUND && path.length > depth);
         if (!covered) {
-          failures.push({ path, message: changeProblem("deleted", entry, err) });
+          failures.push({ path, message: changeProblem("deleted", entry, err), unsure: unanswered(err) });
           // One no longer there doesn't keep its folder.
           if (code !== Code.NOT_FOUND) {
             kept.add(entry.parent);

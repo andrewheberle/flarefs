@@ -3,9 +3,12 @@ import type { ComponentChildren, JSX } from "preact";
 import { Folder, type FolderState } from "./folder";
 import { Kind, type Entry } from "./gen/flarefs/v1/flarefs_pb";
 import { isHidden } from "./hidden";
-import { changeProblem, createProblem, moveItems, planDelete, runDelete, type DeletePlan, type Failure, type Item } from "./operations";
+import { changeProblem, createProblem, failuresTitle, moveItems, planDelete, runDelete, type DeletePlan, type Failure, type Item } from "./operations";
 import type { VolumeSession } from "./session";
 import { sortEntries } from "./sort";
+
+/** The **Session** a dialog makes its change through, or `why` it can't be made now. */
+export type Through = { readonly session: VolumeSession } | { readonly session: null; readonly why: string };
 
 /** How many names or failures a dialog lists before it only counts the rest. */
 const LISTED = 10;
@@ -74,12 +77,12 @@ function Dialog({
 /**
  * What a dialog can do: **Cancel**, and the button that makes its change, last.
  * While `off` that button does nothing, but keeps the focus, which a disabled
- * one loses. While the connection is `down`, they say so.
+ * one loses. While there's no Session to change anything `through`, they say why.
  */
 function Choices({
   cancel,
   onCancel,
-  down,
+  through,
   off,
   children: label,
   danger = false,
@@ -87,7 +90,7 @@ function Choices({
 }: {
   readonly cancel: string;
   readonly onCancel: () => void;
-  readonly down: boolean;
+  readonly through: Through;
   /** Whether it's off for a reason of the dialog's own. */
   readonly off: boolean;
   readonly children: string;
@@ -97,7 +100,7 @@ function Choices({
 }): JSX.Element {
   return (
     <>
-      {down ? <p role="status">The connection dropped. Reconnecting…</p> : null}
+      {through.session === null ? <p role="status">{through.why}</p> : null}
       <div class="choices">
         <button type="button" onClick={onCancel}>
           {cancel}
@@ -105,9 +108,9 @@ function Choices({
         <button
           type={onAct === undefined ? "submit" : "button"}
           class={danger ? "danger" : undefined}
-          aria-disabled={down || off}
+          aria-disabled={through.session === null || off}
           onClick={() => {
-            if (!down && !off) {
+            if (through.session !== null && !off) {
               onAct?.();
             }
           }}
@@ -121,14 +124,14 @@ function Choices({
 
 /** A dialog that asks for a name, and stays open with the reason if it's refused. */
 function NameDialog({
-  session,
+  through,
   title,
   initial,
   submitLabel,
   submit,
   onClose,
 }: {
-  readonly session: VolumeSession | null;
+  readonly through: Through;
   readonly title: string;
   readonly initial: string;
   readonly submitLabel: string;
@@ -136,6 +139,7 @@ function NameDialog({
   readonly submit: (session: VolumeSession, name: string) => Promise<string | null>;
   readonly onClose: () => void;
 }): JSX.Element {
+  const { session } = through;
   const input = useRef<HTMLInputElement>(null);
   const [name, setName] = useState(initial);
   const [busy, setBusy] = useState(false);
@@ -187,7 +191,7 @@ function NameDialog({
           />
         </label>
         {problem === null ? null : <p role="alert">{problem}</p>}
-        <Choices cancel="Cancel" onCancel={onClose} down={session === null} off={busy || wanted === ""}>
+        <Choices cancel="Cancel" onCancel={onClose} through={through} off={busy || wanted === ""}>
           {submitLabel}
         </Choices>
       </form>
@@ -197,18 +201,17 @@ function NameDialog({
 
 /** Asks for a new folder's name, and creates it in the folder `path`. */
 export function NewFolderDialog({
-  session,
+  through,
   path,
   onClose,
 }: {
-  /** `null` while the connection is down, when nothing can be changed. */
-  readonly session: VolumeSession | null;
+  readonly through: Through;
   readonly path: readonly string[];
   readonly onClose: () => void;
 }): JSX.Element {
   return (
     <NameDialog
-      session={session}
+      through={through}
       title="New folder"
       initial=""
       submitLabel="Create"
@@ -225,19 +228,18 @@ export function NewFolderDialog({
 
 /** Asks for a new name for `item`, and renames it. */
 export function RenameDialog({
-  session,
+  through,
   item,
   onClose,
 }: {
-  /** `null` while the connection is down, when nothing can be changed. */
-  readonly session: VolumeSession | null;
+  readonly through: Through;
   readonly item: Item;
   readonly onClose: () => void;
 }): JSX.Element {
   const { path, entry } = item;
   return (
     <NameDialog
-      session={session}
+      through={through}
       title={`Rename "${entry.name}"`}
       initial={entry.name}
       submitLabel="Rename"
@@ -257,20 +259,21 @@ export function RenameDialog({
   );
 }
 
+const UNREAD = { state: { status: "loading" }, readOn: null } as const;
+
 /**
  * Asks which folder to move `items` to, from the folder `from` that holds
  * them, and moves them. Closing it stops the move before the next item.
  */
 export function MoveDialog({
-  session,
+  through,
   label,
   from,
   items,
   showHidden,
   onClose,
 }: {
-  /** `null` while the connection is down, when nothing can be changed. */
-  readonly session: VolumeSession | null;
+  readonly through: Through;
   /** The Volume's label, for its top folder. */
   readonly label: string;
   readonly from: readonly string[];
@@ -278,18 +281,20 @@ export function MoveDialog({
   readonly showHidden: boolean;
   readonly onClose: () => void;
 }): JSX.Element {
+  const { session } = through;
   const [to, setTo] = useState(from);
-  const [state, setState] = useState<FolderState>({ status: "loading" });
+  // The folder shown, and the Session it was read on.
+  const [{ state, readOn }, setListing] = useState<{ readonly state: FolderState; readonly readOn: VolumeSession | null }>(UNREAD);
   const [busy, setBusy] = useState(false);
   const [failures, setFailures] = useState<readonly Failure[] | null>(null);
-  // Whether the connection dropped during the move.
-  const [unsure, setUnsure] = useState(false);
   const closed = useClosedSignal();
   useEffect(() => {
     if (session === null) {
       return;
     }
-    const folder = new Folder(session, to, setState);
+    const folder = new Folder(session, to, (state) => {
+      setListing({ state, readOn: session });
+    });
     void folder.start();
     return () => {
       folder.stop();
@@ -297,7 +302,7 @@ export function MoveDialog({
   }, [session, to]);
   const go = (path: readonly string[]): void => {
     setTo(path);
-    setState({ status: "loading" });
+    setListing(UNREAD);
   };
   const folders = useMemo(() => {
     // A folder can't move inside itself.
@@ -307,7 +312,7 @@ export function MoveDialog({
   }, [state, items, showHidden]);
 
   if (failures !== null) {
-    return <FailuresDialog title={`${count(failures.length, "item")} ${unsure ? "may not have been" : "not"} moved`} failures={failures} onClose={onClose} />;
+    return <FailuresDialog title={failuresTitle("moved", failures)} failures={failures} onClose={onClose} />;
   }
   const crumb = (name: string, path: readonly string[], here: boolean): JSX.Element =>
     here ? (
@@ -354,8 +359,8 @@ export function MoveDialog({
       <Choices
         cancel={busy ? "Stop" : "Cancel"}
         onCancel={onClose}
-        down={session === null}
-        off={busy || state.status !== "ready" || to.join("/") === from.join("/")}
+        through={through}
+        off={busy || state.status !== "ready" || readOn !== session || to.join("/") === from.join("/")}
         onAct={() => {
           if (session === null) {
             return;
@@ -368,7 +373,6 @@ export function MoveDialog({
             if (left.length === 0) {
               onClose();
             } else {
-              setUnsure(session.ended);
               setFailures(left);
             }
           });
@@ -404,7 +408,7 @@ type DeleteStep =
   | { readonly step: "uncheckable"; readonly error: string }
   | { readonly step: "asking"; readonly plan: DeletePlan }
   | { readonly step: "deleting"; readonly plan: DeletePlan; readonly done: number }
-  | { readonly step: "failed"; readonly failures: readonly Failure[]; readonly unsure: boolean };
+  | { readonly step: "failed"; readonly failures: readonly Failure[] };
 
 /**
  * Asks to confirm deleting `items`, saying how much the folders among them
@@ -412,15 +416,15 @@ type DeleteStep =
  * deletion before the next item.
  */
 export function DeleteDialog({
-  session,
+  through,
   items,
   onClose,
 }: {
-  /** `null` while the connection is down, when nothing can be changed. */
-  readonly session: VolumeSession | null;
+  readonly through: Through;
   readonly items: readonly Item[];
   readonly onClose: () => void;
 }): JSX.Element {
+  const { session } = through;
   const [state, setState] = useState<DeleteStep>({ step: "checking" });
   const closed = useClosedSignal();
   const planned = state.step !== "checking";
@@ -445,7 +449,7 @@ export function DeleteDialog({
   }, [session]);
 
   if (state.step === "failed") {
-    return <FailuresDialog title={`${count(state.failures.length, "item")} ${state.unsure ? "may not have been" : "not"} deleted`} failures={state.failures} onClose={onClose} />;
+    return <FailuresDialog title={failuresTitle("deleted", state.failures)} failures={state.failures} onClose={onClose} />;
   }
   const confirm = (session: VolumeSession, plan: DeletePlan): void => {
     setState({ step: "deleting", plan, done: 0 });
@@ -458,7 +462,7 @@ export function DeleteDialog({
       if (failures.length === 0) {
         onClose();
       } else {
-        setState({ step: "failed", failures, unsure: session.ended });
+        setState({ step: "failed", failures });
       }
     });
   };
@@ -469,7 +473,7 @@ export function DeleteDialog({
       <Choices
         cancel={state.step === "deleting" ? "Stop" : "Cancel"}
         onCancel={onClose}
-        down={session === null}
+        through={through}
         off={state.step !== "asking"}
         danger
         onAct={() => {

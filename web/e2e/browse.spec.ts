@@ -278,6 +278,30 @@ test("a dropped connection keeps the listing and the selection, and brings both 
   await expect(rows).toHaveText(["This folder is empty."]);
 });
 
+test("an item moved away while the connection was down isn't selected if it comes back", async ({ context, page }) => {
+  const drop = await droppable(page);
+  await signIn(page);
+  const writerPage = await context.newPage();
+  await writerPage.goto("/");
+  const writer = await Writer.open(writerPage, "dev", NATIVE, await writerKey(NATIVE));
+  const folder = await writer.mkdir(["Returns"]);
+  const away = await writer.mkdir(["Away"]);
+  await writer.writeFile(["Returns", "a.txt"], "a");
+  await writer.writeFile(["Returns", "b.txt"], "b");
+  await page.goto("/v/dev/Returns/");
+  await page.getByRole("checkbox", { name: "Select a.txt" }).check();
+  await page.getByRole("checkbox", { name: "Select b.txt" }).check();
+  const reconnect = await stayDown(page);
+  await drop();
+  await expect(page.getByText("Reconnecting…")).toBeVisible();
+  await writer.move(folder.id, "a.txt", away.id);
+  await reconnect();
+  await expect(page.getByText("1 selected")).toBeVisible();
+  await writer.move(away.id, "a.txt", folder.id);
+  await expect(page.getByRole("checkbox", { name: "Select a.txt" })).not.toBeChecked();
+  await expect(page.getByRole("checkbox", { name: "Select b.txt" })).toBeChecked();
+});
+
 test("the Volume's ID never shows in place of its label", async ({ page }) => {
   const drop = await droppable(page);
   await signIn(page);

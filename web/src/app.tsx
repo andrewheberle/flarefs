@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/ho
 import { Fragment, type JSX } from "preact";
 import { SignedOut, fetchAccount, renewSession, signIn, type Account } from "./api";
 import { chunkStore } from "./chunkstore";
-import { DeleteDialog, MoveDialog, NewFolderDialog, RenameDialog } from "./dialogs";
+import { DeleteDialog, MoveDialog, NewFolderDialog, RenameDialog, type Through } from "./dialogs";
 import { bringsFiles, droppedFiles } from "./drop";
 import { Folder, type FolderState } from "./folder";
 import { formatSize, formatTime } from "./format";
@@ -533,8 +533,15 @@ function FolderView({
       return;
     }
     // What's shown stays until this one has read the folder.
+    let read = false;
     const folder = new Folder(session, path, (state) => {
       setListing({ state, readOn: session });
+      if (!read && state.status === "ready") {
+        // What went meanwhile isn't selected if it comes back.
+        const here = new Set(state.entries.map((e) => e.id));
+        setSelected((before) => new Set([...before].filter((id) => here.has(id))));
+      }
+      read = true;
     });
     void folder.start();
     return () => {
@@ -545,7 +552,12 @@ function FolderView({
   }, [session, key, reloads]);
   // The connection is down, or is back and the listing isn't up to date yet.
   const down = session === null || (readOn !== null && readOn !== session);
-  const live = down ? null : session;
+  const through: Through =
+    session === null || down
+      ? { session: null, why: "The connection dropped. Reconnecting…" }
+      : state.status === "failed"
+        ? { session: null, why: "This folder couldn't be listed, so nothing can be changed in it now." }
+        : { session };
   const holds = selected.size > 0 || dialog !== null;
   useLayoutEffect(() => {
     holding.current = holds;
@@ -618,7 +630,7 @@ function FolderView({
   };
   // Shown whatever the listing's state, so that a dialog outlives a reload.
   const open =
-    dialog === null ? null : <Fragment key="dialog">{dialogOver(dialog, { session: live, label, path, showHidden: shown, onClose: close })}</Fragment>;
+    dialog === null ? null : <Fragment key="dialog">{dialogOver(dialog, { through, label, path, showHidden: shown, onClose: close })}</Fragment>;
 
   // The same three children whatever the state, so that an open dialog stays
   // where it is in the document: moving it would close it.
@@ -840,23 +852,23 @@ function FolderView({
 function dialogOver(
   dialog: OpenDialog,
   over: {
-    readonly session: WebSocketSession | null;
+    readonly through: Through;
     readonly label: string;
     readonly path: readonly string[];
     readonly showHidden: boolean;
     readonly onClose: () => void;
   },
 ): JSX.Element {
-  const { session, label, path, showHidden, onClose } = over;
+  const { through, label, path, showHidden, onClose } = over;
   switch (dialog.kind) {
     case "new-folder":
-      return <NewFolderDialog session={session} path={path} onClose={onClose} />;
+      return <NewFolderDialog through={through} path={path} onClose={onClose} />;
     case "rename":
-      return <RenameDialog session={session} item={dialog.item} onClose={onClose} />;
+      return <RenameDialog through={through} item={dialog.item} onClose={onClose} />;
     case "move":
-      return <MoveDialog session={session} label={label} from={path} items={dialog.items} showHidden={showHidden} onClose={onClose} />;
+      return <MoveDialog through={through} label={label} from={path} items={dialog.items} showHidden={showHidden} onClose={onClose} />;
     case "delete":
-      return <DeleteDialog session={session} items={dialog.items} onClose={onClose} />;
+      return <DeleteDialog through={through} items={dialog.items} onClose={onClose} />;
     default: {
       const unhandled: never = dialog;
       throw new Error(`unhandled dialog ${JSON.stringify(unhandled)}`);
