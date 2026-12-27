@@ -33,10 +33,10 @@ type point struct {
 	median, slowest float64
 }
 
-// floorMS is the least time a point gives. An action under it made no
-// round trip, as the integration proxy's are 60 ms, so the cache answered
-// it, and its time is noise: a change from 0.3 ms to 0.6 ms would double
-// it. A round trip added to it still shows.
+// floorMS is the least time a point gives. A run under it made no round
+// trip, as the integration proxy's are 60 ms, so the cache answered it, and
+// its time is noise: a change from 0.3 ms to 0.6 ms would double it. A
+// round trip added to every run still shows.
 const floorMS = 5
 
 // seriesName is the name bench-data records a platform's times under.

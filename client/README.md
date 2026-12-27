@@ -107,7 +107,7 @@ An action whose time moved more than 10% from one of those runs on `main` to the
 - When an action changed, `scenarios (comment)` posts the same list as one comment on the pull request, and updates it on each run, to say so when a later run finds no change. It posts nothing on a pull request from a fork, whose token can't.
 - Each run on `main` gets the same report in the summary of `scenarios (record)`, judged against the runs before it, and records its times on the `bench-data` branch, which the dashboard charts: <https://flarefs-bench.hebswebdesign.workers.dev/>.
 - An action's time is named `SCENARIO/ACTION`. Renaming either starts a new line on the chart, and a new action in the report.
-- A time under 5 ms counts as 5 ms: the cache answered the action, and the difference between 0.3 ms and 0.6 ms is noise.
+- A time under 5 ms counts as 5 ms: the cache answered the action in that run, and the difference between 0.3 ms and 0.6 ms is noise.
 - `bench-data` records each platform's times as one series, `scenarios-linux` or `scenarios-windows`. Until #582 they were `scenarios-PLATFORM-steady`, beside a set of actions marked noisy by hand. Until #880 each time was the action's median, with its p90 as a note. It's now the fastest run, and the note gives the median and the slowest.
 - A run on `main` whose commit is older than the last one recorded, as when an older run finishes later, is judged but not recorded. A run with scenarios missing from its results, as when some failed, says which at the top of the report.
 - A change to the proxy's delays moves every line, so the report on that pull request flags nearly every action, and the chart steps there.
