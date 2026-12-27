@@ -35,11 +35,13 @@ import {
   checkWriter,
   hasHandles,
   keepDeparted,
+  keepNameLeft,
   otherDeniesDelete,
   otherHasHandle,
   otherHasHandleInside,
   releaseHandle,
   releaseSessionHandles,
+  replaceDeparted,
   requireHandle,
   type Creation,
   type Released,
@@ -256,7 +258,7 @@ export function open(sql: SqlStorage, request: OpenRequest, now: bigint): OpenRe
   checkNotDeletePending(sql, parent.id);
   const kind = want === Want.FOLDER ? Kind.FOLDER : Kind.FILE;
   const { entry, departed } = create(sql, request.session, parent.id, name, kind, request.attributes, now);
-  return { entry, created: true, handle: handleOn(entry.id, { departed }) };
+  return { entry, created: true, handle: handleOn(entry.id, { departed, namesLeft: null }) };
 }
 
 /** What {@link restoreFolder} makes: the deleted folder with an ID, at its path, or the folders missing from a path. */
@@ -777,6 +779,9 @@ function move(sql: SqlStorage, session: string, source: Entry, folder: number, n
   if (newName) {
     leave(sql, source.id, source.parent, source.name, now);
     recordNameLeft(sql, session, source.id, source.parent, source.name, now);
+    if (source.generation === 0) {
+      keepNameLeft(sql, source.id, now);
+    }
   }
   sql.exec("DELETE FROM dirents WHERE ino = ?", source.id);
   sql.exec(
@@ -894,8 +899,8 @@ function collect(sql: SqlStorage, { ino, created }: Released, now: bigint): void
     return;
   }
   const unsaved = unsavedFile(sql, entry, created);
-  if (unsaved !== null) {
-    forgetNamesLeft(sql, entry.id, now);
+  if (unsaved !== null && created !== null && created.namesLeft !== null) {
+    forgetNamesLeft(sql, entry.id, created.namesLeft, now);
   }
   const earlier = unsaved?.departed ?? null;
   // A file that lost its name, even one Delete pending too, had its delete
@@ -911,6 +916,12 @@ function collect(sql: SqlStorage, { ino, created }: Released, now: bigint): void
     removeInode(sql, entry.id);
     if (earlier !== null) {
       reinstate(sql, earlier, entry.id);
+    }
+    // Another unsaved file may have taken over the record of this one's
+    // delete with its name. It gets the one this took over instead, which is
+    // checked again as that file goes.
+    if (unsaved !== null && created !== null) {
+      replaceDeparted(sql, lineage, entry.id, created.departed);
     }
     settle(sql, lineage);
     recordHistoryChange(sql, entry.id, lineage, now);

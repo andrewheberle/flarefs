@@ -76,6 +76,8 @@ export function checkWriter(
 export interface Creation {
   /** The record of the deleted file whose history the file took over with its name, as history.ts's `returned` gives it, or `null`. */
   readonly departed: string | null;
+  /** When the file left each name it has left while unsaved, as history.ts's `forgetNamesLeft` reads it, or `null` for none. */
+  readonly namesLeft: string | null;
 }
 
 /** A Handle, or a Session's Handles, on a file that have been released. */
@@ -121,15 +123,41 @@ export function keepDeparted(sql: SqlStorage, ino: number, departed: string): vo
   sql.exec("UPDATE handles SET departed = ? WHERE ino = ? AND created = 1", departed, ino);
 }
 
+/**
+ * Gives `departed` to the Handle that keeps the record of the delete of file
+ * `ino`, if one does, in place of that record: another file with the history
+ * of `lineage` took it over, and `ino` has now gone without being saved.
+ */
+export function replaceDeparted(sql: SqlStorage, lineage: number, ino: number, departed: string | null): void {
+  sql.exec(
+    `UPDATE handles SET departed = ?
+     WHERE ino IN (SELECT ino FROM inodes WHERE lineage = ?) AND created = 1 AND departed ->> 'ino' = ?`,
+    departed,
+    lineage,
+    ino,
+  );
+}
+
+/** Keeps when file `ino` left a name, with the Handle whose Open created it, if that's still open (see {@link Creation}). */
+export function keepNameLeft(sql: SqlStorage, ino: number, now: bigint): void {
+  sql.exec(
+    `UPDATE handles SET names_left = json_insert(COALESCE(names_left, '[]'), '$[#]', CAST(? AS INTEGER))
+     WHERE ino = ? AND created = 1`,
+    now.toString(),
+    ino,
+  );
+}
+
 /** A row of `handles`, as releasing it returns it. */
 interface ReleasedRow extends Record<string, SqlStorageValue> {
   ino: number;
   created: number;
   departed: string | null;
+  names_left: string | null;
 }
 
 function toReleased(row: ReleasedRow): Released {
-  return { ino: row.ino, created: row.created === 1 ? { departed: row.departed } : null };
+  return { ino: row.ino, created: row.created === 1 ? { departed: row.departed, namesLeft: row.names_left } : null };
 }
 
 /**
@@ -140,7 +168,7 @@ function toReleased(row: ReleasedRow): Released {
 export function releaseHandle(sql: SqlStorage, session: string, handle: number): Released | null {
   const row = sql
     .exec<ReleasedRow>(
-      "DELETE FROM handles WHERE handle = ? AND session = ? RETURNING ino, created, departed",
+      "DELETE FROM handles WHERE handle = ? AND session = ? RETURNING ino, created, departed, names_left",
       handle,
       session,
     )
@@ -156,7 +184,7 @@ export function releaseHandle(sql: SqlStorage, session: string, handle: number):
 export function releaseSessionHandles(sql: SqlStorage, session: string): Released[] {
   const files = new Map<number, Released>();
   for (const row of sql
-    .exec<ReleasedRow>("DELETE FROM handles WHERE session = ? RETURNING ino, created, departed", session)
+    .exec<ReleasedRow>("DELETE FROM handles WHERE session = ? RETURNING ino, created, departed, names_left", session)
     .toArray()) {
     // They all close at once, so the one that created the file was open to the end.
     const released = toReleased(row);

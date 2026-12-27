@@ -167,16 +167,16 @@ export function expireNamesLeft(sql: SqlStorage, before: bigint, limit: number):
 export const HOUR_NS = 60n * 60n * 1_000_000_000n;
 
 /**
- * Removes the names file `ino`, which was never saved, has left since it was
- * created, and records which hours lost any. It reads only the names files
- * have left since then.
+ * Removes the names file `ino`, which was never saved, left at `times`, a
+ * JSON array of each `left_ns`, and records which hours lost any. It finds
+ * them by the table's key, without reading the names other files left.
  */
-export function forgetNamesLeft(sql: SqlStorage, ino: number, now: bigint): void {
+export function forgetNamesLeft(sql: SqlStorage, ino: number, times: string, now: bigint): void {
   const hours = sql
     .exec<{ hour: number }>(
-      `DELETE FROM names_left WHERE left_ns >= (SELECT became_ns FROM inodes WHERE ino = ?) AND ino = ?
+      `DELETE FROM names_left WHERE left_ns IN (SELECT value FROM json_each(?)) AND ino = ?
        RETURNING left_ns / ${HOUR_NS.toString()} AS hour`,
-      ino,
+      times,
       ino,
     )
     .toArray()

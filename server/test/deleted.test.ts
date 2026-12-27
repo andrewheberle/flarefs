@@ -1221,8 +1221,8 @@ function openIn(sql: SqlStorage, session: string, path: string[], now: bigint, d
   );
 }
 
-/** Rows that `act` writes. */
-function rowsWrittenBy(sql: SqlStorage, act: () => void): number {
+/** Rows that `act` reads and writes. */
+function rowsOf(sql: SqlStorage, act: () => void): { read: number; written: number } {
   const cursors: SqlStorageCursor<Record<string, SqlStorageValue>>[] = [];
   const exec = sql.exec.bind(sql);
   const spy = vi.spyOn(sql, "exec").mockImplementation((query: string, ...bindings: unknown[]) => {
@@ -1232,7 +1232,12 @@ function rowsWrittenBy(sql: SqlStorage, act: () => void): number {
   });
   act();
   spy.mockRestore();
-  return cursors.reduce((n, c) => n + c.rowsWritten, 0);
+  return cursors.reduce((n, c) => ({ read: n.read + c.rowsRead, written: n.written + c.rowsWritten }), { read: 0, written: 0 });
+}
+
+/** Rows that `act` writes. */
+function rowsWrittenBy(sql: SqlStorage, act: () => void): number {
+  return rowsOf(sql, act).written;
 }
 
 describe("deleting a file that was never saved", () => {
@@ -1448,6 +1453,52 @@ describe("deleting a file that was never saved", () => {
     });
     expect(result.departed).toEqual([{ lineage: result.id, ino: result.id, path: "doc", deleted: at(1) }]);
     expect(result.sizes).toEqual([100]);
+  });
+
+  it.each([
+    { name: "the first closes before the second is deleted", removedAt: 6, closes: [5, 7] },
+    { name: "the first closes after the second is deleted", removedAt: 5, closes: [6, 7] },
+    { name: "the second closes first", removedAt: 5, closes: [7, 6] },
+  ])("gives back the record of the deleted file whose name two took in turn, on Linux while both are open, when $name", async ({ removedAt, closes }) => {
+    const result = await inVolume((sql) => {
+      const id = write(sql, ["doc"], [1], NOW).id;
+      remove(sql, ROOT, "doc", at(1));
+      const first = openAt(sql, ["doc"], at(2));
+      remove(sql, ROOT, "doc", at(3));
+      const second = openAt(sql, ["doc"], at(4));
+      for (let n = 5; n <= 7; n++) {
+        if (n === removedAt) {
+          remove(sql, ROOT, "doc", at(n));
+        } else {
+          release(sql, "a", (n === closes[0] ? first : second).handle, at(n));
+        }
+      }
+      return { id, departed: departed(sql) };
+    });
+    expect(result.departed).toEqual([{ lineage: result.id, ino: result.id, path: "doc", deleted: at(1) }]);
+  });
+
+  it("removes the names it left without reading those other files left", async () => {
+    const result = await inVolume((sql) => {
+      const cost = (path: string): number => {
+        const file = openAt(sql, [path], NOW);
+        for (const [n, to] of [`${path}2`, `${path}3`].entries()) {
+          rename(sql, { session: "a", id: file.entry.id, handle: file.handle, to: [to], replace: false }, at(n + 1));
+        }
+        markDeleted(sql, file, at(50));
+        return rowsOf(sql, () => { release(sql, "a", file.handle, at(50)); }).read;
+      };
+      const alone = cost("a");
+      sql.exec(
+        `WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 500)
+         INSERT INTO names_left (left_ns, ino, parent, name) SELECT CAST(? AS INTEGER) + i, 1000 + i, 1, 'x' FROM n`,
+        NOW.toString(),
+      );
+      return { more: cost("b") - alone, left: sql.exec("SELECT 1 FROM names_left").toArray().length };
+    });
+    expect(result.left).toBe(500);
+    // Other rows can differ by a few, as each file's leave a trace elsewhere.
+    expect(result.more).toBeLessThan(10);
   });
 
   it("still records content that only its history holds", async () => {

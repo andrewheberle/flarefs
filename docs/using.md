@@ -232,7 +232,7 @@ flarefs history <server-url> <volume ID> --deleted <folder>
 
 lists the deleted files at or under that folder (`/` for the whole **Volume**) whose history is still kept, empty files included, and the deleted folders, newest first. A folder shows `folder` in place of a size. `--restore <id>` as well restores a file's newest kept version to the path it had, recreating any folders that have gone, and is refused if that name is taken. The file gets its history back, and its times and attributes, as above. With `--beside` too, it goes into a new file beside that path instead. A file emptied before it was deleted restores its last content.
 
-A file that was never saved isn't listed if the program that created it still had it open when it was deleted, and was the last to close it. Many temporary files are like that, and so is the empty file that a refused restore makes and removes. An empty file that was closed before it was deleted is listed.
+A file that was never saved isn't listed if the open that created it was still there when it was deleted, and was the last of its opens to close. Many temporary files are like that, and so is the empty file that a refused restore makes and removes. One that was closed before it was deleted is listed, and so is one that another open closed last, even in the same program. If the file had replaced a saved one, or taken its name moments after it went, the saved file's versions are still listed.
 
 A deleted folder's ID restores that folder to the path it had, with its attributes and its created and written times:
 
