@@ -72,6 +72,34 @@ The answer counts the **Grants** revoked and the **Sessions** closed. Revoking b
 
 **Who changed what stays after they leave.** Each file's history records who saved each version and who deleted each file, by the email or `svc:<name>` they signed in with and the **Device** and machine they used, and keeps the names files leave by a rename or a move for 30 days, with who and when (#366). Every **Editor** of the **Volume** sees who saved a file's versions and who deleted it, through `flarefs history` and the MCP tools, for as long as the history is kept: 30 days after a delete, and for a file that's there, up to 180 days, except that its 10 newest earlier versions are kept however old they are. The names files left aren't shown there yet, but **Backups** hold them. Offboarding someone leaves their email in that history. **Backups** keep all of it for as long as their snapshots, encrypted. None of it goes into the logs.
 
+### Which step to use
+
+| Step | What it stops | When to use it |
+|---|---|---|
+| Take someone off a **Volume**'s `users` or `viewers` list | Their use of that **Volume**, from every client. Their sign-ins still work for other **Volumes**. | They should lose one **Volume** and keep others. If either list has `"*"`, see [Editors and Viewers](#editors-and-viewers) first. |
+| Revoke by `principal` | All their sign-ins, on every **Device**, in the web app and for agents, until they sign in again | Offboarding, with the other steps above, or when you can't tell which sign-in to revoke |
+| Revoke by `device` | Every `flarefs login` sign-in made on that **Device**, whoever made it, until someone signs in there again | [A lost or stolen machine](#a-lost-or-stolen-machine) |
+| Revoke one `grant` | The one sign-in that **Grant** is for: a person's on one **Device**, in one browser or for one agent | Ending one browser's or agent's access, and leaving the rest |
+
+None of these revokes a **Service account**'s key: see [Service accounts](#service-accounts).
+
+### A lost or stolen machine
+
+If its user stays, leave them on the lists, and cut off the machine:
+
+1. At the identity provider, end the user's sign-in sessions, and change their password if it may be known. Revoking doesn't stop a new sign-in, and the machine's browser may still be signed in there. The user may have to sign in again on their other machines too.
+2. Revoke by `device`. To find the ID, list the user's **Grants** by `principal` before you revoke any, as revoked and expired ones aren't listed. That gives **Device** IDs without machine names, but `flarefs history --json` gives both for each version of a file saved from the machine. Each user account on the machine is a **Device** of its own, so revoke each that used FlareFS. If you can't tell which ID it is, revoke by `principal`, and have them sign in again on their other machines.
+3. If they used the web app or an agent (MCP) on it, revoke by `principal` too, as those sign-ins belong to no **Device**. That signs them out everywhere, so they have to sign in again on their other machines.
+4. If a **Service account**'s key was kept on it, [revoke that key](#service-accounts).
+
+If someone signed in on it within the last few minutes, check their **Grants** again later, as when offboarding.
+
+What's left on the machine:
+
+- **Its caches stay sealed** once its client has stopped, as the server no longer gives out the key that opens them, unless someone with access to the **Volume** signs in as that **Device** (ADR 0024). A client that's still running has the key in memory.
+- **Changes not yet saved to the Volume stay there.** Only such a sign-in, normally on that machine, can read them again.
+- **Downloads can go on for a while,** as described under [Access and offboarding](#access-and-offboarding). The user stays on the lists, so if that matters, put a new `FLAREFS_CHUNK_PASS_KEY`.
+
 ### Editors and Viewers
 
 Everyone on `users` is an **Editor**, who can read and change everything. Those on `viewers` are **Viewers**: they read the current content of everything on the **Volume**, from a mount, the web app or an agent, and change nothing. They can't see earlier **Generations**, deleted files, or who saved or deleted a file either, though they can see who has one open. The server refuses them, whatever client they use (ADR 0053).
