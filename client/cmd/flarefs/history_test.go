@@ -10,7 +10,6 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -662,15 +661,21 @@ func TestHistoryRestoresAFileIntoARestoredFolder(t *testing.T) {
 
 // stoppingServer ends the command as the call named at arrives, as openSession
 // does for a Rollback, and like a Session, makes no call once its context ends.
+// If answers is set, it answers that call first.
 type stoppingServer struct {
 	*historyServer
-	at   string
-	stop context.CancelCauseFunc
+	at      string
+	answers bool
+	stop    context.CancelCauseFunc
 }
 
 func (s *stoppingServer) Call(ctx context.Context, msg *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
 	if session.CallKind(msg) == s.at {
-		s.stop(errRolledBack)
+		if s.answers {
+			defer s.stop(errRolledBack)
+		} else {
+			s.stop(errRolledBack)
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -701,8 +706,9 @@ func TestHistoryLeavesAFoldersTimeAfterARollback(t *testing.T) {
 }
 
 // historyConns gives the history command connections to a historyServer. The
-// first drops as the call named dropsAt is sent, with the Volume rolled back if
-// rollsBack is set, and interrupt is called as the call named interruptsAt is.
+// first drops as the call named dropsAt is sent, and the Volume has another
+// Incarnation after that if rollsBack is set. interrupt is called once the call
+// named interruptsAt has been answered, before the answer arrives.
 type historyConns struct {
 	*historyServer
 	dropsAt, interruptsAt string
@@ -714,27 +720,14 @@ type historyConns struct {
 
 func (d *historyConns) Dial(context.Context) (session.Transport, error) {
 	d.conns++
-	return &historyConn{d: d, n: d.conns, replies: make(chan []byte, 100), closed: make(chan struct{})}, nil
+	return &historyConn{d: d, volumeConn: &volumeConn{n: d.conns, replies: make(chan []byte, 100), closed: make(chan struct{})}}, nil
 }
 
-// historyConn is the nth connection historyConns made.
+// historyConn is a connection historyConns made: a volumeConn whose calls the
+// historyServer answers.
 type historyConn struct {
-	d       *historyConns
-	n       int
-	replies chan []byte
-	closed  chan struct{}
-	once    sync.Once
-}
-
-func (c *historyConn) Read(ctx context.Context) ([]byte, error) {
-	select {
-	case b := <-c.replies:
-		return b, nil
-	case <-c.closed:
-		return nil, errors.New("the connection dropped")
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
+	*volumeConn
+	d *historyConns
 }
 
 func (c *historyConn) Write(ctx context.Context, b []byte) error {
@@ -779,17 +772,6 @@ func (c *historyConn) Write(ctx context.Context, b []byte) error {
 		return err
 	}
 	c.replies <- b
-	return nil
-}
-
-// Credential is the token it was opened with, so that the Session has none to
-// renew.
-func (c *historyConn) Credential() string { return testAccess }
-
-func (c *historyConn) Ping(context.Context) error { return nil }
-
-func (c *historyConn) Close() error {
-	c.once.Do(func() { close(c.closed) })
 	return nil
 }
 
@@ -857,22 +839,6 @@ func TestHistoryRestoreNoticesARollback(t *testing.T) {
 	}
 }
 
-// answeringServer ends the command as openSession does for a Rollback, just
-// after the call named at was answered.
-type answeringServer struct {
-	*historyServer
-	at   string
-	stop context.CancelCauseFunc
-}
-
-func (s *answeringServer) Call(ctx context.Context, msg *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
-	reply, err := s.historyServer.Call(ctx, msg)
-	if session.CallKind(msg) == s.at {
-		s.stop(errRolledBack)
-	}
-	return reply, err
-}
-
 // TestHistoryRestoresNoFolderAfterARollback checks that a folder isn't reported
 // as restored if the Volume was rolled back since the server's answer, which no
 // call follows.
@@ -880,7 +846,7 @@ func TestHistoryRestoresNoFolderAfterARollback(t *testing.T) {
 	ctx, stop := context.WithCancelCause(t.Context())
 	defer stop(nil)
 	folder := deletedFolder()
-	s := &answeringServer{at: "restore_folder", stop: stop, historyServer: &historyServer{deleted: []*flarefsv1.DeletedFile{folder}}}
+	s := &stoppingServer{at: "restore_folder", answers: true, stop: stop, historyServer: &historyServer{deleted: []*flarefsv1.DeletedFile{folder}}}
 	var out bytes.Buffer
 	err := rolledBack(ctx, runHistory(ctx, s, historyConfig{deleted: &deletedConfig{restore: folder.GetId()}}, &out))
 	if !errors.Is(err, errRolledBack) || out.Len() != 0 {
@@ -889,21 +855,43 @@ func TestHistoryRestoresNoFolderAfterARollback(t *testing.T) {
 }
 
 // TestHistoryRestoreInterrupted checks that a restore stopped as Ctrl-C does
-// still releases its Handle. A call that has been sent is waited for, so the
-// restore is reported too.
+// still releases its Handle, and still notices a Rollback as it does. A call
+// that has been sent is waited for, so the restore ends as it would have.
 func TestHistoryRestoreInterrupted(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		ctx, interrupt := context.WithCancel(t.Context())
-		defer interrupt()
-		d := &historyConns{historyServer: &historyServer{}, interruptsAt: "restore", interrupt: interrupt}
-		out, err := d.history(ctx, "Docs/report.docx", "--restore", "12:4")
-		if want := "Restored 12:4 to Docs/report.docx\n"; err != nil || out != want {
-			t.Errorf("err = %v and printed %q, want %q", err, out, want)
-		}
-		if got := d.find("release").GetRelease().GetHandle(); got != 77 {
-			t.Errorf("calls %v, want Handle 77 released", d.kinds())
-		}
-	})
+	refused := flarefsv1.Code_CODE_NOT_FOUND
+	saysRollback := func(err error) bool { return errors.Is(err, errRolledBack) }
+	for _, tt := range []struct {
+		name      string
+		refuse    flarefsv1.Code
+		dropsAt   string
+		rollsBack bool
+		says      string
+		wantErr   func(error) bool
+	}{
+		{name: "connected", says: "Restored 12:4 to Docs/report (restored 12-4).docx\n"},
+		{name: "the same Incarnation", dropsAt: "release", says: "Restored 12:4 to Docs/report (restored 12-4).docx\n"},
+		{name: "another Incarnation", dropsAt: "release", rollsBack: true, wantErr: saysRollback},
+		{name: "refused", refuse: refused, wantErr: isRefusal(refused)},
+		{name: "refused, another Incarnation", refuse: refused, dropsAt: "set_delete", rollsBack: true, wantErr: saysRollback},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, interrupt := context.WithCancel(t.Context())
+				defer interrupt()
+				d := &historyConns{
+					historyServer: &historyServer{refuseRestore: tt.refuse}, dropsAt: tt.dropsAt, rollsBack: tt.rollsBack,
+					interruptsAt: "restore", interrupt: interrupt,
+				}
+				out, err := d.history(ctx, "Docs/report.docx", "--restore", "12:4", "--beside")
+				if (tt.wantErr == nil && err != nil) || (tt.wantErr != nil && !tt.wantErr(err)) || out != tt.says {
+					t.Errorf("err = %v and printed %q, want %q", err, out, tt.says)
+				}
+				if got := d.find("release").GetRelease().GetHandle(); got != 77 {
+					t.Errorf("calls %v, want Handle 77 released", d.kinds())
+				}
+			})
+		})
+	}
 }
 
 func TestNewHistoryConfigDeleted(t *testing.T) {

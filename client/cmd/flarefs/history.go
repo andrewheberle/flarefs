@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"text/tabwriter"
 	"time"
 
@@ -139,7 +140,7 @@ func (c *historyCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, ar
 	}
 	// The person asking knows the file's name, so refusals may quote it.
 	tracing.SetNames(true)
-	ctx, stop := context.WithCancelCause(ctx)
+	ctx, stop := withRollback(ctx)
 	defer stop(nil)
 	s, err := openSession(ctx, stop, cfg.server, cfg.volume, cfg.creds, c.env)
 	if err != nil {
@@ -155,10 +156,35 @@ var errRolledBack = errors.New("the Volume was rolled back while this ran, so wh
 // rolledBack returns errRolledBack in place of err, if err came of
 // openSession stopping ctx for a Rollback.
 func rolledBack(ctx context.Context, err error) error {
-	if err != nil && errors.Is(context.Cause(ctx), errRolledBack) {
+	if err != nil && isRolledBack(ctx) {
 		return errRolledBack
 	}
 	return err
+}
+
+// rollbackKey is the context key of whether withRollback's stop was called for
+// a Rollback, an *atomic.Bool.
+type rollbackKey struct{}
+
+// withRollback is context.WithCancelCause for a command whose clean-up calls
+// outlast its context. A context keeps only its first cause, so if Ctrl-C had
+// ended it, a Rollback noticed during those calls would be lost: isRolledBack
+// reports that one too.
+func withRollback(parent context.Context) (context.Context, context.CancelCauseFunc) {
+	noticed := new(atomic.Bool)
+	ctx, cancel := context.WithCancelCause(context.WithValue(parent, rollbackKey{}, noticed))
+	return ctx, func(cause error) {
+		if errors.Is(cause, errRolledBack) {
+			noticed.Store(true)
+		}
+		cancel(cause)
+	}
+}
+
+// isRolledBack reports whether openSession has stopped ctx for a Rollback.
+func isRolledBack(ctx context.Context) bool {
+	noticed, ok := ctx.Value(rollbackKey{}).(*atomic.Bool)
+	return ok && noticed.Load() || errors.Is(context.Cause(ctx), errRolledBack)
 }
 
 // openSession opens a Session on the Volume at server with creds, for a
@@ -825,7 +851,7 @@ func printGenerationsJSON(out io.Writer, file *flarefsv1.Entry, current *flarefs
 // restore, it prints nothing and returns errRolledBack. The calls that tidy up
 // after a restore outlast ctx, so they can succeed after one.
 func printRestored(ctx context.Context, out io.Writer, asJSON bool, line restoredLine) error {
-	if errors.Is(context.Cause(ctx), errRolledBack) {
+	if isRolledBack(ctx) {
 		return errRolledBack
 	}
 	var err error
