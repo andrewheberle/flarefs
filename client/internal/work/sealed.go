@@ -25,7 +25,8 @@ const KeyLength = 32
 // AES-256-GCM under a fresh random nonce on every write (ADR 0024). Block i
 // is stored at headerSize + i*slotSize, as its nonce, then the block
 // encrypted, then its tag; every block but the last is full, so the file's
-// size gives the content's.
+// size gives the content's, unless a failed change left something past its
+// end (sealedFile.uncut).
 const (
 	blockSize    = 4 << 10
 	sealOverhead = 12 + 16
@@ -152,13 +153,13 @@ type sealedFile struct {
 	f    *os.File
 	aead cipher.AEAD
 	// size is the content's size, which the file's size gives, unless
-	// leftover is set.
+	// uncut is set.
 	size int64
-	// leftover says the file may be longer than size needs, as it couldn't
+	// uncut says the file may be longer than size needs, as it couldn't
 	// be cut back after a write or truncation that failed. What's past the
 	// content's end isn't content: it's never read or copied, and is cut
-	// off before the content next grows.
-	leftover bool
+	// off before the content next grows, or at the next write, if it can be.
+	uncut bool
 
 	src     Source
 	horizon int64
@@ -176,7 +177,8 @@ type sealedFile struct {
 
 	// changes counts the writes and truncations of f, each counted before
 	// it's tried, so that one that fails counts as a change too: it may
-	// have changed some of the content.
+	// have changed some of the content. Cutting off what's past the
+	// content's end isn't counted, as the content stays the same.
 	changes uint64
 
 	// fault, if not nil, is asked before each write or truncation of f
@@ -228,15 +230,14 @@ func (s *sealedFile) cut(size int64) error {
 	if err := s.truncateFile(storedSize(size)); err != nil {
 		return err
 	}
-	s.leftover = false
+	s.uncut = false
 	return nil
 }
 
-// cutLeftover cuts off what's left past the content's end, if anything
-// is, which must come before the content grows over it. It isn't counted
-// in changes, as the content stays the same.
-func (s *sealedFile) cutLeftover() error {
-	if !s.leftover {
+// cutPastEnd cuts off what's left past the content's end, if anything
+// is, which must come before the content grows over it.
+func (s *sealedFile) cutPastEnd() error {
+	if !s.uncut {
 		return nil
 	}
 	if err := s.cut(s.size); err != nil {
@@ -519,10 +520,10 @@ func (s *sealedFile) writeAt(ctx context.Context, p []byte, off int64) (int, err
 	if len(p) == 0 {
 		return 0, nil
 	}
-	if off+int64(len(p)) > s.size {
-		if err := s.cutLeftover(); err != nil {
-			return 0, err
-		}
+	// Only a write that grows the content needs what's past its end gone,
+	// but a restart would take that for content, so every write tries.
+	if err := s.cutPastEnd(); err != nil && off+int64(len(p)) > s.size {
+		return 0, err
 	}
 	u := undo{size: s.size}
 	defer u.release()
@@ -782,14 +783,17 @@ func (s *sealedFile) holeAgain(i int64) bool {
 
 // notCut sets the content's size after a write or truncation that failed,
 // and whose file then couldn't be cut to old bytes of content. That's old,
-// if the last block still opens at that size: whatever else is in the file
-// is left over. Otherwise the call wrote the old last block again, longer,
-// and it couldn't be put back, so the size is taken from the file, without
-// a last block the failure tore past old.
+// if the last block still opens at that size, or if something was already
+// left past the end: whatever else is in the file isn't content. Otherwise
+// the call wrote over the old last block, and it couldn't be put back, so
+// the size is taken from the file, without a last block the failure tore
+// past old. One torn that holds some of the old content is kept, though it
+// doesn't open, so that its loss shows: reads of it and Commits fail until
+// it's written again whole, or cut off.
 func (s *sealedFile) notCut(old int64) {
-	had := s.leftover
-	s.size, s.leftover = old, true
-	if had || s.lastOpens(old) {
+	before := s.uncut
+	s.size, s.uncut = old, true
+	if before || s.lastOpens(old) {
 		// With something left over from before, the call can't have made
 		// the content longer, as that cuts it off first.
 		return
@@ -805,7 +809,7 @@ func (s *sealedFile) notCut(old int64) {
 	if start := (blocksIn(size) - 1) * blockSize; start >= old && !s.lastOpens(size) {
 		size = start
 	}
-	s.size, s.leftover = size, fi.Size() != storedSize(size)
+	s.size, s.uncut = size, fi.Size() != storedSize(size)
 }
 
 // lastOpens says whether the last block of size bytes of content opens, or
@@ -924,7 +928,7 @@ func (s *sealedFile) truncate(ctx context.Context, size int64) error {
 	case size < 0:
 		return fmt.Errorf("truncating to %d: negative size", size)
 	case size > s.size:
-		if err := s.cutLeftover(); err != nil {
+		if err := s.cutPastEnd(); err != nil {
 			return err
 		}
 		u := undo{size: s.size}
