@@ -446,3 +446,25 @@ test("every page has one level-one heading, while it loads and when it can't", a
     await expect(heading, path).toHaveText(name);
   }
 });
+
+test("the last folder's listing goes as soon as another is opened, before a key can reach it", async ({ context, page }) => {
+  await signIn(page);
+  const writerPage = await context.newPage();
+  await writerPage.goto("/");
+  const writer = await Writer.open(writerPage, "dev", NATIVE, await writerKey(NATIVE));
+  await writer.mkdir(["Gone"]);
+  await writer.mkdir(["Gone", "Next"]);
+  await page.goto("/v/dev/Gone/");
+  const left = await page.getByRole("link", { name: "Next", exact: true }).evaluate(async (next: HTMLElement) => {
+    next.click();
+    // The next task, which is as soon as the browser could handle a key.
+    await new Promise((resolve) => {
+      const { port1, port2 } = new MessageChannel();
+      port1.onmessage = resolve;
+      port2.postMessage(null);
+    });
+    return { heading: document.querySelector("h1")?.textContent, toolbars: document.querySelectorAll(".toolbar").length };
+  });
+  expect(left).toEqual({ heading: "Next", toolbars: 0 });
+  await expect(page.locator("tbody tr")).toHaveText(["This folder is empty."]);
+});

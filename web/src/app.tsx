@@ -536,13 +536,16 @@ function FolderView({
   const [target, setTarget] = useState<"here" | bigint | null>(null);
   // Why what the user last dropped or chose wasn't all taken for upload.
   const [refused, setRefused] = useState<string | null>(null);
-  useEffect(() => {
+  // Layout effects, this and the next, so that what was in the last folder is
+  // gone before a key or a click can reach it: other effects run only after
+  // the next paint.
+  useLayoutEffect(() => {
     setListing(UNREAD);
     setSelected(new Set());
     setOpened(null);
     setRefused(null);
   }, [key]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (session === null) {
       return;
     }
