@@ -11,13 +11,13 @@ const PROVIDER = "http://127.0.0.1:8790";
 const CLIENT_REDIRECT = "https://agent.example/callback";
 
 /** Registers an MCP client, as claude.ai does, and returns its client ID. */
-async function registerClient(): Promise<string> {
+async function registerClient(name: string, redirect: string): Promise<string> {
   const response = await fetch(`${NATIVE}/oauth/register`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      client_name: "An agent",
-      redirect_uris: [CLIENT_REDIRECT],
+      client_name: name,
+      redirect_uris: [redirect],
       token_endpoint_auth_method: "none",
       grant_types: ["authorization_code", "refresh_token"],
       response_types: ["code"],
@@ -30,18 +30,18 @@ async function registerClient(): Promise<string> {
   return String(id);
 }
 
-/** Opens a new MCP client's consent page in `page`. */
-async function openConsent(page: Page): Promise<void> {
+/** Opens the consent page in `page` for a new MCP client called `name`, which takes its answer at `redirect`. */
+async function openConsent(page: Page, name = "An agent", redirect = CLIENT_REDIRECT): Promise<void> {
   const url = new URL(`${NATIVE}/authorize`);
   url.searchParams.set("response_type", "code");
-  url.searchParams.set("client_id", await registerClient());
-  url.searchParams.set("redirect_uri", CLIENT_REDIRECT);
+  url.searchParams.set("client_id", await registerClient(name, redirect));
+  url.searchParams.set("redirect_uri", redirect);
   url.searchParams.set("state", "client-state");
   url.searchParams.set("code_challenge", createHash("sha256").update(randomBytes(32).toString("base64url")).digest("base64url"));
   url.searchParams.set("code_challenge_method", "S256");
   url.searchParams.set("resource", `${NATIVE}/mcp`);
   await page.goto(url.toString());
-  await expect(page.getByRole("heading", { name: "Allow An agent to read your files?" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: `Allow ${name} to read your files?` })).toBeVisible();
 }
 
 /**
@@ -69,3 +69,22 @@ test("denying an MCP client sends the browser back to the client with access_den
   expect(back.searchParams.get("error")).toBe("access_denied");
   expect(back.searchParams.get("state")).toBe("client-state");
 });
+
+for (const width of [390, 1280]) {
+  test(`a long name and address without spaces wrap inside the consent page, ${String(width)} px wide`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    const name = "W".repeat(100);
+    const host = `${"w".repeat(63)}.${"w".repeat(63)}.example`;
+    await openConsent(page, name, `https://${host}/callback`);
+    // The name twice, then the address.
+    const texts = page.locator("strong");
+    await expect(texts).toHaveText([name, name, host]);
+    const inside = await texts.evaluateAll((elements) =>
+      elements.map((element) => {
+        const box = element.closest("main")?.getBoundingClientRect();
+        return box !== undefined && Array.from(element.getClientRects()).every((r) => r.left >= box.left && r.right <= box.right);
+      }),
+    );
+    expect(inside).toEqual([true, true, true]);
+  });
+}

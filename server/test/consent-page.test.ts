@@ -67,6 +67,9 @@ describe("a client's name on the consent page", () => {
     { name: "only spaces", given: " \u00a0\u3000" },
     { name: "only characters to take out", given: "\u0000\r\n\u202e\u2069" },
     { name: "only characters that don't show", given: "\u200b \u200d\u2060\u00ad\u3164\u2800" },
+    { name: "100 characters that don't show", given: "\u200b".repeat(100) },
+    { name: "101 characters that don't show", given: "\u200b".repeat(101) },
+    { name: "only characters that don't show up to where it's cut", given: `${"\u200b".repeat(100)}Agent` },
   ])("says so when the name is $name", async ({ given }) => {
     expect(await shownName(given)).toBe("An app without a name");
   });

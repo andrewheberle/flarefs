@@ -87,20 +87,24 @@ export function shownClientName(name: string): string {
     .trim();
   let shown = "";
   let characters = 0;
+  let cut = false;
   for (const { segment } of new Intl.Segmenter("en", { granularity: "grapheme" }).segment(clean)) {
     // Leaving a character out can bring two spaces together.
     if (Array.from(segment).length > MAX_CHARACTER_CODE_POINTS || (segment === " " && shown.endsWith(" "))) {
       continue;
     }
     if (characters === MAX_NAME_CHARACTERS) {
-      shown = `${shown.trimEnd()}…`;
+      cut = true;
       break;
     }
     shown += segment;
     characters += 1;
   }
   // Joiners and the like are kept, as some scripts need them, but show nothing by themselves. Nor does U+2800, a Braille blank.
-  return /[^\s\u2800\p{Default_Ignorable_Code_Point}]/u.test(shown) ? shown.trim() : "An app without a name";
+  if (!/[^\s\u2800\p{Default_Ignorable_Code_Point}]/u.test(shown)) {
+    return "An app without a name";
+  }
+  return `${shown.trim()}${cut ? "…" : ""}`;
 }
 
 /** A link on a page, such as to sign in again. */
