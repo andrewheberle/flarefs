@@ -12,9 +12,9 @@ export async function tabTo(page: Page, target: Locator, key: "Tab" | "Shift+Tab
   await expect(target).toBeFocused();
 }
 
-/** Moves the focus to `target` by Tab, and presses `key` on it. */
-export async function pressOn(page: Page, target: Locator, key: "Enter" | "Space" = "Enter"): Promise<void> {
-  await tabTo(page, target);
+/** Moves the focus to `target` with `by`, and presses `key` on it. */
+export async function pressOn(page: Page, target: Locator, key: "Enter" | "Space" = "Enter", by: "Tab" | "Shift+Tab" = "Tab"): Promise<void> {
+  await tabTo(page, target, by);
   await page.keyboard.press(key);
 }
 

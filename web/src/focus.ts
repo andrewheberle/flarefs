@@ -13,33 +13,23 @@ export function focusHeading(): void {
  * Calls `lost` when a render of the component takes the focus from what had it
  * inside `within`, a selector, by removing it or turning it off. `had` is that
  * element, still with the parts of the document that were removed with it. One
- * that's only moved keeps the focus, in browsers without `moveBefore` too.
+ * that's only moved keeps the focus, in browsers without `moveBefore` too. If
+ * something else has taken the focus by then, such as a component inside, it
+ * stays there.
  */
 export function useFocusLost(within: string, lost: (had: HTMLElement) => void): void {
   // Read as it renders, as once it has, the focus is already gone.
   const active = document.activeElement;
   const had = active instanceof HTMLElement && active.closest(within) !== null ? active : null;
   useLayoutEffect(() => {
-    if (had === null) {
+    const now = document.activeElement;
+    if (had === null || (now !== document.body && now !== had)) {
       return;
     }
     if (!had.isConnected || had.matches(":disabled")) {
       lost(had);
-    } else if (document.activeElement === document.body) {
+    } else if (now !== had) {
       had.focus({ preventScroll: true });
     }
   });
-}
-
-/**
- * The one of `left` nearest to where the last of `gone` is in `order`: itself
- * if it's left after all, or the first that follows it, or else the last
- * before it. `null` if there's none.
- */
-export function nearest(order: readonly bigint[], gone: readonly bigint[], left: ReadonlySet<bigint>): bigint | null {
-  const at = order.findLastIndex((id) => gone.includes(id));
-  if (at === -1) {
-    return null;
-  }
-  return order.slice(at).find((id) => left.has(id)) ?? order.slice(0, at).findLast((id) => left.has(id)) ?? null;
 }

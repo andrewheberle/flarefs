@@ -4,7 +4,7 @@ import { SignedOut, fetchAccount, renewSession, signIn, type Account } from "./a
 import { chunkStore } from "./chunkstore";
 import { DeleteDialog, MoveDialog, NewFolderDialog, RenameDialog, type Through } from "./dialogs";
 import { bringsFiles, droppedFiles } from "./drop";
-import { focusHeading, nearest, useFocusLost } from "./focus";
+import { focusHeading, useFocusLost } from "./focus";
 import { Folder, type FolderState } from "./folder";
 import { formatSize, formatTime } from "./format";
 import { Kind, type Entry } from "./gen/flarefs/v1/flarefs_pb";
@@ -412,6 +412,10 @@ function VolumePage({
     document.title = [path.at(-1), label, "FlareFS"].filter((part) => part != null).join(" · ");
   }, [label, path]);
 
+  // The folder's view keeps the focus while it's here. It goes when someone
+  // else signs in, or the Volume is no longer one the user may use.
+  useFocusLost(".toolbar, .listing, dialog", focusHeading);
+
   return (
     <main>
       <nav class="crumbs" aria-label="Folders">
@@ -525,8 +529,8 @@ function FolderView({
   // The dialog open, and the folder it's for. It goes in the same render as
   // that folder: closed any later, it would take the focus from the heading of
   // the next.
-  const [opened, setOpened] = useState<{ readonly dialog: OpenDialog; readonly on: string } | null>(null);
-  const dialog = opened?.on === key ? opened.dialog : null;
+  const [opened, setOpened] = useState<{ readonly dialog: OpenDialog; readonly folder: string } | null>(null);
+  const dialog = opened?.folder === key ? opened.dialog : null;
   const picker = useRef<HTMLInputElement>(null);
   // Where files dragged over the page would go: this folder, or one in it.
   const [target, setTarget] = useState<"here" | bigint | null>(null);
@@ -632,15 +636,18 @@ function FolderView({
   const table = useRef<HTMLTableElement>(null);
   // The rows and the selection as last shown with no dialog open. What a
   // dialog changes is gone from the listing by the time it closes.
-  const before = useRef<{ readonly order: readonly bigint[]; readonly picked: readonly bigint[] }>({ order: [], picked: [] });
+  const lastShown = useRef<{ readonly entries: readonly Entry[]; readonly picked: readonly Entry[] }>({ entries: [], picked: [] });
   /**
-   * Puts the focus on the row nearest to where the last of `gone` was, or on
-   * the heading if there's none. On its tick box rather than its link, so that
-   * an Enter meant for what was there opens nothing.
+   * Puts the focus on the row that's now where `gone` was, or the last one if
+   * it was after them all, or the heading if there's none. On its tick box
+   * rather than its link, so that an Enter meant for what was there opens
+   * nothing.
    */
-  const focusNear = (gone: readonly bigint[]): void => {
-    const id = nearest(before.current.order, gone, new Set(entries.map((e) => e.id)));
-    const box = id === null ? null : table.current?.querySelector<HTMLElement>(`tr[data-id="${id.toString()}"] input`);
+  const focusNear = (gone: Entry | undefined): void => {
+    const others = entries.filter((e) => e.id !== gone?.id);
+    const at = gone === undefined ? -1 : sortEntries([...others, gone], sort).indexOf(gone);
+    const near = entries[Math.min(at, entries.length - 1)];
+    const box = near === undefined ? null : table.current?.querySelector<HTMLElement>(`tr[data-id="${near.id.toString()}"] input`);
     if (box == null) {
       focusHeading();
     } else {
@@ -650,25 +657,25 @@ function FolderView({
   // A row takes the focus with it when it goes, and so do the toolbar's
   // buttons for what's selected.
   useFocusLost(".toolbar, .listing", (had) => {
-    const row = had.closest<HTMLElement>("tr[data-id]")?.dataset.id;
-    focusNear(row === undefined ? before.current.picked : [BigInt(row)]);
+    const id = had.closest<HTMLElement>("tr[data-id]")?.dataset.id;
+    focusNear(id === undefined ? lastShown.current.picked.at(-1) : lastShown.current.entries.find((e) => e.id.toString() === id));
   });
   const wasOpen = useRef(false);
   useLayoutEffect(() => {
     // A dialog gives the focus back to the button that opened it, unless that
     // has gone, as after a delete.
     if (wasOpen.current && dialog === null && document.activeElement === document.body) {
-      focusNear(before.current.picked);
+      focusNear(lastShown.current.picked.at(-1));
     }
     wasOpen.current = dialog !== null;
     if (dialog === null) {
-      before.current = { order: entries.map((e) => e.id), picked: picked.map((e) => e.id) };
+      lastShown.current = { entries, picked };
     }
   });
   /** Opens a dialog to change something, unless the connection is down. */
   const openDialog = (wanted: OpenDialog): void => {
     if (!down) {
-      setOpened({ dialog: wanted, on: key });
+      setOpened({ dialog: wanted, folder: key });
     }
   };
   const close = (): void => {

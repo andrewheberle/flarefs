@@ -550,6 +550,8 @@ for (const when of ["before", "while"] as const) {
     await expect(dialog).toHaveCount(0);
     await expect(toolbar(page, "New folder")).toBeEnabled();
     await expect(page.getByRole("checkbox", { name: "Select a.txt" })).not.toBeChecked();
+    // What had the focus went with the first person's page.
+    await expect(page.locator("h1")).toBeFocused();
   });
 }
 
@@ -572,14 +574,12 @@ test("stepping through folders in the Move dialog puts the focus on the name of 
   await writer.writeFile(["Steps", "a.txt"], "a");
   await page.goto("/v/dev/Steps/");
   await pressOn(page, box(page, "a.txt"), "Space");
-  await tabTo(page, toolbar(page, "Move"), "Shift+Tab");
-  await page.keyboard.press("Enter");
+  await pressOn(page, toolbar(page, "Move"), "Enter", "Shift+Tab");
   const dialog = page.getByRole("dialog");
   const crumbs = dialog.getByRole("navigation", { name: "Move to" });
   const shown = crumbs.locator("[aria-current]");
   const step = async (button: Locator, name: string, key: "Tab" | "Shift+Tab" = "Tab"): Promise<void> => {
-    await tabTo(page, button, key);
-    await page.keyboard.press("Enter");
+    await pressOn(page, button, "Enter", key);
     await expect(shown).toHaveText(name);
     await expect(shown).toBeFocused();
   };
@@ -613,16 +613,12 @@ test("after a delete by keyboard, the focus goes to the row that followed, the o
   const remove = async (...names: string[]): Promise<void> => {
     for (const name of names) {
       // From wherever the focus is, which can be after the first of them.
-      const target = box(page, name);
-      await tabTo(page, target);
-      await page.keyboard.press("Space");
+      await pressOn(page, box(page, name), "Space");
     }
-    await tabTo(page, toolbar(page, "Delete"), "Shift+Tab");
-    await page.keyboard.press("Enter");
+    await pressOn(page, toolbar(page, "Delete"), "Enter", "Shift+Tab");
     const confirm = dialog.getByRole("button", { name: "Delete" });
     await expect(confirm).toBeEnabled();
-    await tabTo(page, confirm);
-    await page.keyboard.press("Enter");
+    await pressOn(page, confirm);
     await expect(dialog).toHaveCount(0);
     for (const name of names) {
       await expect(link(page, name)).toHaveCount(0);
@@ -634,7 +630,6 @@ test("after a delete by keyboard, the focus goes to the row that followed, the o
   await page.keyboard.press("Enter");
   await expect(box(page, "c.txt")).toBeFocused();
   await expect(box(page, "c.txt")).not.toBeChecked();
-  await page.keyboard.press("Shift+Tab");
   // Two, with one left between them: the row after the last.
   await tabTo(page, box(page, "a.txt"), "Shift+Tab");
   await remove("a.txt", "d.txt");
@@ -661,8 +656,7 @@ test("after a move out of the folder, the focus goes to the row that followed", 
   await writer.writeFile(["Outbox", "b.txt"], "b");
   await page.goto("/v/dev/Outbox/");
   await pressOn(page, box(page, "a.txt"), "Space");
-  await tabTo(page, toolbar(page, "Move"), "Shift+Tab");
-  await page.keyboard.press("Enter");
+  await pressOn(page, toolbar(page, "Move"), "Enter", "Shift+Tab");
   const dialog = page.getByRole("dialog");
   await pressOn(page, dialog.getByRole("button", { name: "Target" }));
   const move = dialog.getByRole("button", { name: "Move here" });
@@ -719,8 +713,7 @@ test("someone else's change moves the focus only when the row that had it has go
   await writer.writeFile(["Shared", "a.txt"], "a");
   await writer.writeFile(["Shared", "b.txt"], "b");
   await pressOn(page, box(page, "a.txt"), "Space");
-  await tabTo(page, toolbar(page, "Rename"), "Shift+Tab");
-  await page.keyboard.press("Enter");
+  await pressOn(page, toolbar(page, "Rename"), "Enter", "Shift+Tab");
   const name = page.getByRole("dialog").getByLabel("Name");
   await expect(name).toBeFocused();
   await writer.unlink(folder.id, "a.txt");
@@ -759,4 +752,33 @@ test("a row that changes places keeps the focus in a browser that can't move ele
   await writer.rename(folder.id, "z.txt", "0.txt");
   await expect(page.locator("tbody tr").first()).toContainText("0.txt");
   await expect(link(page, "0.txt")).toBeFocused();
+});
+
+test("after a delete, the focus goes to the row that follows now, if someone else added it meanwhile", async ({ context, page }) => {
+  const writer = await start(context, page);
+  await writer.mkdir(["Meanwhile"]);
+  await writer.writeFile(["Meanwhile", "a.txt"], "a");
+  await page.goto("/v/dev/Meanwhile/");
+  const dialog = page.getByRole("dialog");
+  // The only row, then one with another after it.
+  for (const [gone, added] of [
+    ["a.txt", "z.txt"],
+    ["z.txt", "b.txt"],
+    ["b.txt", "c.txt"],
+  ] as const) {
+    if (gone === "b.txt") {
+      await writer.writeFile(["Meanwhile", "d.txt"], "d");
+      await expect(link(page, "d.txt")).toBeVisible();
+    }
+    await tabTo(page, toolbar(page, "Upload"));
+    await pressOn(page, box(page, gone), "Space");
+    await pressOn(page, toolbar(page, "Delete"), "Enter", "Shift+Tab");
+    const confirm = dialog.getByRole("button", { name: "Delete" });
+    await expect(confirm).toBeEnabled();
+    await writer.writeFile(["Meanwhile", added], "new");
+    await expect(page.locator("tbody")).toContainText(added);
+    await pressOn(page, confirm);
+    await expect(dialog).toHaveCount(0);
+    await expect(box(page, added)).toBeFocused();
+  }
 });
