@@ -132,7 +132,7 @@ The terms in bold are defined in [GLOSSARY.md](GLOSSARY.md).
 
 ## Performance
 
-CI runs a suite of scenarios, such as listing a folder, renaming a file or saving a Word document, against mounts through a proxy that adds the round trips measured from Perth, and records each action's median time from every run on `main` (`client/README.md`).
+CI runs a suite of scenarios, such as listing a folder, renaming a file or saving a Word document, against mounts through a proxy that adds the round trips measured from Perth, and records the fastest time each action took in every run on `main` (`client/README.md`).
 
 [![Scenario times on Linux](https://flarefs-bench.hebswebdesign.workers.dev/scenarios-linux.svg)](https://flarefs-bench.hebswebdesign.workers.dev/)
 

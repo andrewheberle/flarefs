@@ -19,11 +19,18 @@ import (
 // github-action-benchmark, which compares and charts CI's scenario times
 // (#390).
 type point struct {
-	Name  string  `json:"name"`
-	Unit  string  `json:"unit"`
+	Name string `json:"name"`
+	Unit string `json:"unit"`
+	// Value is the action's fastest measured run (#880). Until then it was
+	// the median, so bench-data's older values are medians.
 	Value float64 `json:"value"`
-	Range string  `json:"range,omitempty"`
-	Extra string  `json:"extra,omitempty"`
+	// Range is a note of the median and the slowest run, for a reader. The
+	// older ones give the p90.
+	Range string `json:"range,omitempty"`
+	Extra string `json:"extra,omitempty"`
+	// median and slowest are for the report's tables. bench-data has them
+	// only in Range, so they're zero in a point read from it.
+	median, slowest float64
 }
 
 // floorMS is the least time a point gives. An action under it made no
@@ -46,7 +53,7 @@ func runSeries(ctx context.Context, args []string, stdout, stderr io.Writer) err
 
 Turns a results file, from the integration harness or from flarefs-bench
 -results, into github-action-benchmark's customSmallerIsBetter JSON: each
-action's median time, named SCENARIO/ACTION. A time under `+fmt.Sprint(floorMS)+` ms is given as `+fmt.Sprint(floorMS)+` ms.
+action's fastest measured run, named SCENARIO/ACTION. A time under `+fmt.Sprint(floorMS)+` ms is given as `+fmt.Sprint(floorMS)+` ms.
 
 `)
 		fs.PrintDefaults()
@@ -112,20 +119,29 @@ func missing(res *scenario.Results, all []*scenario.Scenario) []string {
 	return gone
 }
 
-// series returns the points of every action in res, in its order.
+// series returns the points of every action in res, in its order, leaving
+// out an action with no times.
 func series(res *scenario.Results) []point {
 	pts := []point{}
 	for _, sc := range res.Scenarios {
 		for _, a := range sc.Actions {
-			name := sc.Scenario + "/" + a.Name
+			if len(a.TimesMS) == 0 {
+				continue
+			}
+			median, slowest := pointMS(a.MedianMS), pointMS(slices.Max(a.TimesMS))
 			pts = append(pts, point{
-				Name:  name,
-				Unit:  "ms",
-				Value: math.Round(max(a.MedianMS, floorMS)*10) / 10,
-				Range: fmt.Sprintf("p90 +%.1f", max(a.P90MS-a.MedianMS, 0)),
-				Extra: fmt.Sprintf("%d runs, %s cache", sc.Runs, sc.Cache),
+				Name:    sc.Scenario + "/" + a.Name,
+				Unit:    "ms",
+				Value:   pointMS(slices.Min(a.TimesMS)),
+				Range:   fmt.Sprintf("median %.1f, slowest %.1f", median, slowest),
+				Extra:   fmt.Sprintf("%d runs, %s cache", sc.Runs, sc.Cache),
+				median:  median,
+				slowest: slowest,
 			})
 		}
 	}
 	return pts
 }
+
+// pointMS is a time as a point gives it: floorMS at least, to 0.1 ms.
+func pointMS(v float64) float64 { return math.Round(max(v, floorMS)*10) / 10 }
