@@ -1,4 +1,5 @@
-import { Disposition, type Access } from "../gen/flarefs/v1/flarefs_pb";
+import { Code, Disposition, type Access } from "../gen/flarefs/v1/flarefs_pb";
+import { Refusal } from "./refusal";
 
 /**
  * Windows' Share mode rule (design review §4.4), as the kernel's
@@ -41,6 +42,9 @@ export function conflicts(existing: ShareAccess, wanted: ShareAccess): boolean {
 /**
  * The access an open asks for, counting what its disposition implies, as the
  * kernel does: overwriting writes the file, and superseding deletes it.
+ *
+ * @throws {@link Refusal} if the disposition isn't one this server knows. The
+ * decoder keeps such a value, so one can come from a newer client.
  */
 export function effectiveAccess(access: number, disposition: Disposition): number {
   switch (disposition) {
@@ -56,7 +60,7 @@ export function effectiveAccess(access: number, disposition: Disposition): numbe
       return access & ALL;
     default: {
       const unhandled: never = disposition;
-      throw new Error(`unknown disposition ${String(unhandled)}`);
+      throw new Refusal(Code.BAD_MESSAGE, `unknown disposition ${String(unhandled)}`);
     }
   }
 }
