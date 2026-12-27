@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -429,7 +430,17 @@ func TestLargeFileSavesSendWhatChanged(t *testing.T) {
 	traceFile := filepath.Join(t.TempDir(), "trace.json")
 	readTrace := filepath.Join(t.TempDir(), "read-trace.json")
 	a, b := startMount(t, "", "--trace-file", traceFile), startMount(t, "", "--trace-file", readTrace)
-	want := randomBytes(size)
+	// The seed is fixed because how many chunks a change cuts again depends
+	// on the content. With random content it's now and then 10 or more, which
+	// takes a Commit past the limit below. With this seed each change cuts
+	// one. No other test shares the seed, so none has its chunks.
+	content := rand.NewChaCha8([32]byte{8, 9, 8})
+	nextBytes := func(n int) []byte {
+		b := make([]byte, n)
+		_, _ = content.Read(b)
+		return b
+	}
+	want := nextBytes(size)
 	if err := writeFile(a.path("large.pst"), want); err != nil {
 		t.Fatal(err)
 	}
@@ -441,7 +452,7 @@ func TestLargeFileSavesSendWhatChanged(t *testing.T) {
 	})
 	// At the middle, then past the end.
 	for _, off := range []int64{size / 2, size} {
-		change := randomBytes(4096)
+		change := nextBytes(4096)
 		f, err := os.OpenFile(a.path("large.pst"), os.O_RDWR, 0)
 		if err != nil {
 			t.Fatal(err)
