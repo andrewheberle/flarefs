@@ -44,9 +44,10 @@ Keep a clear zone of **X** on every side, where **X is half the height of the fo
 - Deep Ink on white or a light background (contrast 15.7:1)
 - Flare Gold symbol with a white name on Deep Ink (gold on ink is 9.7:1)
 - White on Deep Ink, or on any dark photo area
+- Deep Ink text on Flare Gold, in the interface only (9.7:1): the admin strip, the selection bar, and main buttons in dark mode (`INTERFACE.md`)
 - Black on white, for one-colour print
 
-**Never put Flare Gold on white.** At 1.6:1 the contrast is too low. Gold is only for use on Deep Ink or other dark backgrounds.
+**Never put Flare Gold on white.** At 1.6:1 the contrast is too low. Gold is only for use on Deep Ink or other dark backgrounds. In the interface, what's read on a gold bar or button is the Deep Ink on it, and the bar that floats over a white page has a Deep Ink edge. Gold may also be the edge of a warning there, as decoration only.
 
 The gold is a yellow-gold on purpose. Keep it away from Cloudflare orange (`#F38020`), so the logo isn't read as Cloudflare's own.
 

@@ -1,6 +1,6 @@
 # FlareFS logo kit
 
-The logo is a folder with a lens flare cut through it. `GUIDELINES.md` says how to use it: clear space, minimum sizes, colours, and what not to do.
+The logo is a folder with a lens flare cut through it. `GUIDELINES.md` says how to use it: clear space, minimum sizes, colours, and what not to do. `INTERFACE.md` has the rules for the web app, its admin page and the pages around signing in: colours by role, type, parts and wording.
 
 - `symbol/`: the symbol in colour, black, white, Deep Ink, Flare Gold, reversed and the small-size cut. Also the square avatar, favicon and app icon, as SVG and as PNGs at 64, 512 and 1024 px.
 - `lockups/`: the horizontal, stacked and wordmark-only versions in colour, black, white, Deep Ink and reversed, as SVG with 1200 px PNGs. The `-reversed-transparent` files are for dark backgrounds, such as GitHub's dark theme.
