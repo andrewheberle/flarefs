@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/session"
@@ -500,7 +501,7 @@ func TestAllocationOutlivesItsGrowth(t *testing.T) {
 	if err := fsys.Allocate(ctx, 3, 50); err != nil {
 		t.Fatal(err)
 	}
-	fsys.dropped(3) // overwritten: the file is empty
+	fsys.saved(3, 2, 0, view(0, false)) // overwritten: the file is empty
 	if got := fsys.Space().Free; got != 42 {
 		t.Errorf("after the file was emptied, Free = %d, want 42: the allocation counted whole", got)
 	}
@@ -798,5 +799,77 @@ func TestResizedWhileItsSizeIsRead(t *testing.T) {
 	defer done()
 	if got := v.Space().Free; got != 38 {
 		t.Errorf("%d bytes free, want 38", got)
+	}
+}
+
+// onChunking runs f as a Commit's content has been cut into chunks, the first
+// time.
+type onChunking struct{ f func() }
+
+func (*onChunking) ObserveCommit(context.Context, time.Duration, error) {}
+func (o *onChunking) ObserveChunking(context.Context, time.Duration) {
+	if f := o.f; f != nil {
+		o.f = nil
+		f()
+	}
+}
+
+// TestNothingCountedForAnEarlierVersion has another Session shrink a file that
+// this machine has just saved, or has late writes to, and a program here open
+// the new version. Once what's left of the earlier version is saved, and the
+// opens have closed, nothing here counts for the file.
+func TestNothingCountedForAnEarlierVersion(t *testing.T) {
+	shrink := func(v *Volume, s *server) {
+		s.commitElsewhere(3, []byte("tt"))
+		tellUsage(v, s)
+		v.Apply([]*flarefsv1.Change{s.contentChange(3)})
+	}
+	isCommit := func(m *flarefsv1.ClientMessage) bool { return m.GetCommit() != nil }
+	tests := []struct {
+		name string
+		do   func(t *testing.T, v *Volume, c *thenElsewhere)
+	}{
+		{"opened as the save settles", func(t *testing.T, v *Volume, c *thenElsewhere) {
+			fsys := v.cur.Load().fs
+			_, h := mustOpen(t, fsys, classicWrite)
+			mustWrite(t, h, strings.Repeat("x", 42), 8)
+			c.elsewhere, c.is = func() { shrink(v, c.server) }, isCommit
+			fsys.obs = &onChunking{f: func() { mustOpen(t, fsys, classicRead) }}
+			if err := h.Flush(t.Context()); !errors.Is(err, vfs.ErrChangedElsewhere) {
+				t.Fatalf("Flush = %v, want vfs.ErrChangedElsewhere", err)
+			}
+		}},
+		{"late writes to the earlier version", func(t *testing.T, v *Volume, c *thenElsewhere) {
+			fsys := v.cur.Load().fs
+			_, view := mustOpen(t, fsys, classicWrite)
+			_, w := mustOpen(t, fsys, classicWrite)
+			mustWrite(t, view, strings.Repeat("x", 50), 0)
+			if err := view.Cleanup(t.Context(), false); err != nil {
+				t.Fatal(err)
+			}
+			mustWrite(t, w, "yy", 0)
+			c.elsewhere, c.is = func() { mustWrite(t, view, "late", 0) }, isCommit
+			if err := errors.Join(w.Cleanup(t.Context(), false), w.Close()); err != nil {
+				t.Fatal(err)
+			}
+			shrink(v, c.server)
+			mustOpen(t, fsys, classicRead)
+			if err := view.Flush(t.Context()); !errors.Is(err, vfs.ErrChangedElsewhere) {
+				t.Fatalf("the late save = %v, want vfs.ErrChangedElsewhere", err)
+			}
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newServer()
+			c := &thenElsewhere{server: s}
+			v := testVolumeOn(t, c, s, t.TempDir())
+			find(t, v, "Docs", "a.txt")
+			tellUsage(v, s)
+			tt.do(t, v, c)
+			if used, got := tellUsage(v, s), v.Space().Free; got != 100-used {
+				t.Errorf("%d bytes free, with %d of 100 used", got, used)
+			}
+		})
 	}
 }

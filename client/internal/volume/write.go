@@ -1056,6 +1056,8 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 		// copy: count them against the file's size as it now is.
 		if counted {
 			f.keptAfterConflict(ctx, id, f.growthOf(id))
+		} else {
+			f.resettle(id)
 		}
 		return base, errConflicted
 	}

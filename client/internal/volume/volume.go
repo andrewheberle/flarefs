@@ -451,8 +451,9 @@ func (f *FS) Truncate(ctx context.Context, id uint64, size int64) error {
 
 // Apply hands a push to both caches, and fails this Session's opens for
 // writing of a file whose content another Session has changed since they
-// were opened (#434). Pushes carry only other Sessions' changes. It
-// doesn't block.
+// were opened (#434). It counts the space this machine holds for the files
+// again from their new sizes (resized). Pushes carry only other Sessions'
+// changes. It doesn't block.
 func (f *FS) Apply(changes []*flarefsv1.Change) {
 	f.noteVersions(changes)
 	held := f.heldBefore(changes)
@@ -486,7 +487,8 @@ func (f *FS) Apply(changes []*flarefsv1.Change) {
 // Session was disconnected (ADR 0048). Unlike Apply, it fails no open for
 // writing: a change may be this Session's own, whose reply was lost. A
 // Handle a resume kept can't have had another writer (ADR 0043), and
-// registering one again finds whether it did. It doesn't block.
+// registering one again finds whether it did. Like Apply, it counts the space
+// held here again. It doesn't block.
 func (f *FS) CatchUp(changes []*flarefsv1.Change) {
 	f.noteVersions(changes)
 	f.extents.Apply(changes)

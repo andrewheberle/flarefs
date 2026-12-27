@@ -146,20 +146,14 @@ func (f *FS) Space() vfs.Space {
 func (f *FS) reserve(ctx context.Context, id uint64, size int64, view viewer, committed func(context.Context) (vfs.Entry, error)) (done func(), err error) {
 	s := &f.space
 	s.mu.Lock()
-	g, limited := s.files[id], s.usage.Limited
-	s.mu.Unlock()
-	if !limited {
+	defer s.mu.Unlock()
+	g, err := f.awaitGrowthLocked(ctx, id, committed)
+	if err != nil {
+		return nil, err
+	}
+	if g == nil {
 		return func() {}, nil
 	}
-	var e vfs.Entry
-	if g == nil {
-		if e, err = committed(ctx); err != nil {
-			return nil, err
-		}
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	g = f.growthLocked(id, e)
 	was := g.reserved
 	g.reserved = max(was, uint64(max(size, 0)))
 	if !s.fitsLocked(g) {
@@ -183,6 +177,27 @@ func (f *FS) reserve(ctx context.Context, id uint64, size int64, view viewer, co
 	}, nil
 }
 
+// awaitGrowthLocked is growthLocked for a caller that doesn't have the file's
+// entry. If the file isn't tracked, it gets it from committed, with s.mu
+// released meanwhile. It returns nil for an unlimited Volume, which tracks
+// nothing. s.mu is held, and is again when it returns.
+func (f *FS) awaitGrowthLocked(ctx context.Context, id uint64, committed func(context.Context) (vfs.Entry, error)) (*growth, error) {
+	s := &f.space
+	if !s.usage.Limited {
+		return nil, nil
+	}
+	if g := s.files[id]; g != nil {
+		return g, nil
+	}
+	s.mu.Unlock()
+	e, err := committed(ctx)
+	s.mu.Lock()
+	if err != nil || !s.usage.Limited {
+		return nil, err
+	}
+	return f.growthLocked(id, e), nil
+}
+
 // growthLocked returns the file id's growth or, if it isn't tracked, a new
 // one that counts from e, its entry from the server. The caller got e before
 // it took s.mu, so the cache may have a newer one by now, whose push found
@@ -202,7 +217,7 @@ func (f *FS) growthLocked(id uint64, e vfs.Entry) *growth {
 // before that's counted. s.mu is held.
 func (s *space) fitsLocked(g *growth) bool {
 	c := g.past()
-	return c <= g.counted || !s.usage.Limited || s.usage.Used+s.pending+(c-g.counted) <= s.usage.Size
+	return c <= g.counted || s.usage.Used+s.pending+(c-g.counted) <= s.usage.Size
 }
 
 // resized counts again the tracked files whose new sizes the changes bring,
@@ -233,15 +248,34 @@ func (f *FS) saved(id, gen, committed uint64, view viewer) {
 	f.savedLocked(id, gen, committed, view)
 }
 
-// savedCopy is saved after a Commit of the Working copy c. It does nothing if
-// another has become current since, as for a newer version another Session
-// saved: that one's growth isn't counted from what c saved.
+// savedCopy is saved after a Commit of the Working copy c. If another has
+// become current since, as for a newer version another Session saved, that
+// one's growth isn't counted from what c saved, and c's no longer counts.
 func (f *FS) savedCopy(id, gen, committed uint64, c *work.Copy) {
 	s := &f.space
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if current := f.work.Current(id); current == nil || current == c {
 		f.savedLocked(id, gen, committed, c.View)
+		return
+	}
+	f.resettleLocked(id)
+}
+
+// resettle sets the file id's growth from its current Working copy, if it's
+// tracked: the changes of an earlier version's, which may have been counted
+// while that was current, have been saved elsewhere.
+func (f *FS) resettle(id uint64) {
+	s := &f.space
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f.resettleLocked(id)
+}
+
+// resettleLocked is resettle, with s.mu held.
+func (f *FS) resettleLocked(id uint64) {
+	if g := f.space.files[id]; g != nil {
+		f.space.settleLocked(id, g, f.growthOf(id))
 	}
 }
 
@@ -310,25 +344,12 @@ func (s *space) droppedLocked(id uint64) {
 func (f *FS) Allocate(ctx context.Context, id, size uint64) error {
 	s := &f.space
 	s.mu.Lock()
-	g, limited := s.files[id], s.usage.Limited
-	s.mu.Unlock()
-	if !limited {
-		return nil
-	}
-	var e vfs.Entry
-	if g == nil {
-		var err error
-		if e, err = f.Cache.GetInfo(ctx, id); err != nil {
-			return fmt.Errorf("allocating %d bytes to file %d: %w", size, id, err)
-		}
-	}
-	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.usage.Limited {
-		return nil
+	g, err := f.awaitGrowthLocked(ctx, id, func(ctx context.Context) (vfs.Entry, error) { return f.Cache.GetInfo(ctx, id) })
+	if err != nil {
+		return fmt.Errorf("allocating %d bytes to file %d: %w", size, id, err)
 	}
-	g = f.growthLocked(id, e)
-	if size <= g.allocated {
+	if g == nil || size <= g.allocated {
 		return nil
 	}
 	was := g.allocated
@@ -425,9 +446,9 @@ func (s *space) trackLocked(id uint64, g *growth) {
 	s.files[id] = g
 }
 
-// settleLocked sets the file's growth from its Working copy as view gives
-// it: its size past the committed size if it's dirty, or none. A file with
-// nothing left to count is no longer tracked. s.mu is held.
+// settleLocked sets what the file's unsaved changes count for from its Working
+// copy, as view gives it: its size if it's dirty, or none. A file with nothing
+// left to count is no longer tracked. s.mu is held.
 func (s *space) settleLocked(id uint64, g *growth, view viewer) {
 	g.unsaved, g.dirty = false, 0
 	if v, ok := view(); ok && v.Dirty {
