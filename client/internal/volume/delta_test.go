@@ -373,19 +373,17 @@ func fillExtents(fsys *FS) {
 
 // TestDeltaWithTheExtentCacheFull checks that a small save to a large file
 // still sends only what changed when the extents cache is full: if the file
-// was open as it filled, its list stays, and if it wasn't, the open asks for
-// it again (#703).
+// was open as it filled, its list stays, and if it wasn't, the open brings
+// it again (#703, #512).
 func TestDeltaWithTheExtentCacheFull(t *testing.T) {
 	const size = 8 << 20
 	tests := []struct {
 		name string
 		// open is whether the file is open as the cache fills.
 		open bool
-		// asks is how many GetExtents the edit makes.
-		asks int
 	}{
-		{"open as it fills", true, 0},
-		{"closed as it fills", false, 1},
+		{"open as it fills", true},
+		{"closed as it fills", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -408,8 +406,8 @@ func TestDeltaWithTheExtentCacheFull(t *testing.T) {
 			if got := s.commitDeltas()[n:]; len(got) != 1 || got[0] == nil {
 				t.Errorf("Commits with deltas %v, want one delta", got)
 			}
-			if got := countOf(s.callKinds(), "get_extents") - asked; got != tt.asks {
-				t.Errorf("the edit made %d GetExtents, want %d", got, tt.asks)
+			if got := countOf(s.callKinds(), "get_extents") - asked; got != 0 {
+				t.Errorf("the edit made %d GetExtents, want none", got)
 			}
 			want := randomBytes(1, size)
 			copy(want[size/2:], "a small change")

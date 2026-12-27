@@ -6,6 +6,8 @@ import {
   ClientMessageSchema,
   Code,
   EntrySchema,
+  type GetExtentsResultSchema,
+  type Open,
   ReplySchema,
   Role as RoleMessage,
   ServerMessageSchema,
@@ -42,6 +44,7 @@ import {
   deletedFiles,
   download,
   generations,
+  extentsSince,
   getExtentsSince,
   getKeptExtents,
   missingChunks,
@@ -49,6 +52,7 @@ import {
   givenBy,
   type CommitRequest,
   type ContentSince,
+  type ExtentsSince,
   type Download,
 } from "./content";
 import { deviceKey, isDeviceId } from "./devices";
@@ -115,7 +119,7 @@ import type { PageSweep } from "./pages";
 import { SERVICE_PREFIX, authenticateServiceKey, isServiceKey, revocationKeysOf } from "../service";
 import { annotate } from "../tracing";
 import { needs } from "./roles";
-import { DELETE, READ, WRITE, toBits } from "./share";
+import { DELETE, READ, WRITE, effectiveAccess, toBits } from "./share";
 import {
   MAX_LOST_PUSHED,
   SWEEP_LIMITS,
@@ -144,6 +148,7 @@ import {
   setInfo,
   unlink,
   type Entry,
+  type OpenResult,
 } from "./volume";
 
 /** The only protocol version this server speaks. */
@@ -1833,6 +1838,7 @@ export class VolumeObject extends DurableObject<Env> {
                   entry: toMessage(result.entry),
                   created: result.created,
                   handle: BigInt(result.handle),
+                  extents: openedExtents(sql, c.value, result),
                 },
               },
             });
@@ -1935,18 +1941,9 @@ export class VolumeObject extends DurableObject<Env> {
               result: {
                 case: "getExtents",
                 value: {
-                  generation: BigInt(content.generation),
-                  size: BigInt(content.size),
+                  ...listFields(content),
                   // Only an Editor is told who saved a file (ADR 0053).
                   ...(role === "editor" ? madeFields(content.made) : {}),
-                  ...(content.kind === "whole"
-                    ? { extents: content.extents }
-                    : {
-                        delta: {
-                          splices: content.delta.splices.map((splice) => ({ ...splice, insert: [...splice.insert] })),
-                          extents: content.delta.extents,
-                        },
-                      }),
                 },
               },
             });
@@ -3042,6 +3039,31 @@ function toGenerationMessage(g: HistoricGeneration): HistoricGenerationMessage {
   });
 }
 
+
+/** The fields of a GetExtentsResult that hold a file's extents, whole or as a delta. */
+function listFields(content: ExtentsSince): MessageInitShape<typeof GetExtentsResultSchema> {
+  const fields = { generation: BigInt(content.generation), size: BigInt(content.size) };
+  if (content.kind === "whole") {
+    return { ...fields, extents: content.extents };
+  }
+  const { splices, extents } = content.delta;
+  return { ...fields, delta: { splices: splices.map((splice) => ({ ...splice, insert: [...splice.insert] })), extents } };
+}
+
+/**
+ * The extents to give with an Open's `result`, in the same transaction, or
+ * `undefined` for none: the call doesn't ask for them, asks neither to read
+ * nor to write, or didn't open a file that was there as it was.
+ */
+function openedExtents(sql: SqlStorage, call: Open, { entry, created }: OpenResult): MessageInitShape<typeof GetExtentsResultSchema> | undefined {
+  const { extentsSince: since, disposition } = call;
+  // Only an overwrite or a supersede implies access that wasn't asked for.
+  const overwrote = effectiveAccess(0, disposition) !== 0;
+  if (since === undefined || created || overwrote || entry.kind !== Kind.FILE || (toBits(call.access) & (READ | WRITE)) === 0) {
+    return undefined;
+  }
+  return listFields(extentsSince(sql, entry, toCount(since, "Generation")));
+}
 
 /** The fields of a GetExtentsResult that say when its Generation became the file's content, and who made it. */
 function madeFields(made: Made): { becameNs?: bigint; principal?: string; device?: string; machine?: string } {

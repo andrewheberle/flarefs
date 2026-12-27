@@ -15,6 +15,7 @@ import (
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
 	"github.com/andrewheberle/flarefs/client/internal/work"
+	"google.golang.org/protobuf/proto"
 )
 
 // OpenWrite implements vfs.FileSystem. The open goes by path (ADR 0010); if
@@ -33,7 +34,7 @@ func (f *FS) OpenWrite(ctx context.Context, id uint64, read bool) (vfs.File, err
 	}
 	opened := f.beginOpen()
 	defer f.endOpen()
-	r, err := f.open(ctx, o, func(e vfs.Entry, _ *flarefsv1.OpenResult) { f.Updated(e) })
+	r, err := f.openContent(ctx, o, id, func(e vfs.Entry, _ *flarefsv1.OpenResult) { f.Updated(e) })
 	if err != nil {
 		f.refusedWriter(ctx, err, id, path)
 		return nil, fmt.Errorf("opening %d for writing: %w", id, err)
@@ -67,7 +68,9 @@ func (f *FS) Create(ctx context.Context, parent uint64, name string, opts vfs.Cr
 	}
 	opened := f.beginOpen()
 	defer f.endOpen()
-	r, err := f.open(ctx, o, func(e vfs.Entry, _ *flarefsv1.OpenResult) { f.Created(e) })
+	// The kernel found no file of the name, so there's none to know the
+	// extents of; but another Session may have made one since.
+	r, err := f.openContent(ctx, o, 0, func(e vfs.Entry, _ *flarefsv1.OpenResult) { f.Created(e) })
 	if err != nil {
 		f.refusedWriter(ctx, err, 0, path)
 		return vfs.Entry{}, nil, fmt.Errorf("creating %s: %w", tracing.Quote(name), err)
@@ -448,6 +451,38 @@ func (f *FS) open(ctx context.Context, o *flarefsv1.Open, record func(vfs.Entry,
 		return nil, errors.New("the server answered Open with something else")
 	}
 	return r, nil
+}
+
+// openContent makes a program's Open call, as open does. If it can find a
+// file and read or write it, it also asks for the file's extents, so the
+// first read or write needn't wait for a GetExtents (#512), and puts them in
+// the cache. id is the file expected at the path, or 0 if that isn't known:
+// if the cache holds its extents, only what changed since is asked for (ADR
+// 0039). A server that gives none leaves them to be asked for when needed.
+func (f *FS) openContent(ctx context.Context, o *flarefsv1.Open, id uint64, record func(vfs.Entry, *flarefsv1.OpenResult)) (*flarefsv1.OpenResult, error) {
+	if !opensContent(o) {
+		return f.open(ctx, o, record)
+	}
+	held := f.extents.Opening(id)
+	o = proto.CloneOf(o)
+	o.ExtentsSince = proto.Uint64(held.Since())
+	return f.open(ctx, o, func(e vfs.Entry, r *flarefsv1.OpenResult) {
+		record(e, r)
+		if x := r.GetExtents(); x != nil {
+			f.extents.Opened(e.ID, held, x)
+		}
+	})
+}
+
+// opensContent reports whether an Open can find a file, leave its content as
+// it is, and read or write it.
+func opensContent(o *flarefsv1.Open) bool {
+	switch o.GetDisposition() {
+	case flarefsv1.Disposition_DISPOSITION_OPEN, flarefsv1.Disposition_DISPOSITION_OPEN_IF:
+		return o.GetWant() != flarefsv1.Want_WANT_FOLDER && (o.GetAccess().GetRead() || o.GetAccess().GetWrite())
+	default:
+		return false
+	}
 }
 
 // childPath is the path of name in the folder parent.

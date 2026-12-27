@@ -38,7 +38,7 @@ type Content struct {
 	Extents    []Extent
 }
 
-// newContent checks a GetExtents result that carries the whole list, and
+// newContent checks a result that carries the whole list, and
 // works out each extent's offset.
 func newContent(r *flarefsv1.GetExtentsResult) (Content, error) {
 	c := Content{Generation: r.GetGeneration(), Extents: make([]Extent, 0, len(r.GetExtents()))}
@@ -103,6 +103,15 @@ func (c *Content) hasSize(size uint64) error {
 		return fmt.Errorf("the extents add up to %d bytes, not the size %d", c.Size, size)
 	}
 	return nil
+}
+
+// since is the Generation to ask for changes to c since, or 0, for the whole
+// list, if c has no extents.
+func (c Content) since() uint64 {
+	if len(c.Extents) == 0 {
+		return 0
+	}
+	return c.Generation
 }
 
 // locate returns the index of the extent holding byte off, or
@@ -427,10 +436,7 @@ func (c Content) newSince(before Content) []Extent {
 // sent it again after the reconnect, so changes it gives may be to other
 // content than held, and the whole list is asked for.
 func (x *ExtentCache) fetch(ctx context.Context, id uint64, held Content, resets uint64) (Content, error) {
-	var since uint64
-	if len(held.Extents) > 0 {
-		since = held.Generation
-	}
+	since := held.since()
 	r, err := x.ask(ctx, id, since)
 	if err != nil {
 		return Content{}, err
@@ -488,6 +494,64 @@ func (x *ExtentCache) Peek(id uint64) (Content, bool) {
 	}
 	x.touch(c)
 	return c.Content, true
+}
+
+// Holding is what an ExtentCache holds of a file as an Open that asks for
+// the file's extents is sent (Opening).
+type Holding struct {
+	id      uint64
+	content Content
+	// resets is the cache's resets then.
+	resets uint64
+}
+
+// Since is the Generation for the Open to ask for changes since, or 0 for
+// the whole list.
+func (h Holding) Since() uint64 {
+	return h.content.since()
+}
+
+// Opening returns what the cache holds of the file an Open is expected to
+// find, even if a push has said it changed since; nothing for an id of 0,
+// for a file not known yet.
+func (x *ExtentCache) Opening(id uint64) Holding {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	h := Holding{id: id, resets: x.resets}
+	if c := x.byID[id]; c != nil {
+		h.content = c.Content
+	}
+	return h
+}
+
+// Opened records the extents r that an Open's reply gave of the file id, as
+// the file's current content. from is what Opening returned for the call.
+// It's called as the reply arrives, in order with the pushes given to Apply,
+// so r can't be older than what the cache holds, and it makes no call. If r
+// is changes that don't fit what's held, as when the path named another file
+// than expected, it's dropped, and the next Get asks the server.
+func (x *ExtentCache) Opened(id uint64, from Holding, r *flarefsv1.GetExtentsResult) {
+	var c Content
+	var err error
+	switch {
+	case r.GetDelta() == nil:
+		c, err = newContent(r)
+	case from.Since() == 0 || from.id != id || x.resetSince(from.resets):
+		return
+	default:
+		c, err = from.content.changed(r)
+	}
+	if err != nil {
+		x.log.Warn("the extents that came with a file's Open can't be used: they're asked for when they're needed",
+			slog.Uint64("id", id), slog.Uint64("since", from.Since()), slog.Any("err", err))
+		return
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	// The epoch stays, unlike in Put: a Get under way asked for content that
+	// only a push, which moves the epoch itself, can have made older than c.
+	// Moving it at every open would keep other files' Gets out of the cache.
+	x.store(id, c)
 }
 
 // Put records a file's content after this Session committed it: the server

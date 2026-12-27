@@ -196,7 +196,7 @@ func (c *connection) send(ctx context.Context, msg *flarefsv1.ClientMessage, rec
 			}
 			return nil, fmt.Errorf("%w within %s: %w", ErrNoReply, c.replyTimeout, err)
 		}
-		if err == nil && kind == "get_extents" && span.IsRecording() {
+		if err == nil && (kind == "get_extents" || kind == "open") && span.IsRecording() {
 			span.SetAttributes(attribute.Int("flarefs.reply_bytes", proto.Size(reply)))
 		}
 		return reply, err
