@@ -127,27 +127,14 @@ func TestRefusesWhatsDamaged(t *testing.T) {
 // TestRefusesAChunkHoldingOtherContent checks that a chunk whose seal opens,
 // but whose content isn't what its hash says, is refused.
 func TestRefusesAChunkHoldingOtherContent(t *testing.T) {
-	_, _, c := readVectors(t)
+	f := newSealedFixture(t)
 	content := []byte("a chunk's content")
 	sum := sha256.Sum256(content)
-	// Sealed as the server seals the chunk with this hash, whatever it holds.
-	seal := func(content []byte) []byte {
-		t.Helper()
-		key, err := c.derive(chunkKeyInfo + string(sum[:]))
-		if err != nil {
-			t.Fatal(err)
-		}
-		aead, err := newAEAD(key)
-		if err != nil {
-			t.Fatal(err)
-		}
-		nonce := make([]byte, aead.NonceSize())
-		return aead.Seal(append([]byte{sealedFormat}, nonce...), nonce, content, sum[:])
-	}
-	if got, err := c.openChunk(sum, seal(content)); err != nil || !bytes.Equal(got, content) {
+	info := chunkKeyInfo + string(sum[:])
+	if got, err := f.cipher.openChunk(sum, f.seal(info, sum[:], content)); err != nil || !bytes.Equal(got, content) {
 		t.Fatalf("the right content opens as %q, %v, want %q", got, err, content)
 	}
-	if got, err := c.openChunk(sum, seal([]byte("other content"))); err == nil {
+	if got, err := f.cipher.openChunk(sum, f.seal(info, sum[:], []byte("other content"))); err == nil {
 		t.Errorf("a chunk holding other content opened: %q", got)
 	}
 }
