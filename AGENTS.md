@@ -35,6 +35,7 @@ A change is complete when the checks for every area it touches pass:
   - `claude plugin validate --strict .claude/skills`, Claude Code's own check of the skills
   - `python3 -m unittest discover .claude/skills`, for what the validator lets through (`.claude/skills/test_skills.py`)
   - `python3 -m unittest discover .claude/skills/lanes/scripts && python3 -m unittest discover .claude/skills/coderabbit-loop/scripts`
+- `.github/scripts/`, run from the repo's root: `python3 -m unittest discover .github/scripts`
 
 New behaviour needs a test. A bug fix needs a test that fails without the fix.
 
