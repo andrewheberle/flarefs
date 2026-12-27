@@ -174,14 +174,19 @@ func (c *Cache) Removed(parent uint64, name string) {
 }
 
 // Moved records that this Session renamed an entry, as the server's reply
-// describes it, replacing whatever had the new name.
+// describes it, replacing whatever had the new name. A folder keeps its
+// listing, as in Renamed.
 func (c *Cache) Moved(from uint64, fromName string, e vfs.Entry) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.epoch++
+	l := c.dirs[e.ID]
 	c.unplace(from, fromName)
 	c.unplace(e.Parent, e.Name)
 	c.place(e)
+	if l != nil && e.Folder {
+		c.dirs[e.ID] = l
+	}
 }
 
 // Renamed records that this Session renamed an entry through a Handle, as

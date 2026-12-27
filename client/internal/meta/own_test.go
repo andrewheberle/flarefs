@@ -141,6 +141,110 @@ func TestOwnChanges(t *testing.T) {
 	}
 }
 
+// TestRenamedFolderKeepsItsListing checks that a folder this Session renames
+// or moves, by either kind of rename, is still listed from the cache, with
+// what's in it as it is by now (#933).
+func TestRenamedFolderKeepsItsListing(t *testing.T) {
+	const docs, old, archive = 2, 5, 6
+	folder := func(id, parent uint64, name string) *flarefsv1.Entry {
+		return &flarefsv1.Entry{Id: id, Parent: parent, Name: name, Kind: flarefsv1.Kind_KIND_FOLDER}
+	}
+	file := func(id, parent uint64, name string) *flarefsv1.Entry {
+		return &flarefsv1.Entry{Id: id, Parent: parent, Name: name, Kind: flarefsv1.Kind_KIND_FILE}
+	}
+	// Another Session puts new.txt in Docs.
+	created := []*flarefsv1.Change{{Id: 11, Parent: docs, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CREATED, Entry: file(11, docs, "new.txt")}}
+	nothing := func(*Cache) {}
+	inPlace, moved := folder(docs, 1, "Papers"), folder(docs, archive, "Docs")
+
+	tests := []struct {
+		name string
+		to   *flarefsv1.Entry
+		// unlisted leaves Docs out of the listings cached first.
+		unlisted bool
+		// before and after run on either side of the rename's reply.
+		before, after func(c *Cache)
+		// want is Docs's listing afterwards, and calls how many it takes.
+		want  []string
+		calls int
+	}{
+		{"renamed", inPlace, false, nothing, nothing, []string{"notes.txt", "Old"}, 0},
+		{"renamed to another case", folder(docs, 1, "DOCS"), false, nothing, nothing, []string{"notes.txt", "Old"}, 0},
+		{"moved", moved, false, nothing, nothing, []string{"notes.txt", "Old"}, 0},
+		{"onto an empty folder", folder(docs, 1, "Archive"), false, nothing, nothing, []string{"notes.txt", "Old"}, 0},
+		{"onto an empty folder, never listed", folder(docs, 1, "Archive"), true, nothing, nothing, []string{"new.txt", "notes.txt", "Old"}, 1},
+		{"a push about a name in it before", inPlace, false, func(c *Cache) { c.Apply(created) }, nothing,
+			[]string{"new.txt", "notes.txt", "Old"}, 0},
+		{"a push about a name in it after", inPlace, false, nothing, func(c *Cache) { c.Apply(created) },
+			[]string{"new.txt", "notes.txt", "Old"}, 0},
+		{"never listed", inPlace, true, nothing, nothing, []string{"new.txt", "notes.txt", "Old"}, 1},
+		{"its listing stale", inPlace, false, func(c *Cache) { c.StaleListing(docs) }, nothing,
+			[]string{"new.txt", "notes.txt", "Old"}, 1},
+		{"its listing dropped by a push with no entry", inPlace, false,
+			func(c *Cache) { c.Apply(change(flarefsv1.ChangeKind_CHANGE_KIND_CREATED, 11, docs)) }, nothing,
+			[]string{"new.txt", "notes.txt", "Old"}, 1},
+	}
+	renames := []struct {
+		name   string
+		record func(c *Cache, e vfs.Entry)
+	}{
+		{"by name", func(c *Cache, e vfs.Entry) { c.Moved(1, "Docs", e) }},
+		{"through a Handle", func(c *Cache, e vfs.Entry) { c.Renamed(e) }},
+	}
+	for _, r := range renames {
+		for _, tt := range tests {
+			t.Run(r.name+"/"+tt.name, func(t *testing.T) {
+				v := newFakeVolume()
+				v.set(1, folder(archive, 1, "Archive"), folder(docs, 1, "Docs"))
+				v.set(docs, file(4, docs, "notes.txt"), folder(old, docs, "Old"))
+				v.set(old, file(7, old, "a.txt"))
+				v.set(archive)
+				c := New(v)
+				ctx := context.Background()
+				for _, id := range []uint64{1, docs, old, archive} {
+					if id == docs && tt.unlisted {
+						continue
+					}
+					if _, err := c.ReadDir(ctx, id); err != nil {
+						t.Fatal(err)
+					}
+				}
+				// What the server says from now on.
+				v.set(docs, file(11, docs, "new.txt"), file(4, docs, "notes.txt"), folder(old, docs, "Old"))
+
+				tt.before(c)
+				r.record(c, EntryOf(tt.to))
+				tt.after(c)
+
+				calls := v.callCount()
+				if e, err := c.Lookup(ctx, tt.to.GetParent(), tt.to.GetName()); err != nil || e.ID != docs {
+					t.Errorf("Lookup(%s) = %v, %v, want the renamed folder", tt.to.GetName(), e, err)
+				}
+				entries, err := c.ReadDir(ctx, docs)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var got []string
+				for _, e := range entries {
+					got = append(got, e.Name)
+				}
+				if !slices.Equal(got, tt.want) {
+					t.Errorf("listing %q, want %q", got, tt.want)
+				}
+				if e, err := c.Lookup(ctx, docs, "notes.txt"); err != nil || e.ID != 4 {
+					t.Errorf("Lookup(notes.txt) = %v, %v", e, err)
+				}
+				if e, err := c.Lookup(ctx, old, "a.txt"); err != nil || e.ID != 7 {
+					t.Errorf("Lookup(a.txt), in a folder inside it = %v, %v", e, err)
+				}
+				if n := v.callCount() - calls; n != tt.calls {
+					t.Errorf("%d calls, want %d", n, tt.calls)
+				}
+			})
+		}
+	}
+}
+
 // TestCreatedFolder checks that a folder just made is known to be empty,
 // until something says otherwise.
 func TestCreatedFolder(t *testing.T) {
