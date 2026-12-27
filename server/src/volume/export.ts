@@ -1,9 +1,9 @@
 import { create, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
 import { ExportedRecordSchema } from "../gen/flarefs/v1/export_pb";
 import { ChangeKind, Kind } from "../gen/flarefs/v1/flarefs_pb";
-import { HISTORY_CHANGED, holdsAll, latestSeq } from "./changes";
+import { HISTORY_CHANGED, NAMES_REMOVED, holdsAll, latestSeq } from "./changes";
 import { chunksNamed, storedList } from "./extents";
-import { NAMES_LEFT_KEPT_NS, byFields, deletedFolders, foldersAfter, listNamesLeft, type FolderRecord } from "./history";
+import { HOUR_NS, NAMES_LEFT_KEPT_NS, byFields, deletedFolders, foldersAfter, listNamesLeft, type FolderRecord } from "./history";
 import { incarnation } from "./incarnation";
 import { CHANGES_KEPT_NS } from "./sweep";
 
@@ -24,7 +24,8 @@ import { CHANGES_KEPT_NS } from "./sweep";
  * log's end. Every record is then as it was at that moment, as a call changes
  * a record and logs it in one transaction. An export of what changed since
  * an earlier one only reads the log, the hours names have been left in
- * since, which aren't logged, and which hours are kept.
+ * since, which aren't logged unless names are removed from one before they
+ * expire, and which hours are kept.
  *
  * Nothing is kept between pages: each page's cursor says where the next goes
  * on. So an export costs rows read, and writes none. The Worker seals the
@@ -108,9 +109,6 @@ type Table = (typeof TABLES)[number] | "names since";
 
 /** The most names one record of an hour's names left holds. It must stay the same from one export to the next, as the record of which hours are kept names their records by it. */
 export const NAMES_PER_RECORD = 1_000;
-
-/** An hour, which the names left are kept in records of. SQLite divides by it as an integer only if it's written in the query. */
-const HOUR_NS = 60n * 60n * 1_000_000_000n;
 
 /** Where an export has got to. */
 interface Position {
@@ -357,12 +355,17 @@ function* lastNames(sql: SqlStorage, at: Position, now: bigint): Generator<Plain
     hours.add(hour);
   }
   for (const hour of [...hours].sort((a, b) => a - b)) {
-    const parts = namesParts(sql, hour, kept);
-    for (let part = 0; part < parts; part++) {
-      yield namesRecord(sql, hour, kept, part);
-    }
+    yield* hourRecords(sql, hour, kept);
   }
   yield namesKeptRecord(sql, kept);
+}
+
+/** Every record of the names left in `hour` since `kept`. */
+function* hourRecords(sql: SqlStorage, hour: number, kept: bigint): Generator<PlainRecord> {
+  const parts = namesParts(sql, hour, kept);
+  for (let part = 0; part < parts; part++) {
+    yield namesRecord(sql, hour, kept, part);
+  }
 }
 
 /** How many records the names left in `hour` since `kept` take. */
@@ -466,7 +469,7 @@ function nextSet(sql: SqlStorage, seq: number, limit: number): number | null {
  */
 function readChanges(sql: SqlStorage, at: Position, to: number, page: PageOf, limits: ExportLimits): Position {
   const pages = new Set<string>();
-  const things = touched(sql, at.seq, to, limits);
+  const things = touched(sql, at.seq, to, BigInt(at.start.ns) - NAMES_LEFT_KEPT_NS, limits);
   for (let thing = at.set?.thing ?? 0; thing < things.length; thing++) {
     const before = thing === at.set?.thing ? at.set.given : 0;
     let given = 0;
@@ -493,8 +496,8 @@ type Touched = (since: Position["since"], pages: Set<string>) => Iterable<PlainR
 /** The kind of a name that went, as the `changes` table has it. */
 const UNLINKED: number = ChangeKind.UNLINKED;
 
-/** What the changes after `seq`, up to `to`, touched, in the order they first did. */
-function touched(sql: SqlStorage, seq: number, to: number, limits: ExportLimits): Touched[] {
+/** What the changes after `seq`, up to `to`, touched, in the order they first did, with the names left since `kept` in an hour that lost some. */
+function touched(sql: SqlStorage, seq: number, to: number, kept: bigint, limits: ExportLimits): Touched[] {
   const things = new Map<string, Touched>();
   const entry = (ino: number): void => {
     things.set(entryLabel(ino), (since, pages) => entryRecords(sql, ino, since, pages));
@@ -505,6 +508,12 @@ function touched(sql: SqlStorage, seq: number, to: number, limits: ExportLimits)
     seq,
     to,
   )) {
+    if (kind === NAMES_REMOVED) {
+      if (parent !== null) {
+        things.set(namesLabel(parent, 0), () => hourRecords(sql, parent, kept));
+      }
+      continue;
+    }
     // Without a lineage, it's a folder. It was deleted, or its record went.
     if (lineage === null && (kind === UNLINKED || kind === HISTORY_CHANGED)) {
       folders.add(ino);

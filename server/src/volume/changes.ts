@@ -19,7 +19,7 @@ export interface Change {
 /**
  * The `kind` of a row that records only that a Generation history changed,
  * for a Backup's export (export.ts). It isn't a {@link ChangeKind}, as no
- * Session is told of it.
+ * Session is told of it, nor of any kind from here up.
  */
 export const HISTORY_CHANGED = 100;
 
@@ -41,6 +41,18 @@ export function recordHistoryChange(sql: SqlStorage, ino: number, lineage: numbe
  */
 export function recordFolderRecordGone(sql: SqlStorage, ino: number, now: bigint): void {
   sql.exec("INSERT INTO changes (ino, kind, at_ns) VALUES (?, ?, CAST(? AS INTEGER))", ino, HISTORY_CHANGED, now.toString());
+}
+
+/**
+ * The `kind` of a row that records only that names files left in an hour
+ * were removed before they expired, for a Backup's export: its `parent` is
+ * the hour, counted from the Unix epoch. No Session is told of it.
+ */
+export const NAMES_REMOVED = 101;
+
+/** Records that names file `ino` left in `hour` were removed at `now`. */
+export function recordNamesRemoved(sql: SqlStorage, ino: number, hour: number, now: bigint): void {
+  sql.exec("INSERT INTO changes (ino, parent, kind, at_ns) VALUES (?, ?, ?, CAST(? AS INTEGER))", ino, hour, NAMES_REMOVED, now.toString());
 }
 
 /** Whether the log still holds every change after `seq` up to `to`, with none trimmed from among them. */
@@ -80,7 +92,7 @@ export function latestSeq(sql: SqlStorage): number {
 /** The changes after `seq` that Sessions are told of, oldest first. */
 export function changesSince(sql: SqlStorage, seq: number): Change[] {
   return sql
-    .exec("SELECT seq, ino, parent, kind FROM changes WHERE seq > ? AND kind <> ? ORDER BY seq", seq, HISTORY_CHANGED)
+    .exec("SELECT seq, ino, parent, kind FROM changes WHERE seq > ? AND kind < ? ORDER BY seq", seq, HISTORY_CHANGED)
     .toArray()
     .map(toChange);
 }
@@ -93,7 +105,7 @@ export function changesSince(sql: SqlStorage, seq: number): Change[] {
 export function changesBetween(sql: SqlStorage, seq: number, to: number): Change[] | null {
   const rows = sql.exec("SELECT seq, ino, parent, kind FROM changes WHERE seq > ? AND seq <= ? ORDER BY seq", seq, to).toArray();
   // Sequence numbers count up by one, so any missing were trimmed.
-  return rows.length === to - seq ? rows.filter((row) => row.kind !== HISTORY_CHANGED).map(toChange) : null;
+  return rows.length === to - seq ? rows.filter((row) => Number(row.kind) < HISTORY_CHANGED).map(toChange) : null;
 }
 
 function toChange(row: Record<string, SqlStorageValue>): Change {

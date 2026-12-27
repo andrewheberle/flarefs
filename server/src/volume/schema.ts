@@ -515,6 +515,21 @@ export const MIGRATIONS: readonly Migration[] = [
       machine    TEXT
     ) WITHOUT ROWID`);
   },
+
+  // 29: Files deleted without being saved (ADR 0022, volume.ts). `created`
+  // is 1 for a Handle whose Open created its file: if that's the last to
+  // close, and the file was never saved, its delete isn't recorded.
+  // `departed` is then the `departed` row, as JSON, of the deleted file whose
+  // history the new one took over with its name, to put back, or NULL.
+  // `names_left` is when the file left each name while it was unsaved, as a
+  // JSON array of `names_left.left_ns`, to remove those, or NULL for none. A
+  // Handle from before this step has 0, so a delete is recorded as it was.
+  // Adding the columns writes no row.
+  (sql: SqlStorage): void => {
+    sql.exec("ALTER TABLE handles ADD COLUMN created INTEGER NOT NULL DEFAULT 0 CHECK (created IN (0, 1))");
+    sql.exec("ALTER TABLE handles ADD COLUMN departed TEXT");
+    sql.exec("ALTER TABLE handles ADD COLUMN names_left TEXT");
+  },
 ];
 
 /**
