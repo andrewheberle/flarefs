@@ -13,9 +13,9 @@ export function focusHeading(): void {
  * Calls `lost` when a render of the component takes the focus from what had it
  * inside `within`, a selector, by removing it or turning it off. `had` is that
  * element, still with the parts of the document that were removed with it. One
- * that's only moved keeps the focus, in browsers without `moveBefore` too. If
- * something else has taken the focus by then, such as a component inside, it
- * stays there.
+ * that's only moved keeps the focus, and stays in view, in browsers without
+ * `moveBefore` too. If something else has taken the focus by then, such as a
+ * component inside, it stays there.
  */
 export function useFocusLost(within: string, lost: (had: HTMLElement) => void): void {
   // Read as it renders, as once it has, the focus is already gone.
@@ -29,7 +29,7 @@ export function useFocusLost(within: string, lost: (had: HTMLElement) => void): 
     if (!had.isConnected || had.matches(":disabled")) {
       lost(had);
     } else if (now !== had) {
-      had.focus({ preventScroll: true });
+      had.focus();
     }
   });
 }

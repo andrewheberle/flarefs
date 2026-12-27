@@ -734,7 +734,7 @@ test("someone else's change moves the focus only when the row that had it has go
   expect(choosers()).toBe(0);
 });
 
-test("a row that changes places keeps the focus in a browser that can't move elements without losing it", async ({ context, page }) => {
+test("a row that changes places keeps the focus, in view, in a browser that can't move elements without losing it", async ({ context, page }) => {
   await page.addInitScript(() => {
     Reflect.deleteProperty(Element.prototype, "moveBefore");
   });
@@ -743,15 +743,19 @@ test("a row that changes places keeps the focus in a browser that can't move ele
   for (const name of ["a", "b", "c"]) {
     await writer.writeFile(["Places", `${name}.txt`], name);
   }
+  // Too small to show the first row and the last at once.
+  await page.setViewportSize({ width: 1280, height: 200 });
   await page.goto("/v/dev/Places/");
   expect(await page.evaluate(() => "moveBefore" in Element.prototype)).toBe(false);
   await tabTo(page, link(page, "a.txt"));
   await writer.rename(folder.id, "a.txt", "z.txt");
   await expect(page.locator("tbody tr").last()).toContainText("z.txt");
   await expect(link(page, "z.txt")).toBeFocused();
+  await expect(link(page, "z.txt")).toBeInViewport({ ratio: 1 });
   await writer.rename(folder.id, "z.txt", "0.txt");
   await expect(page.locator("tbody tr").first()).toContainText("0.txt");
   await expect(link(page, "0.txt")).toBeFocused();
+  await expect(link(page, "0.txt")).toBeInViewport({ ratio: 1 });
 });
 
 test("after a delete, the focus goes to the row that follows now, if someone else added it meanwhile", async ({ context, page }) => {
