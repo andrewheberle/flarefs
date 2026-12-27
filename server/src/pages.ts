@@ -42,13 +42,13 @@ export interface ConsentPage {
 
 /** Renders the consent page, with `headers` (the library's binding cookie and anti-framing headers) added to. */
 export function consentPage(page: ConsentPage, headers: Headers): Response {
-  const name = escape(page.clientName);
+  const name = `<strong><bdi>${escape(shownClientName(page.clientName))}</bdi></strong>`;
   const domain = page.clientDomain === undefined ? "" : `<p class="small">Its address is <strong>${escape(page.clientDomain)}</strong>.</p>`;
   const loopback = page.redirectIsLoopback
     ? `<p class="warn">It will send your access to a program on this computer. Allow it only if you just started that program.</p>`
     : "";
-  const body = `<h1>Allow <strong>${name}</strong> to read your files?</h1>
-<p><strong>${name}</strong> asks to read the files in the FlareFS Volumes you can use, for as long as you keep using it. If you allow it, you'll sign in next.</p>
+  const body = `<h1>Allow ${name} to read your files?</h1>
+<p>${name} asks to read the files in the FlareFS Volumes you can use, for as long as you keep using it. If you allow it, you'll sign in next.</p>
 ${domain}
 <p class="small">It will be sent to <strong>${escape(page.redirectHost)}</strong>.</p>
 ${loopback}
@@ -58,6 +58,53 @@ ${loopback}
 <button type="submit" name="decision" value="deny">Deny</button>
 </form>`;
   return render("Allow access to FlareFS?", body, 200, headers, page.onward.flatMap(formSource));
+}
+
+/** The most characters of a client's name to show, counted as a reader would. */
+const MAX_NAME_CHARACTERS = 100;
+
+/**
+ * The most code points one character of a client's name may have. The longest
+ * emoji have about 10. A character has no limit of its own, so without this
+ * one a letter could carry enough marks to cover the page.
+ */
+const MAX_CHARACTER_CODE_POINTS = 16;
+
+/**
+ * An OAuth client's name, fit to show to a person. The client chose it, so
+ * it could hold anything: control characters, line breaks and characters that
+ * change the direction of text are taken out, a run of spaces becomes one,
+ * and a long name is cut, between two characters. A name with nothing left to
+ * see becomes "An app without a name".
+ *
+ * It's still text, to be escaped for HTML. Show it in a `<bdi>`, so that a
+ * name written from right to left doesn't reorder the words around it.
+ */
+export function shownClientName(name: string): string {
+  const clean = name
+    .replace(/[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/gu, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  let shown = "";
+  let characters = 0;
+  let cut = false;
+  for (const { segment } of new Intl.Segmenter("en", { granularity: "grapheme" }).segment(clean)) {
+    // Leaving a character out can bring two spaces together.
+    if (Array.from(segment).length > MAX_CHARACTER_CODE_POINTS || (segment === " " && shown.endsWith(" "))) {
+      continue;
+    }
+    if (characters === MAX_NAME_CHARACTERS) {
+      cut = true;
+      break;
+    }
+    shown += segment;
+    characters += 1;
+  }
+  // Joiners and the like are kept, as some scripts need them, but show nothing by themselves. Nor does U+2800, a Braille blank.
+  if (!/[^\s\u2800\p{Default_Ignorable_Code_Point}]/u.test(shown)) {
+    return "An app without a name";
+  }
+  return `${shown.trim()}${cut ? "…" : ""}`;
 }
 
 /** A link on a page, such as to sign in again. */
@@ -106,6 +153,7 @@ body{margin:0;background:#f4f5f7;color:${INK};font-family:"Noto Sans",system-ui,
 main{max-width:32rem;margin:4rem auto;padding:2rem;background:#fff;border-radius:12px;box-shadow:0 1px 3px rgba(22,35,59,.15)}
 .logo{display:block;width:180px;margin:0 0 2rem}
 h1{font-size:1.35rem;margin:0 0 1rem}
+strong{overflow-wrap:anywhere}
 .small{font-size:.9rem}
 .warn{border-left:4px solid ${INK};padding-left:.75rem}
 button{font:inherit;padding:.5rem 1.25rem;margin:1rem .5rem 0 0;border-radius:6px;border:1px solid ${INK};background:#fff;color:${INK};cursor:pointer}
