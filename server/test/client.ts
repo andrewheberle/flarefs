@@ -16,8 +16,8 @@ export type Call = MessageInitShape<typeof ClientMessageSchema>["call"];
 export interface TestClient {
   /** Sends `call` and waits for its Reply. */
   call(call: Call): Promise<Reply>;
-  /** Sends raw bytes, and waits for the Reply with ID 0 that undecodable messages get. */
-  sendRaw(bytes: Uint8Array): Promise<Reply>;
+  /** Sends raw bytes, and waits for the Reply with ID `id`: by default 0, which undecodable messages get. */
+  sendRaw(bytes: Uint8Array, id?: bigint): Promise<Reply>;
   /**
    * The changes pushed to this Session so far, in arrival order. Those sent
    * before a Reply are here by the time the Reply's promise settles.
@@ -142,8 +142,8 @@ export async function connect(
       ws.send(toBinary(ClientMessageSchema, create(ClientMessageSchema, { id, call })));
       return reply;
     },
-    sendRaw(bytes: Uint8Array): Promise<Reply> {
-      const reply = replyTo(0n);
+    sendRaw(bytes: Uint8Array, id = 0n): Promise<Reply> {
+      const reply = replyTo(id);
       ws.send(bytes);
       return reply;
     },
