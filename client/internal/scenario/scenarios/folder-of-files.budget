@@ -18,7 +18,7 @@ copy-in linux a release 10
 copy-in linux a upload 10
 copy-in linux a upload_bytes 204800
 copy-in linux b changes 21
-copy-in linux volume rows_read 815
+copy-in linux volume rows_read 810
 copy-in linux volume rows_written 187
 copy-in windows a commit 10
 copy-in windows a open 11
