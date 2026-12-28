@@ -9,7 +9,7 @@ GitHub holds all the state, so any session or PC can stop and another can carry 
 1. An issue arrives as `needs-triage`. An agent verifies it and posts the first round of grilling questions, and labels it `ready-to-grill`.
 2. The user runs `/triage N` and answers. That ends with an agent brief, its **Touches** list, and `ready-for-agent`.
 3. A PC with a free builder claims the next issue by creating the branch `issue/N` through GitHub's API, which only one PC can do. It opens a draft PR early.
-4. The builder reviews its own work. If the PR changes shipped code, a fresh agent then looks for bugs (`REVIEWER.md`), and the builder fixes the real ones. This adds to CodeRabbit's review and doesn't replace it: replayed on six merged PRs, agents like it caught about a quarter of what CodeRabbit had, and found other real problems in all six.
+4. The builder reviews its own work. If the PR changes shipped code, a fresh agent then looks for bugs (`REVIEWER.md`), and the builder fixes the real ones. Older problems it finds become one new issue, labelled `needs-triage`, except a security hole, which goes only to the user. This adds to CodeRabbit's review and doesn't replace it: replayed on six merged PRs, agents like it caught about a quarter of what CodeRabbit had, and found other real problems in all six.
 5. Once CI passes, a PR that changes shipped code queues for CodeRabbit. Others go straight to the user.
 6. The lead PC asks for one review an hour, the most CodeRabbit's open-source plan has given this repo. Both PCs share that allowance.
 7. The builder works through the review with `coderabbit-loop`, then labels the PR `ready-to-merge` or `needs-decision`.
