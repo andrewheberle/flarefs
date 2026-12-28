@@ -14,7 +14,7 @@ import { fileHref, folderHref, routeOf, sessionUrl, type Route } from "./routes"
 import { browserPage, keepRenewed } from "./renew";
 import { WebSocketSession, machineName, type Resumable } from "./session";
 import { sortEntries, type Sort, type SortKey } from "./sort";
-import { CONNECTED_AGAIN, useBack, useLasting } from "./status";
+import { CONNECTED, useBack, useLasting } from "./status";
 import { UploadList } from "./upload-list";
 import { Uploads, unfinished, type UploadItem } from "./uploads";
 
@@ -455,11 +455,12 @@ function VolumePage({
   // Until there's a folder to show, why the page isn't connected, if it has
   // tried. The same between one attempt and the next, so that it's said once.
   const failing = shownTo === null && (connection.status === "waiting" || connection.status === "connecting") ? connection.reason : null;
-  const down = failing !== null || (shownTo !== null && (standing === "down" || standing === "down-listed"));
-  const back = useBack(down) && connection.status === "connected";
+  const down = failing !== null || (connection.status !== "unavailable" && shownTo !== null && (standing === "down" || standing === "down-listed"));
   const waiting =
     connection.status === "unavailable" || failing !== null ? null : shownTo === null ? "Connecting…" : standing === "loading" ? "Loading…" : null;
-  const lasting = useLasting(waiting === null ? null : `${waiting} ${path.join("/")}`);
+  // Each folder loads afresh, but whichever is opened, connecting is one wait.
+  const lasting = useLasting(waiting === "Loading…" ? `${waiting} ${path.join("/")}` : waiting);
+  const back = useBack(down, lasting) && connection.status === "connected";
 
   return (
     <main>
@@ -501,8 +502,8 @@ function VolumePage({
                 text that changes is. */}
             {standing === "down-listed" ? <span> You can't make changes until it's back, and this list may be out of date.</span> : null}
           </p>
-        ) : back && !lasting ? (
-          <p class="hidden">{CONNECTED_AGAIN}</p>
+        ) : back ? (
+          <p class="hidden">{CONNECTED}</p>
         ) : null}
       </Status>
       {connection.status === "unavailable" ? (
@@ -514,7 +515,7 @@ function VolumePage({
           session={connection.status === "connected" ? connection.session : null}
           reloads={reloads}
           holding={holding}
-          stands={setStanding}
+          onStanding={setStanding}
           label={label ?? ""}
           volume={volume}
           path={path}
@@ -559,7 +560,7 @@ function FolderView({
   session,
   reloads,
   holding,
-  stands,
+  onStanding,
   label,
   volume,
   path,
@@ -574,7 +575,7 @@ function FolderView({
   /** Set while something is selected or a dialog is open. */
   readonly holding: { current: boolean };
   /** Told how the view stands, for the page's status messages. */
-  readonly stands: (standing: Standing) => void;
+  readonly onStanding: (standing: Standing) => void;
   readonly label: string;
   readonly volume: string;
   readonly path: readonly string[];
@@ -634,13 +635,13 @@ function FolderView({
   const standing: Standing = down ? (state.status === "ready" ? "down-listed" : "down") : state.status === "loading" ? "loading" : "settled";
   // A layout effect, so that the page's message changes before the next paint.
   useLayoutEffect(() => {
-    stands(standing);
+    onStanding(standing);
   }, [standing]);
   const through: Through =
     session === null || down
-      ? { session: null, why: "The connection dropped. Reconnecting…" }
+      ? { session: null, down: true, why: "The connection dropped. Reconnecting…" }
       : state.status === "failed"
-        ? { session: null, why: "This folder couldn't be listed, so nothing can be changed in it now." }
+        ? { session: null, down: false, why: "This folder couldn't be listed, so nothing can be changed in it now." }
         : { session };
   const holds = selected.size > 0 || dialog !== null;
   useLayoutEffect(() => {

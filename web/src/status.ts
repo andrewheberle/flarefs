@@ -7,7 +7,7 @@ const NOTICEABLE_MS = 1_000;
 const BACK_MS = 10_000;
 
 /** What a status message says once the connection is back. */
-export const CONNECTED_AGAIN = "Connected again.";
+export const CONNECTED = "Connected.";
 
 /**
  * Whether `wait` has lasted long enough for a status message to say so. It
@@ -31,8 +31,12 @@ export function useLasting(wait: string | null): boolean {
   return wait !== null && lasted === wait;
 }
 
-/** Whether the connection has just come back, for {@link CONNECTED_AGAIN}, given whether it's `down`. */
-export function useBack(down: boolean): boolean {
+/**
+ * Whether the connection has just come back, for {@link CONNECTED}, given
+ * whether it's `down`. Once another message has `replaced` that one it's over,
+ * or it would be said again after the other.
+ */
+export function useBack(down: boolean, replaced = false): boolean {
   const wasDown = useRef(false);
   const [back, setBack] = useState(false);
   useLayoutEffect(() => {
@@ -49,5 +53,10 @@ export function useBack(down: boolean): boolean {
       clearTimeout(timer);
     };
   }, [down]);
-  return back && !down;
+  useLayoutEffect(() => {
+    if (replaced) {
+      setBack(false);
+    }
+  }, [replaced]);
+  return back && !down && !replaced;
 }

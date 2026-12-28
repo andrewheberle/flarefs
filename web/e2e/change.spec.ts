@@ -307,8 +307,8 @@ test("an open dialog says the connection dropped, and is back, once each", async
   await drop();
   await expect(status).toHaveText(DOWN);
   await reconnect();
-  await expect(status).toHaveText("Connected again.");
-  expect(await announced()).toEqual([DOWN, "Connected again."]);
+  await expect(status).toHaveText("Connected.");
+  expect(await announced()).toEqual([DOWN, "Connected."]);
 });
 
 test("no change can be started while the connection is down", async ({ context, page }) => {
