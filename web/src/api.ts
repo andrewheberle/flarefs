@@ -123,34 +123,32 @@ const RENEW_RETRY_MS = 30_000;
  * is `unavailable`.
  */
 export async function renewSession(volume: string, session: string, fetcher: typeof fetch = fetch): Promise<Renewal> {
-  const unavailable = (fault: RequestFault): Renewal => ({ kind: "unavailable", failure: new RequestFailed(fault), retryMs: RENEW_RETRY_MS });
-  let response: Response;
   try {
-    response = await fetcher(renewPath(volume), {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({ session }),
-    });
-  } catch {
-    return unavailable({ kind: "no-answer" });
-  }
-  switch (response.status) {
-    case 200:
-      break;
-    case 401:
-      return { kind: "signed-out" };
-    case 404:
-    case 409:
-      // The Session has gone, or the Volume closed it: its WebSocket's close
-      // starts the usual reconnect.
-      return { kind: "ended" };
-    default:
-      return unavailable({ kind: "status", status: response.status });
-  }
-  try {
-    return await readAnswer(response, parseRenewal);
+    const response = await answered(
+      fetcher(renewPath(volume), {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ session }),
+      }),
+    );
+    switch (response.status) {
+      case 200:
+        return await readAnswer(response, parseRenewal);
+      case 401:
+        return { kind: "signed-out" };
+      case 404:
+      case 409:
+        // The Session has gone, or the Volume closed it: its WebSocket's close
+        // starts the usual reconnect.
+        return { kind: "ended" };
+      default:
+        throw new RequestFailed({ kind: "status", status: response.status });
+    }
   } catch (err) {
-    return unavailable(err instanceof RequestFailed ? err.fault : { kind: "unexpected-answer" });
+    if (!(err instanceof RequestFailed)) {
+      throw err;
+    }
+    return { kind: "unavailable", failure: err, retryMs: RENEW_RETRY_MS };
   }
 }
 

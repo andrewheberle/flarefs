@@ -117,27 +117,37 @@ function placeOf(state: unknown): number {
   return typeof state === "number" ? state : 0;
 }
 
+/** How the start page stands. */
+type Start =
+  /** With whether it's because the user chose to try again. */
+  | { readonly status: "loading"; readonly retrying: boolean }
+  | { readonly status: "failed"; readonly fault: Fault }
+  | { readonly status: "ready"; readonly account: Account };
+
 /** The Volumes the user may use. */
 function StartPage({ navigate }: { readonly navigate: Navigate }): JSX.Element {
-  const [account, setAccount] = useState<Account | null>(null);
-  // Why the last try failed, until the next.
-  const [fault, setFault] = useState<Fault | null>(null);
-  const [retrying, setRetrying] = useState(false);
+  const [start, setStart] = useState<Start>({ status: "loading", retrying: false });
   const load = (): void => {
-    fetchAccount().then(setAccount, (err: unknown) => {
-      if (err instanceof SignedOut) {
-        signIn();
-        return;
-      }
-      setFault(faultOf(err));
-      setRetrying(false);
-    });
+    fetchAccount().then(
+      (account) => {
+        setStart({ status: "ready", account });
+      },
+      (err: unknown) => {
+        if (err instanceof SignedOut) {
+          signIn();
+          return;
+        }
+        setStart({ status: "failed", fault: faultOf(err) });
+      },
+    );
   };
   useEffect(() => {
     document.title = "FlareFS";
     load();
   }, []);
-  const loading = account === null && fault === null;
+  const account = start.status === "ready" ? start.account : null;
+  const loading = start.status === "loading";
+  const retrying = loading && start.retrying;
   const lasting = useLasting(loading ? "account" : null);
   // Try again goes once the Volumes are there.
   useFocusLost(".trouble", focusHeading);
@@ -157,14 +167,13 @@ function StartPage({ navigate }: { readonly navigate: Navigate }): JSX.Element {
       </header>
       <Status waiting={loading ? "Loading…" : null} lasting={lasting} />
       {account === null ? (
-        fault !== null || retrying ? (
+        start.status === "failed" || retrying ? (
           <Trouble
             message="Your Volumes couldn't be loaded. Try again in a minute."
-            reason={fault === null ? null : reasonFor(fault, "loading the Volumes")}
+            reason={start.status === "failed" ? reasonFor(start.fault, "loading the Volumes") : null}
             off={retrying}
             onRetry={() => {
-              setFault(null);
-              setRetrying(true);
+              setStart({ status: "loading", retrying: true });
               load();
             }}
           />
