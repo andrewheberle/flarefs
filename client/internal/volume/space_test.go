@@ -1084,17 +1084,20 @@ func TestLateWritesStopCountingOnceLeft(t *testing.T) {
 	}
 }
 
+// callOffDelete has another Session call off the deletion of the file id, and
+// returns the change that its push has.
+func (s *server) callOffDelete(id uint64) *flarefsv1.Change {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.files[id].deletePending = false
+	return &flarefsv1.Change{Id: id, Parent: s.files[id].parent, Kind: flarefsv1.ChangeKind_CHANGE_KIND_INFO, Entry: s.entry(id)}
+}
+
 // TestDeletionCalledOff deletes a file with space set aside for it, which
 // another Session has open, and that Session calls the deletion off. The file
 // stays in the Used space throughout, so what's set aside counts only past its
 // size, however this machine hears of it.
 func TestDeletionCalledOff(t *testing.T) {
-	calledOff := func(s *server) *flarefsv1.Change {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		s.files[3].deletePending = false
-		return &flarefsv1.Change{Id: 3, Parent: 2, Kind: flarefsv1.ChangeKind_CHANGE_KIND_INFO, Entry: s.entry(3)}
-	}
 	cleanup := func(t *testing.T, h vfs.Handle) {
 		t.Helper()
 		if err := h.Cleanup(t.Context(), true); err != nil {
@@ -1108,15 +1111,15 @@ func TestDeletionCalledOff(t *testing.T) {
 		{"not yet", func(t *testing.T, _ *Volume, _ *server, h vfs.Handle) { cleanup(t, h) }},
 		{"the push comes after the close", func(t *testing.T, v *Volume, s *server, h vfs.Handle) {
 			cleanup(t, h)
-			v.Apply([]*flarefsv1.Change{calledOff(s)})
+			v.Apply([]*flarefsv1.Change{s.callOffDelete(3)})
 		}},
 		{"the push comes just before the close", func(t *testing.T, v *Volume, s *server, h vfs.Handle) {
-			v.Apply([]*flarefsv1.Change{calledOff(s)})
+			v.Apply([]*flarefsv1.Change{s.callOffDelete(3)})
 			cleanup(t, h)
 		}},
 		{"a reconnect that can't catch up misses the push", func(t *testing.T, v *Volume, s *server, h vfs.Handle) {
 			cleanup(t, h)
-			calledOff(s)
+			s.callOffDelete(3)
 			v.Hello(hello("one"))
 			tellUsage(v, s)
 			v.Reconnected(false)
@@ -1197,11 +1200,7 @@ func TestClosingAnOlderVersionKeepsNewerChangesCounted(t *testing.T) {
 	if err := errors.Join(d.Cleanup(t.Context(), true), d.Close()); err != nil {
 		t.Fatal(err)
 	}
-	s.mu.Lock()
-	s.files[3].deletePending = false
-	off := &flarefsv1.Change{Id: 3, Parent: 2, Kind: flarefsv1.ChangeKind_CHANGE_KIND_INFO, Entry: s.entry(3)}
-	s.mu.Unlock()
-	v.Apply([]*flarefsv1.Change{off})
+	v.Apply([]*flarefsv1.Change{s.callOffDelete(3)})
 
 	_, w := mustOpen(t, fsys, classicWrite)
 	mustWrite(t, w, strings.Repeat("n", 42), 8)

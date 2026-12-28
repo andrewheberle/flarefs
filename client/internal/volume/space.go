@@ -318,10 +318,10 @@ func (f *FS) countWhole(id uint64, view viewer) {
 // so they won't be saved. A size allocated to it stays until Deallocate, and
 // still counts only past the committed size, as the server keeps the file in
 // the Used space until its last Handle in any Session closes (ADR 0037), or
-// for good if another Session calls the deletion off. Once the server has
-// removed it, the free space can read too high by up to that size, until
-// Deallocate. A file with nothing allocated is no longer tracked, so its next
-// change asks for its committed size again.
+// for good if another Session calls the deletion off while it's Delete
+// pending. Once the server has removed it, the free space can read too high by
+// up to that size, until Deallocate. A file with nothing allocated is no
+// longer tracked, so its next change asks for its committed size again.
 func (f *FS) dropped(id uint64) {
 	s := &f.space
 	s.mu.Lock()
