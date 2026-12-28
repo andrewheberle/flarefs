@@ -61,7 +61,7 @@ interface ByteRange {
  * `/v1/volumes/<volume ID>/files/<file ID>` on the web hostname (ADR 0025):
  * its current Generation, streamed from its chunks, with `Range`, an `ETag`
  * naming the Generation, and headers that keep the browser from caching it
- * or running it. The caller has already authenticated the request and
+ * or running it, and other sites from embedding it. The caller has already authenticated the request and
  * checked the user may use the Volume.
  */
 export async function serveDownload(
@@ -85,7 +85,8 @@ export async function serveDownload(
     "Accept-Ranges": "bytes",
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
-    "Content-Security-Policy": "sandbox",
+    "Content-Security-Policy": "sandbox; frame-ancestors 'none'",
+    "Cross-Origin-Resource-Policy": "same-origin",
   });
   if (matches(request.headers.get("If-None-Match"), etag)) {
     return new Response(null, { status: 304, headers });

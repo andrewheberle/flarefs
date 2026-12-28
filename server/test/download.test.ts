@@ -132,7 +132,8 @@ describe("the download route", () => {
       "accept-ranges": "bytes",
       "cache-control": "no-store",
       "x-content-type-options": "nosniff",
-      "content-security-policy": "sandbox",
+      "content-security-policy": "sandbox; frame-ancestors 'none'",
+      "cross-origin-resource-policy": "same-origin",
     });
     expect(response.headers.get("Content-Disposition")).toMatch(/^inline; /);
   });

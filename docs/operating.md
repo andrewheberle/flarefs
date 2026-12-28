@@ -19,6 +19,8 @@ Running a FlareFS server once it's deployed: new releases, **Volumes** and acces
    npx wrangler deploy --config wrangler.production.jsonc
    ```
 
+The deployed version isn't a secret. The source is public, and the web app's files, which anyone who can reach the web hostname can fetch without signing in, are the same for every deployment of a release. So don't count on hiding it: deploy new releases promptly instead. The app is deployed without source maps.
+
 ## Adding a Volume
 
 Add it to `FLAREFS_VOLUMES` in `wrangler.production.jsonc`, with its `id`, `label` and `users` list, and `viewers` if some should only read, and deploy. Its Durable Object is created where its first request comes from (ADR 0003), so make the first mount from near its users, or give it a `locationHint` first.

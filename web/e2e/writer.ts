@@ -159,9 +159,9 @@ export class Writer {
     return result.value.entry;
   }
 
-  /** Creates the file `path` holding `text`, in one chunk. */
-  async writeFile(path: readonly string[], text: string): Promise<Entry> {
-    const content = new TextEncoder().encode(text);
+  /** Creates the file `path` holding `data`, text or bytes, in one chunk. */
+  async writeFile(path: readonly string[], data: string | Uint8Array<ArrayBuffer>): Promise<Entry> {
+    const content = typeof data === "string" ? new TextEncoder().encode(data) : data;
     const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", content));
     const hex = Array.from(hash, (b) => b.toString(16).padStart(2, "0")).join("");
     const uploaded = await fetch(`${this.nativeOrigin}/v1/volumes/dev/chunks/${hex}`, {
