@@ -57,10 +57,15 @@ a:hover {
   align-items: baseline;
   justify-content: space-between;
   gap: 1rem;
+  flex-wrap: wrap;
 }
 
-/* A long email wraps in the room that's left, so that these keep their line. */
-.bar h1,
+/* A long email wraps in the room that's left, so that the heading and Sign out keep their line. */
+header.bar {
+  flex-wrap: nowrap;
+}
+
+header.bar h1,
 .signout {
   flex: none;
 }
@@ -443,14 +448,14 @@ dialog .folders .note {
  * size go under the name, and the sort buttons share one row.
  */
 @media (max-width: 640px) {
-  .bar {
+  header.bar {
     display: grid;
     grid-template-columns: 1fr auto;
     row-gap: 0.25rem;
     margin-bottom: 1rem;
   }
 
-  .bar h1 {
+  header.bar h1 {
     margin-bottom: 0;
   }
 

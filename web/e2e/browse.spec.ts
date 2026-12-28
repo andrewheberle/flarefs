@@ -175,15 +175,15 @@ for (const width of [320, 390, 700, 1280]) {
     const signOut = page.getByRole("button", { name: "Sign out" });
     const expectBeside = async (): Promise<void> => {
       await expect(signOut).toBeInViewport({ ratio: 1 });
-      const beside = await heading.boundingBox();
-      const box = await signOut.boundingBox();
-      if (beside === null || box === null) {
+      const headingBox = await heading.boundingBox();
+      const buttonBox = await signOut.boundingBox();
+      if (headingBox === null || buttonBox === null) {
         throw new Error("the heading or Sign out isn't shown");
       }
-      expect(box.x).toBeGreaterThanOrEqual(beside.x + beside.width);
+      expect(buttonBox.x).toBeGreaterThanOrEqual(headingBox.x + headingBox.width);
       // On its line: the button's middle is within the heading's height.
-      expect(box.y + box.height / 2).toBeGreaterThan(beside.y);
-      expect(box.y + box.height / 2).toBeLessThan(beside.y + beside.height);
+      expect(buttonBox.y + buttonBox.height / 2).toBeGreaterThan(headingBox.y);
+      expect(buttonBox.y + buttonBox.height / 2).toBeLessThan(headingBox.y + headingBox.height);
       // No wider than the window, so nothing scrolls sideways.
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     };
@@ -198,34 +198,17 @@ for (const width of [320, 390, 700, 1280]) {
   });
 }
 
-/** The contrast of the edge of `field`, as the browser computed it, with the field's own background and with what's around it. */
-function edgeContrast(field: Locator): Promise<{ inside: number; outside: number }> {
-  return field.evaluate((element) => {
-    const rgb = (colour: string): number[] => (colour.match(/[\d.]+/g) ?? []).map(Number);
-    const luminance = (colour: string): number => {
-      const [r = 0, g = 0, b = 0] = rgb(colour).map((v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4));
-      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    };
-    const behind = (from: Element | null): string => {
-      for (let e = from; e !== null; e = e.parentElement) {
-        const colour = getComputedStyle(e).backgroundColor;
-        if (rgb(colour)[3] !== 0) {
-          return colour;
-        }
-      }
-      return "rgb(255, 255, 255)";
-    };
-    const { borderTopColor, borderTopStyle, borderTopWidth } = getComputedStyle(element);
-    const against = (colour: string): number => {
-      // A line that isn't drawn still has a computed colour.
-      if (borderTopStyle === "none" || borderTopWidth === "0px") {
-        return 0;
-      }
-      const [dark = 0, light = 0] = [luminance(borderTopColor), luminance(colour)].sort((x, y) => x - y);
-      return Math.floor(((light + 0.05) / (dark + 0.05)) * 100) / 100;
-    };
-    return { inside: against(behind(element)), outside: against(behind(element.parentElement)) };
-  });
+/** The contrast of two opaque colours, as the browser computed them, rounded down to two decimal places. */
+function contrast(a: string, b: string): number {
+  const luminance = (colour: string): number => {
+    const [r = 0, g = 0, blue = 0] = (colour.match(/[\d.]+/g) ?? []).map((v) => {
+      const c = Number(v) / 255;
+      return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * blue;
+  };
+  const [dark = 0, light = 0] = [luminance(a), luminance(b)].sort((x, y) => x - y);
+  return Math.floor(((light + 0.05) / (dark + 0.05)) * 100) / 100;
 }
 
 for (const colorScheme of ["light", "dark"] as const) {
@@ -234,10 +217,18 @@ for (const colorScheme of ["light", "dark"] as const) {
     await signIn(page);
     await page.goto("/v/dev/");
     await page.getByRole("button", { name: "New folder" }).click();
-    const contrast = await edgeContrast(page.getByRole("dialog").getByLabel("Name"));
-    info.annotations.push({ type: "contrast", description: JSON.stringify(contrast) });
-    expect(contrast.inside).toBeGreaterThanOrEqual(3);
-    expect(contrast.outside).toBeGreaterThanOrEqual(3);
+    const dialog = page.getByRole("dialog");
+    const field = dialog.getByLabel("Name");
+    await expect(field).toHaveCSS("border-style", "solid");
+    await expect(field).toHaveCSS("border-width", "1px");
+    const edge = await field.evaluate((e) => getComputedStyle(e).borderTopColor);
+    // With what's inside it, and with the dialog around it.
+    const ratios = [];
+    for (const part of [field, dialog]) {
+      ratios.push(contrast(edge, await part.evaluate((e) => getComputedStyle(e).backgroundColor)));
+    }
+    info.annotations.push({ type: "contrast", description: ratios.join(", ") });
+    expect(Math.min(...ratios)).toBeGreaterThanOrEqual(3);
   });
 }
 
