@@ -87,16 +87,25 @@ const MAX_NAME_CHARACTERS = 100;
 const MAX_CHARACTER_CODE_POINTS = 16;
 
 /**
- * An OAuth client's name, fit to show to a person. The client chose it, so
+ * An OAuth client's name, fit to show to a person: {@link cleanClientName}'s,
+ * or "An app without a name" if that leaves nothing to see.
+ */
+export function shownClientName(name: string): string {
+  return cleanClientName(name) ?? "An app without a name";
+}
+
+/**
+ * An OAuth client's name, made safe to show. The client chose it, so
  * it could hold anything: control characters, line breaks and characters that
  * change the direction of text are taken out, a run of spaces becomes one,
- * and a long name is cut, between two characters. A name with nothing left to
- * see becomes "An app without a name".
+ * and a long name is cut, between two characters.
  *
  * It's still text, to be escaped for HTML. Show it in a `<bdi>`, so that a
  * name written from right to left doesn't reorder the words around it.
+ *
+ * @returns the name, or `null` if there's nothing left to see.
  */
-export function shownClientName(name: string): string {
+export function cleanClientName(name: string): string | null {
   const clean = name
     .replace(/[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/gu, "")
     .replace(/\s+/g, " ")
@@ -118,7 +127,7 @@ export function shownClientName(name: string): string {
   }
   // Joiners and the like are kept, as some scripts need them, but show nothing by themselves. Nor does U+2800, a Braille blank.
   if (!/[^\s\u2800\p{Default_Ignorable_Code_Point}]/u.test(shown)) {
-    return "An app without a name";
+    return null;
   }
   return `${shown.trim()}${cut ? "…" : ""}`;
 }

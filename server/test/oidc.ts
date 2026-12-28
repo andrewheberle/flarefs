@@ -360,15 +360,15 @@ export async function s256(verifier: string): Promise<string> {
   return btoa(String.fromCharCode(...digest)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-/** Registers an MCP client dynamically (RFC 7591), redirecting to a hosted callback. */
-export async function registerMcpClient(name = "An agent"): Promise<ClientRequest> {
+/** Registers an MCP client dynamically (RFC 7591), with no name if it's `null`, redirecting to a hosted callback unless told otherwise. */
+export async function registerMcpClient(name: string | null = "An agent", redirectUri = "https://agent.example/callback"): Promise<ClientRequest> {
   const response = await send(
     new Request(`${ORIGIN}/oauth/register`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        client_name: name,
-        redirect_uris: ["https://agent.example/callback"],
+        ...(name === null ? {} : { client_name: name }),
+        redirect_uris: [redirectUri],
         token_endpoint_auth_method: "none",
         grant_types: ["authorization_code", "refresh_token"],
         response_types: ["code"],
@@ -379,7 +379,7 @@ export async function registerMcpClient(name = "An agent"): Promise<ClientReques
   expect(response.status).toBe(201);
   const body: unknown = await response.json();
   const clientId: unknown = typeof body === "object" && body !== null ? Reflect.get(body, "client_id") : undefined;
-  return { clientId: String(clientId), redirectUri: "https://agent.example/callback", resource: `${ORIGIN}/mcp` };
+  return { clientId: String(clientId), redirectUri, resource: `${ORIGIN}/mcp` };
 }
 
 /**

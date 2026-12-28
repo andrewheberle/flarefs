@@ -131,7 +131,7 @@ export interface RevocationReport {
  * line with the counts.
  *
  * `GET /v1/admin/grants` lists Grants (ADR 0034), given `principal` (an
- * email) or `device` (a Device ID). `DELETE` on the same route revokes
+ * email) or `device` (a Device ID), each with what its client is. `DELETE` on the same route revokes
  * them: one, given `principal` and `grant`; all of a Principal's, given
  * `principal`; or all made on a Device, given `device`. Revoking first
  * has every Volume refuse new Sessions with the Grants and close those they
@@ -346,7 +346,8 @@ async function serveGrants(request: Request, volumes: readonly AdminVolume[], gr
     chosen = chosen.filter((g) => g.id === grant);
   }
   if (request.method === "GET") {
-    return Response.json({ grants: chosen.map(listed) }, { headers: { "Cache-Control": "no-store" } });
+    const names = await grants.clientNames(chosen);
+    return Response.json({ grants: chosen.map((g) => listed(g, names.get(g.client) ?? null)) }, { headers: { "Cache-Control": "no-store" } });
   }
   // A Session carries its Grant's key, not its ID, so one Grant that has gone can't be matched to its Sessions.
   let of: SessionsOf | null = null;
@@ -500,12 +501,16 @@ function parseDays(body: object | null): number | null {
   return typeof days === "number" && Number.isInteger(days) && days >= 1 && days <= MAX_KEY_DAYS ? days : null;
 }
 
-/** A Grant as the listing shows it: everything but its key, which only Sessions need. */
-function listed(grant: GrantView): Omit<GrantView, "key"> {
+/** A Grant as the listing shows it: everything but its key, which only Sessions need, and the name its MCP client gave, if it did. */
+function listed(grant: GrantView, clientName: string | null): Omit<GrantView, "key"> & { readonly clientName: string | null } {
   return {
     id: grant.id,
     principal: grant.principal,
     client: grant.client,
+    kind: grant.kind,
+    clientName,
+    clientUrl: grant.clientUrl,
+    redirectHost: grant.redirectHost,
     device: grant.device,
     resource: grant.resource,
     created: grant.created,

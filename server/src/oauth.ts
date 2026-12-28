@@ -10,7 +10,7 @@ import {
 import type { Principal } from "./auth";
 import { parseVolumes, type OAuthConfig } from "./config";
 import { SignInError, finishSignIn, newSignIn, recheck, signInOrigin, signInUrl, type SignInSecrets } from "./oidc";
-import { consentPage, errorPage } from "./pages";
+import { cleanClientName, consentPage, errorPage } from "./pages";
 import { isDeviceId } from "./volume/devices";
 import { volumeObject } from "./volumes";
 
@@ -133,6 +133,9 @@ interface GrantMetadata extends GrantProps {
    */
   readonly signIn: string;
 }
+
+/** Whose client a Grant is: one of the Worker's own, or an MCP client. */
+export type ClientKind = FirstParty | "mcp";
 
 /** The resources the OAuth server issues tokens for. */
 export interface Resources {
@@ -816,7 +819,7 @@ export async function firstPartyClientId(env: Env, oauth: OAuthHelpers, config: 
 const firstPartyClients = new Map<string, FirstParty>();
 
 /** Which of the Worker's own clients `clientId` is, or `"mcp"` for one an MCP client registered. */
-async function clientKindOf(env: Env, clientId: string): Promise<FirstParty | "mcp"> {
+async function clientKindOf(env: Env, clientId: string): Promise<ClientKind> {
   const seen = firstPartyClients.get(clientId);
   if (seen !== undefined) {
     return seen;
@@ -957,11 +960,49 @@ async function sha256(text: string): Promise<string> {
   return btoa(String.fromCharCode(...new Uint8Array(digest)));
 }
 
+/**
+ * The kind of client a Grant for `resource` is, as {@link authorize} signs
+ * each in only for its own kind's: see {@link resourcesOf}. It goes by the
+ * path, so a Grant from before a hostname moved still says its kind.
+ *
+ * @returns the kind, or `null` for a Grant that names no such resource.
+ */
+function kindForResource(resource: string | null): ClientKind | null {
+  const path = resource === null ? null : (URL.parse(resource)?.pathname ?? null);
+  switch (path) {
+    case "/v1":
+      return "cli";
+    case "/mcp":
+      return "mcp";
+    case "/":
+      return "web";
+    case null:
+    default:
+      return null;
+  }
+}
+
+/**
+ * The web address that identifies a client (a client ID metadata document),
+ * or `null` for one that's registered. The library takes no other URL, and
+ * the IDs it makes up aren't URLs.
+ */
+function clientUrlOf(clientId: string): string | null {
+  const url = URL.parse(clientId);
+  return url?.protocol === "https:" ? url.href : null;
+}
+
 /** One Grant, as the admin routes list it. */
 export interface GrantView {
   readonly id: string;
   readonly principal: string;
   readonly client: string;
+  /** What its client is, which the client can't choose, or `null` if the Grant doesn't tell. */
+  readonly kind: ClientKind | null;
+  /** The web address that identifies an MCP client, or `null` for one that registered itself, and for other kinds. */
+  readonly clientUrl: string | null;
+  /** The host an MCP client's sign-in was sent back to, which the library checked against its redirect URIs. `null` for other kinds. */
+  readonly redirectHost: string | null;
   readonly device: string | null;
   readonly resource: string | null;
   /** Seconds since the epoch. */
@@ -986,6 +1027,13 @@ export interface GrantStore {
   byPrincipal(email: string): Promise<GrantView[]>;
   /** The Grants of everyone who has signed in on a Device, made there. */
   byDevice(device: string): Promise<GrantView[]>;
+  /**
+   * The names that the MCP clients of `grants` registered, by client ID,
+   * made safe to show. A client chooses its name, and can choose any. One
+   * that gave none, whose record has gone, or that's identified by a web
+   * address isn't in it.
+   */
+  clientNames(grants: readonly GrantView[]): Promise<ReadonlyMap<string, string>>;
   /** Revokes one Grant. */
   revoke(grant: GrantView): Promise<void>;
 }
@@ -998,12 +1046,17 @@ export function grantStore(env: Env, config: OAuthConfig): GrantStore {
     if (meta === null) {
       return null;
     }
+    const resource = typeof grant.resource === "string" ? grant.resource : null;
+    const kind = kindForResource(resource);
     return {
       id: grant.id,
       principal: meta.email,
       client: grant.clientId,
+      kind,
+      clientUrl: kind === "mcp" ? clientUrlOf(grant.clientId) : null,
+      redirectHost: kind === "mcp" && grant.redirectUri !== undefined ? (URL.parse(grant.redirectUri)?.hostname ?? null) : null,
       device: meta.device,
-      resource: typeof grant.resource === "string" ? grant.resource : null,
+      resource,
       created: grant.createdAt,
       expires: grant.expiresAt ?? null,
       key: meta.key,
@@ -1018,6 +1071,20 @@ export function grantStore(env: Env, config: OAuthConfig): GrantStore {
       const users = await devicePrincipals(env, device);
       const grants = await Promise.all(users.map((u) => byPrincipal(decodeURIComponent(u))));
       return grants.flat().filter((g) => g.device === device);
+    },
+    clientNames: async (grants) => {
+      // Looking up a client identified by a web address would fetch from its site, and write to KV.
+      const registered = new Set(grants.filter((g) => g.kind === "mcp" && g.clientUrl === null).map((g) => g.client));
+      const names = new Map<string, string>();
+      await Promise.all(
+        [...registered].map(async (id) => {
+          const name = cleanClientName((await oauth.lookupClient(id))?.clientName ?? "");
+          if (name !== null) {
+            names.set(id, name);
+          }
+        }),
+      );
+      return names;
     },
     revoke: (grant) => revokeGrant(env, oauth, grant.id, userIdOf(grant.principal)),
   };

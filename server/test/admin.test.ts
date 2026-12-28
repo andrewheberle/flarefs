@@ -182,11 +182,13 @@ describe("the master key report (#189)", () => {
 });
 
 describe("revoking Grants", () => {
-  const grant: GrantView = { id: "g1", principal: "pat@example.com", client: "cli", device: null, resource: null, created: 0, expires: null, key: "k1" };
+  const grant: GrantView = { id: "g1", principal: "pat@example.com", client: "cli", kind: null, clientUrl: null, redirectHost: null, device: null, resource: null, created: 0, expires: null, key: "k1" };
 
   it("leaves the Grants in place when closing their Sessions fails, so a retry finds them", async () => {
     const revoked: string[] = [];
     const store: GrantStore = {
+      principals: () => Promise.reject(new Error("unused")),
+      clientNames: () => Promise.reject(new Error("unused")),
       byPrincipal: () => Promise.resolve(revoked.includes(grant.id) ? [] : [grant]),
       byDevice: () => Promise.resolve([]),
       revoke: (g) => {
@@ -218,6 +220,8 @@ describe("revoking Grants", () => {
     const revoked: string[] = [];
     let failOnce = true;
     const store: GrantStore = {
+      principals: () => Promise.reject(new Error("unused")),
+      clientNames: () => Promise.reject(new Error("unused")),
       byPrincipal: () => Promise.resolve([grant, second].filter((g) => !revoked.includes(g.id))),
       byDevice: () => Promise.resolve([]),
       revoke: (g) => {

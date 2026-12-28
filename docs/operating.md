@@ -49,6 +49,8 @@ The operator lists and revokes **Grants** with the admin token:
 
 ```sh
 ADMIN="Authorization: Bearer $(cat "$SECRETS_DIR/admin-token")"
+# Everyone who has a Grant, with how many
+curl -H "$ADMIN" "https://$API_HOST/v1/admin/grants/principals"
 # A Principal's Grants, or those made on a Device
 curl -H "$ADMIN" "https://$API_HOST/v1/admin/grants?principal=alice@example.com"
 curl -H "$ADMIN" "https://$API_HOST/v1/admin/grants?device=<device ID>"
@@ -57,6 +59,25 @@ curl -X DELETE -H "$ADMIN" "https://$API_HOST/v1/admin/grants?principal=alice@ex
 curl -X DELETE -H "$ADMIN" "https://$API_HOST/v1/admin/grants?principal=alice@example.com"
 curl -X DELETE -H "$ADMIN" "https://$API_HOST/v1/admin/grants?device=<device ID>"
 ```
+
+If you know only part of someone's email, search the list of everyone for it:
+
+```sh
+curl -s -H "$ADMIN" "https://$API_HOST/v1/admin/grants/principals" | tr '{' '\n' | grep -iF tim
+```
+
+About that list:
+
+- It holds everyone who has signed in and still has a **Grant**, whether or not they're on a **Volume**'s `users` or `viewers` list.
+- It comes from KV, so a new or revoked **Grant** can take a minute or more to show. A sign-in that was never finished counts for 10 minutes.
+- Someone whose **Grants** have all expired isn't in it, but can still be connected (above). Their whole email still finds them: revoking by it closes their **Sessions**.
+
+Listing by `principal` or `device` also says what each **Grant**'s client is:
+
+- **`kind`** is `cli` for `flarefs login`, `web` for the web app, or `mcp` for an agent. The server decides it, whatever the client calls itself.
+- **`clientName`** is the name an agent registered. The agent chose it and nothing checks it, so don't go by it alone. It's `null` if the agent gave none or its registration has gone.
+- **`clientUrl`** is the web address of an agent that's identified by one, which has no `clientName` here. Only whoever controls that site can use it.
+- **`redirectHost`** is the host that an agent's sign-in was sent back to. `localhost` or `127.0.0.1` is a program on the user's own machine.
 
 Every **Volume** refuses new **Sessions** with a revoked **Grant** from then on, even while KV, which is only eventually consistent, still shows its tokens. Uploads with it are refused at once too. Downloads can go on for a while:
 
@@ -234,7 +255,7 @@ To go from a client's trace to the Worker's, take the Ray ID on the client's `ch
 - Traces give the names of the KV keys the Worker uses, and the OAuth server's keys (ADR 0034) contain the user's email address.
 - The logs name the **Principal** too: in lines such as a sign-in's or a restore's, and in the event for each **Session** that connects. That event also has the **Device**'s ID, if there is one, an ID for the **Grant** (not the one that listing **Grants** shows) or the ID of the **Service account**'s key, and the client's IP address. Most of an agent's tool calls open a **Session** too, whose event has all of these but the IP address.
 - The line for each restore gives the machine's name and the file's extension too.
-- Listing or revoking **Grants** by email puts the email address in the URL the logs record.
+- Listing or revoking **Grants** by email puts the email address in the URL the logs record. Listing everyone who has a **Grant** puts no email in the logs or traces.
 - Both give each request's city and the **Volume**'s ID.
 
 **Sending them elsewhere.** `"destinations"` in either block exports it to an OpenTelemetry service, such as Grafana Cloud, and `"persist": false` beside it stops Cloudflare keeping a copy: see [Cloudflare's guide](https://developers.cloudflare.com/workers/observability/opentelemetry-export/). An export sends those email addresses to that service, under its own retention and access.
