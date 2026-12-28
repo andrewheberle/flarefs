@@ -24,7 +24,13 @@ Keep temporary files, such as a PR's description, in a folder of your own named 
    - Leave a problem that was there before the change, and file it as in **Problems outside your issue**.
    - Add a line to the PR's description with the counts only, such as "Our own review: 4 findings, 3 fixed, 1 not real".
 7. **On trial:** if the PR changes shipped code, review it with CodeRabbit's CLI too. The user's account gets 3 of these reviews an hour, across every PC.
-   - Skip this step if `coderabbit` isn't installed, or `coderabbit auth status` says that it isn't signed in. Don't sign in yourself. `auth status` exits with 0 either way, so read what it prints.
+   - Skip this step if `coderabbit` isn't installed, or if this finds that it isn't signed in. Don't sign in yourself.
+
+     ```bash
+     coderabbit auth status --agent | grep -q '"authenticated":true'
+     ```
+
+   - Don't run `coderabbit auth status` any other way: it prints the user's email address, which never goes on GitHub.
    - Before each review, run `coderabbit usage`. If it says that usage billing is anything but `inactive`, stop there. If no included review remains, wait as in the rule on the allowance below.
    - Commit first, then run this in the background, as it can take 15 minutes or more. Change nothing in the worktree until it ends.
 

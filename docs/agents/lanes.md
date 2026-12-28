@@ -19,7 +19,7 @@ Issues go in this order: labelled `next`, then those blocking the most issues th
 
 ### Trial: CodeRabbit's CLI
 
-The CLI can review a branch before its PR is marked ready. The user's account gets [3 of these reviews an hour](https://docs.coderabbit.ai/management/plans#rate-limits) for this repo, across every PC, and `coderabbit usage` shows how many remain. Whether PR reviews count towards the same 3 isn't confirmed yet. With `--deep` it uses the same review capability as a PR review, though it doesn't see the PR's description or discussion.
+The CLI can review a branch before its PR is marked ready. The user's account gets [3 of these reviews an hour](https://docs.coderabbit.ai/management/plans#rate-limits) for this repo, across every PC, and `coderabbit usage` shows how many remain. PR reviews don't seem to count towards those 3. With `--deep` it uses the same review capability as a PR review, though it doesn't see the PR's description or discussion.
 
 For the first 5 PRs that have one, the usual PR review follows. The lead's session compares the two for the user, and keeps the results off this repo. The user then decides whether the CLI's review can take the place of the PR review for most PRs. Until then, every PR that changes shipped code still gets its PR review.
 
