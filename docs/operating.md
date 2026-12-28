@@ -760,4 +760,7 @@ What a deployment does before it deploys a release newer than the one it runs, o
     ```sh
     find ~/flarefs/ -regextype posix-extended -iregex '.*/((COM|LPT)(¹|²|³)|CONIN\$|CONOUT\$) *(\.[^/]*)?'
     ```
+
+    A deleted file or folder can't be restored after the upgrade to a path that holds such a name, so restore and rename any you still need before it. Restoring a **Backup** into a **Volume** skips files at such a path, and lists them.
+  - **A computer can't connect if its name holds a control character, a line separator or a character that changes the direction of text.** That's rare. Rename the computer before you deploy.
 - **Any version:** a deployment made before the bucket lock was documented adds it as in deploying.md step 2.
