@@ -11,6 +11,13 @@
     "coverage": "vitest run --coverage",
     "build": "wrangler deploy --dry-run --outdir dist"
   },
+  "devEngines": {
+    "packageManager": {
+      "name": "npm",
+      "version": ">=11.16.0",
+      "onFail": "error"
+    }
+  },
   "allowScripts": {
     "@bufbuild/buf": false,
     "esbuild": false,
