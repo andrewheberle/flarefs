@@ -16,7 +16,7 @@ a dry run, and claim and request-review only if the plan agrees. plan and claim 
 account's usage, with claude -p "/usage", and start nothing new past the limits in config.
 
 config --private names the private repo, for findings that can't be public. No command prints the
-name, and the board has nothing from it.
+name it saved, and the board has nothing from it.
 """
 import argparse, contextlib, datetime as dt, json, os, pathlib, re, subprocess, sys
 
@@ -718,11 +718,18 @@ def show(p, cfg, now):
     return "\n".join(lines)
 
 
-def writable(cfg):
+def unready(cfg):
+    """Why this PC may not write to GitHub, or None."""
     if cfg["dry_run"]:
-        sys.exit("This PC is on a dry run. The user turns it off with: lanes.py config --dry-run no")
+        return "This PC is on a dry run. The user turns it off with: lanes.py config --dry-run no"
     if lacks := missing():
-        sys.exit("Refusing. " + " ".join(lacks))
+        return "Refusing. " + " ".join(lacks)
+    return None
+
+
+def writable(cfg):
+    if why := unready(cfg):
+        sys.exit(why)
 
 
 def claim(args, cfg):
@@ -756,16 +763,15 @@ def request_review(args, cfg):
     print(cr.gh("-X", "POST", f"repos/{args.repo}/issues/{args.number}/comments", "-f", "body=@coderabbitai review")["html_url"])
 
 
-def to_private(cfg, *request):
-    """Write to an issue of the private repo, after checking again that it's private. request: the method, the path after issues, and fields."""
+def to_private(cfg, method, path, *fields):
+    """Send a write to the private repo, after checking again that it's private. Returns the issue's number."""
     if not cfg["private"]:
         raise Unavailable("this PC has no private repo set")
-    if cfg["dry_run"] or (lacks := missing()):
-        raise Unavailable("this PC is on a dry run" if cfg["dry_run"] else "this PC isn't ready to write to GitHub. " + " ".join(lacks).removesuffix("."))
-    method, path, *fields = request
+    if why := unready(cfg):
+        raise Unavailable(why)
     with unnamed():
         check_private(cfg["private"])
-        return cr.gh("-X", method, f"repos/{cfg['private']}/issues{path}", *fields)["number"]
+        return cr.gh("-X", method, f"repos/{cfg['private']}/{path}", *fields)["number"]
 
 
 def file_private(args, cfg):
@@ -773,17 +779,17 @@ def file_private(args, cfg):
     try:
         if not args.title.strip() or not file.read_text(encoding="utf-8").strip():
             sys.exit("Not filed: it needs a title, and a file with the finding in it")
-        number = to_private(cfg, "POST", "", "-f", f"title={args.title}", "-F", f"body=@{file}")
+        number = to_private(cfg, "POST", "issues", "-f", f"title={args.title}", "-F", f"body=@{file}")
     except (OSError, UnicodeDecodeError) as err:
         sys.exit(f"Not filed, as the file can't be read: {type(err).__name__}")
     except Unavailable as why:
-        sys.exit(f"Not filed: {why}. Put the finding in your report, under Private, and nowhere on GitHub.")
+        sys.exit(f"Put the finding in your report, under Private, and nowhere on GitHub, as filing it failed: {why}")
     print(f"Filed as private issue {number}")
 
 
 def close_private(args, cfg):
     try:
-        print(f"Closed private issue {to_private(cfg, 'PATCH', f'/{args.number}', '-f', 'state=closed')}")
+        print(f"Closed private issue {to_private(cfg, 'PATCH', f'issues/{args.number}', '-f', 'state=closed')}")
     except Unavailable as why:
         sys.exit(f"Not closed: {why}")
 

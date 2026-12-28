@@ -110,7 +110,7 @@ To set it up:
 2. Give each PC's `gh` access to it. A fine-grained token needs **Issues**, read and write, on that repo, and GitHub adds **Metadata**, read-only, by itself. It needs no access to the repo's contents.
 3. On each PC with builders, and on the lead, run `lanes.py config --private OWNER/REPO`. `--private ''` turns it off.
 
-- **The name stays on the PC,** in `~/.config/flarefs-lanes.json`. No command prints it, `config` included, and an error from GitHub is cut down to its status, as its text can name the repo. The board never reads the repo. Don't write the name in this repo, or in an issue, PR or comment here.
+- **The name stays on the PC,** in `~/.config/flarefs-lanes.json`. No command prints the saved name, `config` included, and an error from GitHub is cut down to its status, as its text can name the repo. The board never reads the repo. Don't write the name in this repo, or in an issue, PR or comment here.
 - **It must be private.** The script checks that when you set it, before each write and each time it's read. It refuses a repo that's public, that a whole enterprise can read, or that it can't check.
 - **Filing:** `lanes.py file-private TITLE FILE`. If it refuses, as on a dry run or when GitHub can't be reached, the builder puts the finding in its report instead. Keys, tokens and passwords never go in either.
 - **Reading:** only the lead does it. Its plan gives the number and title of every open issue in the repo, or says that the repo couldn't be read, and the round carries on. The title of one that someone else opened isn't shown, as in **Who is trusted**.
