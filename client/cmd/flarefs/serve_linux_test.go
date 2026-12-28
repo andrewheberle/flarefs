@@ -10,6 +10,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // TestUnmountOnceUnused checks that an unmount that fails is tried again
@@ -93,5 +95,28 @@ func TestMountCheck(t *testing.T) {
 	}
 	if !ours() {
 		t.Error("a folder that can't be looked at isn't ours, so it would never be unmounted")
+	}
+}
+
+// TestMountIDFromProc checks that /proc gives the mount IDs that statx does,
+// for the kernels whose statx gives none.
+func TestMountIDFromProc(t *testing.T) {
+	ids := map[uint64]string{}
+	for _, path := range []string{"/", "/proc"} {
+		id, ok := mountIDFromProc(path)
+		if !ok {
+			t.Fatalf("no mount ID for %s", path)
+		}
+		if other, dup := ids[id]; dup {
+			t.Errorf("%s and %s have the same mount ID", path, other)
+		}
+		ids[id] = path
+		var st unix.Statx_t
+		if err := unix.Statx(unix.AT_FDCWD, path, 0, unix.STATX_MNT_ID, &st); err == nil && st.Mask&unix.STATX_MNT_ID != 0 && id != st.Mnt_id {
+			t.Errorf("%s's mount ID is %d, and statx says %d", path, id, st.Mnt_id)
+		}
+	}
+	if _, ok := mountIDFromProc(filepath.Join(t.TempDir(), "missing")); ok {
+		t.Error("a missing path has a mount ID")
 	}
 }

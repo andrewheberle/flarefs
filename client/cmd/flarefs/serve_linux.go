@@ -4,6 +4,8 @@ import (
 	"context"
 	"log/slog"
 	"os"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/andrewheberle/flarefs/client/internal/buildinfo"
@@ -86,9 +88,36 @@ func mountCheck(mountpoint string) (ours func() bool) {
 }
 
 // mountID returns the kernel's ID of the mount on path, without a call to its
-// file system. ok is false if the kernel can't say, as before Linux 5.8.
+// file system. ok is false if there's no telling, such as for a path that
+// can't be looked at.
 func mountID(path string) (id uint64, ok bool) {
 	var st unix.Statx_t
 	err := unix.Statx(unix.AT_FDCWD, path, unix.AT_STATX_DONT_SYNC|unix.AT_NO_AUTOMOUNT, unix.STATX_MNT_ID, &st)
-	return st.Mnt_id, err == nil && st.Mask&unix.STATX_MNT_ID != 0
+	if err == nil && st.Mask&unix.STATX_MNT_ID != 0 {
+		return st.Mnt_id, true
+	}
+	return mountIDFromProc(path)
+}
+
+// mountIDFromProc is mountID for a kernel whose statx doesn't give the ID, as
+// before Linux 5.8. /proc gives the same one for an open file.
+func mountIDFromProc(path string) (id uint64, ok bool) {
+	// O_PATH opens the path alone, without the file system being asked.
+	fd, err := unix.Open(path, unix.O_PATH|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return 0, false
+	}
+	// Closed before an unmount, which it would hold up.
+	defer func() { _ = unix.Close(fd) }()
+	info, err := os.ReadFile("/proc/self/fdinfo/" + strconv.Itoa(fd))
+	if err != nil {
+		return 0, false
+	}
+	for line := range strings.Lines(string(info)) {
+		if value, found := strings.CutPrefix(line, "mnt_id:"); found {
+			id, err := strconv.ParseUint(strings.TrimSpace(value), 10, 64)
+			return id, err == nil
+		}
+	}
+	return 0, false
 }
