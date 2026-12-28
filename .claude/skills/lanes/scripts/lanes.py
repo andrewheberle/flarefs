@@ -8,19 +8,24 @@
   lanes.py board --public F   write the data of the public board, which no PC's setup changes, to F
   lanes.py claim ISSUE        take an issue: its branch on GitHub, and a worktree here
   lanes.py request-review PR  spend a CodeRabbit review on a PR
+  lanes.py file-private TITLE FILE  open an issue in the private repo, and print only its number
+  lanes.py close-private ISSUE      close an issue there
 
-plan, brief, config and board only read GitHub. claim and request-review write to it, only
-when this PC isn't on a dry run, and only if the plan agrees. plan and claim also read this PC's
+plan, brief, config and board only read GitHub. The others write to it, only when this PC isn't on
+a dry run, and claim and request-review only if the plan agrees. plan and claim also read this PC's
 account's usage, with claude -p "/usage", and start nothing new past the limits in config.
+
+config --private names the private repo, for findings that can't be public. No command prints the
+name, and the board has nothing from it.
 """
-import argparse, datetime as dt, json, os, pathlib, re, subprocess, sys
+import argparse, contextlib, datetime as dt, json, os, pathlib, re, subprocess, sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "coderabbit-loop" / "scripts"))
 import cr  # noqa: E402  the review skill's reader of CodeRabbit
 
 DEFAULTS = {"dry_run": True, "lead": False, "builders": 0, "triage": 0, "max_waiting": 5, "max_prepared": 5,
-            "max_session": 70, "max_week": 85, "pace_from": 100}
+            "max_session": 70, "max_week": 85, "pace_from": 100, "private": ""}
 RETIRED = {"board"}  # settings a PC may still have saved, which config drops at its next change
 REVIEW_EVERY = dt.timedelta(minutes=60)
 CLAIM = "issue/"  # one branch name per issue, so only one PC can create it
@@ -239,6 +244,46 @@ def trusted(issue, owner):
     """The text of an issue that agents may act on: anyone can write on a public repo."""
     body = [issue["body"] or ""] if cr.by_owner(issue, owner) else []
     return body + [c["body"] for c in issue["comments"]["nodes"] if cr.by_owner(c, owner)]
+
+
+# --- The private repo, for findings that can't be public. Only this PC's config has its name, so nothing here prints it.
+
+class Unavailable(Exception):
+    """Why the private repo can't be used, in words that don't name it."""
+
+
+@contextlib.contextmanager
+def unnamed():
+    """Turn any error into an Unavailable, as the words of gh and GitHub can name the repo."""
+    try:
+        yield
+    except Unavailable:
+        raise
+    except Exception as err:
+        status = re.search(r"\bHTTP (\d{3})\b", str(err))
+        raise Unavailable("GitHub gave " + (f"HTTP {status[1]}" if status else "no answer that this script knows")) from None
+
+
+def check_private(repo):
+    """Refuse a repo that isn't private, or that GitHub won't tell this PC about. Its owner can make it public at any time."""
+    seen = cr.gh(f"repos/{repo}")
+    # GitHub also calls an internal repo private, which everyone in an enterprise can read.
+    if seen["private"] is not True or seen["visibility"] != "private":
+        raise Unavailable("it isn't private")
+
+
+def read_private(repo, owner):
+    """The number and title of each open issue in the private repo. owner: the account whose titles agents may read."""
+    with unnamed():
+        check_private(repo)
+        found, page = [], 1
+        while True:
+            issues = cr.gh(f"repos/{repo}/issues?state=open&per_page=100&page={page}")
+            found += [{"number": i["number"], "title": title({"title": i["title"], "author": i["user"] and {"login": i["user"]["login"], "__typename": i["user"]["type"]}}, owner)}
+                      for i in issues if "pull_request" not in i]
+            if len(issues) < 100:
+                return sorted(found, key=lambda i: i["number"])
+            page += 1
 
 
 # --- Deciding
@@ -660,6 +705,7 @@ def show(p, cfg, now):
     why = {"merge": "ready to merge", "decision": "needs your decision", "bot": "dependency update, ready to merge"}
     section("Waiting on you:", [f"PR #{y['pr']} {y['title']}: {why[y['stage']]}" for y in p["yours"]]
             + ([f"ready to grill: {', '.join(f'#{n}' for n in p['prepared'])}"] if p["prepared"] else []))
+    section("Private findings, never to be posted:", [f"private issue {i['number']}: {i['title']}" for i in p.get("private", [])])
     wait = round((p["slot"] - now).total_seconds() / 60)
     section("Reviews:", [f"next slot: {'free now' if wait <= 0 else f'in {wait} min, at ' + p['slot'].astimezone().strftime('%H:%M %Z')}",
                          *(f"queued: PR #{q['pr']} {q['title']}" for q in p["queue"])])
@@ -710,6 +756,38 @@ def request_review(args, cfg):
     print(cr.gh("-X", "POST", f"repos/{args.repo}/issues/{args.number}/comments", "-f", "body=@coderabbitai review")["html_url"])
 
 
+def to_private(cfg, *request):
+    """Write to an issue of the private repo, after checking again that it's private. request: the method, the path after issues, and fields."""
+    if not cfg["private"]:
+        raise Unavailable("this PC has no private repo set")
+    if cfg["dry_run"] or (lacks := missing()):
+        raise Unavailable("this PC is on a dry run" if cfg["dry_run"] else "this PC isn't ready to write to GitHub. " + " ".join(lacks).removesuffix("."))
+    method, path, *fields = request
+    with unnamed():
+        check_private(cfg["private"])
+        return cr.gh("-X", method, f"repos/{cfg['private']}/issues{path}", *fields)["number"]
+
+
+def file_private(args, cfg):
+    file = pathlib.Path(args.file).resolve()
+    try:
+        if not args.title.strip() or not file.read_text(encoding="utf-8").strip():
+            sys.exit("Not filed: it needs a title, and a file with the finding in it")
+        number = to_private(cfg, "POST", "", "-f", f"title={args.title}", "-F", f"body=@{file}")
+    except (OSError, UnicodeDecodeError) as err:
+        sys.exit(f"Not filed, as the file can't be read: {type(err).__name__}")
+    except Unavailable as why:
+        sys.exit(f"Not filed: {why}. Put the finding in your report, under Private, and nowhere on GitHub.")
+    print(f"Filed as private issue {number}")
+
+
+def close_private(args, cfg):
+    try:
+        print(f"Closed private issue {to_private(cfg, 'PATCH', f'/{args.number}', '-f', 'state=closed')}")
+    except Unavailable as why:
+        sys.exit(f"Not closed: {why}")
+
+
 def write_board(args, cfg):
     now = dt.datetime.now(dt.timezone.utc)
     snap = read_github(*args.repo.split("/"), now)
@@ -740,6 +818,13 @@ def percent(text):
     return int(text)
 
 
+def repo_name(text):
+    # The message leaves the value out, as it may be most of a private repo's name.
+    if text and not re.fullmatch(r"[A-Za-z0-9-]+/(?!\.{1,2}$)[\w.-]+", text, re.A):
+        raise argparse.ArgumentTypeError("give it as OWNER/REPO, or '' for none")
+    return text
+
+
 def main():
     yes = {"yes": True, "no": False}
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -757,8 +842,12 @@ def main():
         if name == "plan":
             s.add_argument("--json", action="store_true", help="for the lanes loop")
             s.add_argument("--skill", metavar="VERSION", help="the version in the SKILL.md this session follows, to hear if it has changed")
-    for name in ("brief", "claim", "request-review"):
+    sub.choices["config"].add_argument("--private", metavar="OWNER/REPO", type=repo_name, help="a private repo for findings that can't be public; '' turns it off")
+    for name in ("brief", "claim", "request-review", "close-private"):
         sub.add_parser(name).add_argument("number", type=int)
+    s = sub.add_parser("file-private")
+    s.add_argument("title")
+    s.add_argument("file", help="the finding, in Markdown")
     for s in ("plan", "claim", "request-review"):
         sub.choices[s].add_argument("--preparing", default="", help="issues this session's triage agents have now, such as 630,626")
     sub.add_parser("board").add_argument("--public", metavar="FILE", help="write the public board's data to FILE")
@@ -773,18 +862,30 @@ def main():
         if any(getattr(args, key) is not None for key in DEFAULTS):
             if not cfg["dry_run"] and (lacks := missing()):
                 sys.exit("Nothing changed, as this PC isn't ready to go live. " + " ".join(lacks))
+            if args.private:
+                try:
+                    read_private(args.private, args.repo.split("/")[0])
+                except Unavailable as why:
+                    sys.exit(f"Nothing changed, as that repo can't be used for private findings: {why}")
             config_path().parent.mkdir(parents=True, exist_ok=True)
             config_path().write_text(json.dumps(cfg, indent=2) + "\n")
-        print(json.dumps(cfg, indent=2))
+        print(json.dumps(cfg | ({"private": f"set, and named only in {config_path()}"} if cfg["private"] else {}), indent=2))
     elif args.command == "plan":
         lacks = [] if cfg["dry_run"] else missing()
         cfg["dry_run"] = cfg["dry_run"] or bool(lacks)
         result, now = make_plan(args, cfg)
         result["dry_run"] = cfg["dry_run"]
+        if cfg["lead"] and cfg["private"]:
+            try:
+                result["private"] = read_private(cfg["private"], args.repo.split("/")[0])
+            except Unavailable as why:
+                result["private"] = []
+                result["notes"].append(f"The private repo couldn't be read, so its findings aren't listed: {why}.")
         result["notes"] = ["This PC is back on a dry run until this is fixed. " + problem for problem in lacks] + session_notes(args.skill, args.json) + result["notes"]
         print(json.dumps(result, indent=1, default=str) if args.json else show(result, cfg, now))
     else:
-        {"brief": brief, "claim": claim, "request-review": request_review, "board": write_board}[args.command](args, cfg)
+        {"brief": brief, "claim": claim, "request-review": request_review, "board": write_board,
+         "file-private": file_private, "close-private": close_private}[args.command](args, cfg)
 
 
 if __name__ == "__main__":
