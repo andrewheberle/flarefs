@@ -366,9 +366,10 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     # Mounts a Volume from wrangler dev through a fault-injecting proxy
     # (client/internal/integration). integration-windows runs the tests on
-    # Windows: those that build on both systems, and Windows' own. Then it
-    # runs the scenario suite (client/internal/scenario), which fails if an
-    # action's server calls differ from its budget, and uploads the results.
+    # Windows: those that build on both systems, and Windows' own. This
+    # job then runs the scenario suite (client/internal/scenario), which
+    # fails if an action's server calls differ from its budget, and uploads
+    # the results.
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
@@ -428,12 +429,12 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     # Mounts a Volume from wrangler dev with WinFsp (client/internal/
     # integration), in three parallel jobs: every test that builds on
-    # Windows but those the mounts job skips (#118, #883); the share checks,
-    # which compare Share modes, renames and deletes across two Sessions
-    # with NTFS (#114); and the scenario suite, which fails if an action's
-    # server calls differ from its Windows budget, as on Linux. The mounts
-    # job also maps the Volume through the WinFsp Launcher, registered with
-    # client/contrib/windows (#259).
+    # Windows with only the integration tag, but those the mounts job skips
+    # (#118, #883); the share checks, which compare Share modes, renames and
+    # deletes across two Sessions with NTFS (#114); and the scenario suite,
+    # which fails if an action's server calls differ from its Windows
+    # budget, as on Linux. The mounts job also maps the Volume through the
+    # WinFsp Launcher, registered with client/contrib/windows (#259).
     #
     # So a new test runs in the mounts job by default. One that can't work
     # on Windows goes in a _linux_test.go file. One that should, but doesn't

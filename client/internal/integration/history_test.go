@@ -94,15 +94,13 @@ func TestHistoryRestoresDeletedFolders(t *testing.T) {
 		}
 	}
 
-	// On Windows, a delete returns once the call that makes it is sent (#125),
-	// so this Session, which has a connection of its own, can ask first.
 	var records map[string]*flarefsv1.DeletedFile
 	defer func() {
 		if t.Failed() {
 			t.Logf("recorded as deleted: %v", records)
 		}
 	}()
-	eventually(t, 10*time.Second, "three folders and a file are recorded as deleted", func() bool {
+	eventually(t, deleteLandsWithin, "three folders and a file are recorded as deleted", func() bool {
 		records = deleted()
 		return records["Template/Empty"].GetFolder() != nil && records["Template"].GetFolder() != nil &&
 			records["Papers"].GetFolder() != nil && records["Papers/note.txt"].GetNewest() != nil
@@ -205,9 +203,14 @@ func TestHistoryRestoresDeletedHiddenAndEmptyFiles(t *testing.T) {
 	}
 
 	ids := map[string]string{}
-	// As above, the server may not have the deletes yet on Windows.
-	eventually(t, 10*time.Second, "both files are listed as deleted", func() bool {
-		listed := history("--deleted", "/"+folder)
+	var listed string
+	defer func() {
+		if t.Failed() {
+			t.Logf("listed as deleted:\n%s", listed)
+		}
+	}()
+	eventually(t, deleteLandsWithin, "both files are listed as deleted", func() bool {
+		listed = history("--deleted", "/"+folder)
 		for _, name := range []string{"desktop.ini", "__init__.py"} {
 			match := regexp.MustCompile(`(?m)^(\d+) .* /?` + regexp.QuoteMeta(folder+"/"+name) + `$`).FindStringSubmatch(listed)
 			if match == nil {

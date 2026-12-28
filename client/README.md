@@ -77,7 +77,7 @@ On Linux, `TestBackupToBucket` keeps a **Backup** in buckets of [versitygw](http
 
 Without the `integration` tag, `go test ./...` stays off the network.
 
-CI runs every integration test on each system it builds for, in the `integration` jobs of `client.yml`. On Windows, the share checks are a job of their own, picked by name, and the `mounts` job runs all the rest but those on its `skip` list, which gives the reason beside each. So a new test runs on Windows with no change to the workflow. To leave one out there:
+CI runs every test that needs only the `integration` tag on each system it builds for, in the `integration` jobs of `client.yml`. On Windows, the share checks are a job of their own, picked by name, and the `mounts` job runs all the rest but those on its `skip` list, which gives the reason beside each. So a new test runs on Windows with no change to the workflow. To leave one out there:
 
 - if it can't work on Windows, put it in a file whose name ends in `_linux_test.go`;
 - if it should work, but a bug stops it, add `^TestName$` to the `skip` list, with the bug's issue number.
