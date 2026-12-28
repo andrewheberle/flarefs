@@ -70,6 +70,7 @@ const PNG_DEPTHS: ReadonlyMap<number, readonly number[]> = new Map([
 /** A PNG's first chunk is its IHDR, of 13 bytes: the size, the bit depth and colour type, and how it's packed. */
 function pngSize(view: DataView): ImageSize | null {
   const valid =
+    view.byteLength >= 33 && // The chunk's end, after its checksum.
     view.getUint32(8) === 13 &&
     view.getUint32(12) === 0x49484452 && // IHDR
     PNG_DEPTHS.get(view.getUint8(25))?.includes(view.getUint8(24)) === true &&
@@ -108,7 +109,7 @@ function jpegSize(view: DataView): ImageSize | null {
     // 0xc0 to 0xcf are frame headers, but for three that hold tables or are reserved.
     if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
       const components = view.getUint8(at + 7);
-      return components >= 1 && components <= 4 && length === 8 + 3 * components
+      return components >= 1 && components <= 4 && length === 8 + 3 * components && at + length <= view.byteLength
         ? { width: view.getUint16(at + 5), height: view.getUint16(at + 3) }
         : null;
     }
@@ -144,13 +145,14 @@ function gifSize(view: DataView): ImageSize | null {
       const w = view.getUint16(at + 5, true);
       const h = view.getUint16(at + 7, true);
       const data = at + 10 + paletteBytes(view.getUint8(at + 9));
-      // The data starts with its code size, which leaves room for codes of up to 12 bits.
-      const codeSize = view.getUint8(data);
-      if (w === 0 || h === 0 || codeSize < 1 || codeSize > 11) {
-        break;
-      }
+      // Counted before its data is read, which may be cut short.
       width = Math.max(width, view.getUint16(at + 1, true) + w);
       height = Math.max(height, view.getUint16(at + 3, true) + h);
+      // The data starts with its code size: how many bits a colour takes.
+      const codeSize = view.getUint8(data);
+      if (w === 0 || h === 0 || codeSize < 2 || codeSize > 8) {
+        break;
+      }
       images++;
       at = afterBlocks(view, data + 1);
     }

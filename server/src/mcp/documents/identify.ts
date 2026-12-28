@@ -266,15 +266,28 @@ function contentTypes(xml: string): ReadonlySet<string> | null {
   const types = new Set<string>();
   // The names of the elements that haven't ended yet.
   const open: string[] = [];
-  let at = xml.indexOf("<");
-  while (at >= 0) {
+  let roots = 0;
+  // Where the last tag, comment or the like ended.
+  let at = 0;
+  for (;;) {
+    const next = xml.indexOf("<", at);
+    const text = xml.slice(at, next < 0 ? xml.length : next);
+    // Only white space can be outside the root element.
+    if (open.length === 0 ? /[^ \t\r\n]/.test(text) : unescapeXml(text) === null) {
+      return null;
+    }
+    if (next < 0) {
+      return roots === 1 && open.length === 0 ? types : null;
+    }
+    at = next;
     const skipped = SKIPPED.find((s) => xml.startsWith(s.start, at));
     if (skipped !== undefined) {
-      const end = xml.indexOf(skipped.end, at + skipped.start.length);
-      if (end < 0) {
+      const body = at + skipped.start.length;
+      const end = xml.indexOf(skipped.end, body);
+      if (end < 0 || (skipped.start === COMMENT && xml.indexOf("--", body) !== end) || (skipped.start === CDATA && open.length === 0)) {
         return null;
       }
-      at = xml.indexOf("<", end + skipped.end.length);
+      at = end + skipped.end.length;
       continue;
     }
     const endTag = matchAt(END_TAG, xml, at);
@@ -282,7 +295,7 @@ function contentTypes(xml: string): ReadonlySet<string> | null {
       if (open.pop() !== endTag[1]) {
         return null;
       }
-      at = xml.indexOf("<", at + endTag[0].length);
+      at += endTag[0].length;
       continue;
     }
     const tag = matchAt(START_TAG, xml, at);
@@ -290,18 +303,25 @@ function contentTypes(xml: string): ReadonlySet<string> | null {
       return null;
     }
     at += tag[0].length;
+    if (open.length === 0) {
+      roots++;
+    }
     // Without its namespace's prefix, if it has one.
     const fullName = tag[1] ?? "";
     const name = fullName.split(":").at(-1);
+    const attributes = new Map<string, string>();
     for (let attribute = matchAt(ATTRIBUTE, xml, at); attribute !== null; attribute = matchAt(ATTRIBUTE, xml, at)) {
       at += attribute[0].length;
-      if (attribute[1] === "ContentType" && (name === "Default" || name === "Override")) {
-        const type = unescapeXml(attribute[2] ?? attribute[3] ?? "");
-        if (type === null) {
-          return null;
-        }
-        types.add(type.trim().toLowerCase());
+      const key = attribute[1] ?? "";
+      const value = unescapeXml(attribute[2] ?? attribute[3] ?? "");
+      if (value === null || attributes.has(key)) {
+        return null;
       }
+      attributes.set(key, value);
+    }
+    const type = attributes.get("ContentType");
+    if (type !== undefined && (name === "Default" || name === "Override")) {
+      types.add(type.trim().toLowerCase());
     }
     const close = matchAt(TAG_CLOSE, xml, at);
     if (close === null) {
@@ -310,15 +330,19 @@ function contentTypes(xml: string): ReadonlySet<string> | null {
     if (!close[0].endsWith("/>")) {
       open.push(fullName);
     }
-    at = xml.indexOf("<", at + close[0].length);
+    at += close[0].length;
   }
-  return open.length === 0 ? types : null;
 }
+
+/** What starts a comment, whose text can't hold two hyphens together. */
+const COMMENT = "<!--";
+/** What starts a CDATA section, which is text, so can only be in an element. */
+const CDATA = "<![CDATA[";
 
 /** The parts of XML that hold no elements, by how each starts and ends. */
 const SKIPPED: readonly { readonly start: string; readonly end: string }[] = [
-  { start: "<!--", end: "-->" },
-  { start: "<![CDATA[", end: "]]>" },
+  { start: COMMENT, end: "-->" },
+  { start: CDATA, end: "]]>" },
   { start: "<?", end: "?>" },
 ];
 

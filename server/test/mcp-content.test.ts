@@ -67,6 +67,7 @@ describe("reading an image's size", () => {
     { name: "whose pixels come before its frame header", bytes: [0xff, 0xd8, ...segment(0xda, [0]), ...segment(0xc0, FRAME)] },
     { name: "whose frame header has the wrong length", bytes: [0xff, 0xd8, ...segment(0xc0, [...FRAME, 0])] },
     { name: "with a segment too short to be one", bytes: [0xff, 0xd8, 0xff, 0xe0, 0, 1, ...segment(0xc0, FRAME)] },
+    { name: "cut short in its frame header", bytes: [0xff, 0xd8, ...segment(0xc0, FRAME).slice(0, 10)] },
     { name: "of no height", bytes: [0xff, 0xd8, ...segment(0xc0, [8, 0, 0, ...FRAME.slice(3)])] },
   ])("refuses a JPEG $name", ({ bytes }) => {
     expect(imageSize(new Uint8Array(bytes), "image/jpeg")).toBeNull();
@@ -85,6 +86,7 @@ describe("reading an image's size", () => {
 
   it.each([
     { name: "a PNG whose first chunk isn't its header", type: "image/png", bytes: changed(PNG, 12, 0x4a) },
+    { name: "a PNG cut short in its header's checksum", type: "image/png", bytes: Uint8Array.fromBase64(PNG).subarray(0, 32) },
     { name: "a PNG of an unknown colour type", type: "image/png", bytes: changed(PNG, 25, 1) },
     { name: "a PNG of a depth its colour type can't have", type: "image/png", bytes: changed(PNG, 24, 3) },
     { name: "a lossy WebP without its start code", type: "image/webp", bytes: changed(LOSSY, 23, 0) },
@@ -105,6 +107,9 @@ describe("reading an image's size", () => {
     { name: "whose first image reaches past its screen", bytes: [...SCREEN, ...WIDE, 0x3b], want: { width: 305, height: 400 } },
     { name: "whose later image reaches past its screen", bytes: [...SCREEN, ...DOT, 0x21, 0xf9, 1, 0, 0, ...WIDE, 0x3b], want: { width: 305, height: 400 } },
     { name: "cut short after its first image", bytes: [...SCREEN, ...DOT, 0x2c, 0], want: { width: 10, height: 400 } },
+    { name: "cut short in the palette of a later image", bytes: [...SCREEN, ...DOT, 0x2c, 0, 0, 0, 0, 0x29, 0x23, 1, 0, 0x80], want: { width: 9001, height: 400 } },
+    { name: "whose code size is too small", bytes: [...SCREEN, 0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 1, 0, 0x3b], want: null },
+    { name: "whose code size is too large", bytes: [...SCREEN, 0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 9, 0, 0x3b], want: null },
     { name: "with no image", bytes: [...SCREEN, 0x3b], want: null },
     { name: "whose image has no width", bytes: [...SCREEN, 0x2c, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0x3b], want: null },
     { name: "whose image's data can't be decoded", bytes: [...SCREEN, 0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 200, 0, 0x3b], want: null },
