@@ -75,6 +75,15 @@ They also mount the **Volume** twice with WinFsp caching metadata for a minute, 
 
 On Linux, `TestBackupToBucket` keeps a **Backup** in buckets of [versitygw](https://github.com/versity/versitygw), an S3-compatible server that it starts on this machine: a plain one, one that refuses to change a locked object as R2 does, and one that keeps versions as S3 and B2 do. It runs the binary that `FLAREFS_VERSITYGW` names, and without one it's skipped, except in CI. CI takes the release that `VERSITYGW_VERSION` pins in `client.yml`, and checks it against `VERSITYGW_SHA256`.
 
+On Linux, `TestUpgrade` checks that a machine can go from each of the last two releases' clients to this one. The old client signs in, mounts and saves files. The new one then mounts the same folders with no new sign-in, reads the files and listings from what the old one cached, renews a sign-in that has run out, and keeps what a killed old client hadn't saved as a **Recovered copy**. With both mounted at once, each reads what the other saves. The new client may log nothing at WARN or ERROR but that it kept the **Recovered copy**. `FLAREFS_PREVIOUS_CLIENTS` names a folder with the old clients, and without it the test is skipped, except in CI. To get them, which needs `gh` and `jq`:
+
+```sh
+packaging/linux/get-previous-client.sh andrewheberle/flarefs ../.release-please-manifest.json /tmp/previous-clients
+FLAREFS_PREVIOUS_CLIENTS=/tmp/previous-clients go test -tags integration -count=1 -v -run 'TestUpgrade$' ./internal/integration/
+```
+
+The script takes the two newest published releases that aren't newer than the checkout's version, and checks each against its `checksums.txt`. A change that drops the cache on purpose fails the test too, so it has to change the test and say so. When a release breaks upgrades on purpose, the pull request that breaks them adds what people must do to the test, for the old versions that need it, as the comment on `TestUpgrade` shows. That goes with its entry in [operating.md](../docs/operating.md#upgrading-from-older-versions), and a reviewer checks that the two say the same. Take it out of the test once neither of the last two releases needs it.
+
 Without the `integration` tag, `go test ./...` stays off the network.
 
 CI runs every test that needs only the `integration` tag on each system it builds for, in the `integration` jobs of `client.yml`. On Windows, the share checks are a job of their own, picked by name, and the `mounts` job runs all the rest but those on its `skip` list, which gives the reason beside each. So a new test runs on Windows with no change to the workflow. To leave one out there:

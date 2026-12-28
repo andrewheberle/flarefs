@@ -19,7 +19,7 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o flarefs.exe ./cmd/flarefs
 
 Copy `flarefs.exe` to the Windows machine. It needs WinFsp: if it's missing, run `winget install WinFsp.WinFsp`. The Linux machine needs `fusermount3`, from the `fuse3` package.
 
-**Upgrading, before a release.** A deployment updates its server before its clients, so check that a machine can go from the last release's client to the new one. Use an account that has never run a newer client than the last release, such as a new user account, as a newer one has already moved the **Device** ID. Do this on each machine:
+**Upgrading on Windows, before a release.** A deployment updates its server before its clients, so check that a machine can go from the last release's client to the new one. CI checks this on Linux, from the last two releases (`TestUpgrade`, in `client/README.md`), but not on Windows, which keeps the sign-in and the **Device** ID in places of its own. Use a Windows account that has never run a newer client than the last release, such as a new user account, as a newer one may have moved or changed what the client keeps:
 
 1. With the new server deployed, sign in and mount with the last release's client, using the commands below. Save a file on the mount, then unmount.
 2. Mount with the new client, without running `flarefs login` again. It mounts, and the file has what you saved. If the release's entry in [operating.md](../operating.md#upgrading-from-older-versions) says to do something first, do that.
