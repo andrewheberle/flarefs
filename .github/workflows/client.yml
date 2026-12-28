@@ -591,6 +591,14 @@ jobs:
       - name: Install the server
         working-directory: server
         run: npm ci
+      # For TestUpgrade, as on Linux. Only the mounts job runs it here (#944).
+      - name: Download the last two releases' clients
+        if: matrix.tests == 'mounts'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          client/packaging/linux/get-previous-client.sh "$GITHUB_REPOSITORY" .release-please-manifest.json "$RUNNER_TEMP/previous-clients"
+          echo "FLAREFS_PREVIOUS_CLIENTS=$RUNNER_TEMP/previous-clients" >> "$GITHUB_ENV"
       - name: Integration tests
         working-directory: client
         env:
