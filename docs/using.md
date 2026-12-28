@@ -100,7 +100,12 @@ A job with no person to sign in, such as a CI run or a script, mounts with a **S
 - Give the key in the `FLAREFS_SERVICE_KEY` environment variable, or in a file with `--service-key-file`. Never give it as an option's value on the command line, where other users can see it. `flarefs login` doesn't store keys.
 - `mount`, `history`, `holders` and `restore --to-volume` all take it, before a sign-in `flarefs login` stored.
 - Its cache goes in `flarefs/service/<device ID>` under the user cache folder, apart from a person's, unless `--cache-dir` on the command line names another. A `cache-dir` in the config file, which is a person's, doesn't apply.
-- When the server refuses the key, because it was revoked or has expired, or the account lacks the `client` scope, the command exits with status 77 and says to ask for a new key. A running mount refuses every call with access denied within seconds of its key being revoked, reads of files already open included, then unmounts and exits. On Linux it can't unmount while files on it are in use, or it's a program's current folder, so it goes on refusing every call until nothing uses it, and then ends by itself. Changes it couldn't save stay on the machine, and the next mount with a working key of the same account, and the same `--cache-dir`, saves them as **Recovered copies**.
+- When the server refuses the key, because it was revoked or has expired, or the account lacks the `client` scope, the command exits with status 77 and says to ask for a new key.
+- A running mount whose key is revoked learns of it within seconds, or once it can reach the server again. From then on:
+  - Everything on it is refused with access denied, files already open included. On Linux, reading a file that was already open can say "Input/output error" instead. Only the drive or mountpoint itself still shows, with its size and free space.
+  - It unmounts and exits with status 77. On Linux it can't unmount while files on it are in use, or it's a program's current folder, so it stays, refusing everything, until nothing uses it, and then ends by itself.
+  - Changes it couldn't save stay on the machine. The next mount with a working key of the same account, and the same `--cache-dir`, saves them as **Recovered copies**.
+  - Changes a program made to a file it has mapped in memory can be lost if it hadn't flushed them, and it may not be told.
 - A key just issued can be refused for a minute or so in other parts of Cloudflare's network, until they see it. A mount that starts in that time exits with status 77: start it again a minute later.
 
 In a CI job, with the key in the CI system's secrets:

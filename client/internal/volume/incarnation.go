@@ -495,6 +495,11 @@ func (v *Volume) SetInvalidator(inv vfs.Invalidator) {
 	v.inval = inv
 	v.signIn.mu.Lock()
 	v.signIn.dropper, _ = inv.(vfs.ContentDropper)
+	if v.signIn.dropper != nil && v.ShutOut() {
+		// Shut out since the kernel's mount came up, which may have cached
+		// content by then, with no one to tell.
+		v.signIn.dropper.DropContent()
+	}
 	v.signIn.mu.Unlock()
 	v.tell(v.cur.Load())
 }

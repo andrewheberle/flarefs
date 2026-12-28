@@ -413,6 +413,31 @@ func TestSignOutDropsContent(t *testing.T) {
 	}
 }
 
+// TestShutOutBeforeTheKernelsMount checks that a mount shut out before it
+// knows how to tell the kernel to forget content tells it once it does, as a
+// call could be answered in between.
+func TestShutOutBeforeTheKernelsMount(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		out   func(v *Volume)
+		drops int
+	}{
+		{"service key refused", (*Volume).RefuseKey, 1},
+		{"Signed out", (*Volume).SignOut, 1},
+		{"let in", func(*Volume) {}, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			so := newSigningOut(t)
+			tt.out(so.Volume)
+			d := &dropper{Invalidator: &idRecorder{}}
+			so.SetInvalidator(d)
+			if d.drops != tt.drops {
+				t.Errorf("told %d times, want %d", d.drops, tt.drops)
+			}
+		})
+	}
+}
+
 type dropper struct {
 	vfs.Invalidator
 	drops int
