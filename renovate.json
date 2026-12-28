@@ -40,7 +40,7 @@
       "automerge": true
     },
     {
-      "description": "npm's development tools come as one pull request each Monday (UTC). The MCP and buf packages stay out of it, as they move with their runtime halves",
+      "description": "npm's development tools come as one pull request each Monday (UTC). The MCP and buf packages stay out of it, as they move with their runtime halves. Security updates skip the minimum age and the schedule, as Renovate does by default",
       "matchManagers": ["npm"],
       "matchDepTypes": ["devDependencies"],
       "matchPackageNames": ["!@modelcontextprotocol/**", "!@bufbuild/**"],
