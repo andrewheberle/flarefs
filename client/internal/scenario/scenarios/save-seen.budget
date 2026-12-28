@@ -19,6 +19,10 @@ save windows a commit 1
 save windows a open 2
 save windows a release 2
 save windows a upload 1
+save windows a upload_bytes 20480
 save windows b changes 2
 save windows b download 1
+save windows b download_bytes 20480
 save windows b get_extents 1
+save windows volume rows_read 109
+save windows volume rows_written 21

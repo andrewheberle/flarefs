@@ -10,8 +10,10 @@ copy-out linux a get_extents 10
 copy-out linux a read_dir 3
 copy-out linux volume rows_read 142
 copy-out windows a download 10
+copy-out windows a download_bytes 204800
 copy-out windows a get_extents 10
 copy-out windows a read_dir 3
+copy-out windows volume rows_read 142
 copy-in linux a commit 10
 copy-in linux a open 11
 copy-in linux a release 10
@@ -24,10 +26,14 @@ copy-in windows a commit 10
 copy-in windows a open 11
 copy-in windows a release 11
 copy-in windows a upload 10
+copy-in windows a upload_bytes 204800
 copy-in windows b changes 21
+copy-in windows volume rows_read 823
+copy-in windows volume rows_written 192
 look linux b read_dir 3
 look linux volume rows_read 55
 look windows b read_dir 3
+look windows volume rows_read 55
 rename linux a posix_rename 1
 rename linux b changes 2
 rename linux volume rows_read 52
@@ -36,6 +42,8 @@ rename windows a open 1
 rename windows a release 1
 rename windows a rename 1
 rename windows b changes 2
+rename windows volume rows_read 81
+rename windows volume rows_written 15
 delete linux a unlink 11
 delete linux b changes 11
 delete linux volume rows_read 562
@@ -44,3 +52,5 @@ delete windows a open 11
 delete windows a release 11
 delete windows a set_delete 11
 delete windows b changes 22
+delete windows volume rows_read 969
+delete windows volume rows_written 184

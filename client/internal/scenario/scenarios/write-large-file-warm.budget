@@ -8,9 +8,13 @@ fill linux a open 1
 fill linux volume rows_read 18
 fill linux volume rows_written 4
 fill windows a open 1
+fill windows volume rows_read 18
+fill windows volume rows_written 4
 close linux a commit 1
 close linux a release 1
 close linux volume rows_read 35
 close linux volume rows_written 7
 close windows a commit 1
 close windows a release 1
+close windows volume rows_read 35
+close windows volume rows_written 7

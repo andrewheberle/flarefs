@@ -16,7 +16,10 @@ save windows a commit 1
 save windows a open 2
 save windows a release 2
 save windows a upload 1
+save windows a upload_bytes 20480
 save windows b changes 2
+save windows volume rows_read 101
+save windows volume rows_written 21
 office-save linux a commit 1
 office-save linux a open 1
 office-save linux a posix_rename 1
@@ -31,4 +34,7 @@ office-save windows a open 2
 office-save windows a release 2
 office-save windows a rename 1
 office-save windows a upload 1
+office-save windows a upload_bytes 20480
 office-save windows b changes 5
+office-save windows volume rows_read 198
+office-save windows volume rows_written 45

@@ -135,7 +135,7 @@ func (b Budget) Check(platform string, r *Result) []Mismatch {
 			}
 			for _, c := range slices.Sorted(maps.Keys(counters)) {
 				k := BudgetKey{a.Name, platform, s, c}
-				if want := b[k]; made[c] != want && !(noBytes && isBytes(k)) {
+				if want := b[k]; made[c] != want && (!noBytes || !isBytes(k)) {
 					out = append(out, Mismatch{Action: a.Name, Session: s, Counter: c, Budget: want, Made: made[c]})
 				}
 			}

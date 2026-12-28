@@ -10,5 +10,7 @@ read linux a get_extents 6
 read linux a read_dir 3
 read linux volume rows_read 98
 read windows a download 245
+read windows a download_bytes 68132864
 read windows a get_extents 6
 read windows a read_dir 3
+read windows volume rows_read 98

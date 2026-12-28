@@ -10,6 +10,9 @@ open linux volume rows_read 53
 open linux volume rows_written 4
 open windows a open 1
 open windows a read_dir 3
+open windows volume rows_read 53
+open windows volume rows_written 4
 list linux a download 1
 list linux a download_bytes 329594
 list windows a download 1
+list windows a download_bytes 329594
