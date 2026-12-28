@@ -72,12 +72,13 @@ fetch() {
 		extract "$dir" "$name"
 }
 
-# extract runs in the folder, as unzip would take the backslashes of a Windows
-# path for escapes.
+# extract runs in the folder, as tar would take a Windows path's drive for a
+# host. Git for Windows has no unzip, and its own tar can't read a zip, but the
+# one that comes with Windows can.
 extract() (
 	cd "$1" &&
 		case $2 in
-		*.zip) unzip -q "$2" flarefs.exe ;;
+		*.zip) "$SYSTEMROOT/System32/tar.exe" -xf "$2" flarefs.exe ;;
 		*) tar -xzf "$2" flarefs ;;
 		esac
 )

@@ -44,15 +44,21 @@ esac
 `
 
 // gitBash is what the script finds in the shell that Git for Windows has: an
-// uname that names Windows, and a jq that ends its lines with CRLF.
+// uname that names Windows, a jq that ends its lines with CRLF, no unzip, and
+// Windows' own tar, which reads a zip.
 var gitBash = map[string]string{
-	"uname": `#!/bin/sh
+	"bin/uname": `#!/bin/sh
 case $1 in
 -s) echo MINGW64_NT-10.0-26100 ;;
 -m) echo x86_64 ;;
 esac
 `,
-	"jq": `#!/bin/bash
+	"bin/unzip": "#!/bin/sh\nexit 127\n",
+	"System32/tar.exe": `#!/bin/sh
+PATH=${PATH#*:}
+[ "$1" = -xf ] && exec unzip -q "$2" "$3"
+`,
+	"bin/jq": `#!/bin/bash
 set -o pipefail
 PATH=${PATH#*:} jq "$@" | sed 's/$/\r/'
 `,
@@ -153,7 +159,7 @@ func getPrevious(t *testing.T, fake, version string) (tags []string, output stri
 	write(t, manifest, fmt.Appendf(nil, `{".": %q}`, version))
 	out := filepath.Join(t.TempDir(), "clients")
 	cmd := exec.Command("./get-previous-client.sh", "owner/repo", manifest, out)
-	cmd.Env = append(os.Environ(), "FAKE="+fake, "PATH="+filepath.Join(fake, "bin")+":"+os.Getenv("PATH"), "RETRY_WAIT=0")
+	cmd.Env = append(os.Environ(), "FAKE="+fake, "SYSTEMROOT="+fake, "PATH="+filepath.Join(fake, "bin")+":"+os.Getenv("PATH"), "RETRY_WAIT=0")
 	b, err := cmd.CombinedOutput()
 	found, globErr := filepath.Glob(filepath.Join(out, "*", "flarefs*"))
 	if globErr != nil {
@@ -271,11 +277,14 @@ func TestPreviousClientDownload(t *testing.T) {
 // in Git for Windows' shell, and that one that isn't what the release's
 // checksums.txt says fails.
 func TestPreviousClientOnWindows(t *testing.T) {
+	if _, err := exec.LookPath("unzip"); err != nil && os.Getenv("CI") == "" {
+		t.Skip("unzip isn't installed, which stands in for Windows' tar")
+	}
 	setUp := func(t *testing.T) (fake, archive string) {
 		t.Helper()
 		fake = fakeGitHub(t, []string{published("v0.12.0"), published("v0.11.0"), published("v0.10.0"), published("v0.9.0")})
 		for name, script := range gitBash {
-			write(t, filepath.Join(fake, "bin", name), []byte(script))
+			write(t, filepath.Join(fake, name), []byte(script))
 		}
 		addWindowsClient(t, fake, "v0.10.0")
 		return fake, addWindowsClient(t, fake, "v0.11.0")
