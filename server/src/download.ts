@@ -55,7 +55,7 @@ const INLINE_TYPES: ReadonlyMap<string, string> = new Map([
  * `undefined`. It stops the file running script or posting forms if a browser
  * ever took it for a page.
  *
- * A browser plays audio and video in a page of its own, which asks for the
+ * A browser opens audio and video in a page of its own, which asks for the
  * file again. Under `sandbox` alone that page has no origin, so the browser
  * leaves the sign-in's cookies out of that request, and nothing plays.
  */

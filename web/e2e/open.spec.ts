@@ -119,7 +119,7 @@ test("a PDF and an image open in the browser", async ({ context, page }) => {
   await expect.poll(() => image.evaluate((e) => (e instanceof HTMLImageElement ? e.naturalWidth : 0))).toBe(192);
 });
 
-test("audio and video play in the browser", async ({ context, page }) => {
+test("audio and video play in Chromium", async ({ context, page }) => {
   await showFolder(context, page, "Play", { "tone.wav": () => Promise.resolve(wav(30)), "colours.mp4": mp4 });
 
   for (const name of ["tone.wav", "colours.mp4"]) {
