@@ -193,6 +193,18 @@ const ID = ClientMessageSchema.field.id.number;
 
 const CLIENT_MESSAGE = planOf(ClientMessageSchema);
 
+/** The wire types, by the value a tag has for each. */
+const WIRE_TYPES: readonly WireType[] = [WireType.Varint, WireType.Bit64, WireType.LengthDelimited, WireType.StartGroup, WireType.EndGroup, WireType.Bit32];
+
+/** The wire type in `tag`. */
+function wireIn(tag: number): WireType {
+  const wire = WIRE_TYPES[tag & 7];
+  if (wire === undefined) {
+    throw new Error(`there's no wire type ${String(tag & 7)}`);
+  }
+  return wire;
+}
+
 /** How many of a message's fields after a refused call are looked at for its ID, which every encoder writes first. */
 const ID_WITHIN = 8;
 
@@ -211,7 +223,9 @@ export function oversized(bytes: Uint8Array, editing: boolean): Oversized | null
   const walker = new Walker(bytes);
   let id: bigint | null = null;
   while (walker.pos < bytes.length) {
-    const [number, wire] = walker.tag();
+    const tag = walker.tag();
+    const number = tag >>> 3;
+    const wire = wireIn(tag);
     if (number === ID && wire === WireType.Varint) {
       id = walker.id();
       continue;
@@ -257,9 +271,9 @@ class Walker {
     this.reader.pos = pos;
   }
 
-  /** Reads a field's number and wire type. */
-  tag(): [number, WireType] {
-    return this.reader.tag();
+  /** Reads a field's tag: its number, and in the lowest 3 bits its wire type, for {@link wireIn}. As the reader's tag does, without the array it makes of each. */
+  tag(): number {
+    return this.reader.uint32();
   }
 
   /** Reads the message's ID. */
@@ -273,7 +287,9 @@ class Walker {
     const { length } = this.bytes;
     this.pos = this.contentEnd(length);
     for (let fields = 0; fields < ID_WITHIN && this.pos < length; fields++) {
-      const [number, wire] = this.tag();
+      const tag = this.tag();
+      const number = tag >>> 3;
+      const wire = wireIn(tag);
       if (number === ID && wire === WireType.Varint) {
         return this.id();
       }
@@ -311,8 +327,8 @@ class Walker {
     }
     const messageEnd = this.contentEnd(end);
     while (this.pos < messageEnd) {
-      const [inner, innerWire] = this.tag();
-      const over = this.field(message[inner], inner, innerWire, messageEnd);
+      const tag = this.tag();
+      const over = this.field(message[tag >>> 3], tag >>> 3, wireIn(tag), messageEnd);
       if (over !== null) {
         return over;
       }
@@ -341,12 +357,18 @@ class Walker {
 
   /** Moves past a field's content, in a message that ends at `end`. */
   private skip(number: number, wire: WireType, end: number): void {
+    // The first two are as the reader's skip has them, without the view it makes of each.
     if (wire === WireType.LengthDelimited) {
-      // As the reader's skip does, without the view it makes of each.
       this.pos = this.contentEnd(end);
       return;
     }
-    this.reader.skip(wire, number);
+    if (wire === WireType.Varint) {
+      let pos = this.pos;
+      while ((this.bytes[pos++] ?? 0) >= 0x80);
+      this.pos = pos;
+    } else {
+      this.reader.skip(wire, number);
+    }
     if (this.pos > end) {
       throw new RangeError("a field runs past the end of its message");
     }
