@@ -1,3 +1,4 @@
+import { faultOf, type Fault } from "./fault";
 import { ChangeKind, Code, Kind, type Change, type Entry } from "./gen/flarefs/v1/flarefs_pb";
 import { Refused, type VolumeSession } from "./session";
 
@@ -7,7 +8,7 @@ export type FolderState =
   | { readonly status: "ready"; readonly id: bigint; readonly entries: readonly Entry[] }
   /** The path names nothing, names a file, or the folder has gone. */
   | { readonly status: "missing" }
-  | { readonly status: "failed"; readonly error: string };
+  | { readonly status: "failed"; readonly fault: Fault };
 
 /**
  * One folder's listing, kept up to date from the changes pushed to the
@@ -77,7 +78,7 @@ export class Folder {
         this.end({ status: "missing" });
         return;
       }
-      this.end({ status: "failed", error: err instanceof Error ? err.message : String(err) });
+      this.end({ status: "failed", fault: faultOf(err) });
     }
   }
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Folder, type FolderState } from "../src/folder";
 import { ChangeKind, Code, Kind } from "../src/gen/flarefs/v1/flarefs_pb";
+import { RequestFailed } from "../src/api";
 import { NotRenewed, Refused } from "../src/session";
 import { FakeSession, change, entry } from "./fake";
 
@@ -59,7 +60,7 @@ describe("Folder", () => {
     const session = tree();
     session.readDir = () => Promise.reject(new Refused(Code.ACCESS_DENIED, "no"));
     const { folder } = await open(session, []);
-    expect(folder.current).toEqual({ status: "failed", error: "no" });
+    expect(folder.current).toEqual({ status: "failed", fault: { kind: "refused", code: Code.ACCESS_DENIED } });
     expect(session.subscribers).toBe(0);
   });
 
@@ -236,8 +237,8 @@ describe("Folder", () => {
 
   it("shows why it couldn't be listed when the sign-in can't be renewed but the connection is up", async () => {
     const session = tree();
-    session.lookup = () => Promise.reject(new NotRenewed("the sign-in couldn't be renewed"));
+    session.lookup = () => Promise.reject(new NotRenewed("not renewed", { cause: new RequestFailed({ kind: "status", status: 500 }) }));
     const { folder } = await open(session, []);
-    expect(folder.current).toEqual({ status: "failed", error: "the sign-in couldn't be renewed" });
+    expect(folder.current).toEqual({ status: "failed", fault: { kind: "status", status: 500 } });
   });
 });

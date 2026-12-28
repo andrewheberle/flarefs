@@ -1,7 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { expect, test, type BrowserContext, type Locator, type Page } from "@playwright/test";
-import { dropAt, droppable } from "./connection";
+import { Code } from "../src/gen/flarefs/v1/flarefs_pb";
+import { dropAt, droppable, troubleListing } from "./connection";
 import { Writer, writerKey } from "./writer";
 
 /** The native hostname, where the writer uploads chunks with a service account's key. */
@@ -403,4 +404,37 @@ test("a phone can upload", async ({ context, page }) => {
   await choose(page, { name: "IMG_20261222_a_fairly_long_name_for_a_small_screen.jpg", content: Buffer.from("x") });
   await expect(page.getByRole("region", { name: "Uploads" })).toContainText("Uploaded");
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
+test("an upload goes on when Try again is pressed in a folder that couldn't be listed", async ({ context, page }) => {
+  await troubleListing(page, "Unlisted", [Code.SIGN_IN_EXPIRED]);
+  await page.route(/\/session\/renew$/, (route) => route.fulfill({ status: 500 }), { times: 1 });
+  const writer = await start(context, page);
+  await writer.mkdir(["Goes on"]);
+  await writer.mkdir(["Goes on", "Unlisted"]);
+  let send = (): void => undefined;
+  const sending = new Promise<void>((resolve) => {
+    send = resolve;
+  });
+  let chunks = 0;
+  await page.route(
+    (url) => url.pathname.includes("/chunks/"),
+    async (route) => {
+      chunks++;
+      await sending;
+      await route.continue();
+    },
+  );
+  await page.goto("/v/dev/Goes on/");
+  const content = randomBytes(300_000);
+  await choose(page, { name: "slow.bin", content });
+  await expect.poll(() => chunks).toBeGreaterThan(0);
+  await link(page, "Unlisted").click();
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.locator("tbody tr")).toHaveText(["This folder is empty."]);
+  await expect(upload(page, "slow.bin")).toContainText("Uploading");
+  send();
+  await expect(upload(page, "slow.bin")).toContainText("Uploaded");
+  await link(page, "Goes on").click();
+  expect((await download(page, "slow.bin")).equals(content)).toBe(true);
 });
