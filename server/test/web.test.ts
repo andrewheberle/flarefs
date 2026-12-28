@@ -447,6 +447,7 @@ describe("hostnames", () => {
     const browser = await send(new Request(`${WEB_ORIGIN}/`), environment);
     const native = await send(new Request(`${ORIGIN}/v1/volumes/dev/chunks/${"0".repeat(64)}`, { headers: await devAuth() }), environment);
     expect(browser.status).toBe(500);
+    expect(browser.headers.get("Strict-Transport-Security")).toBe("max-age=31536000");
     expect(native.status).toBe(404);
   });
 

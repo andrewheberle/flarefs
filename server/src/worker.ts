@@ -108,7 +108,7 @@ export default {
         // Browsers sign in through the OAuth server, so the web hostname
         // waits for it, and native clients carry on meanwhile.
         console.error({ message: "refusing web requests: FLAREFS_WEB needs FLAREFS_OIDC, as browsers sign in through the Worker" });
-        return new Response("Server misconfigured", { status: 500 });
+        return withHsts(request, new Response("Server misconfigured", { status: 500 }));
       }
       return withHsts(request, await serveWeb(request, env, ctx, config, oauth));
     }

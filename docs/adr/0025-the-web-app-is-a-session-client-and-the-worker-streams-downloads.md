@@ -15,7 +15,7 @@ Web access to a **Volume** (#209) is a file manager in the browser: browsing, do
 - **Downloads are streamed by the Worker.**
   - A route streams a file's current **Generation** by ID, with `Range` and an `ETag`. A download is then an ordinary link: it goes to the browser's download manager, resumes, and a PDF or video opens in a tab. Reassembling chunks in JavaScript could do none of that well.
   - Chunks never change, so a **Commit** during a download can't mix two **Generations**.
-  - A user's file shown on the app's own origin could run script with the user's access. So the route serves files as attachments, except PDF, raster images, audio, video and plain text, with `nosniff`, `Content-Security-Policy: sandbox` and `no-store`.
+  - A user's file shown on the app's own origin could run script with the user's access. So the route serves files as attachments, except PDF, raster images, audio, video and plain text, with `nosniff`, `Content-Security-Policy: sandbox` and `no-store`. Other sites can't frame or embed one either (#927): `frame-ancestors 'none'` and `Cross-Origin-Resource-Policy: same-origin`.
 - **The browser isn't a Device.** It sends no device ID, so it isn't given a cache key (ADR 0024), and it keeps no **Volume** content beyond the page's memory. A browser tab's connection is just a **Session**.
 
 ## Considered options
