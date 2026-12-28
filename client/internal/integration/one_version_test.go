@@ -20,8 +20,7 @@ const oldSize = 8 << 20
 // TestTwoMountsAnOpenKeepsItsVersion keeps a file open to read on one mount
 // while the other saves it in place, and opens it again on the first. The
 // reader must go on reading the version it opened, and the new open must
-// read the other mount's throughout (ADR 0043, #617). The name puts it in
-// the Windows job's mounts tests too.
+// read the other mount's throughout (ADR 0043, #617).
 //
 // On Linux that needs the kernel to keep the two versions apart too, as it
 // caches one set of pages and one size for each node (ADR 0049, #619).

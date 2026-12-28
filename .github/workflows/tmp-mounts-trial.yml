@@ -1,7 +1,7 @@
 name: Temporary mounts trial
 
 # Temporary (#883): runs the Windows mounts job several times at once.
-# Removed before review. Round of 10 on the final code.
+# Removed before review. Round of 10 on the final code, with its comments.
 on:
   push:
     branches:

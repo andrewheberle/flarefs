@@ -155,7 +155,6 @@ func TestDropPastTheTimeoutLosesNothing(t *testing.T) {
 // TestCloseKeepsATimeSetWhileOpen sets a file's last write time while it's
 // open with changes, as an archiver or a copy does, and checks that the
 // Commit at its close keeps that time rather than stamping its own (#135).
-// The name matches the Windows job's tests too.
 func TestCloseKeepsATimeSetWhileOpen(t *testing.T) {
 	a := startMount(t, "")
 	b := startMount(t, "")
