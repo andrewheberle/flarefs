@@ -3,6 +3,10 @@ package printable
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
 	"testing"
 )
 
@@ -44,5 +48,30 @@ func TestJSON(t *testing.T) {
 	var got string
 	if err := json.Unmarshal(out.Bytes(), &got); err != nil || got != name {
 		t.Errorf("it reads back as %q, %v", got, err)
+	}
+}
+
+func TestErrorKeepsNamesToTheirLine(t *testing.T) {
+	no := errors.New("no")
+	tests := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"its own lines", errors.New("one\n\ttwo\x1b"), "one\n\ttwo\ufffd"},
+		{"a name", &fs.PathError{Op: "open", Path: "a\nb", Err: no}, "open a\ufffdb: no"},
+		{"a name that starts another", &os.LinkError{Op: "rename", Old: "a\n", New: "a\n/b\n", Err: no}, "rename a\ufffd a\ufffd/b\ufffd: no"},
+		{"names that overlap", &os.LinkError{Op: "rename", Old: " a\n", New: "a\n b\n", Err: no}, "rename  a\ufffd a\ufffd b\ufffd: no"},
+		{"names in two errors", fmt.Errorf("x:\n%w", errors.Join(&fs.PathError{Op: "open", Path: "a\n", Err: no}, &fs.PathError{Op: "open", Path: "a\nb\n", Err: no})),
+			"x:\nopen a\ufffd: no\nopen a\ufffdb\ufffd: no"},
+		{"no name", &fs.PathError{Op: "open", Err: no}, "open : no"},
+		{"a name that isn't UTF-8", &fs.PathError{Op: "open", Path: "a\xff\n", Err: no}, "open a\ufffd\ufffd: no"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := Error(tt.err); got != tt.want {
+				t.Errorf("Error = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }

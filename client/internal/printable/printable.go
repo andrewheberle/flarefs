@@ -33,35 +33,54 @@ func Lines(s string) string {
 // couldn't be used as Line does, as a Backup's folder or snapshot can name them
 // anything.
 func Error(err error) string {
-	return Lines(cleanPaths(err.Error(), err))
+	text := err.Error()
+	// inPath marks the bytes of text that are in such a name. They're all found
+	// before any is changed, as one can hold another.
+	inPath := make([]bool, len(text))
+	for _, p := range paths(err) {
+		for from := 0; p != ""; {
+			i := strings.Index(text[from:], p)
+			if i < 0 {
+				break
+			}
+			for k := range len(p) {
+				inPath[from+i+k] = true
+			}
+			from += i + 1
+		}
+	}
+	var out strings.Builder
+	for i, r := range text {
+		if inPath[i] {
+			out.WriteString(Line(string(r)))
+		} else {
+			out.WriteString(Lines(string(r)))
+		}
+	}
+	return out.String()
 }
 
-// cleanPaths returns text with each path that err, or an error it wraps, holds
-// as the os package's errors do made fit to print.
-func cleanPaths(text string, err error) string {
-	var paths []string
+// paths returns each path that err, or an error it wraps, holds as the os
+// package's errors do.
+func paths(err error) []string {
+	var found []string
 	switch e := err.(type) { //nolint:errorlint // it goes through each error of the tree itself.
 	case *fs.PathError:
-		paths = []string{e.Path}
+		found = append(found, e.Path)
 	case *os.LinkError:
-		paths = []string{e.Old, e.New}
-	}
-	for _, p := range paths {
-		if clean := Line(p); clean != p {
-			text = strings.ReplaceAll(text, p, clean)
-		}
+		found = append(found, e.Old, e.New)
 	}
 	switch e := err.(type) { //nolint:errorlint // as above.
 	case interface{ Unwrap() error }:
 		if inner := e.Unwrap(); inner != nil {
-			text = cleanPaths(text, inner)
+			found = append(found, paths(inner)...)
 		}
 	case interface{ Unwrap() []error }:
 		for _, inner := range e.Unwrap() {
-			text = cleanPaths(text, inner)
+			found = append(found, paths(inner)...)
 		}
 	}
-	return text
+	return found
 }
 
 func replace(s string, bad func(rune) bool) string {

@@ -9,26 +9,23 @@
 package oauth
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"mime"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
 	"github.com/andrewheberle/flarefs/client/internal/printable"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
-	"golang.org/x/text/unicode/norm"
 )
 
 // loginPath is where a FlareFS server says which OAuth server and client ID
@@ -170,16 +167,16 @@ func sameOrigin(server, u *url.URL) bool {
 	return named == given || isLoopback(named) && isLoopback(given)
 }
 
-// portOf returns u's port, or its scheme's if it names none.
-func portOf(u *url.URL) int {
-	// url.Parse allows only digits.
-	if port, err := strconv.Atoi(u.Port()); err == nil {
-		return port
+// portOf returns u's port without zeros before it, or its scheme's if it names
+// none.
+func portOf(u *url.URL) string {
+	if port := u.Port(); port != "" {
+		return strings.TrimLeft(port, "0")
 	}
 	if u.Scheme == "https" {
-		return 443
+		return "443"
 	}
-	return 80
+	return "80"
 }
 
 // plainHost returns host in lower case, without a final dot.
@@ -194,19 +191,21 @@ func isASCII(s string) bool {
 // one that can't be.
 func asciiHost(host string) (string, bool) {
 	if !isASCII(host) {
-		// Lower case as names have it. strings.ToLower would make this one
-		// letter a plain i, which is another name.
-		host = norm.NFKC.String(strings.ToLower(strings.ReplaceAll(host, "\u0130", "i\u0307")))
-		// net/http has the encoding, and only shows it in what it sends.
-		var sent bytes.Buffer
-		if err := (&http.Request{Method: http.MethodGet, URL: &url.URL{Scheme: "https", Host: host}}).Write(&sent); err != nil {
+		// Only the transport's own encoding is sure to name the host it asks,
+		// and it only shows it to what connects.
+		var dialled string
+		t := &http.Transport{DialContext: func(_ context.Context, _, address string) (net.Conn, error) {
+			dialled = address
+			return nil, errors.New("only the address is wanted")
+		}}
+		r := &http.Request{Method: http.MethodGet, URL: &url.URL{Scheme: "http", Host: host}, Header: http.Header{}}
+		if resp, err := t.RoundTrip(r); err == nil {
+			_ = resp.Body.Close()
+		}
+		var err error
+		if host, _, err = net.SplitHostPort(dialled); err != nil || !isASCII(host) {
 			return "", false
 		}
-		r, err := http.ReadRequest(bufio.NewReader(&sent))
-		if err != nil {
-			return "", false
-		}
-		host = r.Host
 	}
 	return plainHost(host), true
 }
