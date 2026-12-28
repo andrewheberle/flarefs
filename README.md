@@ -315,7 +315,7 @@ gh attestation verify <file> --repo andrewheberle/flarefs \
   --source-ref refs/tags/v<version>
 ```
 
-The cosign and GitHub CLI commands both name the release workflow and the version's tag, so a file that another workflow or another version's release made fails the check. `checksums.txt` has the signature but no provenance.
+The cosign and GitHub CLI commands both name the release workflow and the version's tag, so a file that another workflow or another version's release made fails the check. `checksums.txt` itself is signed but not attested, so check it with cosign.
 
 The container image is signed and attested by its digest:
 
@@ -328,7 +328,7 @@ gh attestation verify oci://ghcr.io/andrewheberle/flarefs:v<version> --repo andr
   --source-ref refs/tags/v<version>
 ```
 
-To run the image you checked, pin that digest, as [docs/operating.md](docs/operating.md#scheduling-backups) shows.
+Both print the digest they checked: cosign as `docker-manifest-digest`, and `gh`, in a terminal, on its first line. To run the image you checked, pin that digest, as [docs/operating.md](docs/operating.md#scheduling-backups) shows.
 
 Each archive has an SBOM beside it, as `<archive>.sbom.json`. To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
