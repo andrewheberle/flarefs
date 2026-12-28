@@ -22,7 +22,7 @@ import {
   type Reply,
   type ServerMessage,
 } from "../src/gen/flarefs/v1/flarefs_pb";
-import { Disconnected, RENEW_MARGIN_MS, Refused, Replaced, WebSocketSession, machineName, type Renewal, type Socket } from "../src/session";
+import { Disconnected, NotRenewed, RENEW_MARGIN_MS, Refused, Replaced, WebSocketSession, machineName, type Renewal, type Socket } from "../src/session";
 import { change, entry } from "./fake";
 
 /** A fake browser WebSocket: the test answers each message the Session sends. */
@@ -575,7 +575,7 @@ describe("renewing a WebSocketSession's sign-in (ADR 0041)", () => {
     const session = await openedWith(new FakeSocket(renewingServer(Date.now() + 60_000)), r.renew);
     await expect(session.lookup(["a"])).resolves.toMatchObject({ entry: { name: "a" } });
     vi.setSystemTime(Date.now() + 60_000);
-    await expect(session.lookup(["a"])).rejects.toBeInstanceOf(Disconnected);
+    await expect(session.lookup(["a"])).rejects.toBeInstanceOf(NotRenewed);
   });
 
   it("closes itself when the renewal says the Session has ended, so the app reconnects", async () => {
@@ -592,7 +592,7 @@ describe("renewing a WebSocketSession's sign-in (ADR 0041)", () => {
   it("keeps its Session open when the renewal may pass", async () => {
     const socket = new FakeSocket(renewingServer(Date.now() + 3_600_000));
     const session = await openedWith(socket, renewer({ kind: "unavailable", failure: new RequestFailed({ kind: "status", status: 503 }), retryMs: 30_000 }).renew);
-    await expect(session.renew()).rejects.toBeInstanceOf(Disconnected);
+    await expect(session.renew()).rejects.toBeInstanceOf(NotRenewed);
     expect(socket.closed).toBe(false);
   });
 
