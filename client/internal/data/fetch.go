@@ -172,7 +172,8 @@ func (f HTTPFetcher) Upload(ctx context.Context, hash [32]byte, chunk []byte) (e
 
 // answer is a response that was read whole.
 type answer struct {
-	code   int
+	code int
+	// status is the code with its standard name, for error text.
 	status string
 	// corrupt says the server marked the chunk as one that failed its
 	// integrity check.
@@ -395,7 +396,7 @@ func send(req *http.Request, conns *http.Transport, progress func()) (answer, er
 	if span := trace.SpanFromContext(req.Context()); span.IsRecording() {
 		setRay(span, resp.Header.Get("CF-Ray"))
 	}
-	a := answer{code: resp.StatusCode, status: resp.Status}
+	a := answer{code: resp.StatusCode, status: statusText(resp.StatusCode)}
 	a.corrupt = a.code == http.StatusInternalServerError && resp.Header.Get(chunkStatusHeader) == "corrupt"
 	received := progressReader{resp.Body, progress}
 	if req.Method == http.MethodGet && a.code == http.StatusOK {
@@ -414,6 +415,17 @@ func send(req *http.Request, conns *http.Transport, progress func()) (answer, er
 		return answer{}, fmt.Errorf("reading the answer: %w", err)
 	}
 	return a, nil
+}
+
+// statusText returns a status code with its standard name. The response's
+// own text comes from the server or a proxy, which could quote the URL, and
+// with it the chunk's hash.
+func statusText(code int) string {
+	name := http.StatusText(code)
+	if name == "" {
+		return fmt.Sprintf("status %d", code)
+	}
+	return fmt.Sprintf("%d %s", code, name)
 }
 
 // maxProgressRead is the most a progressReader reads at once. Over HTTP/2 the

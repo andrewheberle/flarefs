@@ -32,6 +32,20 @@ func TestFailuresNameNoChunk(t *testing.T) {
 			_, _ = w.Write(body)
 		}
 	}
+	// echo answers with a status line whose text quotes the chunk's hash, as
+	// a proxy that names what it blocked could.
+	echo := func(code string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			c, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_, _ = io.WriteString(c, "HTTP/1.1 "+code+" Blocked "+hex.EncodeToString(e.Hash[:])+"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+			_ = c.Close()
+		}
+	}
 	drop := func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }
 	read := func(ctx context.Context, _ HTTPFetcher, s *Store) error {
 		_, err := s.ReadAt(ctx, e, make([]byte, len(b)), 0)
@@ -53,6 +67,11 @@ func TestFailuresNameNoChunk(t *testing.T) {
 		{"a download of too few bytes", answer(http.StatusOK, b[:10]), read, ErrChunkMismatch.Error(), false},
 		{"a refused upload", answer(http.StatusForbidden, nil), upload, "403 Forbidden", false},
 		{"an upload that keeps being dropped", drop, upload, "EOF", false},
+		{"a refused download whose status names it", echo("403"), read, "403 Forbidden", false},
+		{"a refused upload whose status names it", echo("403"), upload, "403 Forbidden", false},
+		{"an upload that keeps failing with a status that names it", echo("503"), upload, "503 Service Unavailable", false},
+		{"a redirect whose status names it", echo("302"), read, "302 Found", false},
+		{"a status without a name of its own", echo("520"), read, "status 520", false},
 		{"a wait that's given up", func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }, func(ctx context.Context, f HTTPFetcher, s *Store) error {
 			ctx, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
 			defer cancel()
