@@ -352,14 +352,23 @@ describe("the MCP server", () => {
     expect(textOf(result)).toContain(`starts as an image (${type}) does`);
   });
 
-  it("returns an image of the most pixels, and refuses one of more, with its size", async () => {
-    await writeFile("most.png", pngOf(8192, 8192, 100));
-    expect((await callTool("read_file", { volume: "dev", path: `/${FOLDER}/most.png` })).content[0]?.type).toBe("image");
-    await writeFile("over.png", pngOf(8193, 8192, 100));
-    const result = await callTool("read_file", { volume: "dev", path: `/${FOLDER}/over.png` });
+  it("returns an image of 8,000 pixels on each side", async () => {
+    await writeFile("most.png", pngOf(8000, 8000, 100));
+    const result = await callTool("read_file", { volume: "dev", path: `/${FOLDER}/most.png` });
+    expect(result.content.map((c) => c.type)).toEqual(["image", "text"]);
+  });
+
+  it.each([
+    { name: "too wide", width: 8001, height: 8000 },
+    { name: "too high", width: 8000, height: 8001 },
+    { name: "long and thin", width: 12_000, height: 4000 },
+  ])("refuses an image that's $name, with its size and the limit", async ({ name, width, height }) => {
+    await writeFile(`${name}.png`, pngOf(width, height, 100));
+    const result = await callTool("read_file", { volume: "dev", path: `/${FOLDER}/${name}.png` });
     expect(result.isError).toBe(true);
-    expect(textOf(result)).toContain("8193 x 8192 pixels");
-    expect(textOf(result)).toContain("67,108,864");
+    expect(textOf(result)).toBe(
+      `The file is an image (image/png) of ${String(width)} x ${String(height)} pixels, over the 8,000 pixels wide or high a call returns.`,
+    );
   });
 
   it("reads UTF-16 text with a byte order mark, as Windows writes it, without splitting a character", async () => {

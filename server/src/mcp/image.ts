@@ -7,8 +7,12 @@ import type { ImageType } from "./content";
  * the image.
  */
 
-/** The most pixels an image a call returns has: as many as 8192 by 8192, which covers a 64 megapixel camera's. */
-export const MAX_IMAGE_PIXELS = 8192 * 8192;
+/**
+ * The most pixels wide, and high, an image a call returns can be. Claude's
+ * documentation gives 8000x8000 px as the maximum for an image
+ * (https://platform.claude.com/docs/en/build-with-claude/vision).
+ */
+export const MAX_IMAGE_SIDE = 8000;
 
 /** An image's size, in pixels. */
 export interface ImageSize {

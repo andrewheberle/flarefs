@@ -12,7 +12,7 @@ Agents can reach a mounted **Volume** with any filesystem MCP server, but an age
   - `list_history`, `read_generation`, `diff_generations` (a unified diff of two **Generations** of a file's text) and `list_deleted`.
 - **Bounded output.**
   - Text, if it's valid UTF-8, up to 256 KiB a call, with an offset and length to page through more.
-  - PNG, JPEG, GIF and WebP as images, up to 5 MiB and 67,108,864 pixels (as many as 8192 by 8192), so a model can look at them. One is an image only if its header parses, and a note says its size in pixels (#926).
+  - PNG, JPEG, GIF and WebP as images, up to 5 MiB and 8,000 pixels wide or high, so a model can look at them. Claude's documentation gives [8000x8000 px](https://platform.claude.com/docs/en/build-with-claude/vision) as the maximum for an image. A GIF's screen and every image in it must fit. One is an image only if its header parses, and a note says its size in pixels (#926).
   - Documents' text, where the operator turns it on: see **Documents** below.
   - Anything else, such as archives, is refused with its type and size.
   - `diff_generations` compares sides of at most 1 MiB of text each, stops after 5,000 changed lines, and returns at most 256 KiB, cut at a hunk boundary with a count of the hunks left out. Sides whose chunks are the same are answered as identical without reading R2.

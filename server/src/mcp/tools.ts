@@ -7,7 +7,7 @@ import { diffLines, hunks, splitLines } from "./diff";
 import { CONVERSION_TIMEOUT_MS, MAX_CONVERTED_CHARS, convert, type Conversion, type DocumentConverter } from "./documents/convert";
 import { DOCUMENT_TYPES, FORMATS, identify, type DocumentFormat } from "./documents/identify";
 import { MAX_DOCUMENT_CHARS, prepare, renderDocument } from "./documents/render";
-import { MAX_IMAGE_PIXELS, imageSize } from "./image";
+import { MAX_IMAGE_SIDE, imageSize } from "./image";
 import { ask, type ResultOf, type WorkerSession } from "./session";
 
 /**
@@ -136,7 +136,7 @@ const LENGTH = {
   description: `For text only: how many bytes to read, at most ${String(MAX_TEXT_BYTES)}, which is also the default. A document's text comes up to ${MAX_DOCUMENT_CHARS.toLocaleString("en")} characters a call, whatever this says.`,
 } as const;
 
-const CONTENT_RULES = `Returns UTF-8 text, and UTF-16 text with a byte order mark, up to 256 KiB a call, with offset and length to page through more, and PNG, JPEG, GIF and WebP images up to 5 MiB and ${MAX_IMAGE_PIXELS.toLocaleString("en")} pixels. Where this server has reading documents turned on, it also returns the text of PDF, Word (.docx), Excel (.xlsx, .xlsm) and OpenDocument text (.odt) files of up to ${formatSize(MAX_DOCUMENT_BYTES)}, converted to Markdown by Workers AI, up to ${MAX_DOCUMENT_CHARS.toLocaleString("en")} characters a call: read on with offset, as the note after the text says. Other files, such as PowerPoint, older Office formats and archives, are refused with their type and size.`;
+const CONTENT_RULES = `Returns UTF-8 text, and UTF-16 text with a byte order mark, up to 256 KiB a call, with offset and length to page through more, and PNG, JPEG, GIF and WebP images up to 5 MiB and ${MAX_IMAGE_SIDE.toLocaleString("en")} pixels wide or high. Where this server has reading documents turned on, it also returns the text of PDF, Word (.docx), Excel (.xlsx, .xlsm) and OpenDocument text (.odt) files of up to ${formatSize(MAX_DOCUMENT_BYTES)}, converted to Markdown by Workers AI, up to ${MAX_DOCUMENT_CHARS.toLocaleString("en")} characters a call: read on with offset, as the note after the text says. Other files, such as PowerPoint, older Office formats and archives, are refused with their type and size.`;
 
 /**
  * What the server's instructions, and the description of each tool that
@@ -938,7 +938,7 @@ async function readContent(
 /** How each image type is named to the agent. */
 const IMAGE_NAMES: Readonly<Record<ImageType, string>> = { "image/png": "PNG", "image/jpeg": "JPEG", "image/gif": "GIF", "image/webp": "WebP" };
 
-/** The image `bytes` of `type`, with its size, refusing one whose header doesn't parse or that has too many pixels. */
+/** The image `bytes` of `type`, with its size, refusing one whose header doesn't parse or that's too wide or high. */
 function imageContent(bytes: Uint8Array, type: ImageType): ToolContent[] {
   const size = imageSize(bytes, type);
   if (size === null) {
@@ -949,9 +949,9 @@ function imageContent(bytes: Uint8Array, type: ImageType): ToolContent[] {
   }
   const { width, height } = size;
   const dimensions = `${String(width)} x ${String(height)} pixels`;
-  if (width * height > MAX_IMAGE_PIXELS) {
+  if (width > MAX_IMAGE_SIDE || height > MAX_IMAGE_SIDE) {
     throw new ToolError(
-      `The file is an image (${type}) of ${dimensions}, over the ${MAX_IMAGE_PIXELS.toLocaleString("en")} pixels in all a call returns.`,
+      `The file is an image (${type}) of ${dimensions}, over the ${MAX_IMAGE_SIDE.toLocaleString("en")} pixels wide or high a call returns.`,
       "too-large",
     );
   }
