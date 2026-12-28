@@ -97,7 +97,8 @@ async function stops(page: Page, key: "Tab" | "Shift+Tab"): Promise<Stop[]> {
   throw new Error(`${key} never left the page`);
 }
 
-for (const { name, width, height } of SIZES) {
+// 1280 x 1024 at 400% zoom too, where the uploads don't stay in view.
+for (const { name, width, height } of [...SIZES, { name: "a desktop at 400% zoom", width: 320, height: 256 }]) {
   test(`nothing covers what has the focus in a long folder, on ${name}`, async ({ context, page }) => {
     test.setTimeout(90_000);
     await page.setViewportSize({ width, height });

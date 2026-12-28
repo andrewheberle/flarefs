@@ -545,7 +545,9 @@ main > .crumbs :is(a, h1),
 
   main > .crumbs :is(a, h1),
   .trouble button,
-  .listing :is(a, button, input) {
+  .listing :is(a, button, input),
+  .uploads button {
+    scroll-margin-top: calc(var(--toolbar-height, 0px) + 0.5rem);
     scroll-margin-bottom: 0.5rem;
   }
 }
