@@ -113,6 +113,9 @@ func formatCounts(c Counts) string {
 	return strings.Join(parts, ", ")
 }
 
+// HarnessTarget starts the Target of the integration harness's results.
+const HarnessTarget = "integration harness"
+
 // Results are a run of the suite, as the machine-readable results file
 // holds them.
 type Results struct {

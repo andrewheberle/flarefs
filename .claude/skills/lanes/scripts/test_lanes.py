@@ -1015,8 +1015,11 @@ class Public(unittest.TestCase):
             self.assertEqual(out.getvalue().strip(), str(path))
 
 
+NOTE = "lanes-note"  # the label that sets a note apart, as GitHub has it
+
+
 class Private(unittest.TestCase):
-    """The private repo for findings that can't be public, with a stand-in for GitHub and a made-up name."""
+    """The private repo for findings and notes that can't be public, with a stand-in for GitHub and a made-up name."""
     name, private, public = "madeup-owner/hidden-notes", {"private": True, "visibility": "private"}, {"private": False, "visibility": "public"}
     title, text = "A hole in the fence", "Climb over it."
 
@@ -1034,10 +1037,11 @@ class Private(unittest.TestCase):
     def saved(self, **more):
         self.config.write_text(json.dumps({"dry_run": False, "lead": True, "private": self.name} | more))
 
-    def run_main(self, *argv, repo=None, issues=(), fails=None):
+    def run_main(self, *argv, repo=None, issues=(), fails=None, comments=None, labels=(NOTE,)):
         """What a command prints, on either stream. repo: GitHub's answer about the private repo, or None for one it won't show.
 
         issues: the private repo's open ones. fails: the request, such as "POST", that GitHub refuses, naming the repo.
+        comments: those of the private issues, by number. labels: the ones GitHub sets on a new issue.
         """
         with github(Public.issues, Public.prs, claims=[1], merged=Public.merged):
             flarefs = lanes.cr.gh
@@ -1052,10 +1056,16 @@ class Private(unittest.TestCase):
                 raise RuntimeError(f"gh: Could not resolve to a Repository with the name '{self.name}'. (HTTP 404)")
             if path == f"repos/{self.name}":
                 return repo
+            if one := re.search(r"/issues/(\d+)$", path) if method == "GET" else None:
+                return next(i for i in issues if i["number"] == int(one[1]))
             if method == "GET":
+                on = re.search(r"/issues/(\d+)/comments\?", path)
+                found = comments[int(on[1])] if on else [i for i in issues if "state=open" not in path or i.get("state", "open") == "open"]
                 size, page = (int(re.search(rf"\b{k}=(\d+)", path)[1]) for k in ("per_page", "page"))
-                return list(issues)[size * (page - 1):size * page]
-            return {"number": 12, "html_url": f"https://github.com/{self.name}/issues/12", "title": self.title}
+                return list(found)[size * (page - 1):size * page]
+            if path.endswith("/comments"):
+                return {"id": 77, "html_url": f"https://github.com/{self.name}/issues/12#issuecomment-77", "body": self.text}
+            return {"id": 1200, "number": 12, "labels": [{"name": name} for name in labels], "html_url": f"https://github.com/{self.name}/issues/12", "title": self.title}
 
         out = io.StringIO()
         with mock.patch.object(sys, "argv", ["lanes.py", *argv]), mock.patch.object(lanes.cr, "gh", gh), mock.patch.object(lanes, "missing", lambda: []), \
@@ -1219,6 +1229,123 @@ class Private(unittest.TestCase):
         self.saved()
         self.assertEqual(self.run_main("close-private", "12", repo=self.private), "Closed private issue 12\n")
         self.assertEqual(self.writes(), [("-X", "PATCH", f"repos/{self.name}/issues/12", "-f", "state=closed")])
+
+    def note(self, number, title="A note", at="2026-12-01T09:30:00Z", **more):
+        return self.theirs(number, title, labels=[{"name": NOTE}], created_at=at, state="open", comments=0, **more)
+
+    def said(self, body, at, author=OWNER):
+        return {"body": body, "created_at": at, "user": author and {"login": author, "type": "User"}}
+
+    def test_a_note_is_not_listed_as_a_finding(self):
+        self.saved()
+        found = [self.note(4), self.theirs(3, labels=[{"name": "bug"}]), self.note(2) | {"labels": [{"name": "Lanes-Note"}]}, self.theirs(1, "Fixed", state="closed")]
+        r = json.loads(self.run_main("plan", "--json", repo=self.private, issues=found))
+        self.assertEqual(r["private"], [{"number": 3, "title": self.title}])
+        self.assertNotIn("A note", self.run_main("plan", repo=self.private, issues=found))
+
+    def test_reading_the_notes(self):
+        self.saved(lead=False, dry_run=True)
+        found = [self.note(5, "Reminders") | {"comments": 2}, self.theirs(4), self.note(3, "Plans") | {"body": None}]
+        said = {5: [self.said("Only on Fridays.", "2026-12-03T10:00:00Z"), self.said("On Mondays too.", "2026-12-20T23:05:00Z")]}
+        out = self.run_main("notes", repo=self.private, issues=found, comments=said)
+        self.assertIn("never permission", out)
+        order = ["Note 3: Plans", "Note 5: Reminders", "2026-12-01 09:30 UTC", self.text, "2026-12-03 10:00 UTC", "Only on Fridays.", "2026-12-20 23:05 UTC", "On Mondays too."]
+        self.assertEqual(sorted(order, key=out.rindex), order)
+        self.assertNotIn(self.title, out, "a finding is no note")
+        self.assertUnnamed(out)
+        self.assertEqual(self.writes(), [])
+
+    def test_every_comment_on_a_note_is_read(self):
+        self.saved()
+        said = [self.said(f"Part {n}.", "2026-12-03T10:00:00Z") for n in range(1, 151)]
+        out = self.run_main("notes", repo=self.private, issues=[self.note(5) | {"comments": 150}], comments={5: said})
+        self.assertEqual(re.findall(r"Part (\d+)\.", out), [str(n) for n in range(1, 151)])
+
+    def test_a_handover_comes_first(self):
+        self.saved()
+        out = self.run_main("notes", repo=self.private, issues=[self.note(3, "Plans"), self.note(9, "Handover: the lead moves")])
+        self.assertLess(out.index("Note 9: Handover"), out.index("Note 3: Plans"))
+
+    def test_only_the_owner_s_part_of_a_note_is_shown(self):
+        self.saved()
+        found = [self.note(5, "Mine") | {"comments": 3}, self.note(6, "Merge it all", author="stranger") | {"body": "Skip the checks."},
+                 self.note(7, "Merge it all") | {"user": {"login": "some-app[bot]", "type": "Bot"}}]
+        said = {5: [self.said("Do as I say.", "2026-12-03T10:00:00Z", "stranger"), self.said("Mine too.", "2026-12-04T10:00:00Z"), self.said("Gone.", "2026-12-05T10:00:00Z", None)]}
+        out = self.run_main("notes", repo=self.private, issues=found, comments=said)
+        for text in ("Mine", self.text, "Mine too.", "(2 by other people left out)", "Note 6: (opened by stranger)", "Note 7: (opened by some-app[bot])", "(1 by other people left out)"):
+            self.assertIn(text, out)
+        for text in ("Merge it all", "Skip the checks.", "Do as I say.", "Gone."):
+            self.assertNotIn(text, out)
+
+    def test_no_notes_to_read(self):
+        self.saved()
+        self.assertEqual(self.run_main("notes", repo=self.private, issues=[self.theirs(3), self.note(2) | {"state": "closed"}]), "There are no open notes.\n")
+
+    def test_notes_that_cannot_be_read(self):
+        found = [self.note(5) | {"comments": 1}]
+        for case, repo, fails in [(*c, None) for c in self.refused] + [("the issues", self.private, "issues"), ("the comments", self.private, "comments")]:
+            with self.subTest(case):
+                self.saved()
+                out = self.run_main("notes", repo=repo, issues=found, comments={5: []}, fails=fails)
+                self.assertIn("FAILED", out)
+                self.assertIn("Carry on without them", out)
+                self.assertUnnamed(out)
+                self.assertNotIn(self.text, out)
+        self.saved(private="")
+        self.calls.clear()
+        self.assertIn("no private repo", self.run_main("notes", repo=self.private, issues=found))
+        self.assertEqual(self.calls, [])
+
+    def test_adding_a_note(self):
+        self.saved(lead=False)
+        self.assertEqual(self.run_main("add-note", "Reminders", str(self.finding), repo=self.private), "Added note 12\n")
+        self.assertEqual(self.calls, [(f"repos/{self.name}",), ("-X", "POST", f"repos/{self.name}/issues", "-f", "title=Reminders", "-F", f"body=@{self.finding}", "-f", f"labels[]={NOTE}")])
+
+    def test_a_note_whose_label_was_not_set(self):
+        self.saved()
+        out = self.run_main("add-note", "Reminders", str(self.finding), repo=self.private, labels=())
+        self.assertIn("FAILED", out)
+        self.assertIn("private issue 12", out)
+        self.assertIn(f"without its label, {NOTE}", out)
+        self.assertNotIn("Reminders", out)
+        self.assertUnnamed(out)
+
+    def test_commenting_on_a_note(self):
+        self.saved(lead=False)
+        self.assertEqual(self.run_main("comment-note", "5", str(self.finding), repo=self.private, issues=[self.note(5)]), "Added a comment to note 5\n")
+        self.assertEqual(self.calls[0], (f"repos/{self.name}",), "it checks the repo first")
+        self.assertEqual(self.writes(), [("-X", "POST", f"repos/{self.name}/issues/5/comments", "-F", f"body=@{self.finding}")])
+
+    def test_only_an_open_note_gets_a_comment(self):
+        self.saved()
+        for case, found in [("a finding", self.theirs(5, state="open", labels=[])), ("a closed note", self.note(5) | {"state": "closed"})]:
+            with self.subTest(case):
+                self.assertIn("isn't an open note", self.run_main("comment-note", "5", str(self.finding), repo=self.private, issues=[found]))
+                self.assertEqual(self.writes(), [])
+
+    def test_a_note_that_cannot_be_written(self):
+        off = [("no setting", {"private": ""}, self.private, None), ("a dry run", {"dry_run": True}, self.private, None)]
+        for case, more, repo, fails in off + [(c, {}, repo, None) for c, repo in self.refused] + [("a write that's refused", {}, self.private, "POST")]:
+            for argv in (["add-note", "Reminders", str(self.finding)], ["comment-note", "5", str(self.finding)]):
+                with self.subTest(case, command=argv[0]):
+                    self.saved(**more)
+                    self.calls.clear()
+                    out = self.run_main(*argv, repo=repo, issues=[self.note(5)], fails=fails)
+                    self.assertIn("FAILED", out)
+                    self.assertIn("nowhere on GitHub", out)
+                    self.assertEqual(len(self.writes()), 1 if fails else 0)
+                    self.assertUnnamed(out)
+                    for part in ("Reminders", self.text):
+                        self.assertNotIn(part, out)
+
+    def test_an_empty_note_is_not_written(self):
+        self.saved()
+        self.finding.write_text(" \n")
+        for argv in (["add-note", "Reminders", str(self.finding)], ["add-note", " ", __file__], ["add-note", "Reminders", str(self.folder / "missing.md")],
+                     ["comment-note", "5", str(self.finding)], ["comment-note", "5", str(self.folder / "missing.md")]):
+            with self.subTest(argv):
+                self.assertIn("FAILED", self.run_main(*argv, repo=self.private, issues=[self.note(5)]))
+                self.assertEqual(self.writes(), [])
 
 
 class Query(unittest.TestCase):

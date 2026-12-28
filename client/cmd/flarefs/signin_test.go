@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
 	"net/url"
 	"path/filepath"
 	"strings"
@@ -183,6 +185,31 @@ func TestLogoutRevokes(t *testing.T) {
 	}
 	if len(store) != 0 || !strings.Contains(stdout.String(), "Logged out of") {
 		t.Errorf("after logout, stored %v, said %q", store, stdout.String())
+	}
+}
+
+// TestLogoutByAnotherName checks that a sign-in an earlier version stored for a
+// server reached by another name than its own, which login now refuses, is
+// still revoked.
+func TestLogoutByAnotherName(t *testing.T) {
+	f := oauthtest.NewServer(t)
+	own, err := url.Parse(f.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := httptest.NewServer(httputil.NewSingleHostReverseProxy(own))
+	defer other.Close()
+	store := memStore{}
+	storedSignIn(f, store, other.URL, time.Now().Add(time.Hour))
+	env := signInEnv(t, t.TempDir(), store, &bytes.Buffer{}, &bytes.Buffer{})
+	if err := run(t.Context(), []string{"logout", other.URL}, env); err != nil {
+		t.Fatal(err)
+	}
+	if r := f.Revoked(); len(r) != 1 || r[0] != "refresh-stored" {
+		t.Errorf("revoked %v, want the refresh token", r)
+	}
+	if len(store) != 0 {
+		t.Errorf("stored %v, want nothing", store)
 	}
 }
 

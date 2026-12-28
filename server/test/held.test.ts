@@ -311,7 +311,7 @@ describe("a Commit held for its chunks (ADR 0021)", () => {
     const refused = await commitOf(a, file, [kept, added], { baseGeneration: 1n, uploading: [added] });
     const error = resultOf(refused, "error").value;
     expect(error.code).toBe(Code.MISSING_CHUNK);
-    expect(error.detail).toContain(kept.hex);
+    expect(error.detail).toBe("the Volume lacks 2 of the chunks");
 
     const committed = commitOf(a, file, [kept, added], { baseGeneration: 1n, uploading: [kept, added] });
     await upload(added);
@@ -342,7 +342,7 @@ describe("a Commit held for its chunks (ADR 0021)", () => {
     const reply = await commitOf(a, file, [await newChunk()]);
     const error = resultOf(reply, "error").value;
     expect(error.code).toBe(Code.MISSING_CHUNK);
-    expect(error.detail).toContain("after holding the Commit");
+    expect(error.detail).toBe("the Volume lacks 1 of the chunks after holding the Commit 0.05 s for them");
     a.close();
   });
 
@@ -444,7 +444,7 @@ describe("a Commit and chunks being garbage collected (ADR 0022)", () => {
     const reply = await commitOf(a, file, [alongside, skipped], { uploading: [alongside] });
     const error = resultOf(reply, "error").value;
     expect(error.code).toBe(Code.MISSING_CHUNK);
-    expect(error.detail).toContain(skipped.hex);
+    expect(error.detail).toBe("the Volume lacks 2 of the chunks");
     a.close();
   });
 

@@ -48,6 +48,14 @@ const (
 	// maxPage is more than any ExportPage: the server ends one at about
 	// 4 MiB of records.
 	maxPage = 64 << 20
+	// maxPages is more than any export has. A page that isn't the last has
+	// 2,000 records or about 4 MiB of them, so this many hold 200 million, or
+	// 400 GB, and a Volume's whole database is at most 10 GB.
+	maxPages = 100_000
+	// maxEmptyPages is how many pages in a row may have no records. The
+	// server sends none but the last. Its cursors can't tell that an export
+	// stands still, as each is sealed afresh.
+	maxEmptyPages = 100
 
 	// retryFor is how long a request the network or the server fails is
 	// tried again, so a run outlasts a short outage.
@@ -90,6 +98,8 @@ type client struct {
 	// retryFor, startFor, backoff and stall are the constants above, except
 	// in tests.
 	retryFor, startFor, backoff, stall time.Duration
+	// maxPages is the constant too.
+	maxPages int
 
 	// answered is whether the headers of an answer have arrived, other than a
 	// 429 or 5xx.
@@ -144,6 +154,7 @@ func newClient(server *url.URL, volume, key string, conns int, log *slog.Logger)
 		},
 		log:      log,
 		retryFor: retryFor, startFor: startFor, backoff: firstBackoff, stall: stallAfter,
+		maxPages: maxPages,
 	}, transport.CloseIdleConnections, nil
 }
 
@@ -182,13 +193,15 @@ func (c *client) currentKey(ctx context.Context, from string) (*flarefsv1.Wrappe
 // export reads an export page by page, passing each to page: a full one
 // with from empty, and otherwise what changed since the export that
 // finished with from. It returns errStartOver if the server can't go on
-// from there, perhaps after some pages.
+// from there, perhaps after some pages, and another error if the export goes on
+// without giving anything, or past maxPages.
 func (c *client) export(ctx context.Context, from string, page func(*flarefsv1.ExportPage) error) (finished string, err error) {
 	query := url.Values{}
 	if from != "" {
 		query.Set("from", from)
 	}
-	for {
+	empty := 0
+	for range c.maxPages {
 		p, err := c.page(ctx, query)
 		if err != nil {
 			return "", err
@@ -206,11 +219,17 @@ func (c *client) export(ctx context.Context, from string, page func(*flarefsv1.E
 			if at.Cursor == "" || at.Cursor == query.Get("cursor") {
 				return "", errors.New("reading the export: a page doesn't say where the next one starts")
 			}
+			if len(p.GetRecords()) > 0 {
+				empty = 0
+			} else if empty++; empty == maxEmptyPages {
+				return "", fmt.Errorf("reading the export: it isn't getting anywhere, as the last %d pages had no records: the server may be faulty", empty)
+			}
 			query = url.Values{"cursor": {at.Cursor}}
 		default:
 			return "", errors.New("reading the export: a page doesn't say whether it's the last")
 		}
 	}
+	return "", fmt.Errorf("reading the export: it hasn't ended after %d pages, more than any Volume needs: the server may be faulty", c.maxPages)
 }
 
 func (c *client) page(ctx context.Context, query url.Values) (_ *flarefsv1.ExportPage, err error) {

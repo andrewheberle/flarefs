@@ -1,22 +1,48 @@
-# Server calls and chunk transfers in one run of each action, by platform
-# and Session, as the scenario suite counts them. Counters not listed are
-# zero. Update it with the suite, rather than by hand (scenarios/README.md).
+# What one run of each action costs, by platform and Session, as the
+# scenario suite counts it: server calls, chunk transfers and their bytes.
+# The rows the server read and wrote are for the whole Volume. Counters not
+# listed are zero. Update it with the suite, rather than by hand
+# (scenarios/README.md).
 # action platform session counter count
 fill linux a open 1
 fill linux a read_dir 2
+fill linux volume rows_read 43
+fill linux volume rows_written 4
 fill windows a open 1
 fill windows a read_dir 2
+fill windows volume rows_read 43
+fill windows volume rows_written 4
 flush-middle linux a commit 1
 flush-middle linux a download 6
+flush-middle linux a download_bytes 1442783
 flush-middle linux a upload 2
+flush-middle linux a upload_bytes 691526
+flush-middle linux volume rows_read 46
+flush-middle linux volume rows_written 6
 flush-middle windows a commit 1
 flush-middle windows a download 6
+flush-middle windows a download_bytes 1442783
 flush-middle windows a upload 2
+flush-middle windows a upload_bytes 691526
+flush-middle windows volume rows_read 46
+flush-middle windows volume rows_written 6
 flush-append linux a commit 1
 flush-append linux a download 2
+flush-append linux a download_bytes 354671
 flush-append linux a upload 1
+flush-append linux a upload_bytes 76224
+flush-append linux volume rows_read 38
+flush-append linux volume rows_written 7
 flush-append windows a commit 1
 flush-append windows a download 2
+flush-append windows a download_bytes 354671
 flush-append windows a upload 1
+flush-append windows a upload_bytes 76224
+flush-append windows volume rows_read 38
+flush-append windows volume rows_written 7
 close linux a release 1
+close linux volume rows_read 9
+close linux volume rows_written 1
 close windows a release 1
+close windows volume rows_read 9
+close windows volume rows_written 1

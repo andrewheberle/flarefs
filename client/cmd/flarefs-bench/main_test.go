@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -140,6 +142,134 @@ func TestWriteReportSaysWhatDidNotOverlap(t *testing.T) {
 	}
 	if want := "  didn't overlap: run 1, list, line 28 (list): the background had already ended"; !strings.Contains(out.String(), want) {
 		t.Errorf("the report lacks %q:\n%s", want, out.String())
+	}
+}
+
+func TestWriteReportSaysRowsWereNotChecked(t *testing.T) {
+	budget, err := scenario.LoadBudget("create-rename-delete")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &scenario.Result{Scenario: "create-rename-delete", Cache: "warm", Runs: 1}
+	for _, name := range []string{"create", "rename", "delete"} {
+		c := scenario.Counts{}
+		for k, n := range budget {
+			if k.Action == name && k.Platform == runtime.GOOS && k.Session == "a" {
+				c[k.Counter] = n
+			}
+		}
+		r.Actions = append(r.Actions, scenario.ActionResult{Name: name, Counts: map[string]scenario.Counts{"a": c}, TimesMS: []float64{1}})
+	}
+	var out strings.Builder
+	if err := writeReport(&out, r); err != nil {
+		t.Fatal(err)
+	}
+	if want := "  not checked: the rows the server read and wrote"; !strings.Contains(out.String(), want) {
+		t.Errorf("the report lacks %q:\n%s", want, out.String())
+	}
+	if strings.Contains(out.String(), "differs from the budget") {
+		t.Errorf("the report has a mismatch for what a real mount can't count:\n%s", out.String())
+	}
+}
+
+// budgetResults writes a results file of create-rename-delete/create on
+// Windows from target, then of another scenario whose counts varied if
+// varied is set, and returns its path.
+func budgetResults(t *testing.T, target string, varied bool) string {
+	t.Helper()
+	r := scenario.Results{Platform: "windows", Target: target, Scenarios: []*scenario.Result{{
+		Scenario: "create-rename-delete",
+		Actions: []scenario.ActionResult{{
+			Name:   "create",
+			Counts: map[string]scenario.Counts{"a": {"open": 9, "fs/Create": 3}, scenario.Volume: {"rows_read": 70}},
+		}},
+	}}}
+	if varied {
+		r.Scenarios = append(r.Scenarios, &scenario.Result{Scenario: "save-seen", Actions: []scenario.ActionResult{{Name: "save", Varied: map[string]bool{"a": true}}}})
+	}
+	path := filepath.Join(t.TempDir(), "results.json")
+	if err := r.WriteFile(path); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// TestBudgetWritesTheResultsPlatform checks that budget writes the platform
+// the results are of, and leaves the others' lines alone.
+func TestBudgetWritesTheResultsPlatform(t *testing.T) {
+	dir := t.TempDir()
+	if err := run(t.Context(), []string{"budget", "-dir", dir, budgetResults(t, "integration harness, proxy profile common", false)}, io.Discard, io.Discard); err != nil {
+		t.Fatalf("budget = %v", err)
+	}
+	f, err := os.Open(filepath.Join(dir, "create-rename-delete.budget"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	got, err := scenario.ParseBudget(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := scenario.LoadBudget("create-rename-delete")
+	if err != nil {
+		t.Fatal(err)
+	}
+	maps.DeleteFunc(want, func(k scenario.BudgetKey, _ int64) bool { return k.Platform == "windows" })
+	want[scenario.BudgetKey{Action: "create", Platform: "windows", Session: "a", Counter: "open"}] = 9
+	want[scenario.BudgetKey{Action: "create", Platform: "windows", Session: scenario.Volume, Counter: "rows_read"}] = 70
+	if !maps.Equal(got, want) {
+		t.Errorf("the budget is %v, want %v", got, want)
+	}
+}
+
+func TestBudgetRefusesWhatIsNotItsResults(t *testing.T) {
+	write := func(text string) string {
+		path := filepath.Join(t.TempDir(), "results.json")
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"no file", nil, "one results file, not 0"},
+		{"a file that isn't there", []string{filepath.Join(t.TempDir(), "none.json")}, "reading the results"},
+		{"not JSON", []string{write("results")}, "reading the results"},
+		{"an unknown scenario", []string{write(`{"target": "integration harness", "scenarios": [{"scenario": "gone"}]}`)}, "a scenario this version doesn't: gone"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			err := run(t.Context(), append([]string{"budget", "-dir", dir}, tt.args...), io.Discard, io.Discard)
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("budget = %v, want an error containing %q", err, tt.want)
+			}
+			isEmpty(t, dir)
+		})
+	}
+}
+
+func TestBudgetRefuses(t *testing.T) {
+	tests := []struct {
+		name, target string
+		varied       bool
+		want         string
+	}{
+		{"counts that varied", "integration harness, proxy profile common", true, "save-seen: the counts of save differed between runs"},
+		{"a real mount's", "a mount, with flarefs-bench", false, "only the integration harness's can be a budget"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			err := run(t.Context(), []string{"budget", "-dir", dir, budgetResults(t, tt.target, tt.varied)}, io.Discard, io.Discard)
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("budget = %v, want an error containing %q", err, tt.want)
+			}
+			isEmpty(t, dir)
+		})
 	}
 }
 

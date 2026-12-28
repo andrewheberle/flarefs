@@ -23,6 +23,7 @@ import (
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/names"
+	"github.com/andrewheberle/flarefs/client/internal/printable"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
 )
@@ -210,7 +211,7 @@ func (r *Reader) choose(ctx context.Context, id string) (manifest, error) {
 			}
 			for _, u := range found.unreadable {
 				if !u.partial() && u.id() > m.ID {
-					return manifest{}, fmt.Errorf("the manifest of the snapshot %s can't be read, and the newest complete one that can is the older %s: name a snapshot to use", u.id(), m.ID)
+					return manifest{}, fmt.Errorf("the manifest of the snapshot %s can't be read, and the newest complete one that can is the older %s: name a snapshot to use", printable.Line(u.id()), m.ID)
 				}
 			}
 			return m, nil
@@ -247,7 +248,7 @@ func (r *Reader) unwrap(ctx context.Context, master MasterKey) (*volumeCipher, e
 		}
 		newest := slices.MaxFunc(all, func(a, b manifest) int { return strings.Compare(a.ID, b.ID) })
 		if newest.MasterKeyID != master.ID() {
-			return nil, fmt.Errorf("the Backup needs the master key with the ID %s, and the one given has the ID %s", newest.MasterKeyID, master.ID())
+			return nil, fmt.Errorf("the Backup needs the master key with the ID %s, and the one given has the ID %s", printable.Line(newest.MasterKeyID), master.ID())
 		}
 		// It's the right one. A run may have added the file since, after a
 		// rotation, as it does so before it writes the manifest.

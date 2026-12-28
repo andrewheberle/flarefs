@@ -8,6 +8,7 @@ import (
 	"log/slog"
 
 	"github.com/andrewheberle/flarefs/client/internal/backup"
+	"github.com/andrewheberle/flarefs/client/internal/printable"
 	"github.com/andrewheberle/simplecommand"
 	"github.com/bep/simplecobra"
 	"github.com/spf13/cobra"
@@ -122,7 +123,7 @@ func printPlanned(out io.Writer, s backup.Planned, dryRun bool) error {
 	if s.Finished && !s.Complete {
 		state = ", incomplete"
 	}
-	if _, err := fmt.Fprintf(out, "%s the snapshot %s, taken %s%s%s\n", doing, s.ID, localTime(s.Taken.UnixNano()), state, why); err != nil {
+	if _, err := fmt.Fprintf(out, "%s the snapshot %s, taken %s%s%s\n", doing, printable.Line(s.ID), localTime(s.Taken.UnixNano()), state, printable.Line(why)); err != nil {
 		return fmt.Errorf("printing a snapshot: %w", err)
 	}
 	return nil

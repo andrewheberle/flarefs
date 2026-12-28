@@ -47,7 +47,7 @@ Sign in once on each machine:
 flarefs login https://flarefs.example.com
 ```
 
-Use the server's address, not the web app's hostname, which only browsers sign in on. `login` opens your browser at the server's sign-in, which goes on to your organisation's identity provider. When the page says the sign-in is done, `login` stores it and makes that server your default. With `--no-default`, it isn't made the default.
+Use the server's address, not the web app's hostname, which only browsers sign in on. `login` refuses a server that would have you sign in at another address. `login` opens your browser at the server's sign-in, which goes on to your organisation's identity provider. When the page says the sign-in is done, `login` stores it and makes that server your default. With `--no-default`, it isn't made the default.
 
 - **No browser on this machine** (on Linux, no `DISPLAY` or `WAYLAND_DISPLAY`), or with `--no-browser`: `login` prints an address. Open it in a browser elsewhere, sign in, and paste back the address the browser ends on, even if that page says it can't connect. The same works if no browser appeared when one should have.
 - **Where it's kept:** in Windows Credential Manager, as `flarefs:<server-url>`. On Linux, it's in `credentials.json` in the config folder, readable only by you.

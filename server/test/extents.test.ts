@@ -183,11 +183,11 @@ describe("extent lists", () => {
     });
   });
 
-  it("fails to read a Generation whose page is gone, rather than leave its extents out", async () => {
+  it("fails to read a Generation whose page is gone, rather than leave its extents out, without the page's hash", async () => {
     await inVolume((sql) => {
       writeExtents(sql, 10, 1, listOf(0, 5000));
       sql.exec("DELETE FROM pages WHERE hash = (SELECT hash FROM pages LIMIT 1)");
-      expect(() => readExtents(sql, 10, 1)).toThrow(/isn't stored/);
+      expect(() => readExtents(sql, 10, 1)).toThrow(/^an extent page is named, but isn't stored$/);
     });
   });
 });

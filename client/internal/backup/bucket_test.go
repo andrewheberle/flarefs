@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
+	"github.com/minio/minio-go/v7"
 )
 
 // Made up, and nothing takes them.
@@ -514,5 +515,14 @@ func TestBucketCredentialsStayOut(t *testing.T) {
 				t.Errorf("%s has %q:\n%s", what, secret, text)
 			}
 		}
+	}
+}
+
+// TestBucketErrorIsMadePrintable checks that what a bucket's service answers
+// can't send a terminal control characters, or start a line of its own.
+func TestBucketErrorIsMadePrintable(t *testing.T) {
+	err := (&bucket{}).describe(minio.ErrorResponse{StatusCode: http.StatusBadRequest, Code: "Bad", Message: "no\x1b[2J\nroot"})
+	if got := err.Error(); !strings.Contains(got, "no\ufffd[2J\ufffdroot") {
+		t.Errorf("the error is %q", got)
 	}
 }
