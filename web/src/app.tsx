@@ -477,15 +477,22 @@ function VolumePage({
             show();
           } else {
             // The browser can have signed in as someone else since the check
-            // before this Session, which is then theirs. So it's asked again
-            // before the Session takes what's left from before it: uploads,
-            // the selection and an open dialog.
+            // before this Session, which may then be either's. So it's asked
+            // again before the Session takes what's left from before it:
+            // uploads, the selection and an open dialog. If it has, the page
+            // reconnects, for a Session that's theirs.
             fetchAccount().then(
               (account) => {
-                if (!stopped && current === s) {
-                  signedInAs(account);
+                if (stopped || current !== s) {
+                  return;
                 }
-                show();
+                const same = account.email === email;
+                signedInAs(account);
+                if (same) {
+                  show();
+                } else {
+                  s.close();
+                }
               },
               () => {
                 // Reconnects, which checks the sign-in again.
