@@ -1060,7 +1060,7 @@ class Private(unittest.TestCase):
                 return next(i for i in issues if i["number"] == int(one[1]))
             if method == "GET":
                 on = re.search(r"/issues/(\d+)/comments\?", path)
-                found = comments[int(on[1])] if on else issues
+                found = comments[int(on[1])] if on else [i for i in issues if "state=open" not in path or i.get("state", "open") == "open"]
                 size, page = (int(re.search(rf"\b{k}=(\d+)", path)[1]) for k in ("per_page", "page"))
                 return list(found)[size * (page - 1):size * page]
             if path.endswith("/comments"):
@@ -1238,7 +1238,7 @@ class Private(unittest.TestCase):
 
     def test_a_note_is_not_listed_as_a_finding(self):
         self.saved()
-        found = [self.note(4), self.theirs(3, labels=[{"name": "bug"}]), self.note(2) | {"labels": [{"name": "Lanes-Note"}]}]
+        found = [self.note(4), self.theirs(3, labels=[{"name": "bug"}]), self.note(2) | {"labels": [{"name": "Lanes-Note"}]}, self.theirs(1, "Fixed", state="closed")]
         r = json.loads(self.run_main("plan", "--json", repo=self.private, issues=found))
         self.assertEqual(r["private"], [{"number": 3, "title": self.title}])
         self.assertNotIn("A note", self.run_main("plan", repo=self.private, issues=found))
@@ -1279,7 +1279,7 @@ class Private(unittest.TestCase):
 
     def test_no_notes_to_read(self):
         self.saved()
-        self.assertEqual(self.run_main("notes", repo=self.private, issues=[self.theirs(3)]), "There are no open notes.\n")
+        self.assertEqual(self.run_main("notes", repo=self.private, issues=[self.theirs(3), self.note(2) | {"state": "closed"}]), "There are no open notes.\n")
 
     def test_notes_that_cannot_be_read(self):
         found = [self.note(5) | {"comments": 1}]

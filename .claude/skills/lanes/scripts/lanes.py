@@ -12,7 +12,7 @@
   lanes.py close-private ISSUE      close an issue there, a finding or a note
   lanes.py notes                    the open notes in the private repo, a handover first
   lanes.py add-note TITLE FILE      open a note there, and print only its number
-  lanes.py comment-note ISSUE FILE  add to a note there
+  lanes.py comment-note NUMBER FILE add to a note there
 
 plan, brief, config, board and notes only read GitHub. The others write to it, only when this PC
 isn't on a dry run, and claim and request-review only if the plan agrees. plan and claim also read
@@ -316,7 +316,7 @@ def read_notes(repo, owner):
             comments = map(authored, pages(f"repos/{repo}/issues/{issue['number']}/comments") if issue["comments"] else [])
             texts = [issue, *comments]
             notes.append({"number": issue["number"], "title": issue["title"] if cr.by_owner(issue, owner) else f"(opened by {login(issue)})",
-                          "left": sum(not cr.by_owner(t, owner) for t in texts),
+                          "others": sum(not cr.by_owner(t, owner) for t in texts),
                           "parts": [(when(t["created_at"]), t["body"] or "") for t in texts if cr.by_owner(t, owner)]})
     return sorted(notes, key=lambda n: not n["title"].lower().startswith("handover"))
 
@@ -798,10 +798,10 @@ def request_review(args, cfg):
     print(cr.gh("-X", "POST", f"repos/{args.repo}/issues/{args.number}/comments", "-f", "body=@coderabbitai review")["html_url"])
 
 
-def to_private(cfg, method, path, *fields, note=None):
+def to_private(cfg, method, path, *fields, on_note=None):
     """Send a write to the private repo, after checking again that it's private. Returns GitHub's answer.
 
-    note: the issue that has to be an open note first.
+    on_note: the issue that has to be an open note first.
     """
     if not cfg["private"]:
         raise Unavailable("this PC has no private repo set")
@@ -809,10 +809,10 @@ def to_private(cfg, method, path, *fields, note=None):
         raise Unavailable(why)
     with unnamed():
         check_private(cfg["private"])
-        if note:
-            issue = cr.gh(f"repos/{cfg['private']}/issues/{note}")
+        if on_note:
+            issue = cr.gh(f"repos/{cfg['private']}/issues/{on_note}")
             if issue["state"] != "open" or not is_note(issue):
-                raise Unavailable(f"private issue {note} isn't an open note")
+                raise Unavailable(f"private issue {on_note} isn't an open note")
         answer = cr.gh("-X", method, f"repos/{cfg['private']}/{path}", *fields)
         answer["id"]  # an issue and a comment both have one, and an answer without it isn't about either
         return answer
@@ -864,7 +864,7 @@ def add_note(args, cfg):
 def comment_note(args, cfg):
     body = body_from(args.file)
     try:
-        to_private(cfg, "POST", f"issues/{args.number}/comments", *body, note=args.number)
+        to_private(cfg, "POST", f"issues/{args.number}/comments", *body, on_note=args.number)
     except Unavailable as why:
         sys.exit(f"{NOT_NOTED} {why}")
     print(f"Added a comment to note {args.number}")
@@ -885,8 +885,8 @@ def show_notes(args, cfg):
         print(f"\n# Note {n['number']}: {n['title']}")
         for at, text in n["parts"]:
             print(f"\n--- {at:%Y-%m-%d %H:%M} UTC\n\n{text}")
-        if n["left"]:
-            print(f"\n({n['left']} by other people left out)")
+        if n["others"]:
+            print(f"\n({n['others']} by other people left out)")
 
 
 def write_board(args, cfg):
@@ -978,7 +978,7 @@ def main():
                 try:
                     read_private(args.private, args.repo.split("/")[0])
                 except Unavailable as why:
-                    sys.exit(f"Nothing changed, as that repo can't be used for private findings: {why}")
+                    sys.exit(f"Nothing changed, as that repo can't be used as the private one: {why}")
             config_path().parent.mkdir(parents=True, exist_ok=True)
             config_path().write_text(json.dumps(cfg, indent=2) + "\n")
         print(json.dumps(cfg | ({"private": f"set, and named only in {config_path()}"} if cfg["private"] else {}), indent=2))

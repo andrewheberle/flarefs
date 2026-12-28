@@ -142,10 +142,10 @@ A note is an issue in that repo with the label `lanes-note`, which keeps it out 
 
 ## Handing over
 
-This moves the lead and triage roles from one PC to another. You start each half yourself, and no command does it. The old PC gives up its roles before the new one takes them. In between, nobody asks for reviews, but the queue is on GitHub and nothing is lost. With two leads, both could spend a review on the same PR.
+This moves the lead and triage roles from one PC to another, and the old PC stops building too. You start each half yourself, and no command does it. The old PC gives up its roles before the new one takes them. In between, nobody asks for reviews, but the queue is on GitHub and nothing is lost. With two leads, both could spend a review on the same PR.
 
-1. **Ask the lead's session to hand over.** It:
-   1. Checks that the shared notes have everything lasting it knows, then writes the handover with `lanes.py add-note "Handover: ..." FILE`. That says what the next lead needs to know and GitHub doesn't show. The title starts with "Handover", so that `lanes.py notes` puts it first.
+1. **Ask the old PC's session to hand over.** It:
+   1. Checks that the shared notes have everything lasting it knows, then writes the handover with `lanes.py add-note "Handover: ..." FILE`. That says what the next lead needs to know and GitHub doesn't show. The title starts with "Handover", so that `lanes.py notes` puts it first. If it can't be written, the session tells you what it would say. If its label wasn't set, it waits until you've set it.
    2. Runs `lanes.py config --builders 0 --triage 0 --lead no`, and starts nothing new.
    3. Waits for its triage agents to finish, as the new PC could prepare the same issues, then tells you that it has handed over.
 2. **Once it has said so, ask a session on the new PC to take over.** That PC needs the private repo set and its dry run off, as in **Setting up a PC**. The session:
@@ -189,7 +189,7 @@ If the usage can't be read, because `claude` is missing, times out or prints som
 
 Do this before switching the PC to another account, for example, or handing it back. Leave its loop running, as only the loop gives its open PRs their review loop, fixes and `main`.
 
-1. On this PC, run `lanes.py config --builders 0 --triage 0 --lead no`, or ask its session to. If it has the lead or triage role and another PC takes over, follow **Handing over** instead, which includes this.
+1. If it has the lead or triage role and another PC takes that over, follow **Handing over**. If not, run `lanes.py config --builders 0 --triage 0 --lead no` on it, or ask its session to.
 2. If it was the lead, make another PC the lead only after that, so that there are never two. Until then, no reviews are requested.
 3. Merge or close its PRs as they become ready. The plan says that the PC is finishing up, and lists what it has left. If you close one without merging it, delete its branch too, as the branch is what claims the issue.
 4. The loop ends by itself once the PC has no claim, open PR or running agent left, and says so.
