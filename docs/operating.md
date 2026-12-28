@@ -648,19 +648,28 @@ ExecStart=/usr/bin/curl -fsS --max-time 30 -d "%i failed on %H" https://alerts.e
 
 It says nothing when the machine is off or the timer isn't enabled, so also check now and then that `systemctl list-timers 'flarefs-backup@*'` shows a recent run.
 
-**In a container.** Each release after v0.7.0 is also the image `ghcr.io/andrewheberle/flarefs`, for amd64 and arm64 (ADR 0045), tagged with its version, such as `v0.8.0`, and as `latest`:
+**In a container.** Each release after v0.7.0 is also the image `ghcr.io/andrewheberle/flarefs`, for amd64 and arm64 (ADR 0045), tagged with its version, such as `v0.8.0`, and as `latest`. A tag can be moved to another image, and this container is given a key and your **Backup**, so verify the release's image first, then run it by its digest. With the GitHub CLI, signed in:
+
+```sh
+gh attestation verify oci://ghcr.io/andrewheberle/flarefs:v<version> --repo andrewheberle/flarefs \
+  --signer-workflow andrewheberle/flarefs/.github/workflows/release.yml \
+  --source-ref refs/tags/v<version>
+```
+
+In a terminal, its first line is `Loaded digest sha256:<digest> for oci://...`, which is the digest it checked. Once it says that verification succeeded, use that one. It covers both amd64 and arm64. The repo's [README.md](../README.md#installing) has the same check with cosign, which prints it as `docker-manifest-digest`.
 
 ```sh
 docker run --rm --read-only --user "$(id -u):$(id -g)" \
   --mount type=bind,source=/mnt/backups/builds,target=/backup \
   --mount type=bind,source=/etc/flarefs/backup-key,target=/run/secrets/backup-key,readonly \
-  ghcr.io/andrewheberle/flarefs:v<version> \
+  ghcr.io/andrewheberle/flarefs@sha256:<digest> \
   backup run --service-key-file /run/secrets/backup-key https://flarefs.example.com builds /backup
 ```
 
 - **The user** must be able to write to the folder and read the key. Without `--user`, it's 65532, so give both to that ID: `chown 65532 /mnt/backups/builds /etc/flarefs/backup-key`. Keep to one user, as only a file's owner can read it.
 - **Use `--mount`, not `-v`.** `-v` creates a folder that isn't there, so a disk that isn't mounted would go unnoticed. `--mount` fails.
 - `docker run` exits with the run's own status, or 125 to 127 if the container didn't start. To schedule it, put the command in a service and timer of your own, as above, or in the host's scheduler.
+- **To upgrade,** verify the new version's image and change the digest. A pinned container stays on its version until you do.
 - Mounting a **Volume** from the image isn't supported.
 
 In Kubernetes, with the key in a Secret:
@@ -687,7 +696,7 @@ spec:
             fsGroupChangePolicy: OnRootMismatch
           containers:
             - name: backup
-              image: ghcr.io/andrewheberle/flarefs:v<version>
+              image: ghcr.io/andrewheberle/flarefs@sha256:<digest> # v<version>
               args:
                 - backup
                 - run
