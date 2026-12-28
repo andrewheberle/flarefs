@@ -20,11 +20,14 @@ import (
 )
 
 // fakeGH answers as gh does, from files in $FAKE: releases.json, in pages as
-// gh api --paginate prints them, and each release's assets under its tag. It
-// fails while $FAKE/failures holds a line, and takes one off each time.
+// gh api --paginate prints them, and each release's assets under its tag. The
+// list fails while $FAKE/list.failures holds a line, and takes one off each
+// time, and so does a download with <tag>.failures.
 const fakeGH = `#!/bin/sh
-if [ -s "$FAKE/failures" ]; then
-	sed -i 1d "$FAKE/failures"
+failures=$FAKE/list.failures
+[ "$1" = api ] || failures=$FAKE/$3.failures
+if [ -s "$failures" ]; then
+	sed -i 1d "$failures"
 	echo "HTTP 502" >&2
 	exit 1
 fi
@@ -174,19 +177,24 @@ func TestPreviousClientDownload(t *testing.T) {
 		addClient(t, fake, "v0.10.0")
 		return fake, addClient(t, fake, "v0.11.0")
 	}
-	t.Run("fails at first", func(t *testing.T) {
-		fake, _ := setUp(t)
-		write(t, filepath.Join(fake, "failures"), []byte("1\n2\n"))
-		if got, output, err := getPrevious(t, fake, "0.11.0"); err != nil || len(got) != 2 {
-			t.Errorf("got %q, %v:\n%s", got, err, output)
-		}
-	})
+	for _, what := range []string{"list", "v0.11.0"} {
+		t.Run(what+" fails twice", func(t *testing.T) {
+			fake, _ := setUp(t)
+			write(t, filepath.Join(fake, what+".failures"), []byte("1\n2\n"))
+			if got, output, err := getPrevious(t, fake, "0.11.0"); err != nil || len(got) != 2 {
+				t.Errorf("got %q, %v:\n%s", got, err, output)
+			}
+		})
+	}
 	for _, test := range []struct {
 		name    string
 		breakIt func(t *testing.T, fake, archive string)
 	}{
-		{"keeps failing", func(t *testing.T, fake, _ string) {
-			write(t, filepath.Join(fake, "failures"), []byte(strings.Repeat("x\n", 100)))
+		{"the list keeps failing", func(t *testing.T, fake, _ string) {
+			write(t, filepath.Join(fake, "list.failures"), []byte("1\n2\n3\n"))
+		}},
+		{"one download keeps failing", func(t *testing.T, fake, _ string) {
+			write(t, filepath.Join(fake, "v0.11.0.failures"), []byte("1\n2\n3\n"))
 		}},
 		{"one release has no client", func(t *testing.T, _, archive string) {
 			if err := os.Remove(archive); err != nil {
