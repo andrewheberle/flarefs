@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ClientMessageSchema, Code, Disposition, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
 import type { Principal } from "../src/auth";
 import { setSessionHeaders } from "../src/mcp/session";
-import { EXPIRED_CLOSE, MAX_RESUME_HANDLES, RESUME_SECRET_BYTES, SESSION_GRACE_MS, type VolumeObject } from "../src/volume/object";
+import { EXPIRED_CLOSE, MAX_RESUME_HANDLES, RESUME_SECRET_BYTES, SESSION_GRACE_MS, TUNNEL_CLEAR_MS, type VolumeObject } from "../src/volume/object";
 import { RUN_INTERVAL_NS } from "../src/volume/gc";
 import { runAlarm } from "./alarm";
 import { TEST_PRINCIPAL, connect, type Call, type TestClient } from "./client";
@@ -183,7 +183,8 @@ describe("a dropped Session", () => {
     expect(await handleCount(v, a.session)).toBe(0);
     expect(codeOf(await b.client.call({ case: "lookup", value: { path: ["doc.docx"] } }))).toBe(Code.NOT_FOUND);
     expect(b.client.pushed.slice(pushedBefore).map((c) => c.id)).toContain(doc.id);
-    expect(await alarm(v)).toBeNull();
+    // The next is only to clear the record of the name it left.
+    expect(await alarm(v)).toBeGreaterThan(Date.now() + SESSION_GRACE_MS);
     b.client.close();
   });
 
@@ -280,8 +281,10 @@ describe("resuming a Session", () => {
     // Its kept Handle is still its own, and still the file's writer.
     expect((await tries(b.client, "kept.docx")).write).toBe(Code.SHARING_VIOLATION);
     expect(codeOf(await again.client.call({ case: "release", value: { handle: kept.handle } }))).toBe("ok");
-    // Nothing else needs the alarm.
-    expect(await alarm(v)).toBeNull();
+    // Nothing else needs the alarm but the name the removed file left.
+    const next = await alarm(v);
+    expect(next).toBeGreaterThan(Date.now() + SESSION_GRACE_MS);
+    expect(next).toBeLessThanOrEqual(Date.now() + TUNNEL_CLEAR_MS);
     again.client.close();
     b.client.close();
   });
@@ -479,6 +482,160 @@ describe("the object starting", () => {
     expect(await runAlarm(v.stub)).toBe(true);
     expect(await row(v, "gone")).toBeNull();
     expect(await handleCount(v, "gone")).toBe(0);
+  });
+});
+
+describe("the alarm that clears the records of names left (#896)", () => {
+  const MINUTE_MS = 60_000;
+
+  /** The names the Volume has a record of a file leaving. */
+  function left(v: Volume): Promise<string[]> {
+    return runInDurableObject(v.stub, (_, state) =>
+      state.storage.sql.exec<{ name: string }>("SELECT name_key AS name FROM tunnels ORDER BY left_ns").toArray().map((r) => r.name),
+    );
+  }
+
+  /** Creates `name` in `v`, in its Session `s`, and deletes it. */
+  async function leave(v: Volume, s: Started, name: string): Promise<void> {
+    const doc = await openDoc(s.client, name);
+    expect(codeOf(await s.client.call({ case: "release", value: { handle: doc.handle } }))).toBe("ok");
+    expect(codeOf(await s.client.call({ case: "unlink", value: { folder: 1n, name } }))).toBe("ok");
+    // The object pushes, and sets the alarm, after it replies.
+    await vi.waitFor(async () => {
+      expect(await alarm(v)).not.toBeNull();
+    });
+  }
+
+  it("keeps each for an hour, clears them at most once an hour, and leaves none pending on a quiet Volume", async () => {
+    const began = Date.now();
+    vi.useFakeTimers({ toFake: ["Date"], now: began });
+    const v = volume();
+    const s = await start(v);
+    await leave(v, s, "a");
+    expect(await alarm(v)).toBe(began + 120 * MINUTE_MS);
+    vi.setSystemTime(began + 30 * MINUTE_MS);
+    await leave(v, s, "b");
+    vi.setSystemTime(began + 90 * MINUTE_MS);
+    await leave(v, s, "c");
+    // Neither moved it.
+    expect(await alarm(v)).toBe(began + 120 * MINUTE_MS);
+    expect(await left(v)).toEqual(["A", "B", "C"]);
+
+    vi.setSystemTime(began + 120 * MINUTE_MS);
+    expect(await runAlarm(v.stub)).toBe(true);
+    expect(await left(v)).toEqual(["C"]);
+    expect(await alarm(v)).toBe(began + 210 * MINUTE_MS);
+    // One for something else before then doesn't clear them, or move the next.
+    vi.setSystemTime(began + 160 * MINUTE_MS);
+    expect(await runAlarm(v.stub)).toBe(true);
+    expect(await left(v)).toEqual(["C"]);
+    expect(await alarm(v)).toBe(began + 210 * MINUTE_MS);
+    vi.setSystemTime(began + 210 * MINUTE_MS);
+    expect(await runAlarm(v.stub)).toBe(true);
+    expect(await left(v)).toEqual([]);
+    expect(await alarm(v)).toBeNull();
+
+    // The next name left sets it again.
+    await leave(v, s, "d");
+    expect(await alarm(v)).toBe(began + 330 * MINUTE_MS);
+    s.client.close();
+  });
+
+  it("is kept when a resume ends a grace that was due first", async () => {
+    const began = Date.now();
+    vi.useFakeTimers({ toFake: ["Date"], now: began });
+    const v = volume();
+    const s = await start(v);
+    await leave(v, s, "a");
+    const doc = await openDoc(s.client, "doc.docx");
+    s.client.drop();
+    const grace = await inGrace(v, s.session);
+    await vi.waitFor(async () => {
+      expect(await alarm(v)).toBe(grace.graceUntil);
+    });
+    const again = await start(v, { session: s.session, secret: s.secret, handles: [doc.handle] });
+    expect(again.resumed).toBe(true);
+    await vi.waitFor(async () => {
+      expect(await alarm(v)).toBe(began + 120 * MINUTE_MS);
+    });
+    again.client.close();
+  });
+
+  it("is set as the object starts, for records left without one, by the age of the oldest", async () => {
+    const MINUTE_NS = 60_000_000_000n;
+    const v = volume();
+    const now = Date.now();
+    await runInDurableObject(v.stub, (_, state) => {
+      const at = (minutes: bigint): string => (BigInt(now) * 1_000_000n - minutes * MINUTE_NS).toString();
+      state.storage.sql.exec(
+        `INSERT INTO tunnels (parent, name_key, lineage, left_ns, ino)
+         VALUES (1, 'NEW', 7, CAST(? AS INTEGER), 7), (1, 'AGED', 8, CAST(? AS INTEGER), 8)`,
+        at(5n),
+        at(59n),
+      );
+    });
+    expect(await alarm(v)).toBeNull();
+    await evictDurableObject(v.stub);
+    expect(await alarm(v)).toBe(now + 61 * MINUTE_MS);
+  });
+
+  it("clears records already past due soon after the object starts", async () => {
+    const v = volume();
+    await runInDurableObject(v.stub, (_, state) => {
+      state.storage.sql.exec("INSERT INTO tunnels (parent, name_key, lineage, left_ns, ino) VALUES (1, 'OLD', 7, 1, 7)");
+    });
+    await evictDurableObject(v.stub);
+    // The alarm goes off by itself.
+    await vi.waitFor(async () => {
+      expect(await left(v)).toEqual([]);
+      expect(await alarm(v)).toBeNull();
+    });
+  });
+
+  it("is tried again at the next name left, if setting it failed", async () => {
+    const v = volume();
+    const s = await start(v);
+    const failed = await runInDurableObject(v.stub, (_, { storage }) => {
+      vi.spyOn(storage, "setAlarm").mockRejectedValueOnce(new Error("no alarm"));
+      return storage.getAlarm();
+    });
+    expect(failed).toBeNull();
+    for (const name of ["a", "b"]) {
+      const doc = await openDoc(s.client, name);
+      expect(codeOf(await s.client.call({ case: "release", value: { handle: doc.handle } }))).toBe("ok");
+      expect(codeOf(await s.client.call({ case: "unlink", value: { folder: 1n, name } }))).toBe("ok");
+    }
+    await vi.waitFor(async () => {
+      expect(await alarm(v)).not.toBeNull();
+    });
+    s.client.close();
+  });
+
+  it("is set for a minute later if the clearing fails, rather than the alarm failing", async () => {
+    const began = Date.now();
+    vi.useFakeTimers({ toFake: ["Date"], now: began });
+    const v = volume();
+    const s = await start(v);
+    await leave(v, s, "a");
+    vi.setSystemTime(began + 120 * MINUTE_MS);
+    const restore = await runInDurableObject(v.stub, (_, { storage: { sql } }) => {
+      const exec = sql.exec.bind(sql);
+      const spy = vi.spyOn(sql, "exec").mockImplementation((query: string, ...bindings: unknown[]) => {
+        if (query.startsWith("DELETE FROM tunnels")) {
+          throw new Error("no clearing");
+        }
+        return exec(query, ...bindings);
+      });
+      return () => { spy.mockRestore(); };
+    });
+    expect(await runAlarm(v.stub)).toBe(true);
+    expect(await alarm(v)).toBe(began + 121 * MINUTE_MS);
+    restore();
+    vi.setSystemTime(began + 121 * MINUTE_MS);
+    expect(await runAlarm(v.stub)).toBe(true);
+    expect(await left(v)).toEqual([]);
+    expect(await alarm(v)).toBeNull();
+    s.client.close();
   });
 });
 

@@ -3,10 +3,10 @@ import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { Disposition, Want } from "../src/gen/flarefs/v1/flarefs_pb";
 import { deletedFiles } from "../src/volume/content";
-import { keptGeneration, type Deleted } from "../src/volume/history";
+import { keptGeneration, lineageOf, tunneledFrom, type Deleted } from "../src/volume/history";
 import { MIGRATIONS, migrate, type Migration } from "../src/volume/schema";
 import { ALL } from "../src/volume/share";
-import { open, release, setDelete, unlink } from "../src/volume/volume";
+import { open, posixRename, release, setDelete, unlink } from "../src/volume/volume";
 
 // Two test steps after the real ones, which the object has already applied
 // when it started. They're applied only to objects that are never restarted,
@@ -132,6 +132,47 @@ describe("step 29, files deleted without being saved", () => {
       return { applied, listed: deletedFiles(sql, { prefix: [], limit: 0, afterDeletedNs: 0n, afterId: 0 }).files.map((f) => f.path) };
     });
     expect(result).toEqual({ applied: MIGRATIONS.length - 28, listed: [["old"]] });
+  });
+});
+
+describe("step 30, names left without reading the rest", () => {
+  it("still leads to a history from a deleted file that shared it, and left the name its first file had", async () => {
+    const stub = env.VOLUMES.get(env.VOLUMES.newUniqueId());
+    const lineage = await runInDurableObject(stub, async (_, { storage }) => {
+      const { sql } = storage;
+      await storage.deleteAll();
+      migrate(storage, MIGRATIONS.slice(0, 29));
+      // File 7 was renamed from "first" to "second", then file 9 took "first" and its history, and was deleted.
+      sql.exec("INSERT INTO inodes (ino, type, btime_ns, mtime_ns, ctime_ns) VALUES (7, 1, 1, 2, 3), (8, 1, 1, 2, 3)");
+      sql.exec("INSERT INTO dirents (parent, name_key, name, ino) VALUES (1, 'SECOND', 'second', 7), (1, 'DOC', 'doc', 8)");
+      sql.exec("INSERT INTO tunnels (parent, name_key, lineage, left_ns, ino) VALUES (1, 'FIRST', 7, 3, 9)");
+      migrate(storage, MIGRATIONS);
+      posixRename(sql, { session: "a", folder: 1, name: "second", toFolder: 1, toName: "doc" }, 4n);
+      return tunneledFrom(sql, 9);
+    });
+    expect(lineage).toBe(8);
+  });
+
+  it("still passes on the history of a file renamed before it, once that has joined another's", async () => {
+    const stub = env.VOLUMES.get(env.VOLUMES.newUniqueId());
+    const result = await runInDurableObject(stub, async (_, { storage }) => {
+      const { sql } = storage;
+      await storage.deleteAll();
+      migrate(storage, MIGRATIONS.slice(0, 29));
+      // File 7 was just renamed from "first" to "second", and file 8 is "doc".
+      sql.exec("INSERT INTO inodes (ino, type, btime_ns, mtime_ns, ctime_ns) VALUES (7, 1, 1, 2, 3), (8, 1, 1, 2, 3)");
+      sql.exec("INSERT INTO dirents (parent, name_key, name, ino) VALUES (1, 'SECOND', 'second', 7), (1, 'DOC', 'doc', 8)");
+      sql.exec("INSERT INTO tunnels (parent, name_key, lineage, left_ns, ino) VALUES (1, 'FIRST', 7, 3, 7)");
+      const applied = migrate(storage, MIGRATIONS);
+      posixRename(sql, { session: "a", folder: 1, name: "second", toFolder: 1, toName: "doc" }, 4n);
+      const made = open(
+        sql,
+        { session: "a", path: ["first"], disposition: Disposition.CREATE, want: Want.FILE, attributes: 0, access: ALL, share: ALL, posix: false },
+        5n,
+      );
+      return { applied, lineage: lineageOf(sql, made.entry.id) };
+    });
+    expect(result).toEqual({ applied: MIGRATIONS.length - 29, lineage: 8 });
   });
 });
 
