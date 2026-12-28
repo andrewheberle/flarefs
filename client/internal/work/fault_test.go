@@ -10,16 +10,11 @@ import (
 	"time"
 )
 
-// tornTailBug is a bug these tests found: after a write or truncation
-// that tore a block past the old end, and that the clean-up couldn't cut
-// back, a torn part too short to be a block stays in the file past the
-// Copy's size. An ordinary Copy's snapshots then copy it, and fail to
-// open; a sparse Copy that grows over it takes it for a block written,
-// which doesn't open.
-const tornTailBug = "a torn tail too short for a block stays in the file past the Copy's size"
-
 // errFault is the error a diskFault fails a change with.
 var errFault = errors.New("the disk failed, as the test asked")
+
+// errReplyLost is the error of a Commit whose reply a test loses.
+var errReplyLost = errors.New("the reply was lost, as the test asked")
 
 // diskFault fails changes to a Copy's content file, as a full or failing
 // disk does, through its sealedFile's fault. Writes and truncations are
@@ -36,6 +31,10 @@ type diskFault struct {
 	// thenAll fails every change after the first that fails, so the
 	// clean-up after it fails too.
 	thenAll bool
+	// noCuts fails every truncation, but no write for it, so the clean-up
+	// after a write that fails puts back the blocks it can, and can't cut
+	// the file back.
+	noCuts bool
 
 	writes, truncations int
 	failed              bool
@@ -58,6 +57,8 @@ func (d *diskFault) change(c fileChange) (int, error) {
 func (d *diskFault) decide(c fileChange) (int, error) {
 	switch {
 	case d.thenAll && d.failed:
+		return 0, errFault
+	case d.noCuts && c.truncate:
 		return 0, errFault
 	case c.truncate && d.truncation == d.truncations:
 		return 0, errFault
@@ -135,8 +136,8 @@ func (c cutShort) apply(m *model) ([]byte, error) {
 }
 
 // writeAndCommit checks that m's Copy, after a change that failed, can be
-// committed as it is, which copies the content file as the failure left
-// it, then written, across its last block and past its end, and committed
+// committed as it is, whatever the failure left in the content file, then
+// written, across its last block and past its end, and committed
 // again.
 func writeAndCommit(m *model) {
 	m.t.Helper()
@@ -295,13 +296,11 @@ func TestSparseChangeFails(t *testing.T) {
 // cleanupFails is a change to a Copy that the disk cuts short at limit,
 // after which every change fails, so the clean-up after it does too. size
 // is what the Copy holds after, its whole blocks within the file as the
-// failure left it, and torn the blocks that the failure tore.
+// failure left it, and torn the blocks within size that the failure tore.
 type cleanupFails struct {
 	cutShort
 	size int64
 	torn []int64
-	// bug, if set, is why the case fails for now: it's skipped.
-	bug string
 }
 
 // checkCleanupFails makes the change c to m's Copy, which must fail, with
@@ -351,34 +350,30 @@ func checkCleanupFails(t *testing.T, m *model, c cleanupFails) {
 
 // TestCopyCleanupFails checks an ordinary Copy whose change the disk cut
 // short, and that it then can't put back or cut back, takes its size from
-// the file, and is committed once the blocks it tore are written again. A
-// last block torn at a size a block can have is taken for one, which
-// doesn't open.
+// the file, if its old last block was written again longer, and is committed
+// once the blocks it tore within its old size are written again. A last
+// block torn past its old size is left out, at whatever size it was torn.
 func TestCopyCleanupFails(t *testing.T) {
 	const size = copyCutSize
 	for _, c := range []cleanupFails{
 		// Blocks 10 and 11 written whole, and 12 torn 1000 bytes into its
-		// slot: a size a last block can have, so it's taken for one.
-		{cutShort: cutShort{name: "adding", write: fill(9, 3*blockSize), at: size, limit: slotAt(12) + 1000}, size: 12*blockSize + 1000 - sealOverhead, torn: []int64{12}},
+		// slot: a size a last block can have, but it doesn't open.
+		{cutShort: cutShort{name: "adding", write: fill(9, 3*blockSize), at: size, limit: slotAt(12) + 1000}, size: 12 * blockSize},
 		// Block 12 torn 10 bytes into its slot: too few for a block.
-		// The file keeps the 10 bytes past the Copy's size, so every
-		// snapshot of it fails to open, until it's cut or grown.
-		{cutShort: cutShort{name: "adding, torn too short for a block", write: fill(9, 3*blockSize), at: size, limit: slotAt(12) + 10}, size: 12 * blockSize,
-			bug: tornTailBug},
+		// The file keeps the 10 bytes past the Copy's size, which no
+		// snapshot may copy.
+		{cutShort: cutShort{name: "adding, torn too short for a block", write: fill(9, 3*blockSize), at: size, limit: slotAt(12) + 10}, size: 12 * blockSize},
 		// Blocks 10 and 11 written whole, and cut short between 11 and 12.
 		{cutShort: cutShort{name: "adding, between two blocks", write: fill(9, 3*blockSize), at: size, limit: slotAt(12)}, size: 12 * blockSize},
 		// The gap's zeros, written from block 10, torn 500 bytes into
 		// block 13's slot.
-		{cutShort: cutShort{name: "past the end, inside the gap", write: fill(9, 2*blockSize), at: size + 5*blockSize + 7, limit: slotAt(13) + 500}, size: 13*blockSize + 500 - sealOverhead, torn: []int64{13}},
+		{cutShort: cutShort{name: "past the end, inside the gap", write: fill(9, 2*blockSize), at: size + 5*blockSize + 7, limit: slotAt(13) + 500}, size: 13 * blockSize},
 		{cutShort: cutShort{name: "overwriting part of a block", write: fill(9, 10), at: 100, limit: slotAt(0) + 1000}, size: size, torn: []int64{0}},
 		// The second step of zeros is torn in block 266, at a size a last
 		// block can have.
-		{cutShort: cutShort{name: "growing", truncate: size + 3<<20 + 77, limit: storedSize(size + 1<<20 + 3000)}, size: size + 1<<20 + 3000, torn: []int64{266}},
+		{cutShort: cutShort{name: "growing", truncate: size + 3<<20 + 77, limit: storedSize(size + 1<<20 + 3000)}, size: 266 * blockSize},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if c.bug != "" {
-				t.Skip(c.bug)
-			}
 			checkCleanupFails(t, copyCutModel(t), c)
 		})
 	}
@@ -402,9 +397,7 @@ func TestSparseCleanupFails(t *testing.T) {
 		{cleanupFails: cleanupFails{cutShort: cutShort{name: "past the end", write: fill(9, 2*blockSize), at: size + 5*blockSize + 7, limit: slotAt(514)}, size: 513 * blockSize}, tail: true},
 		{cleanupFails: cleanupFails{cutShort: cutShort{name: "first write to a block partly covered", write: randomBytes(10, 2), at: k*blockSize + 100, limit: slotAt(k) + 1000}, size: size, torn: []int64{k}}},
 		// Blocks 512 and 513 written whole, and 514 torn, past the end. Its
-		// 10 bytes stay in the file (tornTailBug), but a sparse Copy's
-		// snapshot copies its blocks, not the file, and the later write
-		// covers block 514 whole: only growing over it shows them.
+		// 10 bytes stay in the file until it next grows.
 		{cleanupFails: cleanupFails{cutShort: cutShort{name: "adding to a last block written", write: fill(9, 3*blockSize), at: size, limit: slotAt(514) + 10}, size: 514 * blockSize}, tail: true},
 		{cleanupFails: cleanupFails{cutShort: cutShort{name: "growing", truncate: size + 3<<20 + 77, limit: storedSize(size) + 5000}, size: size}},
 	} {
@@ -418,7 +411,7 @@ func TestSparseCleanupFails(t *testing.T) {
 	}
 }
 
-// faultSize is the size of the Copies faultModels make.
+// faultSize is the size of the Copies the truncation and State tests change.
 const faultSize = 8<<20 + 100
 
 // A faultKind is a kind of Copy faultModels makes.
@@ -431,26 +424,247 @@ const (
 	sparseTailCopy
 )
 
-// faultModel makes a Copy of a faultKind, of faultSize.
+// faultModel makes a Copy of a faultKind.
 type faultModel struct {
 	kind faultKind
 	name string
 	new  func(t *testing.T) *model
 }
 
-// faultModels are the Copies the truncation and State tests change.
-func faultModels() []faultModel {
+// faultModels are the Copies the notCutBack, truncation and State tests
+// change, of size bytes.
+func faultModels(size int) []faultModel {
 	return []faultModel{
 		{ordinaryCopy, "ordinary", func(t *testing.T) *model {
-			b := randomBytes(faultSize, 1)
+			b := randomBytes(size, 1)
 			return &model{t: t, c: cleanCopyFrom(t, b, chunkOf(t, b)), b: slices.Clone(b)}
 		}},
-		{sparseCopy, "sparse", func(t *testing.T) *model { return sparseModel(t, randomBytes(faultSize, 1)) }},
+		{sparseCopy, "sparse", func(t *testing.T) *model { return sparseModel(t, randomBytes(size, 1)) }},
 		{sparseTailCopy, "sparse, last block written", func(t *testing.T) *model {
-			m := sparseModel(t, randomBytes(faultSize, 1))
-			m.write(fill(8, 10), faultSize-50)
+			m := sparseModel(t, randomBytes(size, 1))
+			m.write(fill(8, 10), int64(size)-50)
 			return m
 		}},
+	}
+}
+
+// notCutBackSize is the size of the Copies the notCutBack tests change,
+// whose last block is of 100 bytes.
+const notCutBackSize = 64*blockSize + 100
+
+// notCutBack is an append to a Copy of notCutBackSize that the disk tears, and
+// whose file then can't be cut back.
+type notCutBack struct {
+	name string
+	// into is how far into the second block past the old last one the
+	// write is torn.
+	into int64
+	// onlyCut says only the cut fails, and not the rest of the clean-up.
+	onlyCut bool
+}
+
+// notCutBacks are the ways it goes: all the clean-up failing, with the
+// torn part too short for a block, or as long as a last block can be, and
+// only the cut failing.
+func notCutBacks() []notCutBack {
+	return []notCutBack{
+		{"torn too short for a block", 10, false},
+		{"torn at a size a block can have", 1000, false},
+		{"only the cut failing", 1000, true},
+	}
+}
+
+// make makes one of mc's Copies and the append to it, which must fail, and
+// checks what the Copy holds after: what it held, and if its old last block
+// couldn't be put back, the blocks the append wrote whole.
+func (c notCutBack) make(t *testing.T, mc faultModel) *model {
+	t.Helper()
+	m := mc.new(t)
+	const last = notCutBackSize / blockSize
+	// Changes not yet committed, which the failure must not lose. A sparse
+	// Copy's last block stays one never written here.
+	m.write(fill(4, 20), 100)
+	if mc.kind != sparseCopy {
+		m.write(fill(4, 20), notCutBackSize-20)
+	}
+	restore := injectFault(m, &diskFault{limit: slotAt(last+2) + c.into, thenAll: !c.onlyCut, noCuts: c.onlyCut})
+	_, err := m.c.WriteAt(t.Context(), fill(9, 3*blockSize), notCutBackSize)
+	restore()
+	if !errors.Is(err, errFault) {
+		t.Fatalf("the write failed with %v, want the disk's error", err)
+	}
+	if !c.onlyCut {
+		m.b = append(m.b, fill(9, (last+2)*blockSize-notCutBackSize)...)
+	}
+	m.check()
+	return m
+}
+
+// TestNotCutBack checks a Copy whose file couldn't be cut back after an
+// append the disk tore: it can be committed as it is, and written, grown and
+// made shorter, before a Commit or after one, with a grown part reading as
+// zeros.
+func TestNotCutBack(t *testing.T) {
+	for _, c := range notCutBacks() {
+		for _, mc := range faultModels(notCutBackSize) {
+			for _, next := range []struct {
+				name string
+				do   func(m *model)
+			}{
+				{"adding", func(m *model) { m.write(fill(5, 100), int64(len(m.b))) }},
+				{"writing past the end", func(m *model) { m.write(fill(5, 100), int64(len(m.b))+2*blockSize+50) }},
+				{"growing inside a block", func(m *model) { m.truncate(int64(len(m.b)) + 50) }},
+				{"growing", func(m *model) { m.truncate(int64(len(m.b)) + 5*blockSize + 77) }},
+				{"shrinking", func(m *model) { m.truncate(int64(len(m.b)) - 50) }},
+				{"shrinking, then growing", func(m *model) {
+					size := int64(len(m.b))
+					m.truncate(size - 2*blockSize)
+					m.truncate(size + 3*blockSize)
+				}},
+				{"writing inside", func(m *model) { m.write(fill(5, 100), int64(len(m.b))-100) }},
+			} {
+				for _, committed := range []bool{false, true} {
+					name := next.name
+					if committed {
+						name += " after a Commit"
+					}
+					t.Run(c.name+"/"+mc.name+"/"+name, func(t *testing.T) {
+						m := c.make(t, mc)
+						if committed {
+							m.commit()
+							m.check()
+						}
+						next.do(m)
+						m.check()
+						m.commit()
+						writeAndCommit(m)
+					})
+				}
+			}
+		}
+	}
+}
+
+// TestNotCutBackAgain checks a Copy whose file couldn't be cut back, and
+// can't be before it next grows either: the write or growth fails, and
+// changes nothing. A write within the Copy's size doesn't need the cut, nor
+// does a Commit.
+func TestNotCutBackAgain(t *testing.T) {
+	for _, c := range notCutBacks() {
+		for _, mc := range faultModels(notCutBackSize) {
+			t.Run(c.name+"/"+mc.name, func(t *testing.T) {
+				m := c.make(t, mc)
+				size := int64(len(m.b))
+				for _, grow := range []struct {
+					name string
+					do   func() error
+				}{
+					{"adding", func() error { _, err := m.c.WriteAt(t.Context(), fill(5, 100), size); return err }},
+					{"writing past the end", func() error { _, err := m.c.WriteAt(t.Context(), fill(5, 100), size+3*blockSize); return err }},
+					{"writing across the end", func() error { _, err := m.c.WriteAt(t.Context(), fill(5, 100), size-50); return err }},
+					{"growing", func() error { return m.c.Truncate(t.Context(), size+3*blockSize) }},
+				} {
+					restore := injectFault(m, &diskFault{truncation: 1})
+					err := grow.do()
+					restore()
+					if !errors.Is(err, errFault) {
+						t.Fatalf("%s failed with %v, want the disk's error", grow.name, err)
+					}
+					m.check()
+				}
+				restore := injectFault(m, &diskFault{truncation: 1})
+				m.write(fill(5, 10), size-10)
+				restore()
+				restore = injectFault(m, &diskFault{truncation: 1})
+				m.commit()
+				restore()
+				m.check()
+				writeAndCommit(m)
+			})
+		}
+	}
+}
+
+// TestNotCutBackThenTorn checks a write within the size of a Copy whose
+// file couldn't be cut back, that tears its last block and can't be cleaned
+// up either, doesn't take what's left past the Copy's end for content.
+func TestNotCutBackThenTorn(t *testing.T) {
+	for _, mc := range faultModels(notCutBackSize) {
+		t.Run(mc.name, func(t *testing.T) {
+			const last = notCutBackSize / blockSize
+			m := notCutBack{into: 1000, onlyCut: true}.make(t, mc)
+			restore := injectFault(m, &diskFault{limit: slotAt(last) + 50, noCuts: true})
+			_, err := m.c.WriteAt(t.Context(), fill(6, notCutBackSize-last*blockSize), last*blockSize)
+			restore()
+			if !errors.Is(err, errFault) {
+				t.Fatalf("the write failed with %v, want the disk's error", err)
+			}
+			if size, _, _ := m.c.Stat(); size != notCutBackSize {
+				t.Fatalf("the Copy is %d bytes after the failure, want %d as before", size, notCutBackSize)
+			}
+			// Written again whole, as its old content isn't known.
+			m.write(fill(7, notCutBackSize-last*blockSize), last*blockSize)
+			m.check()
+			writeAndCommit(m)
+		})
+	}
+}
+
+// TestNotCutBackThenStopped checks a Copy whose file couldn't be cut back,
+// is recovered as it was if the client stops after a write or a Commit that
+// came once the disk worked again: what was left past its end is gone.
+func TestNotCutBackThenStopped(t *testing.T) {
+	for _, c := range notCutBacks() {
+		for _, mc := range faultModels(notCutBackSize) {
+			for _, stop := range []struct {
+				name string
+				do   func(m *model)
+			}{
+				{"after a write", func(m *model) { m.write(fill(5, 10), 0) }},
+				{"before a Commit's reply", func(m *model) {
+					if err := m.c.Commit(m.t.Context(), nil, func(io.ReaderAt, int64, []Piece, State) (uint64, error) {
+						return 0, errReplyLost
+					}); !errors.Is(err, errReplyLost) {
+						m.t.Fatalf("the Commit failed with %v, want its reply lost", err)
+					}
+				}},
+				{"after a Commit and a write", func(m *model) {
+					m.commit()
+					m.write(fill(5, 10), 0)
+				}},
+				{"after a Commit and a write, with cuts failing again", func(m *model) {
+					m.commit()
+					defer injectFault(m, &diskFault{noCuts: true})()
+					m.write(fill(5, 10), 0)
+				}},
+			} {
+				t.Run(c.name+"/"+mc.name+"/"+stop.name, func(t *testing.T) {
+					m := c.make(t, mc)
+					stop.do(m)
+					m.c.dir.Close()
+					d, err := openKeyed(m.c.dir.root)
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(d.Close)
+					if m.store != nil {
+						d.SetSources(m.store.sources, nil)
+					}
+					l, err := d.OpenLeftover(t.Context(), State{ID: 1})
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer func() { _ = l.Close() }()
+					got := make([]byte, l.Size())
+					if _, err := l.ReadAt(got, 0); err != nil && !errors.Is(err, io.EOF) {
+						t.Fatal(err)
+					}
+					if l.Lost() != 0 || !bytes.Equal(got, m.b) {
+						t.Errorf("recovered %d bytes, with %d blocks lost, want the Copy's %d and none", len(got), l.Lost(), len(m.b))
+					}
+				})
+			}
+		}
 	}
 }
 
@@ -487,7 +701,7 @@ func TestTruncateFails(t *testing.T) {
 		{"growing, a later write", size + 3<<20 + 77, diskFault{write: 2}, []faultKind{ordinaryCopy}},
 		{"growing, the truncation", size + 3<<20 + 77, diskFault{truncation: 1}, []faultKind{sparseCopy, sparseTailCopy}},
 	} {
-		for _, mc := range faultModels() {
+		for _, mc := range faultModels(faultSize) {
 			if !slices.Contains(c.on, mc.kind) {
 				continue
 			}
@@ -520,31 +734,24 @@ func TestTruncateFails(t *testing.T) {
 // write the block it cut short, leaves the Copy at the whole blocks it
 // kept, with the written time moved, reads zeros past them once it grows,
 // and can be committed. With the disk failing on, cutting back the block
-// partly written fails too, and the Copy takes its size from the file.
+// partly written fails too, and what was written of it is left out.
 func TestTruncateTailFails(t *testing.T) {
 	const size = faultSize
 	const kept = 5 << 20
 	for _, c := range []struct {
 		name  string
 		fault diskFault
-		// bugs are why the case fails for now, by kind of Copy: it's
-		// skipped.
-		bugs map[faultKind]string
 	}{
-		{"failing whole", diskFault{write: 1}, nil},
-		{"cut short", diskFault{limit: storedSize(kept) + 50}, nil},
-		{"failing whole, and not cut back", diskFault{write: 1, thenAll: true}, nil},
-		// The torn bytes stay in the file past the Copy's size, so a
-		// sparse Copy that grows takes them for a block written.
-		{"cut short, and not cut back", diskFault{limit: storedSize(kept) + 10, thenAll: true}, map[faultKind]string{
-			sparseCopy: tornTailBug, sparseTailCopy: tornTailBug,
-		}},
+		{"failing whole", diskFault{write: 1}},
+		{"cut short", diskFault{limit: storedSize(kept) + 50}},
+		{"failing whole, and not cut back", diskFault{write: 1, thenAll: true}},
+		// The torn bytes stay in the file past the Copy's size, until it
+		// next grows.
+		{"cut short, and not cut back", diskFault{limit: storedSize(kept) + 10, thenAll: true}},
+		{"cut short at a size a block can have, and not cut back", diskFault{limit: storedSize(kept) + 50, thenAll: true}},
 	} {
-		for _, mc := range faultModels() {
+		for _, mc := range faultModels(faultSize) {
 			t.Run(c.name+"/"+mc.name, func(t *testing.T) {
-				if bug := c.bugs[mc.kind]; bug != "" {
-					t.Skip(bug)
-				}
 				m := mc.new(t)
 				m.write(m.b[:1], 0)
 				before := writtenTime(m)
@@ -596,7 +803,7 @@ func blockStateSaves(t *testing.T, m *model) func() {
 // can't be saved after fails, with the Copy reading the same. Either way,
 // once the State can be saved, it can be written and committed.
 func TestStateSaveFails(t *testing.T) {
-	for _, mc := range faultModels() {
+	for _, mc := range faultModels(faultSize) {
 		// A Copy written already has no first write.
 		if mc.kind != sparseTailCopy {
 			t.Run("before the first write/"+mc.name, func(t *testing.T) {
