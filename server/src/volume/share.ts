@@ -60,7 +60,7 @@ export function effectiveAccess(access: number, disposition: Disposition): numbe
       return access & ALL;
     default: {
       const unhandled: never = disposition;
-      throw new Refusal(Code.BAD_MESSAGE, `unknown disposition ${String(unhandled)}`);
+      throw new Refusal(Code.INVALID_ARGUMENT, `unknown disposition ${String(unhandled)}`);
     }
   }
 }

@@ -176,7 +176,7 @@ describe("an Open with an unknown disposition", () => {
     const refused = await client.call({ case: "open", value: { path, disposition } });
     const next = await client.call({ case: "open", value: { path, disposition: Disposition.CREATE } });
     client.close();
-    expect(refused.result).toMatchObject({ case: "error", value: { code: Code.BAD_MESSAGE } });
+    expect(refused.result).toMatchObject({ case: "error", value: { code: Code.INVALID_ARGUMENT } });
     // CREATE refuses a name that exists, so the refused Open created nothing.
     expect(next.result).toMatchObject({ case: "open", value: { created: true } });
   });
