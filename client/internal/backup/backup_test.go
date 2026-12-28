@@ -1197,9 +1197,7 @@ func TestFirstAnswerCutShort(t *testing.T) {
 					t.Errorf("it gave up after %v, want about 10m", took)
 				}
 				// The first try took 41 seconds of the 10 minutes.
-				_, first, _ := strings.Cut(f.log.String(), "a request to the server failed")
-				first, _, _ = strings.Cut(first, "\n")
-				if !strings.Contains(first, "trying again") || !strings.Contains(first, "for_up_to=9m19s") {
+				if w := f.retryWarnings(); len(w) == 0 || w[0].left != 9*time.Minute+19*time.Second {
 					t.Errorf("want a warning that it tries again for up to 9m19s:\n%s", f.log.String())
 				}
 				if f.warnings() != tt.warnings {
@@ -1291,9 +1289,9 @@ func TestTwoOutages(t *testing.T) {
 	}
 }
 
-// outageClient returns a client that sends its requests through n, and logs
+// clientOver returns a client that sends its requests through n, and logs
 // to f.
-func (f *fixture) outageClient(n *network) *client {
+func (f *fixture) clientOver(n *network) *client {
 	f.t.Helper()
 	c, _, err := newClient(f.cfg.Server, "dev", testServiceKey, 1, f.cfg.Logger)
 	if err != nil {
@@ -1309,7 +1307,7 @@ func TestHalfOfRequestsRefused(t *testing.T) {
 	f := newFixture(t)
 	synctest.Test(t, func(t *testing.T) {
 		f.t = t
-		c := f.outageClient(&network{handler: func(http.ResponseWriter, *http.Request) {}, fault: func(_ int, r *http.Request) (*http.Response, error) {
+		c := f.clientOver(&network{handler: func(http.ResponseWriter, *http.Request) {}, fault: func(_ int, r *http.Request) (*http.Response, error) {
 			if err := sleep(r.Context(), time.Second); err != nil {
 				return nil, err
 			}
@@ -1354,7 +1352,7 @@ func TestAnswerBetweenFailures(t *testing.T) {
 			f := newFixture(t)
 			synctest.Test(t, func(t *testing.T) {
 				f.t = t
-				c := f.outageClient(&network{
+				c := f.clientOver(&network{
 					handler: func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(tt.status) },
 					fault: func(n int, r *http.Request) (*http.Response, error) {
 						if n == 2 || n == 4 {
