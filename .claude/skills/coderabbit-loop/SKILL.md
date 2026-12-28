@@ -62,7 +62,7 @@ Read the code involved, its callers and tests, and whatever the project says abo
 It is the maintainer's decision when:
 
 - the finding is valid, but leaving the gap could be acceptable;
-- it is valid but belongs in a follow-up issue, being older than this PR or much larger than it;
+- it is valid but older than this PR, or much larger than it. Suggest fixing it here if it's small and in what the PR already changes, and a follow-up issue if not;
 - fixing it means choosing between designs, or changing a public interface, stored data, a security trade-off or a documented decision;
 - CodeRabbit still disagrees after you have declined with evidence, or a third fix for the same thread hasn't satisfied it. More rounds won't settle that.
 
