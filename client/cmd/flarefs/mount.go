@@ -390,7 +390,7 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 	if cfg.service != nil {
 		cfg.keys = &serviceKeySource{key: cfg.service.key, onRefused: func(err error) {
 			sessions.keyRefused()
-			logger.Error("the service key was refused: the mount refuses every call, and unmounts once its files are closed", slog.Any("err", err))
+			logger.Error("the service key was refused: unmounting, and refusing every call until then", slog.Any("err", err))
 			cancel(err)
 		}}
 	}
@@ -543,8 +543,8 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 	err = sessions.start(ctx)
 	// Even if a Session was opened, the service key may have been refused
 	// since, and then there's no use in mounting.
-	if cause := refusedCredentials(ctx); cause != nil {
-		return cause
+	if refused := cfg.keys.err(); refused != nil {
+		return refused
 	}
 	if err != nil {
 		return err
@@ -555,7 +555,9 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 		return err
 	}
 	unmounted = true
-	return refusedCredentials(ctx)
+	// Not from ctx's cause, as the mount may have been stopped before the key
+	// was refused, with files in use holding up the unmount.
+	return cfg.keys.err()
 }
 
 // keepListings keeps the folder listings for the next mount (ADR 0048).

@@ -564,24 +564,38 @@ func TestMountKeyRefused(t *testing.T) {
 
 // TestMountKeyRefusedClosesSession checks that a Session still up as the
 // service key is refused, as by a chunk request, is closed while files hold up
-// the unmount.
+// the unmount, that no request is then sent with the key, and that the mount
+// exits as it should, all even if it was stopped before.
 func TestMountKeyRefusedClosesSession(t *testing.T) {
-	m := newSignedInMount(t, time.Hour)
-	m.withKey()
-	m.env.serve = func(_ context.Context, cfg mountConfig, _ *volume.Volume, _ *slog.Logger, _ opObserver) error {
-		if _, err := cfg.keys.Refresh(t.Context(), testKey); !errors.Is(err, session.ErrRejected) {
-			t.Errorf("Refresh = %v, want ErrRejected", err)
-		}
-		select {
-		case <-m.last.Load().closed:
-		case <-time.After(10 * time.Second):
-			t.Error("the Session is still open 10 s after the key was refused")
-		}
-		return nil
-	}
-	err := run(t.Context(), []string{"mount", m.f.URL, "home", "/mnt", "--cache-dir", filepath.Join(m.dir, "cache")}, m.env)
-	if exitStatus(err) != exitKeyRefused {
-		t.Errorf("mount = %v, with status %d; want %d", err, exitStatus(err), exitKeyRefused)
+	for _, stopped := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stopped before %t", stopped), func(t *testing.T) {
+			m := newSignedInMount(t, time.Hour)
+			m.withKey()
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			m.env.serve = func(ctx context.Context, cfg mountConfig, _ *volume.Volume, _ *slog.Logger, _ opObserver) error {
+				if stopped {
+					stop()
+					<-ctx.Done()
+				}
+				if _, err := cfg.keys.Refresh(t.Context(), testKey); !errors.Is(err, session.ErrRejected) {
+					t.Errorf("Refresh = %v, want ErrRejected", err)
+				}
+				if _, err := cfg.keys.Token(t.Context()); !errors.Is(err, session.ErrRejected) || !errors.Is(err, errServiceKeyRefused) {
+					t.Errorf("Token once the key was refused = %v, want ErrRejected and errServiceKeyRefused", err)
+				}
+				select {
+				case <-m.last.Load().closed:
+				case <-time.After(5 * time.Second):
+					t.Error("the Session is still open 5 s after the key was refused")
+				}
+				return nil
+			}
+			err := run(ctx, []string{"mount", m.f.URL, "home", "/mnt", "--cache-dir", filepath.Join(m.dir, "cache")}, m.env)
+			if exitStatus(err) != exitKeyRefused {
+				t.Errorf("mount = %v, with status %d; want %d", err, exitStatus(err), exitKeyRefused)
+			}
+		})
 	}
 }
 

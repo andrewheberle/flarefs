@@ -49,18 +49,21 @@ func serve(ctx context.Context, cfg mountConfig, fsys *volume.Volume, logger *sl
 const unmountRetryInterval = 2 * time.Second
 
 // unmountOnceUnused unmounts the Volume with unmount, trying again while files
-// on it are in use. It gives up once the mount has ended, which closes
-// unmounted, or ours says the folder no longer has it.
+// on it are in use, until the mount has ended, which closes unmounted. It
+// leaves the folder alone while ours says it doesn't have the mount.
 func unmountOnceUnused(unmount func() error, ours func() bool, unmounted <-chan struct{}, logger *slog.Logger, mountpoint string) {
-	for warned := false; ours(); {
-		err := unmount()
-		if err == nil {
-			return
-		}
-		if !warned {
-			warned = true
-			logger.Warn("can't unmount while files are in use: will unmount once they're closed",
-				logattr.Local("mountpoint", mountpoint), slog.Any("err", err))
+	for warned := false; ; {
+		if ours() {
+			err := unmount()
+			if err == nil {
+				return
+			}
+			if !warned {
+				warned = true
+				// fusermount's error text holds the folder's path.
+				logger.Warn("can't unmount while files are in use: will unmount once they're closed",
+					logattr.Local("mountpoint", mountpoint), logattr.Local("err", err))
+			}
 		}
 		select {
 		case <-unmounted:

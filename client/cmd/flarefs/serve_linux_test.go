@@ -11,7 +11,8 @@ import (
 )
 
 // TestUnmountOnceUnused checks that an unmount that fails is tried again
-// until it works, or there's nothing left to unmount, and warned of once.
+// until it works or the mount has ended, and warned of once, and that nothing
+// is unmounted while the folder doesn't have the mount.
 func TestUnmountOnceUnused(t *testing.T) {
 	for _, tt := range []struct {
 		name string
@@ -28,7 +29,7 @@ func TestUnmountOnceUnused(t *testing.T) {
 		{name: "in use for a while", freeAfter: time.Minute, wantWarnings: 1, wantTook: time.Minute + unmountRetryInterval},
 		{name: "unmounted from outside", freeAfter: time.Hour, endedAfter: 5 * time.Second, wantWarnings: 1, wantTook: 5 * time.Second},
 		// Another mount may be on the folder by then.
-		{name: "detached from outside, with files still in use", freeAfter: time.Hour, detachedAfter: 5 * time.Second, wantWarnings: 1, wantTook: 5*time.Second + unmountRetryInterval},
+		{name: "detached from outside, with files still in use", freeAfter: time.Hour, detachedAfter: 5 * time.Second, endedAfter: time.Minute, wantWarnings: 1, wantTook: time.Minute},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {

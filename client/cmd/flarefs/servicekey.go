@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/andrewheberle/flarefs/client/internal/backup"
 	"github.com/andrewheberle/flarefs/client/internal/session"
@@ -135,20 +136,35 @@ func cacheDirFor(dir string, fromConfig bool, creds credentials, env environment
 }
 
 // serviceKeySource hands a Session and the chunk client a service key.
-// The key can't be renewed, so a refusal is final: Refresh fails with an
-// error wrapping session.ErrRejected and errServiceKeyRefused, and calls
-// onRefused, if it's set, the first time.
+// The key can't be renewed, so a refusal is final: Refresh, and Token from
+// then on, fail with an error wrapping session.ErrRejected and
+// errServiceKeyRefused, and Refresh calls onRefused, if it's set, the first
+// time.
 type serviceKeySource struct {
 	key       string
 	onRefused func(error)
 	once      sync.Once
+	refused   atomic.Bool
+}
+
+// err returns errServiceKeyRefused once the server has refused the key, and
+// nil until then or without a key.
+func (s *serviceKeySource) err() error {
+	if s != nil && s.refused.Load() {
+		return errServiceKeyRefused
+	}
+	return nil
 }
 
 func (s *serviceKeySource) Token(context.Context) (string, error) {
+	if err := s.err(); err != nil {
+		return "", fmt.Errorf("%w: %w", session.ErrRejected, err)
+	}
 	return s.key, nil
 }
 
 func (s *serviceKeySource) Refresh(context.Context, string) (string, error) {
+	s.refused.Store(true)
 	if s.onRefused != nil {
 		s.once.Do(func() { s.onRefused(errServiceKeyRefused) })
 	}

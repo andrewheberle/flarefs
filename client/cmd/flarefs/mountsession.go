@@ -56,6 +56,9 @@ type mountSession struct {
 	wg   sync.WaitGroup
 
 	mu sync.Mutex
+	// closing is set once close has begun, which can be long after ctx has
+	// ended, as files in use can hold up the unmount.
+	closing bool
 	// checked is when the credential store was last looked at, or the
 	// sign-in ended.
 	checked time.Time
@@ -175,12 +178,14 @@ func (m *mountSession) keyRefused() {
 
 // closeSession closes the Session, if there is one, once its credential is
 // refused. It doesn't wait for that, as the call that found out is still using
-// it.
+// it. It does so even while unmounting, which files in use can hold up.
 func (m *mountSession) closeSession() {
 	if s := m.caller.s.Load(); s != nil {
 		m.mu.Lock()
 		defer m.mu.Unlock()
-		m.goLocked(func() { _ = s.Close() })
+		if !m.closing { // or close does it
+			m.wg.Go(func() { _ = s.Close() })
+		}
 	}
 }
 
@@ -209,7 +214,7 @@ func (m *mountSession) loseAccess(err error) {
 }
 
 // goLocked runs f in the background, and reports whether it does: not once
-// close has begun. m.mu is held.
+// the mount is stopping. m.mu is held.
 func (m *mountSession) goLocked(f func()) bool {
 	if m.ctx.Err() != nil {
 		return false
@@ -382,6 +387,7 @@ func (m *mountSession) askDue() bool {
 func (m *mountSession) close() *session.Session {
 	// Under mu, so nothing starts in the background once it's waited for.
 	m.mu.Lock()
+	m.closing = true
 	m.stop()
 	m.mu.Unlock()
 	m.wg.Wait()
