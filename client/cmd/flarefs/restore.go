@@ -10,6 +10,7 @@ import (
 
 	"github.com/andrewheberle/flarefs/client/internal/backup"
 	"github.com/andrewheberle/flarefs/client/internal/data"
+	"github.com/andrewheberle/flarefs/client/internal/printable"
 	"github.com/andrewheberle/simplecommand"
 	"github.com/bep/simplecobra"
 	"github.com/spf13/cobra"
@@ -210,7 +211,7 @@ func (o *restoreOutput) announce() error {
 func (o *restoreOutput) each(path []string, e backup.Entry, did backup.Action, err error) {
 	switch {
 	case err != nil:
-		if _, err := fmt.Fprintf(o.notes, "Skipped %s: %v\n", volumePath(path), err); err != nil && o.notesErr == nil {
+		if _, err := fmt.Fprintf(o.notes, "Skipped %s: %v\n", volumePath(path), printable.Error(err)); err != nil && o.notesErr == nil {
 			o.notesErr = err
 		}
 	case o.cfg.dryRun:

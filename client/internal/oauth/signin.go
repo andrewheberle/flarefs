@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/andrewheberle/flarefs/client/internal/printable"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
 )
 
@@ -94,13 +95,13 @@ func (s SignIn) Run(ctx context.Context) (_ Credential, err error) {
 	// opener can start and still fail to show one.
 	var pasted <-chan answer
 	if s.OpenBrowser != nil && s.OpenBrowser(ctx, address) == nil {
-		_, _ = fmt.Fprintf(s.Out, "Signing in in your browser. If it didn't open, go to:\n\n  %s\n\n", address)
+		_, _ = fmt.Fprintf(s.Out, "Signing in in your browser. If it didn't open, go to:\n\n  %s\n\n", printable.Line(address))
 		if s.Paste != nil {
 			_, _ = fmt.Fprint(s.Out, "Then paste here the address the browser ends on.\nAddress: ")
 			pasted = s.readPasted(ctx, state, true)
 		}
 	} else {
-		_, _ = fmt.Fprintf(s.Out, "To sign in, open this address in a browser:\n\n  %s\n\n", address)
+		_, _ = fmt.Fprintf(s.Out, "To sign in, open this address in a browser:\n\n  %s\n\n", printable.Line(address))
 		if s.Paste != nil {
 			_, _ = fmt.Fprint(s.Out, "Then paste here the address the browser ends on. It may say it can't connect; that's expected.\nAddress: ")
 			pasted = s.readPasted(ctx, state, false)

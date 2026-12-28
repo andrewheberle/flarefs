@@ -14,6 +14,7 @@ import (
 	"time"
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"github.com/andrewheberle/flarefs/client/internal/printable"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
 	"go.opentelemetry.io/otel/attribute"
 )
@@ -125,7 +126,7 @@ func (p *prune) run(ctx context.Context) error {
 	// Without its manifest, what a snapshot needs isn't known for certain.
 	if len(found.unreadable) > 0 {
 		u := found.unreadable[0]
-		return fmt.Errorf("the manifest %s can't be read, so nothing was deleted: put it back from another copy, or delete it to give its snapshot up: %w", path.Join(snapshotsDir, u.name), u.err)
+		return fmt.Errorf("the manifest %s can't be read, so nothing was deleted: put it back from another copy, or delete it to give its snapshot up: %w", path.Join(snapshotsDir, printable.Line(u.name)), u.err)
 	}
 	if len(found.finished) == 0 {
 		return errors.New("the Backup has no finished snapshot, so nothing was deleted")

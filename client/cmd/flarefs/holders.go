@@ -10,6 +10,7 @@ import (
 	"text/tabwriter"
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"github.com/andrewheberle/flarefs/client/internal/printable"
 	"github.com/andrewheberle/flarefs/client/internal/session"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
 	"github.com/andrewheberle/simplecommand"
@@ -157,7 +158,7 @@ func printHolders(out io.Writer, name string, holders []*flarefsv1.Holder) error
 	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	_, _ = fmt.Fprintln(w, "WHO\tMACHINE\tOPEN FOR")
 	for _, h := range holders {
-		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\n", h.GetPrincipal(), h.GetMachine(), openFor(h.GetAccess()))
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\n", printable.Line(h.GetPrincipal()), printable.Line(h.GetMachine()), openFor(h.GetAccess()))
 	}
 	if err := w.Flush(); err != nil {
 		return fmt.Errorf("printing who has the file open: %w", err)

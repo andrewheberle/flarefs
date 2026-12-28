@@ -18,6 +18,7 @@ import (
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/oauth"
+	"github.com/andrewheberle/flarefs/client/internal/printable"
 	"github.com/andrewheberle/flarefs/client/internal/session"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
 	"github.com/andrewheberle/simplecommand"
@@ -370,11 +371,11 @@ func runHistory(ctx context.Context, c caller, cfg historyConfig, out io.Writer)
 func lookUpFile(ctx context.Context, c caller, path []string) (*flarefsv1.Entry, error) {
 	reply, err := c.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Lookup{Lookup: &flarefsv1.Lookup{Path: path}}})
 	if err != nil {
-		return nil, fmt.Errorf("looking up %s: %w", strings.Join(path, "/"), err)
+		return nil, fmt.Errorf("looking up %s: %w", shownPath(path), err)
 	}
 	file := reply.GetLookup().GetEntry()
 	if file.GetKind() != flarefsv1.Kind_KIND_FILE {
-		return nil, fmt.Errorf("%s is a folder", strings.Join(path, "/"))
+		return nil, fmt.Errorf("%s is a folder", shownPath(path))
 	}
 	return file, nil
 }
@@ -410,7 +411,7 @@ func findHistory(ctx context.Context, c caller, path []string) (*flarefsv1.Entry
 		}
 		return file, earlier, current, nil
 	}
-	return nil, nil, nil, fmt.Errorf("%s is being saved again and again, so its Generations can't be listed: try again later", strings.Join(path, "/"))
+	return nil, nil, nil, fmt.Errorf("%s is being saved again and again, so its Generations can't be listed: try again later", shownPath(path))
 }
 
 // listHistory prints the current Generation of the file at path, then those
@@ -427,11 +428,11 @@ func listHistory(ctx context.Context, c caller, path []string, asJSON bool, out 
 	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	_, _ = fmt.Fprintln(w, "GENERATION\tSIZE\tWRITTEN\tSAVED\tSUPERSEDED\tBY\tMACHINE\tNAME")
 	_, _ = fmt.Fprintf(w, "%d:%d (current)\t%d\t%s\t%s\t\t%s\t%s\t%s\n", file.GetId(), file.GetGeneration(), file.GetSize(), localTime(file.GetWrittenNs()),
-		localTime(current.GetBecameNs()), current.GetPrincipal(), current.GetMachine(), file.GetName())
+		localTime(current.GetBecameNs()), printable.Line(current.GetPrincipal()), printable.Line(current.GetMachine()), printable.Line(file.GetName()))
 	for _, g := range earlier {
 		_, _ = fmt.Fprintf(w, "%d:%d\t%d\t%s\t%s\t%s\t%s\t%s\t%s\n",
 			g.GetId(), g.GetGeneration(), g.GetSize(), localTime(g.GetWrittenNs()), localTime(g.GetBecameNs()), localTime(g.GetSupersededNs()),
-			g.GetPrincipal(), g.GetMachine(), g.GetName())
+			printable.Line(g.GetPrincipal()), printable.Line(g.GetMachine()), printable.Line(g.GetName()))
 	}
 	if err := w.Flush(); err != nil {
 		return fmt.Errorf("printing the Generations: %w", err)
@@ -463,13 +464,13 @@ func restoreInto(ctx context.Context, c caller, target []string, disposition fla
 		Share:       share,
 	}}})
 	if err != nil {
-		return fmt.Errorf("opening %s: %w", strings.Join(target, "/"), err)
+		return fmt.Errorf("opening %s: %w", shownPath(target), err)
 	}
 	opened := reply.GetOpen()
 	defer func() {
 		_, rerr := c.Call(context.WithoutCancel(ctx), &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Release{Release: &flarefsv1.Release{Handle: opened.GetHandle()}}})
 		if rerr != nil && err == nil {
-			err = fmt.Errorf("closing %s: %w", strings.Join(target, "/"), rerr)
+			err = fmt.Errorf("closing %s: %w", shownPath(target), rerr)
 		}
 	}()
 	if _, err := c.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Restore{Restore: &flarefsv1.Restore{
@@ -493,7 +494,7 @@ func restoreInto(ctx context.Context, c caller, target []string, disposition fla
 				Handle:        opened.GetHandle(),
 				DeletePending: true,
 			}}}); derr != nil {
-				return errors.Join(err, fmt.Errorf("removing the empty %s: %w", strings.Join(target, "/"), derr))
+				return errors.Join(err, fmt.Errorf("removing the empty %s: %w", shownPath(target), derr))
 			}
 		}
 		return err
@@ -522,7 +523,7 @@ func runDeleted(ctx context.Context, c caller, cfg historyConfig, out io.Writer)
 		return err
 	}
 	if found == nil {
-		return fmt.Errorf("no deleted file or folder with ID %d is listed under /%s", d.restore, strings.Join(d.prefix, "/"))
+		return fmt.Errorf("no deleted file or folder with ID %d is listed under /%s", d.restore, shownPath(d.prefix))
 	}
 	if found.GetFolder() != nil {
 		return restoreFolder(ctx, c, found, cfg, out)
@@ -547,13 +548,13 @@ func runDeleted(ctx context.Context, c caller, cfg historyConfig, out io.Writer)
 		// did removing it, if the restore was refused. ctx ends at a Rollback,
 		// after which the folder's ID may be another's.
 		if folderErr = setWritten(ctx, c, parent); folderErr != nil {
-			folderErr = fmt.Errorf("setting the written time of the folder %s: %w", strings.Join(target[:len(target)-1], "/"), folderErr)
+			folderErr = fmt.Errorf("setting the written time of the folder %s: %w", shownPath(target[:len(target)-1]), folderErr)
 		}
 	}
 	if err != nil {
 		var refusal *session.RefusalError
 		if !cfg.beside && errors.As(err, &refusal) && refusal.Code == flarefsv1.Code_CODE_EXISTS {
-			err = fmt.Errorf("%s exists, so restore the deleted file beside it with --beside: %w", strings.Join(target, "/"), err)
+			err = fmt.Errorf("%s exists, so restore the deleted file beside it with --beside: %w", shownPath(target), err)
 		}
 		return errors.Join(err, folderErr)
 	}
@@ -564,7 +565,7 @@ func runDeleted(ctx context.Context, c caller, cfg historyConfig, out io.Writer)
 // restoreFolder makes the deleted folder f again at the path it had, with any
 // missing above it, and none of what was in it.
 func restoreFolder(ctx context.Context, c caller, f *flarefsv1.DeletedFile, cfg historyConfig, out io.Writer) error {
-	target := strings.Join(f.GetPath(), "/")
+	target := shownPath(f.GetPath())
 	if cfg.beside {
 		return fmt.Errorf("%d is a deleted folder, %s, and --beside is only for files: nothing that was in a folder comes back with it, so beside its path it would only be a new empty folder", f.GetId(), target)
 	}
@@ -575,7 +576,7 @@ func restoreFolder(ctx context.Context, c caller, f *flarefsv1.DeletedFile, cfg 
 		}
 		return fmt.Errorf("restoring the folder %s: %w", target, err)
 	}
-	return printRestored(ctx, out, cfg.json, restoredLine{ID: f.GetId(), Kind: kindFolder, Path: target})
+	return printRestored(ctx, out, cfg.json, restoredLine{ID: f.GetId(), Kind: kindFolder, Path: strings.Join(f.GetPath(), "/")})
 }
 
 // setWritten gives folder its written time again.
@@ -595,8 +596,8 @@ func listDeleted(ctx context.Context, c caller, prefix []string, out io.Writer) 
 		if folder := f.GetFolder(); folder != nil {
 			size, written = "folder", folder.GetWrittenNs()
 		}
-		_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\t%s\n", f.GetId(), localTime(f.GetDeletedNs()), f.GetPrincipal(), f.GetMachine(),
-			size, localTime(written), strings.Join(f.GetPath(), "/"))
+		_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\t%s\n", f.GetId(), localTime(f.GetDeletedNs()), printable.Line(f.GetPrincipal()), printable.Line(f.GetMachine()),
+			size, localTime(written), shownPath(f.GetPath()))
 		return true
 	})
 	if err != nil {
@@ -690,7 +691,7 @@ func makeFolders(ctx context.Context, c caller, path []string) (*flarefsv1.Entry
 		return nil, makePlainFolders(ctx, c, path)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("making the folder %s: %w", strings.Join(path, "/"), err)
+		return nil, fmt.Errorf("making the folder %s: %w", shownPath(path), err)
 	}
 	// If any was missing, the last was.
 	made := reply.GetRestoreFolder().GetFolders()
@@ -712,12 +713,12 @@ func makePlainFolders(ctx context.Context, c caller, path []string) error {
 			Share:       &flarefsv1.Access{Read: true, Write: true, Delete: true},
 		}}})
 		if err != nil {
-			return fmt.Errorf("making the folder %s: %w", strings.Join(path[:i], "/"), err)
+			return fmt.Errorf("making the folder %s: %w", shownPath(path[:i]), err)
 		}
 		// An open asking for no access registers no Handle, but one that did would need releasing.
 		if h := reply.GetOpen().GetHandle(); h != 0 {
 			if _, err := c.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Release{Release: &flarefsv1.Release{Handle: h}}}); err != nil {
-				return fmt.Errorf("closing the folder %s: %w", strings.Join(path[:i], "/"), err)
+				return fmt.Errorf("closing the folder %s: %w", shownPath(path[:i]), err)
 			}
 		}
 	}
@@ -868,11 +869,11 @@ func printRestored(ctx context.Context, out io.Writer, asJSON bool, line restore
 	case asJSON:
 		err = printJSON(out, line)
 	case line.Kind == kindFolder:
-		_, err = fmt.Fprintf(out, "Restored deleted folder %d to %s, without anything that was in it\n", line.ID, line.Path)
+		_, err = fmt.Fprintf(out, "Restored deleted folder %d to %s, without anything that was in it\n", line.ID, printable.Line(line.Path))
 	case line.ID != 0:
-		_, err = fmt.Fprintf(out, "Restored deleted file %d, as %s, to %s\n", line.ID, line.Generation, line.Path)
+		_, err = fmt.Fprintf(out, "Restored deleted file %d, as %s, to %s\n", line.ID, line.Generation, printable.Line(line.Path))
 	default:
-		_, err = fmt.Fprintf(out, "Restored %s to %s\n", line.Generation, line.Path)
+		_, err = fmt.Fprintf(out, "Restored %s to %s\n", line.Generation, printable.Line(line.Path))
 	}
 	if err != nil {
 		return fmt.Errorf("printing the result: %w", err)
@@ -880,10 +881,13 @@ func printRestored(ctx context.Context, out io.Writer, asJSON bool, line restore
 	return nil
 }
 
+// shownPath is path, from the server, as the messages and tables show it.
+func shownPath(path []string) string { return printable.Line(strings.Join(path, "/")) }
+
 // printJSON prints v to out as one line of JSON, with <, > and & in names as
-// they are.
+// they are, and what a terminal shouldn't be sent escaped.
 func printJSON(out io.Writer, v any) error {
-	enc := json.NewEncoder(out)
+	enc := json.NewEncoder(printable.JSON(out))
 	enc.SetEscapeHTML(false)
 	return enc.Encode(v)
 }

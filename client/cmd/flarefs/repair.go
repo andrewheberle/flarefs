@@ -11,6 +11,7 @@ import (
 
 	"github.com/andrewheberle/flarefs/client/internal/backup"
 	"github.com/andrewheberle/flarefs/client/internal/data"
+	"github.com/andrewheberle/flarefs/client/internal/printable"
 	"github.com/andrewheberle/simplecommand"
 	"github.com/bep/simplecobra"
 	"github.com/spf13/cobra"
@@ -105,7 +106,7 @@ func (c *repairCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args
 		return fmt.Errorf("the Backup's folder names the Volume %q, which isn't a Volume's ID", volume)
 	}
 	if cfg.server == nil {
-		return fmt.Errorf("say which server to send the admin token to, with --server: the Backup's folder names %s, but could have been changed", recorded)
+		return fmt.Errorf("say which server to send the admin token to, with --server: the Backup's folder names %s, but could have been changed", printable.Line(recorded))
 	}
 	// Before it starts, so that a wrong one can be stopped.
 	if err := announceRepair(c.env.stderr, cfg, volume); err != nil {

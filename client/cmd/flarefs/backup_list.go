@@ -13,6 +13,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/andrewheberle/flarefs/client/internal/backup"
+	"github.com/andrewheberle/flarefs/client/internal/printable"
 	"github.com/andrewheberle/simplecommand"
 	"github.com/bep/simplecobra"
 	"github.com/spf13/cobra"
@@ -134,11 +135,11 @@ func listSnapshots(ctx context.Context, r *backup.Reader, out io.Writer) error {
 	// a bufio.Writer, whose Flush returns the first one.
 	buf := bufio.NewWriter(out)
 	w := tabwriter.NewWriter(buf, 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintf(w, "Backup of the Volume %s from %s\n", volume, server)
+	_, _ = fmt.Fprintf(w, "Backup of the Volume %s from %s\n", printable.Line(volume), printable.Line(server))
 	_, _ = fmt.Fprintln(w, "SNAPSHOT\tTAKEN\tSTATE\tCHUNKS\tMISSING\tBYTES ADDED\tBYTES OF RECORDS")
 	for _, s := range snapshots {
 		if s.Unreadable {
-			_, _ = fmt.Fprintf(w, "%s\t-\tunreadable\t-\t-\t-\t-\n", s.ID)
+			_, _ = fmt.Fprintf(w, "%s\t-\tunreadable\t-\t-\t-\t-\n", printable.Line(s.ID))
 			continue
 		}
 		state, missing := "complete", fmt.Sprint(s.Missing)
@@ -150,7 +151,7 @@ func listSnapshots(ctx context.Context, r *backup.Reader, out io.Writer) error {
 			state = "incomplete"
 		}
 		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%s\t%d\t%d\n",
-			s.ID, localTime(s.Taken.UnixNano()), state, s.Chunks, missing, s.AddedBytes, s.RecordsBytes)
+			printable.Line(s.ID), localTime(s.Taken.UnixNano()), state, s.Chunks, missing, s.AddedBytes, s.RecordsBytes)
 	}
 	if err := errors.Join(w.Flush(), buf.Flush()); err != nil {
 		return fmt.Errorf("printing the snapshots: %w", err)
@@ -183,7 +184,7 @@ func openSnapshot(ctx context.Context, r *backup.Reader, cfg backupFilesConfig, 
 	if !s.Complete {
 		lacks = fmt.Sprintf(", which is incomplete: %d of its chunks are missing", s.Missing)
 	}
-	if _, err := fmt.Fprintf(notes, "Snapshot %s, taken %s%s\n", s.ID, localTime(s.Taken.UnixNano()), lacks); err != nil {
+	if _, err := fmt.Fprintf(notes, "Snapshot %s, taken %s%s\n", printable.Line(s.ID), localTime(s.Taken.UnixNano()), lacks); err != nil {
 		_ = s.Close()
 		return nil, fmt.Errorf("printing the snapshot: %w", err)
 	}
@@ -234,4 +235,4 @@ func printFile(w *bufio.Writer, path []string, e backup.Entry) {
 }
 
 // volumePath is path as the commands print it, from the Volume's root.
-func volumePath(path []string) string { return "/" + strings.Join(path, "/") }
+func volumePath(path []string) string { return "/" + shownPath(path) }

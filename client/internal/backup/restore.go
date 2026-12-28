@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/andrewheberle/flarefs/client/internal/printable"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
 )
 
@@ -181,7 +182,7 @@ func (r *restore) checkFree(at Found) error {
 			continue // It's skipped later, with the reason.
 		}
 		if _, err := r.root.Lstat(e.Name); err == nil {
-			return fmt.Errorf("%s is there already, and a restore never overwrites: nothing was written", filepath.Join(r.cfg.To, e.Name))
+			return fmt.Errorf("%s is there already, and a restore never overwrites: nothing was written", filepath.Join(r.cfg.To, printable.Line(e.Name)))
 		}
 	}
 	return nil

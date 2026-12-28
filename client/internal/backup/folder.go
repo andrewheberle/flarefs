@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/andrewheberle/flarefs/client/internal/filelock"
+	"github.com/andrewheberle/flarefs/client/internal/printable"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
 )
 
@@ -621,6 +622,10 @@ func readSnapshots(files fs.FS) (found foundSnapshots, err error) {
 		}
 		if err == nil && m.ID != name {
 			err = fmt.Errorf("it says it's the snapshot %q", m.ID)
+		}
+		if err == nil && m.ID != printable.Line(m.ID) {
+			// IDs are times, and errors quote them as they are.
+			err = fmt.Errorf("%q isn't a snapshot's ID", m.ID)
 		}
 		if err != nil {
 			found.unreadable = append(found.unreadable, unreadableManifest{name: e.Name(), err: err})

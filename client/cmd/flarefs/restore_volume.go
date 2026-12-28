@@ -14,6 +14,7 @@ import (
 	"github.com/andrewheberle/flarefs/client/internal/backup"
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/oauth"
+	"github.com/andrewheberle/flarefs/client/internal/printable"
 	"github.com/andrewheberle/flarefs/client/internal/session"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
 )
@@ -84,7 +85,7 @@ func (c *restoreCommand) toVolume(ctx context.Context, cfg restoreConfig, r *bac
 		return err
 	}
 	out := newRestoreOutput(cfg, c.env.stdout, c.env.stderr)
-	out.to = target.String()
+	out.to = printable.Line(target.String())
 	if cfg.volume.beside && len(at.Path) > 0 {
 		out.to += ", as " + volumePath(slices.Concat(at.Path[:len(at.Path)-1], []string{s.BesideName(at.Entry)}))
 	}
