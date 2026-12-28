@@ -9,13 +9,19 @@ GitHub holds all the state, so any session or PC can stop and another can carry 
 1. An issue arrives as `needs-triage`. An agent verifies it and posts the first round of grilling questions, and labels it `ready-to-grill`.
 2. The user runs `/triage N` and answers. That ends with an agent brief, its **Touches** list, and `ready-for-agent`.
 3. A PC with a free builder claims the next issue by creating the branch `issue/N` through GitHub's API, which only one PC can do. It opens a draft PR early.
-4. The builder reviews its own work. If the PR changes shipped code, a fresh agent then looks for bugs (`REVIEWER.md`), and the builder fixes the real ones. Older problems it finds become one new issue, labelled `needs-triage`, except a security hole, which goes only to the user. This adds to CodeRabbit's review and doesn't replace it: replayed on six merged PRs, agents like it caught about a quarter of what CodeRabbit had, and found other real problems in all six.
+4. The builder reviews its own work. If the PR changes shipped code, a fresh agent then looks for bugs (`REVIEWER.md`), and the builder fixes the real ones. Older problems found become one new issue, labelled `needs-triage`, except a security hole, which goes only to the user. This adds to CodeRabbit's review and doesn't replace it.
 5. Once CI passes, a PR that changes shipped code queues for CodeRabbit. Others go straight to the user.
 6. The lead PC asks for one review an hour, the most CodeRabbit's open-source plan has given this repo. Both PCs share that allowance.
 7. The builder works through the review with `coderabbit-loop`, then labels the PR `ready-to-merge` or `needs-decision`.
 8. The user merges. Open PRs that changed the same files take in `main` and run CI again.
 
 Issues go in this order: labelled `next`, then those blocking the most issues that are otherwise ready, then bugs, then the oldest. Nothing new starts while 5 PRs wait on the user, and triage stays at most 5 issues ahead of them.
+
+### Trial: CodeRabbit's CLI
+
+The CLI can review a branch before its PR is marked ready. The user's account gets [3 of these reviews an hour](https://docs.coderabbit.ai/management/plans#rate-limits) for this repo, across every PC, and `coderabbit usage` shows how many remain. Whether PR reviews count towards the same 3 isn't confirmed yet. With `--deep` it uses the same review capability as a PR review, though it doesn't see the PR's description or discussion.
+
+For the first 5 PRs that have one, the usual PR review follows. The lead's session compares the two for the user, and keeps the results off this repo. The user then decides whether the CLI's review can take the place of the PR review for most PRs. Until then, every PR that changes shipped code still gets its PR review.
 
 ## Touches
 
@@ -89,8 +95,9 @@ The maintainer sets it up once, after it reaches `main`:
    ```
 
 3. In `~/.claude/settings.json`, keep merging for the user: `"permissions": {"deny": ["Bash(gh pr merge *)"]}`. It stops the usual command and not every way to merge, so it's a guardrail rather than a lock.
-4. Say what the PC does, for example `python3 ~/.claude/skills/lanes/scripts/lanes.py config --builders 2`. A new PC does nothing, on a dry run. One PC should be the lead: `--lead yes`.
-5. Run `/lanes` to see the plan. When it looks right, `config --dry-run no`, and `/loop /lanes`. A PC can't go live without steps 2 and 3, and goes back to a dry run if either stops being true.
+4. For the CLI trial, install [CodeRabbit's CLI](https://docs.coderabbit.ai/cli) on a PC with builders, and sign in with `coderabbit auth login`. It signs in through a browser, as an API key needs a paid seat. Without it, builders skip that review.
+5. Say what the PC does, for example `python3 ~/.claude/skills/lanes/scripts/lanes.py config --builders 2`. A new PC does nothing, on a dry run. One PC should be the lead: `--lead yes`.
+6. Run `/lanes` to see the plan. When it looks right, `config --dry-run no`, and `/loop /lanes`. A PC can't go live without steps 2 and 3, and goes back to a dry run if either stops being true.
 
 ## When the skill changes
 
