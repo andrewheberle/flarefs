@@ -13,12 +13,15 @@ export interface NewSession {
 /** The longest machine name a client can give in its Hello. */
 export const MAX_MACHINE_LENGTH = 255;
 
-/** Control characters, which have no place in a name shown to people. */
-const CONTROL = /[\u0000-\u001f\u007f]/;
+/**
+ * Control characters, line and paragraph separators, and characters that
+ * change the direction of text, which have no place in a machine's name.
+ */
+const REFUSED = /[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/u;
 
 /** Reports whether `machine` can be shown as a Session's machine name. */
 export function isValidMachine(machine: string): boolean {
-  return machine.length > 0 && machine.length <= MAX_MACHINE_LENGTH && !CONTROL.test(machine);
+  return machine.length > 0 && machine.length <= MAX_MACHINE_LENGTH && !REFUSED.test(machine);
 }
 
 /**

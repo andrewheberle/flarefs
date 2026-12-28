@@ -143,6 +143,25 @@ describe("isValidMachine", () => {
   ])("$machine.length characters: $ok", ({ machine, ok }) => {
     expect(isValidMachine(machine)).toBe(ok);
   });
+
+  it.each([
+    { name: "a C1 control", character: "\u0085" },
+    { name: "a line separator", character: "\u2028" },
+    { name: "a paragraph separator", character: "\u2029" },
+    { name: "a right-to-left override", character: "\u202e" },
+    { name: "a direction isolate", character: "\u2066" },
+    { name: "a right-to-left mark", character: "\u200f" },
+  ])("refuses $name", ({ character }) => {
+    expect(isValidMachine(`DESK${character}TOP`)).toBe(false);
+  });
+
+  it.each([
+    { name: "Hebrew", machine: "מחשב-של-דנה" },
+    { name: "Arabic", machine: "حاسوب-ليلى" },
+    { name: "a zero-width joiner", machine: "\u{1f469}\u200d\u{1f4bb}" },
+  ])("accepts $name", ({ machine }) => {
+    expect(isValidMachine(machine)).toBe(true);
+  });
 });
 
 describe("graceSessionsExcept", () => {
