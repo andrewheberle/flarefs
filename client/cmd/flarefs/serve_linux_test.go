@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"errors"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -58,5 +60,38 @@ func TestUnmountOnceUnused(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// TestMountCheck checks that a folder is told apart from the same path once
+// it's on another mount, and that one that can't be looked at is still taken
+// for the mount's.
+func TestMountCheck(t *testing.T) {
+	// A link moved from one mount to another stands in for a mountpoint.
+	point := filepath.Join(t.TempDir(), "mountpoint")
+	link := func(to string) {
+		t.Helper()
+		_ = os.Remove(point)
+		if err := os.Symlink(to, point); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link("/")
+	if _, ok := mountID(point); !ok {
+		t.Skip("the kernel gives no mount IDs")
+	}
+	ours := mountCheck(point)
+	if !ours() {
+		t.Error("the same mount isn't ours")
+	}
+	link("/proc")
+	if ours() {
+		t.Error("another mount is ours")
+	}
+	if err := os.Remove(point); err != nil {
+		t.Fatal(err)
+	}
+	if !ours() {
+		t.Error("a folder that can't be looked at isn't ours, so it would never be unmounted")
 	}
 }
