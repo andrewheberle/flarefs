@@ -1,20 +1,28 @@
 name: Changes
 
-# Decides what a pull request changes, for the workflows that call it.
+# Decides what a pull request's checks have to cover, for the workflows that
+# call it. .github/scripts/what-changed.sh has the lists of files, and its
+# tests are beside it. They list what can be skipped, so a file that nobody
+# listed runs everything.
 #
-# code: whether it changes anything that the Client, Server and Web
-# workflows check. A pull request that changes only the docs and skills
-# below skips their jobs, and client-ok, server-ok and web-ok pass on the
-# skips, so the required checks still report. Nothing in client/, server/,
-# web/ or proto/ reads .claude/. codecov.yml skips the same list.
+# client: whether the Client workflow's jobs run. They're skipped for what
+# the next list skips, and for the web app and the Server, Web and Coverage
+# workflows' own files.
 #
-#   README.md, GLOSSARY.md, AGENTS.md
-#   client/README.md, server/README.md, web/README.md
-#   docs/**
-#   .claude/skills/**
+# code: whether the Server, Web and Coverage workflows' jobs run. They're
+# skipped for docs, skills, spikes, Renovate's settings and the workflows
+# that don't check the code, but not for the few files under docs/ that a
+# build or a test reads.
 #
-# client/README.md goes into the release archives, but its content can't
-# break the GoReleaser snapshot.
+# When jobs are skipped, client-ok, server-ok and web-ok pass on the skips,
+# so the required checks still report.
+#
+# release: whether only the release's files changed, as in release-please's
+# pull request. It goes by the files alone, not by the title, branch or
+# author. None of the jobs above run then. With wait-for-main, a second job
+# waits for main's Client, Server and Web runs on the commit the pull request
+# is based on, and fails unless all three passed. This workflow then fails
+# too, and with it client-ok, server-ok and web-ok.
 #
 # skills: whether the Skills workflow has anything to check: a change
 # under .claude/skills/, or to this workflow or skills.yml, which decide
@@ -24,10 +32,24 @@ name: Changes
 # can't be listed.
 on:
   workflow_call:
+    inputs:
+      wait-for-main:
+        description: "Whether a pull request with only the release's files waits for main's runs."
+        type: boolean
+        default: false
     outputs:
+      client:
+        description: "'true' if the Client workflow's jobs should run."
+        value: ${{ jobs.changes.outputs.client }}
       code:
-        description: "'true' unless every changed file is docs or skills."
+        description: "'true' if the Server, Web and Coverage workflows' jobs should run."
         value: ${{ jobs.changes.outputs.code }}
+      release:
+        description: "'true' if only the release's files changed."
+        value: ${{ jobs.changes.outputs.release }}
+      main:
+        description: "What the wait for main's runs found. Empty when there was none."
+        value: ${{ jobs.main.outputs.found }}
       skills:
         description: "'true' if a skill, changes.yml or skills.yml changed."
         value: ${{ jobs.changes.outputs.skills }}
@@ -40,11 +62,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      contents: read
       pull-requests: read
     outputs:
+      client: ${{ steps.files.outputs.client }}
       code: ${{ steps.files.outputs.code }}
+      release: ${{ steps.files.outputs.release }}
       skills: ${{ steps.files.outputs.skills }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
       - name: List the changed files
         id: files
         env:
@@ -55,8 +84,7 @@ jobs:
           CHANGED: ${{ github.event.pull_request.changed_files }}
         run: |
           set -euo pipefail
-          code=true
-          skills=true
+          files=
           # The files API lists at most 3,000 files, so a larger pull
           # request runs everything.
           if [ "$EVENT" = pull_request ] && [ "$CHANGED" -gt 0 ] && [ "$CHANGED" -le 3000 ]; then
@@ -64,26 +92,41 @@ jobs:
             # client/ into docs/ still runs the client's checks.
             files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" \
               --jq '.[] | .filename, (.previous_filename // empty)')
-            code=false
-            skills=false
-            while IFS= read -r file; do
-              case "$file" in
-                .claude/skills/* | .github/workflows/changes.yml | .github/workflows/skills.yml)
-                  skills=true
-                  ;;
-              esac
-              case "$file" in
-                README.md | GLOSSARY.md | AGENTS.md | client/README.md | server/README.md | web/README.md | docs/* | .claude/skills/*) ;;
-                *)
-                  [ "$code" = true ] || echo "Not docs or skills: $file"
-                  code=true
-                  ;;
-              esac
-            done <<< "$files"
-            if [ -z "$files" ]; then
-              code=true
-              skills=true
-            fi
           fi
-          echo "code=$code" | tee -a "$GITHUB_OUTPUT"
-          echo "skills=$skills" | tee -a "$GITHUB_OUTPUT"
+          .github/scripts/what-changed.sh <<< "$files" | tee -a "$GITHUB_OUTPUT"
+
+  # The release's own pull request (above). Nothing it runs comes from the
+  # pull request: the script is main's.
+  main:
+    name: main's runs
+    needs: changes
+    if: inputs.wait-for-main && needs.changes.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    # Longer than the script waits, so it gets to say what it waited for.
+    timeout-minutes: 130
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      found: ${{ steps.wait.outputs.found }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: main
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Wait for main's Client, Server and Web runs
+        id: wait
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          status=0
+          .github/scripts/wait-for-main.sh "$REPO" "$HEAD" | tee "$RUNNER_TEMP/wait.txt" || status=$?
+          found=$(tail -n 1 "$RUNNER_TEMP/wait.txt")
+          echo "found=$found" >> "$GITHUB_OUTPUT"
+          echo "$found" >> "$GITHUB_STEP_SUMMARY"
+          [ "$status" -eq 0 ] || echo "::error title=main's runs::$found"
+          exit "$status"

@@ -4,8 +4,10 @@ name: Server
 # no breaking changes against main, and server/src/gen matching the schema.
 # It runs on every pull request, so server-ok can be a required check.
 #
-# A pull request that changes only docs and skills skips every job but
-# server-ok, which passes on the skips (changes.yml).
+# A pull request that changes nothing these jobs check, such as only docs,
+# skips every job but server-ok, which passes on the skips (changes.yml). The
+# release's own pull request skips them too, and server-ok passes only if
+# main's runs on the commit it's based on did.
 on:
   pull_request:
   push:
@@ -24,7 +26,12 @@ jobs:
   changes:
     name: changes
     uses: ./.github/workflows/changes.yml
+    with:
+      wait-for-main: true
     permissions:
+      # For the job that waits for main's runs.
+      actions: read
+      contents: read
       pull-requests: read
 
   server:
@@ -90,16 +97,25 @@ jobs:
     runs-on: ubuntu-latest
     permissions: {}
     steps:
-      - name: Every server job passed, or the pull request changes only docs and skills
+      - name: Every server job passed, or the pull request needs none of them
         env:
           CHANGES: ${{ needs.changes.result }}
-          CODE: ${{ needs.changes.outputs.code }}
+          RELEASE: ${{ needs.changes.outputs.release }}
+          MAIN: ${{ needs.changes.outputs.main }}
+          RUN: ${{ needs.changes.outputs.code }}
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
           echo "Results: $RESULTS"
-          [ "$CHANGES" = success ] || exit 1
-          if [ "$CODE" = false ]; then
-            echo "Only docs and skills changed: the server checks were skipped."
+          if [ "$CHANGES" != success ]; then
+            [ -z "$MAIN" ] || echo "::error title=main's runs::$MAIN"
+            exit 1
+          fi
+          if [ "$RELEASE" = true ] && [ -z "$MAIN" ]; then
+            echo "Only the release's files changed, but nothing waited for main's runs."
+            exit 1
+          fi
+          if [ "$RUN" = false ]; then
+            echo "The server checks were skipped: ${MAIN:-nothing they check changed.}"
             exit 0
           fi
           for result in $RESULTS; do

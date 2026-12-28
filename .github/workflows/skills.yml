@@ -34,6 +34,10 @@ jobs:
     name: changes
     uses: ./.github/workflows/changes.yml
     permissions:
+      # changes.yml's job that waits for main's runs asks for actions: read,
+      # and a caller has to allow it, though it's never run from here.
+      actions: read
+      contents: read
       pull-requests: read
 
   skills:
