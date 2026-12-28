@@ -93,7 +93,8 @@ func (b Budget) has(platform string, match func(BudgetKey) bool) bool {
 	return false
 }
 
-// isRows and isBytes report whether k is for what budgets didn't always have.
+// isRows and isBytes report whether k is a count of the Volume's rows, or of
+// chunk transfers' bytes. A budget from before #881 has neither.
 func isRows(k BudgetKey) bool  { return k.Session == Volume }
 func isBytes(k BudgetKey) bool { return strings.HasSuffix(k.Counter, bytesSuffix) }
 
@@ -102,7 +103,9 @@ func isBytes(k BudgetKey) bool { return strings.HasSuffix(k.Counter, bytesSuffix
 // check, nor do the rows of a run that couldn't count them.
 func (b Budget) Check(platform string, r *Result) []Mismatch {
 	var out []Mismatch
-	noRows := r.RowsCounted() && !b.has(platform, isRows)
+	// Zeros have no lines, so only rows that were made can lack one.
+	noRows := !b.has(platform, isRows) &&
+		slices.ContainsFunc(r.Actions, func(a ActionResult) bool { return len(a.Counts[Volume]) > 0 })
 	if noRows {
 		out = append(out, Mismatch{Missing: "rows read and written", Platform: platform})
 	}

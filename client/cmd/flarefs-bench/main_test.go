@@ -172,23 +172,33 @@ func TestWriteReportSaysRowsWereNotChecked(t *testing.T) {
 	}
 }
 
-// TestBudgetWritesAnotherPlatforms checks that budget writes the platform
-// the results are of, and leaves the others' lines alone.
-func TestBudgetWritesAnotherPlatforms(t *testing.T) {
-	results := func(varied map[string]bool) string {
-		path := filepath.Join(t.TempDir(), "results.json")
-		r := scenario.Results{Platform: "windows", Scenarios: []*scenario.Result{{Scenario: "create-rename-delete", Actions: []scenario.ActionResult{{
+// budgetResults writes a results file of create-rename-delete/create on
+// Windows from target, then of another scenario whose counts varied if
+// varied is set, and returns its path.
+func budgetResults(t *testing.T, target string, varied bool) string {
+	t.Helper()
+	r := scenario.Results{Platform: "windows", Target: target, Scenarios: []*scenario.Result{{
+		Scenario: "create-rename-delete",
+		Actions: []scenario.ActionResult{{
 			Name:   "create",
 			Counts: map[string]scenario.Counts{"a": {"open": 9, "fs/Create": 3}, scenario.Volume: {"rows_read": 70}},
-			Varied: varied,
-		}}}}}
-		if err := r.WriteFile(path); err != nil {
-			t.Fatal(err)
-		}
-		return path
+		}},
+	}}}
+	if varied {
+		r.Scenarios = append(r.Scenarios, &scenario.Result{Scenario: "save-seen", Actions: []scenario.ActionResult{{Name: "save", Varied: map[string]bool{"a": true}}}})
 	}
+	path := filepath.Join(t.TempDir(), "results.json")
+	if err := r.WriteFile(path); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// TestBudgetWritesTheResultsPlatform checks that budget writes the platform
+// the results are of, and leaves the others' lines alone.
+func TestBudgetWritesTheResultsPlatform(t *testing.T) {
 	dir := t.TempDir()
-	if err := run(t.Context(), []string{"budget", "-dir", dir, results(nil)}, io.Discard, io.Discard); err != nil {
+	if err := run(t.Context(), []string{"budget", "-dir", dir, budgetResults(t, "integration harness, proxy profile common", false)}, io.Discard, io.Discard); err != nil {
 		t.Fatalf("budget = %v", err)
 	}
 	f, err := os.Open(filepath.Join(dir, "create-rename-delete.budget"))
@@ -204,20 +214,32 @@ func TestBudgetWritesAnotherPlatforms(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for k := range want {
-		if k.Platform == "windows" {
-			delete(want, k)
-		}
-	}
+	maps.DeleteFunc(want, func(k scenario.BudgetKey, _ int64) bool { return k.Platform == "windows" })
 	want[scenario.BudgetKey{Action: "create", Platform: "windows", Session: "a", Counter: "open"}] = 9
 	want[scenario.BudgetKey{Action: "create", Platform: "windows", Session: scenario.Volume, Counter: "rows_read"}] = 70
 	if !maps.Equal(got, want) {
 		t.Errorf("the budget is %v, want %v", got, want)
 	}
+}
 
-	err = run(t.Context(), []string{"budget", "-dir", t.TempDir(), results(map[string]bool{"a": true})}, io.Discard, io.Discard)
-	if err == nil || !strings.Contains(err.Error(), "differed between runs") {
-		t.Errorf("budget = %v, want a refusal of counts that varied", err)
+func TestBudgetRefuses(t *testing.T) {
+	tests := []struct {
+		name, target string
+		varied       bool
+		want         string
+	}{
+		{"counts that varied", "integration harness, proxy profile common", true, "save-seen: the counts of save differed between runs"},
+		{"a real mount's", "a mount, with flarefs-bench", false, "only the integration harness's can be a budget"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			err := run(t.Context(), []string{"budget", "-dir", dir, budgetResults(t, tt.target, tt.varied)}, io.Discard, io.Discard)
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("budget = %v, want an error containing %q", err, tt.want)
+			}
+			isEmpty(t, dir)
+		})
 	}
 }
 

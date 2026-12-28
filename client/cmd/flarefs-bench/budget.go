@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/andrewheberle/flarefs/client/internal/scenario"
 )
@@ -46,21 +47,27 @@ harness's, for the platform it ran on. Run it from client/.
 	if err != nil {
 		return err
 	}
-	for _, r := range res.Scenarios {
-		i := slices.IndexFunc(all, func(sc *scenario.Scenario) bool { return sc.Name == r.Scenario })
-		if i < 0 {
+	if !strings.HasPrefix(res.Target, scenario.HarnessTarget) {
+		return fmt.Errorf("the results are of %s, and only the integration harness's can be a budget", res.Target)
+	}
+	// Everything is checked before anything is written.
+	scenarios := make([]*scenario.Scenario, len(res.Scenarios))
+	for i, r := range res.Scenarios {
+		j := slices.IndexFunc(all, func(sc *scenario.Scenario) bool { return sc.Name == r.Scenario })
+		if j < 0 {
 			return fmt.Errorf("the results have a scenario this version doesn't: %s", r.Scenario)
 		}
-		for _, a := range r.Actions {
-			if len(a.Varied) > 0 {
-				return fmt.Errorf("%s/%s: its counts differed between runs, so they can't be a budget", r.Scenario, a.Name)
-			}
+		scenarios[i] = all[j]
+		if varied := r.Varied(); len(varied) > 0 {
+			return fmt.Errorf("%s: the counts of %s differed between runs, so they can't be a budget", r.Scenario, strings.Join(varied, ", "))
 		}
+	}
+	for i, r := range res.Scenarios {
 		old, err := scenario.LoadBudget(r.Scenario)
 		if err != nil {
 			return err
 		}
-		if err := old.With(res.Platform, r).WriteFile(*dir, all[i]); err != nil {
+		if err := old.With(res.Platform, r).WriteFile(*dir, scenarios[i]); err != nil {
 			return err
 		}
 		_, _ = fmt.Fprintf(stdout, "wrote %s for %s\n", scenario.BudgetFile(r.Scenario), res.Platform)

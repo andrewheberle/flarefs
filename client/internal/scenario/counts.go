@@ -41,9 +41,9 @@ type RowCount struct {
 // Rows are the rows a Volume's server has read and written, by what it was
 // doing.
 type Rows struct {
-	// Calls is by kind of call, with upload for a chunk's, which lands the
-	// Commit waiting for it, and other for one the server's counter doesn't
-	// know.
+	// Calls is by kind of call, with connect for a Session's WebSocket
+	// opening, upload for a chunk's, which lands the Commit waiting for it,
+	// and other for one the server's counter doesn't know.
 	Calls map[string]RowCount `json:"calls"`
 	// Apart is work outside a call, such as garbage collection's, which no
 	// budget covers.

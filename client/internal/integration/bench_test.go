@@ -35,6 +35,7 @@ import (
 // FLAREFS_BENCH_UPDATE=1 writes each scenario's budget for this platform
 // from the run, instead of checking it.
 
+// This build is the suite's, so its server counts rows.
 func init() { suiteWorker = "test/counting-worker.ts" }
 
 // gap is the wait before each action: longer than the 1 s FUSE lets the
@@ -59,7 +60,7 @@ func TestScenarios(t *testing.T) {
 		}
 	}
 	update := os.Getenv("FLAREFS_BENCH_UPDATE") == "1"
-	results := &scenario.Results{Platform: runtime.GOOS, Target: "integration harness, proxy profile " + env.profile.name, CPU: scenario.CPU(), Started: time.Now().UTC()}
+	results := &scenario.Results{Platform: runtime.GOOS, Target: scenario.HarnessTarget + ", proxy profile " + env.profile.name, CPU: scenario.CPU(), Started: time.Now().UTC()}
 	var mu sync.Mutex
 	t.Cleanup(func() {
 		if path := os.Getenv("FLAREFS_BENCH_RESULTS"); path != "" {
@@ -107,7 +108,13 @@ func TestScenarios(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if !r.RowsCounted() {
+				t.Log("the rows weren't counted, so they're neither checked nor written: they need the scenario's own number of runs or fewer, and 2 or more if its content is fixed")
+			}
 			if update {
+				if varied := r.Varied(); len(varied) > 0 {
+					t.Fatalf("the counts of %s differed between runs, so they can't be a budget", strings.Join(varied, ", "))
+				}
 				if err := budget.With(runtime.GOOS, r).WriteFile(filepath.Join("..", "scenario", scenario.Dir), sc); err != nil {
 					t.Fatal(err)
 				}
@@ -116,9 +123,6 @@ func TestScenarios(t *testing.T) {
 			}
 			for _, m := range budget.Check(runtime.GOOS, r) {
 				t.Error(m)
-			}
-			if !r.RowsCounted() {
-				t.Log("the rows weren't checked: they need the scenario's own number of runs or fewer, and 2 or more if its content is fixed")
 			}
 		})
 	}

@@ -106,7 +106,7 @@ These aren't budgeted:
 - **The file system operations** the mount answered, which depend on the kernel's caching. They're reported.
 - **The size of messages.** It isn't steady, as IDs grow. So a **Commit** that sends its whole chunk list rather than a delta shows only in the server's `commit-cost.test.ts`.
 - **Rows outside a call:** the object's alarm, which includes garbage collection's batches, the object starting again, and a WebSocket closing. The results file has them for each action under `rows`, in `apart`.
-- **Which call the rows were for.** The results file has that too, under `rows`, in `calls`. A **Commit** sent with its chunks mostly does its work when the last chunk arrives, so its rows are under `upload`. A way into the object that the counter doesn't know is under `other`, and still in the total.
+- **Which call the rows were for.** The results file has that too, under `rows`, in `calls`. A **Commit** sent with its chunks mostly does its work when the last chunk arrives, so its rows are under `upload`. A **Session**'s WebSocket opening is under `connect`. A way into the object that the counter doesn't know is under `other`, and still in the total.
 
 The rows come from a Worker file for tests only, `server/test/counting-worker.ts`, which wraps the real object. The deployed Worker has none of it, so `flarefs-bench` can't see rows on a real mount: it leaves those lines out, and says so.
 
@@ -125,7 +125,7 @@ gh run download RUN-ID -n scenarios-windows
 go run ./cmd/flarefs-bench budget scenarios-windows.json
 ```
 
-It refuses results whose counts differed between runs. A scenario that failed for another reason isn't in the results, so its lines stay as they were.
+It writes nothing if any scenario's counts differed between runs, or if the results are from a real mount. A scenario that failed for another reason isn't in the results, so its lines stay as they were.
 
 ## Capturing an Office action
 

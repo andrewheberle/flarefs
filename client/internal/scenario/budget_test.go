@@ -127,6 +127,7 @@ func TestCheckRowsAndBytes(t *testing.T) {
 				"save: the Volume's rows_written: the budget is 11, the run made 12",
 			},
 		},
+		{"no rows at all, which a budget can't list", "darwin", map[string]Counts{"a": uploaded, Volume: {}}, nil},
 		{"rows not counted, as on a real mount", "linux", map[string]Counts{"a": uploaded}, nil},
 		{
 			"a budget from before bytes", "windows", map[string]Counts{"a": uploaded, Volume: {"rows_read": 71}},

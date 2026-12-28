@@ -101,7 +101,8 @@ type ActionResult struct {
 	// checks the split.
 	Rows *Rows `json:"rows,omitempty"`
 	// Varied names the Sessions whose counts weren't the same in every
-	// run, and PerRun then holds every measured run's counts.
+	// run, or Volume if its rows weren't, and PerRun then holds every
+	// measured run's counts, with the rows of those whose rows count.
 	Varied map[string]bool     `json:"varied,omitempty"`
 	PerRun []map[string]Counts `json:"per_run,omitempty"`
 	// Times are how long each measured run of the action's foreground
@@ -115,6 +116,18 @@ type ActionResult struct {
 // RowsCounted reports whether the run counted the server's rows.
 func (r *Result) RowsCounted() bool {
 	return slices.ContainsFunc(r.Actions, func(a ActionResult) bool { return a.Counts[Volume] != nil })
+}
+
+// Varied names the actions whose counts weren't the same in every run, which
+// can't be a budget.
+func (r *Result) Varied() []string {
+	var names []string
+	for _, a := range r.Actions {
+		if len(a.Varied) > 0 {
+			names = append(names, a.Name)
+		}
+	}
+	return names
 }
 
 // ResultError says an operation gave a different result from the one the
