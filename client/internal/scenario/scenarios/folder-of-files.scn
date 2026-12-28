@@ -1,0 +1,145 @@
+# Working with a folder of 10 files of 20 KiB (#884): copying them out of the
+# Volume, copying them into a new folder, renaming that folder, listing it
+# again, and deleting it. Files are copied and deleted one after another, as
+# cp -r and rm -r do. Session b lists the new folder before the rename, so
+# that its listing afterwards shows whether the rename cost it the folder.
+#
+# The client doesn't wait for a closed file's Release, so the next file's
+# create could reach the server before it or after, and the Release then reads
+# a row more or less. The waits in copy-in, which its time leaves out, let
+# each Release finish first, so that the rows are the same every run (#881).
+#
+# These are plain calls, not the calls that Explorer makes to copy or delete
+# a folder on Windows (#735).
+sessions 2
+cache cold
+repeat 3
+
+setup
+mkdir docs ok
+seeds docs 10 20480 ok
+
+action copy-out
+list docs ok
+open h docs/f001 open r rwd file ok
+read h 0 20480 ok
+close h ok
+open h docs/f002 open r rwd file ok
+read h 0 20480 ok
+close h ok
+open h docs/f003 open r rwd file ok
+read h 0 20480 ok
+close h ok
+open h docs/f004 open r rwd file ok
+read h 0 20480 ok
+close h ok
+open h docs/f005 open r rwd file ok
+read h 0 20480 ok
+close h ok
+open h docs/f006 open r rwd file ok
+read h 0 20480 ok
+close h ok
+open h docs/f007 open r rwd file ok
+read h 0 20480 ok
+close h ok
+open h docs/f008 open r rwd file ok
+read h 0 20480 ok
+close h ok
+open h docs/f009 open r rwd file ok
+read h 0 20480 ok
+close h ok
+open h docs/f010 open r rwd file ok
+read h 0 20480 ok
+close h ok
+
+action copy-in
+mkdir copy ok
+open h copy/f001 create rw - file ok
+write h 0 20480 ok
+close h ok
+wait 200 ok
+open h copy/f002 create rw - file ok
+write h 0 20480 ok
+close h ok
+wait 200 ok
+open h copy/f003 create rw - file ok
+write h 0 20480 ok
+close h ok
+wait 200 ok
+open h copy/f004 create rw - file ok
+write h 0 20480 ok
+close h ok
+wait 200 ok
+open h copy/f005 create rw - file ok
+write h 0 20480 ok
+close h ok
+wait 200 ok
+open h copy/f006 create rw - file ok
+write h 0 20480 ok
+close h ok
+wait 200 ok
+open h copy/f007 create rw - file ok
+write h 0 20480 ok
+close h ok
+wait 200 ok
+open h copy/f008 create rw - file ok
+write h 0 20480 ok
+close h ok
+wait 200 ok
+open h copy/f009 create rw - file ok
+write h 0 20480 ok
+close h ok
+wait 200 ok
+open h copy/f010 create rw - file ok
+write h 0 20480 ok
+close h ok
+
+action look
+@b list copy ok
+
+action rename
+open h copy open d rwd dir ok
+rename h renamed keep ok
+close h ok
+
+action list
+list renamed ok
+
+action list-other
+@b list renamed ok
+
+action delete
+list renamed ok
+open h renamed/f001 open d rwd file ok
+delete h on ok
+close h ok
+open h renamed/f002 open d rwd file ok
+delete h on ok
+close h ok
+open h renamed/f003 open d rwd file ok
+delete h on ok
+close h ok
+open h renamed/f004 open d rwd file ok
+delete h on ok
+close h ok
+open h renamed/f005 open d rwd file ok
+delete h on ok
+close h ok
+open h renamed/f006 open d rwd file ok
+delete h on ok
+close h ok
+open h renamed/f007 open d rwd file ok
+delete h on ok
+close h ok
+open h renamed/f008 open d rwd file ok
+delete h on ok
+close h ok
+open h renamed/f009 open d rwd file ok
+delete h on ok
+close h ok
+open h renamed/f010 open d rwd file ok
+delete h on ok
+close h ok
+open h renamed open d rwd dir ok
+delete h on ok
+close h ok

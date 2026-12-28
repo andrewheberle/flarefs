@@ -671,7 +671,7 @@ func (s *Store) readAt(ctx context.Context, file fileKey, e Extent, p []byte, of
 			continue
 		}
 		if err != nil {
-			return 0, fmt.Errorf("reading cached chunk %x: %w", e.Hash, err)
+			return 0, fmt.Errorf("reading a cached chunk: %w", err)
 		}
 		if off >= int64(len(b)) {
 			return 0, nil
@@ -679,9 +679,9 @@ func (s *Store) readAt(ctx context.Context, file fileKey, e Extent, p []byte, of
 		return copy(p, b[off:]), nil
 	}
 	if unsealed {
-		return 0, fmt.Errorf("cached chunk %x: %w", e.Hash, errUnsealed)
+		return 0, fmt.Errorf("reading a cached chunk: %w", errUnsealed)
 	}
-	return 0, fmt.Errorf("cached chunk %x keeps being evicted", e.Hash)
+	return 0, errors.New("a cached chunk keeps being evicted")
 }
 
 // load returns the chunk cached in the file named name, opening it unless
@@ -934,7 +934,7 @@ func (s *Store) Put(hash [32]byte, b []byte) error {
 	if ok {
 		return nil
 	}
-	size, err := s.write(context.Background(), k, name, hash, b)
+	size, err := s.write(context.Background(), k, name, b)
 	if err != nil {
 		return err
 	}
@@ -1086,7 +1086,7 @@ func (s *Store) ensure(ctx context.Context, k *sealer, name [32]byte, e Extent, 
 		return fl.b, fl.downloaded, fl.err
 	case <-ctx.Done():
 		// Waiting on the network, so counted as downloaded.
-		return nil, true, fmt.Errorf("waiting for chunk %x: %w", e.Hash, ctx.Err())
+		return nil, true, fmt.Errorf("waiting for a chunk: %w", ctx.Err())
 	}
 }
 
@@ -1152,7 +1152,7 @@ func (s *Store) download(ctx context.Context, k *sealer, name [32]byte, e Extent
 	select {
 	case s.slots <- struct{}{}:
 	case <-ctx.Done():
-		return nil, fmt.Errorf("waiting to fetch chunk %x: %w", e.Hash, ctx.Err())
+		return nil, fmt.Errorf("waiting to fetch a chunk: %w", ctx.Err())
 	}
 	b, err := s.fetch.Fetch(ctx, e.Hash)
 	<-s.slots
@@ -1165,9 +1165,9 @@ func (s *Store) download(ctx context.Context, k *sealer, name [32]byte, e Extent
 		return nil, err
 	}
 	if int64(len(b)) != int64(e.Length) || sha256.Sum256(b) != e.Hash {
-		return nil, fmt.Errorf("chunk %x, %d bytes: %w", e.Hash, len(b), ErrChunkMismatch)
+		return nil, fmt.Errorf("fetching a chunk of %d bytes, and getting %d: %w", e.Length, len(b), ErrChunkMismatch)
 	}
-	size, werr := s.write(ctx, k, name, e.Hash, b)
+	size, werr := s.write(ctx, k, name, b)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if werr != nil {
@@ -1193,10 +1193,10 @@ func (s *Store) download(ctx context.Context, k *sealer, name [32]byte, e Extent
 	return nil, nil
 }
 
-// write seals a chunk, whose hash is hash, into the file named name, and
-// returns the file's size. On a full disk it makes room and tries again. It
-// logs a warning if it fails, though not every time.
-func (s *Store) write(ctx context.Context, k *sealer, name, hash [32]byte, b []byte) (int64, error) {
+// write seals a chunk into the file named name, and returns the file's
+// size. On a full disk it makes room and tries again. It logs a warning if
+// it fails, though not every time.
+func (s *Store) write(ctx context.Context, k *sealer, name [32]byte, b []byte) (int64, error) {
 	sealed := k.seal(name, b)
 	for try := 1; ; try++ {
 		err := s.writeSealed(name, sealed)
@@ -1211,7 +1211,7 @@ func (s *Store) write(ctx context.Context, k *sealer, name, hash [32]byte, b []b
 			}
 		}
 		if !retry {
-			err = fmt.Errorf("caching chunk %x: %w", hash, err)
+			err = fmt.Errorf("caching a chunk: %w", err)
 			s.warnUncached(ctx, err)
 			return 0, err
 		}
@@ -1271,7 +1271,7 @@ func (s *Store) warnUncached(ctx context.Context, err error) {
 	}
 	s.mu.Unlock()
 	if due {
-		// The error holds the cache's path and the chunk's hash.
+		// The error holds the cache's path.
 		s.log.WarnContext(ctx, uncachedMessage, logattr.Local("cache_dir", s.dir), logattr.Local("err", err))
 	}
 }

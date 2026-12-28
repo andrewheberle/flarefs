@@ -16,6 +16,7 @@ flarefs_server_call_duration_seconds_count{call="open",outcome="refused"} 1
 flarefs_server_call_duration_seconds_count{call="commit",outcome="ok"} 1
 flarefs_chunk_transfer_duration_seconds_count{direction="upload"} 3
 flarefs_chunk_transfer_duration_seconds_count{direction="download"} 0
+flarefs_chunk_transfer_bytes_total{direction="upload"} 1.048576e+06
 flarefs_session_changes_applied_total 4
 flarefs_fs_operation_duration_seconds_count{op="Write",outcome="ok"} 7
 flarefs_server_calls_in_flight 2
@@ -27,7 +28,7 @@ go_goroutines 12
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := Counts{"open": 3, "commit": 1, "upload": 3, "download": 0, "changes": 4, "fs/Write": 7}
+	want := Counts{"open": 3, "commit": 1, "upload": 3, "download": 0, "upload_bytes": 1048576, "changes": 4, "fs/Write": 7}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("ParseMetrics = %v\nwant %v", got, want)
 	}

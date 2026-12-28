@@ -75,6 +75,15 @@ They also mount the **Volume** twice with WinFsp caching metadata for a minute, 
 
 On Linux, `TestBackupToBucket` keeps a **Backup** in buckets of [versitygw](https://github.com/versity/versitygw), an S3-compatible server that it starts on this machine: a plain one, one that refuses to change a locked object as R2 does, and one that keeps versions as S3 and B2 do. It runs the binary that `FLAREFS_VERSITYGW` names, and without one it's skipped, except in CI. CI takes the release that `VERSITYGW_VERSION` pins in `client.yml`, and checks it against `VERSITYGW_SHA256`.
 
+On Linux, `TestUpgrade` checks that a machine can go from each of the last two releases' clients to this one. The old client signs in, mounts and saves files. The new one then mounts the **Volume** with the same config, state and cache folders and no new sign-in, reads the files and listings from what the old one cached, renews a sign-in that has run out, and keeps what a killed old client hadn't saved as a **Recovered copy**. With both mounted at once, each reads what the other saves. Like the other integration tests, it uses `wrangler dev` and a stand-in identity provider, so it says nothing about a deployed Worker's HTTPS or sign-in settings. The new client may log nothing at WARN or ERROR but that it kept the **Recovered copy**. `FLAREFS_PREVIOUS_CLIENTS` names a folder with the old clients, and without it the test is skipped, except in CI. To get them, which needs `gh` and `jq`:
+
+```sh
+packaging/linux/get-previous-client.sh andrewheberle/flarefs ../.release-please-manifest.json /tmp/previous-clients
+FLAREFS_PREVIOUS_CLIENTS=/tmp/previous-clients go test -tags integration -count=1 -v -run 'TestUpgrade$' ./internal/integration/
+```
+
+The script takes the two newest published releases that aren't newer than the checkout's version, and checks each against its `checksums.txt`. A change that drops the cache on purpose fails the test too, so it has to change the test and say so. When a release breaks upgrades on purpose, the pull request that breaks them adds what people must do to the test, for the old versions that need it, as the comment on `TestUpgrade` shows. That goes with its entry in [operating.md](../docs/operating.md#upgrading-from-older-versions), and a reviewer checks that the two say the same. Take it out of the test once neither of the last two releases needs it.
+
 Without the `integration` tag, `go test ./...` stays off the network.
 
 CI runs every test that needs only the `integration` tag on each system it builds for, in the `integration` jobs of `client.yml`. On Windows, the share checks are a job of their own, picked by name, and the `mounts` job runs all the rest but those on its `skip` list, which gives the reason beside each. So a new test runs on Windows with no change to the workflow. To leave one out there:
@@ -87,7 +96,8 @@ A Linux mount and a Windows mount of one **Volume** at once is tested by hand, w
 ### Scenario suite
 
 `internal/scenario` replays recorded file system calls that stand for user actions, such as creating, renaming and deleting a file, or saving a document another **Session** has open (#162). Its format and scenarios are in [`internal/scenario/scenarios`](internal/scenario/scenarios/README.md). With the `bench` tag as well, the integration harness runs each scenario against mounts through the proxy, one per **Session**, and reports for each action:
-- its server calls by kind, and its chunk uploads and downloads, from each mount's metrics;
+- its server calls by kind, and its chunk uploads and downloads with their bytes, from each mount's metrics;
+- the rows the server read and wrote for it, from a test-only Worker file the suite starts `wrangler dev` with (`server/test/counting-worker.ts`);
 - its median and p90 time.
 
 ```sh
@@ -96,9 +106,9 @@ go test -tags integration,bench -count=1 -v -timeout 30m -run TestScenarios ./in
 
 CI runs it in jobs of its own, beside the integration tests: `scenarios` on Linux, and `integration (windows, scenarios)`.
 
-Each scenario's counts are checked against the budget committed beside it. On Linux and Windows a difference either way fails, so a change that adds or removes server calls updates the budget in the same PR, and the diff shows it. Times are reported, never checked. A scenario also fails if any of its mounts tried a chunk request again, as the counts cover only transfers that finished, so a stall would pass as a slow run. The failure quotes the lines those mounts logged of why. An action's counts are read once nothing has changed them for 300 ms and none of the mounts has a server call or chunk transfer in progress (`flarefs_server_calls_in_flight` and `flarefs_chunk_transfers_in_flight`), so a slow reply isn't missed. One still in progress after 30 s fails the scenario. It fails too if an operation meant to overlap its action's background started after the background had ended, as its time would mean nothing ([Operations that overlap](internal/scenario/scenarios/README.md#operations-that-overlap)).
+Each scenario's counts are checked against the budget committed beside it. On Linux and Windows a difference either way fails, so a change that moves an action's server calls, bytes or rows updates the budget in the same PR, and the diff shows it. What each count means and leaves out is in [Budgets](internal/scenario/scenarios/README.md#budgets). Times are reported, never checked. A scenario also fails if any of its mounts tried a chunk request again, as the counts cover only transfers that finished, so a stall would pass as a slow run. The failure quotes the lines those mounts logged of why. An action's counts are read once nothing has changed them for 300 ms and none of the mounts has a server call or chunk transfer in progress (`flarefs_server_calls_in_flight` and `flarefs_chunk_transfers_in_flight`), so a slow reply isn't missed. One still in progress after 30 s fails the scenario. It fails too if an operation meant to overlap its action's background started after the background had ended, as its time would mean nothing ([Operations that overlap](internal/scenario/scenarios/README.md#operations-that-overlap)).
 
-- `FLAREFS_BENCH_UPDATE=1` writes the budgets for the platform from the run, instead of checking them.
+- `FLAREFS_BENCH_UPDATE=1` writes the budgets for the platform from the run, instead of checking them. For a platform you can't run, `flarefs-bench budget` writes them from CI's results file ([Budgets](internal/scenario/scenarios/README.md#budgets)).
 - `FLAREFS_BENCH_REPEAT` changes how many times each scenario runs.
 - `FLAREFS_BENCH_RESULTS` names a file to write the results to as JSON. CI keeps it as an artifact.
 - The results name the machine's CPU when it's known, and the job summary then gives it beside that platform's table. Some ARM machines' `/proc/cpuinfo` names none, and their results leave it out. GitHub's runners differ, and on some of them a few actions are slower (#581). Nothing is compared or charted by it, and results from before it still read.
@@ -138,6 +148,7 @@ go run ./cmd/flarefs-bench -a /mnt/flarefs -a-metrics 127.0.0.1:9464 -results re
 - A client from before the `_in_flight` metrics doesn't say what it has in progress. `flarefs-bench` warns of each such mount, and goes by the counts staying the same alone, so they may miss a late reply.
 - Let nothing else use those mounts during a run. Their other calls are counted too, and one long transfer can keep an action from finishing, which fails the scenario after 30 s.
 - Cold-cache scenarios run only with `-restart`, a shell command that restarts every mount with an empty cache. A clean unmount keeps the folder listings, so the command stops the mount's unit, removes its `volumes/<volume-id>/listings` under `--cache-dir`, and starts it again, as with `systemctl --user stop`, `rm` and `systemctl --user start`. It must return once the old mounts have stopped, and each mount must serve metrics at the same address again.
+- A real server doesn't count its rows, so the budgets' rows aren't checked, and each report says so.
 - Differences from the budgets are reported, but don't fail the run, as a real **Volume** has other users and other latencies.
 - When an operation didn't overlap its action's background, the report has a `didn't overlap` line naming the run, the action and the operation, and the results file lists it. The run doesn't fail, as how long the background takes depends on the network. That action's time means nothing: ignore it, or run the scenario again.
 - `-run` picks scenarios by a regular expression, and `-repeat` sets the number of runs. The results file has the same format as CI's.
