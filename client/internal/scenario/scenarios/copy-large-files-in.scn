@@ -1,0 +1,22 @@
+# Copying three new files of 16 MiB in, one after another, as cp does (#884).
+# Its time is mostly the uploads of many chunks.
+#
+# The content is fixed, so the files' chunks, and so the uploads, are the
+# same every time the suite runs, and the three files differ. That content
+# is also what every other scenario with fixed content starts with, and a
+# chunk that the Volume has isn't uploaded again. So the counts are right
+# only when the Volume has none of it: this scenario runs once, and comes
+# before the others with fixed content, as scenarios run in order of name.
+#
+# These are plain calls, not the calls that Explorer makes to copy a file on
+# Windows (#735).
+content fixed
+repeat 1
+
+setup
+mkdir docs ok
+
+action copy-in
+seed docs/one.bin 16777216 ok
+seed docs/two.bin 16777216 ok
+seed docs/three.bin 16777216 ok
