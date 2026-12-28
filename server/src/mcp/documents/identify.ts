@@ -228,7 +228,95 @@ async function identifyPackage(
     }
     throw err;
   }
-  // XML quotes an attribute's value in either kind of quote.
-  const listed = new Set(Array.from(xml.matchAll(/ContentType\s*=\s*(?:"([^"]*)"|'([^']*)')/g), (m) => (m[1] ?? m[2] ?? "").toLowerCase()));
-  return PACKAGES.find((p) => listed.has(p.type.toLowerCase()))?.is ?? unknown;
+  // Exactly one main type: a package that names two could be read as either.
+  const listed = contentTypes(xml);
+  const main = PACKAGES.filter((p) => listed?.has(p.type.toLowerCase()) === true);
+  return main.length === 1 ? (main[0]?.is ?? unknown) : unknown;
+}
+
+/** A start tag's name, an end tag, an attribute with its value in either kind of quote, and a start tag's end. */
+const START_TAG = /<([^\s<>/=!?"']+)/y;
+const END_TAG = /<\/[^<>]*>/y;
+const ATTRIBUTE = /\s+([^\s<>/="']+)\s*=\s*(?:"([^"<]*)"|'([^'<]*)')/y;
+const TAG_CLOSE = /\s*\/?>/y;
+
+/** What `pattern`, a sticky one, matches of `text` at `at`. */
+function matchAt(pattern: RegExp, text: string, at: number): RegExpExecArray | null {
+  pattern.lastIndex = at;
+  return pattern.exec(text);
+}
+
+/**
+ * Reads the content types that `xml`, a package's `[Content_Types].xml`,
+ * gives its parts, in lower case: the `ContentType` of each `Default` and
+ * `Override` element, leaving out comments, CDATA sections and processing
+ * instructions. It goes through the text once, whatever it holds.
+ *
+ * @returns the types, or `null` if it isn't XML a package can have, which
+ * includes any with a document type.
+ */
+function contentTypes(xml: string): ReadonlySet<string> | null {
+  const types = new Set<string>();
+  let at = xml.indexOf("<");
+  while (at >= 0) {
+    const skipped = SKIPPED.find((s) => xml.startsWith(s.start, at));
+    if (skipped !== undefined) {
+      const end = xml.indexOf(skipped.end, at + skipped.start.length);
+      if (end < 0) {
+        return null;
+      }
+      at = xml.indexOf("<", end + skipped.end.length);
+      continue;
+    }
+    const endTag = matchAt(END_TAG, xml, at);
+    if (endTag !== null) {
+      at = xml.indexOf("<", at + endTag[0].length);
+      continue;
+    }
+    const tag = matchAt(START_TAG, xml, at);
+    if (tag === null) {
+      return null;
+    }
+    at += tag[0].length;
+    // Without its namespace's prefix, if it has one.
+    const name = tag[1]?.split(":").at(-1);
+    for (let attribute = matchAt(ATTRIBUTE, xml, at); attribute !== null; attribute = matchAt(ATTRIBUTE, xml, at)) {
+      at += attribute[0].length;
+      if (attribute[1] === "ContentType" && (name === "Default" || name === "Override")) {
+        types.add(unescapeXml(attribute[2] ?? attribute[3] ?? "").trim().toLowerCase());
+      }
+    }
+    const close = matchAt(TAG_CLOSE, xml, at);
+    if (close === null) {
+      return null;
+    }
+    at = xml.indexOf("<", at + close[0].length);
+  }
+  return types;
+}
+
+/** The parts of XML that hold no elements, by how each starts and ends. */
+const SKIPPED: readonly { readonly start: string; readonly end: string }[] = [
+  { start: "<!--", end: "-->" },
+  { start: "<![CDATA[", end: "]]>" },
+  { start: "<?", end: "?>" },
+];
+
+const XML_ENTITIES: ReadonlyMap<string, string> = new Map([
+  ["amp", "&"],
+  ["lt", "<"],
+  ["gt", ">"],
+  ["quot", '"'],
+  ["apos", "'"],
+]);
+
+/** Text of XML with its character references and the five entities XML defines replaced by what they stand for. */
+function unescapeXml(text: string): string {
+  return text.replace(/&(?:#x([0-9a-f]+)|#([0-9]+)|([a-z]{2,4}));/gi, (whole, hex?: string, decimal?: string, name?: string) => {
+    if (name !== undefined) {
+      return XML_ENTITIES.get(name) ?? whole;
+    }
+    const point = hex !== undefined ? Number.parseInt(hex, 16) : Number(decimal);
+    return point <= 0x10ffff ? String.fromCodePoint(point) : whole;
+  });
 }

@@ -1,6 +1,6 @@
 import { McpServer, createMcpHandler, fromJsonSchema } from "@modelcontextprotocol/server";
 import type { Principal } from "../auth";
-import { InFile, TOOLS, type Tool, type ToolContext, type ToolOutcome } from "./tools";
+import { DATA_RULE, InFile, TOOLS, type Tool, type ToolContext, type ToolOutcome } from "./tools";
 
 /** Where the MCP server is, on the API hostname (ADR 0035). */
 export const MCP_PATH = "/mcp";
@@ -29,8 +29,7 @@ function mcpServer(principal: Principal, context: ToolContext): McpServer {
   const server = new McpServer(
     { name: "flarefs", title: "FlareFS", version: "1" },
     {
-      instructions:
-        "Reads FlareFS Volumes: shared folders of files. Start with list_volumes, then list_folder. Paths use / and start at the Volume's root.",
+      instructions: `Reads FlareFS Volumes: shared folders of files. Start with list_volumes, then list_folder. Paths use / and start at the Volume's root. ${DATA_RULE}`,
     },
   );
   for (const tool of TOOLS) {

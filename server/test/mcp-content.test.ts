@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { decodeText, formatSize, sniff } from "../src/mcp/content";
+import { imageSize } from "../src/mcp/image";
 
 const utf8 = (s: string): Uint8Array => new TextEncoder().encode(s);
 
@@ -27,6 +28,53 @@ describe("sniffing a file's type", () => {
     { name: "big-endian UTF-16", head: [...utf16("hello", true)], want: { kind: "maybe-text", encoding: "utf-16be" } },
   ])("tells $name", ({ head, want }) => {
     expect(sniff(new Uint8Array(head))).toEqual(want);
+  });
+});
+
+/** A JPEG segment: its marker, its length and `data`. */
+function segment(marker: number, data: readonly number[]): number[] {
+  return [0xff, marker, (data.length + 2) >> 8, (data.length + 2) & 0xff, ...data];
+}
+
+/** A JPEG frame header's data, of 300 by 200 pixels in 3 components. */
+const FRAME = [8, 0, 200, 300 >> 8, 300 & 0xff, 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1];
+
+describe("reading an image's size", () => {
+  // The first bytes of images of 300 by 200 pixels ImageMagick wrote.
+  it.each([
+    { name: "a PNG", type: "image/png", head: "iVBORw0KGgoAAAANSUhEUgAAASwAAADIAQMAAABoEU4WAAAAA1BMVEX/AAAZ4gk3" },
+    { name: "a GIF with a palette and an extension", type: "image/gif", head: "R0lGODlhLAHIAPAAAP8AAAAAACH5BAAAAAAALAAAAAAsAcgAAAL/hI+py+0Po5y0" },
+    { name: "a lossy WebP", type: "image/webp", head: "UklGRt4AAABXRUJQVlA4INIAAACwEACdASosAcgAP5nM42s5Mi6pICgDIDMJaW7h" },
+    { name: "a lossless WebP", type: "image/webp", head: "UklGRiQAAABXRUJQVlA4TBcAAAAvK8ExAAcQ/Y/+BwAU6f9/iuh/6v/XAAA=" },
+    { name: "an extended WebP", type: "image/webp", head: "UklGRgoBAABXRUJQVlA4WAoAAAAQAAAAKwEAxwAAQUxQSBIAAAABB1DAiAgAKNL/" },
+  ] as const)("reads $name, and refuses it cut short", ({ type, head }) => {
+    const bytes = Uint8Array.fromBase64(head);
+    expect(imageSize(bytes, type)).toEqual({ width: 300, height: 200 });
+    expect(imageSize(bytes.subarray(0, 20), type)).toBeNull();
+  });
+
+  it.each([
+    { name: "progressive", bytes: [0xff, 0xd8, ...segment(0xc2, FRAME)] },
+    // A thumbnail in the camera's details has a frame header of its own.
+    { name: "with a thumbnail first", bytes: [0xff, 0xd8, ...segment(0xe1, [0xff, 0xd8, ...segment(0xc0, [8, 0, 1, 0, 1, 1, 1, 0x11, 0])]), ...segment(0xc0, FRAME)] },
+    { name: "with a table, fill and stray bytes first", bytes: [0xff, 0xd8, ...segment(0xc4, [0, 1, 2]), 0x00, 0x12, 0xff, 0xff, ...segment(0xc0, FRAME)] },
+  ])("reads a JPEG $name", ({ bytes }) => {
+    expect(imageSize(new Uint8Array(bytes), "image/jpeg")).toEqual({ width: 300, height: 200 });
+  });
+
+  it.each([
+    { name: "that ends before its frame header", bytes: [0xff, 0xd8, ...segment(0xe0, [1, 2, 3])] },
+    { name: "whose pixels come before its frame header", bytes: [0xff, 0xd8, ...segment(0xda, [0]), ...segment(0xc0, FRAME)] },
+    { name: "whose frame header has the wrong length", bytes: [0xff, 0xd8, ...segment(0xc0, [...FRAME, 0])] },
+    { name: "of no height", bytes: [0xff, 0xd8, ...segment(0xc0, [8, 0, 0, ...FRAME.slice(3)])] },
+  ])("refuses a JPEG $name", ({ bytes }) => {
+    expect(imageSize(new Uint8Array(bytes), "image/jpeg")).toBeNull();
+  });
+
+  it("gives a GIF whose first image reaches past its screen the size that holds both", () => {
+    // A screen of 10 by 400, no palette, then an image of 300 by 200 at 5, 6.
+    const gif = [...utf8("GIF89a"), 10, 0, 0x90, 0x01, 0, 0, 0, 0x2c, 5, 0, 6, 0, 0x2c, 0x01, 200, 0, 0];
+    expect(imageSize(new Uint8Array(gif), "image/gif")).toEqual({ width: 305, height: 400 });
   });
 });
 
