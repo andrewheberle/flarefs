@@ -174,7 +174,7 @@ describe("listing everyone with a Grant", () => {
       },
     });
     expect((await listed({ ...environment, VOLUMES: volumes })).get(email)).toBe(1);
-    // A trace names the keys KV is asked for, so this is also what keeps emails out of it.
+    // A trace names the keys KV is asked for, so this also keeps emails out of it, but for what a cursor may hold.
     expect(calls).toEqual([{ method: "list", args: '[{"prefix":"grant:"}]' }]);
   });
 

@@ -52,18 +52,20 @@ ADMIN="Authorization: Bearer $(cat "$SECRETS_DIR/admin-token")"
 # Everyone who has a Grant, with how many
 curl -H "$ADMIN" "https://$API_HOST/v1/admin/grants/principals"
 # A Principal's Grants, or those made on a Device
-curl -H "$ADMIN" "https://$API_HOST/v1/admin/grants?principal=alice@example.com"
+curl -G -H "$ADMIN" "https://$API_HOST/v1/admin/grants" --data-urlencode "principal=alice@example.com"
 curl -H "$ADMIN" "https://$API_HOST/v1/admin/grants?device=<device ID>"
 # Revoke one Grant, all of a Principal's, or all made on a Device
-curl -X DELETE -H "$ADMIN" "https://$API_HOST/v1/admin/grants?principal=alice@example.com&grant=<grant ID>"
-curl -X DELETE -H "$ADMIN" "https://$API_HOST/v1/admin/grants?principal=alice@example.com"
+curl -X DELETE -G -H "$ADMIN" "https://$API_HOST/v1/admin/grants" --data-urlencode "principal=alice@example.com" -d "grant=<grant ID>"
+curl -X DELETE -G -H "$ADMIN" "https://$API_HOST/v1/admin/grants" --data-urlencode "principal=alice@example.com"
 curl -X DELETE -H "$ADMIN" "https://$API_HOST/v1/admin/grants?device=<device ID>"
 ```
 
-If you know only part of someone's email, search the list of everyone for it:
+Keep `--data-urlencode` for an email: in a plain URL, one with a `+` in it finds nobody, and revokes nothing.
+
+If you know only part of someone's email, search the list of everyone for it. No output, with no error either, means nobody matched:
 
 ```sh
-curl -s -H "$ADMIN" "https://$API_HOST/v1/admin/grants/principals" | grep -oiE '"principal":"[^"]*tim[^"]*","grants":[0-9]+'
+curl -fsS -H "$ADMIN" "https://$API_HOST/v1/admin/grants/principals" | grep -oiE '"principal":"[^"]*tim[^"]*","grants":[0-9]+'
 ```
 
 About that list:
@@ -255,7 +257,7 @@ To go from a client's trace to the Worker's, take the Ray ID on the client's `ch
 - Traces give the names of the KV keys the Worker uses, and the OAuth server's keys (ADR 0034) contain the user's email address.
 - The logs name the **Principal** too: in lines such as a sign-in's or a restore's, and in the event for each **Session** that connects. That event also has the **Device**'s ID, if there is one, an ID for the **Grant** (not the one that listing **Grants** shows) or the ID of the **Service account**'s key, and the client's IP address. Most of an agent's tool calls open a **Session** too, whose event has all of these but the IP address.
 - The line for each restore gives the machine's name and the file's extension too.
-- Listing or revoking **Grants** by email puts the email address in the URL the logs record. Listing everyone who has a **Grant** puts no email in the logs or traces.
+- Listing or revoking **Grants** by email puts the email address in the URL the logs record. Listing everyone who has a **Grant** puts no email in the logs. With more than 1,000 **Grants**, its traces hold the cursor KV gives for each next page, and Cloudflare doesn't say whether one can hold part of a key's name.
 - Both give each request's city and the **Volume**'s ID.
 
 **Sending them elsewhere.** `"destinations"` in either block exports it to an OpenTelemetry service, such as Grafana Cloud, and `"persist": false` beside it stops Cloudflare keeping a copy: see [Cloudflare's guide](https://developers.cloudflare.com/workers/observability/opentelemetry-export/). An export sends those email addresses to that service, under its own retention and access.
