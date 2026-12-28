@@ -75,7 +75,14 @@ They also mount the **Volume** twice with WinFsp caching metadata for a minute, 
 
 On Linux, `TestBackupToBucket` keeps a **Backup** in buckets of [versitygw](https://github.com/versity/versitygw), an S3-compatible server that it starts on this machine: a plain one, one that refuses to change a locked object as R2 does, and one that keeps versions as S3 and B2 do. It runs the binary that `FLAREFS_VERSITYGW` names, and without one it's skipped, except in CI. CI takes the release that `VERSITYGW_VERSION` pins in `client.yml`, and checks it against `VERSITYGW_SHA256`.
 
-Without the `integration` tag, `go test ./...` stays off the network. CI runs them on Linux and Windows, where the share checks run as a job of their own. A Linux mount and a Windows mount of one **Volume** at once is tested by hand, with [`docs/manual-tests/linux-and-windows.md`](../docs/manual-tests/linux-and-windows.md).
+Without the `integration` tag, `go test ./...` stays off the network.
+
+CI runs every integration test on each system it builds for, in the `integration` jobs of `client.yml`. On Windows, the share checks are a job of their own, picked by name, and the `mounts` job runs all the rest but those on its `skip` list, which gives the reason beside each. So a new test runs on Windows with no change to the workflow. To leave one out there:
+
+- if it can't work on Windows, put it in a file whose name ends in `_linux_test.go`;
+- if it should work, but a bug stops it, add `^TestName$` to the `skip` list, with the bug's issue number.
+
+A Linux mount and a Windows mount of one **Volume** at once is tested by hand, with [`docs/manual-tests/linux-and-windows.md`](../docs/manual-tests/linux-and-windows.md).
 
 ### Scenario suite
 

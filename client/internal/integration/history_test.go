@@ -94,11 +94,20 @@ func TestHistoryRestoresDeletedFolders(t *testing.T) {
 		}
 	}
 
-	records := deleted()
+	// On Windows, a delete returns once the call that makes it is sent (#125),
+	// so this Session, which has a connection of its own, can ask first.
+	var records map[string]*flarefsv1.DeletedFile
+	defer func() {
+		if t.Failed() {
+			t.Logf("recorded as deleted: %v", records)
+		}
+	}()
+	eventually(t, 10*time.Second, "three folders and a file are recorded as deleted", func() bool {
+		records = deleted()
+		return records["Template/Empty"].GetFolder() != nil && records["Template"].GetFolder() != nil &&
+			records["Papers"].GetFolder() != nil && records["Papers/note.txt"].GetNewest() != nil
+	})
 	empty, template, papers, note := records["Template/Empty"], records["Template"], records["Papers"], records["Papers/note.txt"]
-	if empty.GetFolder() == nil || template.GetFolder() == nil || papers.GetFolder() == nil || note.GetNewest() == nil {
-		t.Fatalf("recorded %v, want three folders and a file", records)
-	}
 	if f := empty.GetFolder(); f.GetAttributes() != hidden || f.GetCreatedNs() != created || f.GetWrittenNs() != written {
 		t.Errorf("Empty is recorded as %v, want it hidden, created %d and written %d", f, created, written)
 	}
@@ -195,15 +204,19 @@ func TestHistoryRestoresDeletedHiddenAndEmptyFiles(t *testing.T) {
 		}
 	}
 
-	listed := history("--deleted", "/"+folder)
 	ids := map[string]string{}
-	for _, name := range []string{"desktop.ini", "__init__.py"} {
-		match := regexp.MustCompile(`(?m)^(\d+) .* /?` + regexp.QuoteMeta(folder+"/"+name) + `$`).FindStringSubmatch(listed)
-		if match == nil {
-			t.Fatalf("%s isn't listed as deleted:\n%s", name, listed)
+	// As above, the server may not have the deletes yet on Windows.
+	eventually(t, 10*time.Second, "both files are listed as deleted", func() bool {
+		listed := history("--deleted", "/"+folder)
+		for _, name := range []string{"desktop.ini", "__init__.py"} {
+			match := regexp.MustCompile(`(?m)^(\d+) .* /?` + regexp.QuoteMeta(folder+"/"+name) + `$`).FindStringSubmatch(listed)
+			if match == nil {
+				return false
+			}
+			ids[name] = match[1]
 		}
-		ids[name] = match[1]
-	}
+		return true
+	})
 	for _, name := range []string{"desktop.ini", "__init__.py"} {
 		if out := history("--deleted", "/"+folder, "--restore", ids[name]); !strings.Contains(out, "Restored deleted file "+ids[name]) {
 			t.Errorf("restoring %s printed\n%s", name, out)
