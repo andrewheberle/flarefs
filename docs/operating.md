@@ -52,13 +52,15 @@ The operator lists and revokes **Grants** with the admin token:
 ```sh
 ADMIN="Authorization: Bearer $(cat "$SECRETS_DIR/admin-token")"
 # A Principal's Grants, or those made on a Device
-curl -H "$ADMIN" "https://$API_HOST/v1/admin/grants?principal=alice@example.com"
+curl -G -H "$ADMIN" "https://$API_HOST/v1/admin/grants" --data-urlencode "principal=alice@example.com"
 curl -H "$ADMIN" "https://$API_HOST/v1/admin/grants?device=<device ID>"
 # Revoke one Grant, all of a Principal's, or all made on a Device
-curl -X DELETE -H "$ADMIN" "https://$API_HOST/v1/admin/grants?principal=alice@example.com&grant=<grant ID>"
-curl -X DELETE -H "$ADMIN" "https://$API_HOST/v1/admin/grants?principal=alice@example.com"
+curl -G -X DELETE -H "$ADMIN" "https://$API_HOST/v1/admin/grants" --data-urlencode "principal=alice@example.com" -d "grant=<grant ID>"
+curl -G -X DELETE -H "$ADMIN" "https://$API_HOST/v1/admin/grants" --data-urlencode "principal=alice@example.com"
 curl -X DELETE -H "$ADMIN" "https://$API_HOST/v1/admin/grants?device=<device ID>"
 ```
+
+Keep `-G` and `--data-urlencode` for an email. In a URL, a `+` means a space, so `alice+files@example.com` put there as it is finds nobody and revokes nothing.
 
 Every **Volume** refuses new **Sessions** with a revoked **Grant** from then on, even while KV, which is only eventually consistent, still shows its tokens. Uploads with it are refused at once too. Downloads can go on for a while:
 
