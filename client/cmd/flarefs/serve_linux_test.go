@@ -1,0 +1,61 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"log/slog"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+)
+
+// TestUnmountOnceUnused checks that an unmount that fails is tried again
+// until it works, or there's nothing left to unmount, and warned of once.
+func TestUnmountOnceUnused(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		// freeAfter is how long files are in use.
+		freeAfter time.Duration
+		// detachedAfter and endedAfter, if set, are when the folder is
+		// detached from outside, and when the mount has ended.
+		detachedAfter, endedAfter time.Duration
+		wantWarnings              int
+		// wantTook is how long it goes on trying, at most.
+		wantTook time.Duration
+	}{
+		{name: "not in use"},
+		{name: "in use for a while", freeAfter: time.Minute, wantWarnings: 1, wantTook: time.Minute + unmountRetryInterval},
+		{name: "unmounted from outside", freeAfter: time.Hour, endedAfter: 5 * time.Second, wantWarnings: 1, wantTook: 5 * time.Second},
+		// Another mount may be on the folder by then.
+		{name: "detached from outside, with files still in use", freeAfter: time.Hour, detachedAfter: 5 * time.Second, wantWarnings: 1, wantTook: 5*time.Second + unmountRetryInterval},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				detached := func() bool { return tt.detachedAfter > 0 && time.Since(start) >= tt.detachedAfter }
+				ended := make(chan struct{})
+				if tt.endedAfter > 0 {
+					time.AfterFunc(tt.endedAfter, func() { close(ended) })
+				}
+				var log bytes.Buffer
+				unmount := func() error {
+					if detached() {
+						t.Error("unmounted what's on the folder since it was detached")
+					}
+					if time.Since(start) < tt.freeAfter {
+						return errors.New("device or resource busy")
+					}
+					return nil
+				}
+				unmountOnceUnused(unmount, func() bool { return !detached() }, ended, slog.New(slog.NewTextHandler(&log, nil)), "/mnt")
+				if took := time.Since(start); took > tt.wantTook || took < tt.wantTook-unmountRetryInterval {
+					t.Errorf("tried for %v, want about %v", took, tt.wantTook)
+				}
+				if n := strings.Count(log.String(), "level=WARN"); n != tt.wantWarnings {
+					t.Errorf("%d warnings, want %d:\n%s", n, tt.wantWarnings, log.String())
+				}
+			})
+		})
+	}
+}

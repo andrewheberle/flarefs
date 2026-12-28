@@ -67,7 +67,8 @@ type Volume struct {
 	// recovering is held while leftovers are saved, so that no two saves
 	// are of the same ones.
 	recovering sync.Mutex
-	// signIn is whether the mount is shut out: Signed out, or with No access.
+	// signIn is whether the mount is shut out: Signed out, with No access, or
+	// with its service key refused.
 	signIn signIn
 	// ctx ends the recoveries running in the background, at Close, and wg
 	// waits for them.

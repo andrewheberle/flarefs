@@ -340,6 +340,63 @@ func TestShutOutStates(t *testing.T) {
 	state("let in", false, false)
 }
 
+// TestRefusedKeyIsFinal checks that a mount whose service key is refused
+// refuses every call, saying why, and that nothing lets it in again: it
+// doesn't look for a sign-in or call the server, and no other state replaces
+// it.
+func TestRefusedKeyIsFinal(t *testing.T) {
+	ctx := t.Context()
+	so := newSigningOut(t)
+	id := find(t, so.Volume, "Docs", "a.txt").ID
+	h := so.open(t, vfs.Access{Read: true, Write: true})
+	defer func() { _ = h.Close() }()
+	if got := readAll(t, h); got != "original" {
+		t.Fatalf("read %q", got)
+	}
+	d := &dropper{Invalidator: &idRecorder{}}
+	so.SetInvalidator(d)
+	so.opts.CheckSignIn = func(context.Context, bool) { t.Error("looked for a sign-in") }
+	so.RefuseKey()
+	if d.drops != 1 {
+		t.Errorf("told the kernel %d times to drop content, want once", d.drops)
+	}
+	before := so.calls.Load()
+	refuses := func(when string) {
+		t.Helper()
+		for name, call := range map[string]func() error{
+			"read":    func() error { _, err := h.ReadAt(ctx, make([]byte, 4), 0); return err },
+			"GetInfo": func() error { _, err := so.GetInfo(ctx, id); return err },
+			"ReadDir": func() error { _, err := so.ReadDir(ctx, 2); return err },
+			"Create":  func() error { _, _, err := so.Create(ctx, 2, "new.txt", vfs.CreateOptions{}); return err },
+		} {
+			err := call()
+			if !errors.Is(err, vfs.ErrKeyRefused) || !vfs.IsShutOut(err) {
+				t.Errorf("%s %s = %v, want vfs.ErrKeyRefused", name, when, err)
+			}
+			if strings.Contains(fmt.Sprint(err), "sign in") {
+				t.Errorf("%s %s says to sign in: %v", name, when, err)
+			}
+		}
+		if _, err := so.GetInfo(ctx, vfs.RootID); err != nil {
+			t.Errorf("the root's attributes %s = %v, want them answered", when, err)
+		}
+	}
+	refuses("once refused")
+	if so.LoseAccess(errNoVolume) {
+		t.Error("LoseAccess = true, want false")
+	}
+	refuses("after LoseAccess")
+	so.SignOut()
+	refuses("after SignOut")
+	if so.SignIn(so.SignOuts()) {
+		t.Error("SignIn = true, want false")
+	}
+	refuses("after SignIn")
+	if n := so.calls.Load() - before; n != 0 {
+		t.Errorf("%d calls made, want none", n)
+	}
+}
+
 // TestSignOutDropsContent checks that the kernel is told to forget what it
 // has cached of open files, once per sign-out.
 func TestSignOutDropsContent(t *testing.T) {

@@ -385,10 +385,12 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 		sessions.tokens = cfg.tokens
 	}
 	// A service key the server refuses ends the mount, as no person can sign
-	// in for it.
+	// in for it. Files in use can hold up the unmount on Linux, so the mount
+	// is shut out first (ADR 0044).
 	if cfg.service != nil {
 		cfg.keys = &serviceKeySource{key: cfg.service.key, onRefused: func(err error) {
-			logger.Error("unmounting: the service key was refused", slog.Any("err", err))
+			sessions.keyRefused()
+			logger.Error("the service key was refused: the mount refuses every call, and unmounts once its files are closed", slog.Any("err", err))
 			cancel(err)
 		}}
 	}
@@ -538,11 +540,13 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 		stopHealing()
 		healer.Wait()
 	}()
-	if err := sessions.start(ctx); err != nil {
-		// Such as a refused service key.
-		if cause := refusedCredentials(ctx); cause != nil {
-			return cause
-		}
+	err = sessions.start(ctx)
+	// Even if a Session was opened, the service key may have been refused
+	// since, and then there's no use in mounting.
+	if cause := refusedCredentials(ctx); cause != nil {
+		return cause
+	}
+	if err != nil {
 		return err
 	}
 	m.WatchSession(sessions.stats)

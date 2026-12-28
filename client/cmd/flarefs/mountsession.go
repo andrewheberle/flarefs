@@ -31,7 +31,8 @@ var askInterval = time.Minute
 // that finds another sign-in for the server in the credential store, or that
 // has the server let a mount with No access in again, opens a new Session,
 // and the mount goes on as after a reconnect. A look comes from a file system
-// call (check), or from checkSignIn.
+// call (check), or from checkSignIn. A refused service key shuts the mount out
+// for good, until it's unmounted.
 type mountSession struct {
 	server *url.URL
 	log    *slog.Logger
@@ -154,14 +155,28 @@ func (m *mountSession) use(s *session.Session, signOuts uint64) (letIn bool, err
 }
 
 // refused is for the sign-in's OnRefused: the mount is Signed out from here
-// on. It doesn't wait for the Session to close, as the call that found out
-// is still using it.
+// on.
 func (m *mountSession) refused(err error) {
 	m.mu.Lock()
 	m.checked, m.signInOver = time.Now(), true
 	m.fsys.SignOut()
 	m.mu.Unlock()
 	m.log.Error("signed out: the mount stays, and refuses every call until you sign in again", slog.Any("err", signInAgain(m.server, err)))
+	m.closeSession()
+}
+
+// keyRefused is for the service key's OnRefused: the mount refuses every call
+// from here on, and never asks the server again. It's to be unmounted next,
+// which files in use can hold up.
+func (m *mountSession) keyRefused() {
+	m.fsys.RefuseKey()
+	m.closeSession()
+}
+
+// closeSession closes the Session, if there is one, once its credential is
+// refused. It doesn't wait for that, as the call that found out is still using
+// it.
+func (m *mountSession) closeSession() {
 	if s := m.caller.s.Load(); s != nil {
 		m.mu.Lock()
 		defer m.mu.Unlock()
