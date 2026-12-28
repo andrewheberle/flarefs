@@ -1015,6 +1015,212 @@ class Public(unittest.TestCase):
             self.assertEqual(out.getvalue().strip(), str(path))
 
 
+class Private(unittest.TestCase):
+    """The private repo for findings that can't be public, with a stand-in for GitHub and a made-up name."""
+    name, private, public = "madeup-owner/hidden-notes", {"private": True, "visibility": "private"}, {"private": False, "visibility": "public"}
+    title, text = "A hole in the fence", "Climb over it."
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = pathlib.Path(folder.name)
+        self.config, self.finding = self.folder / "lanes.json", self.folder / "finding.md"
+        self.finding.write_text(self.text)
+        env = mock.patch.dict(os.environ, {"LANES_CONFIG": str(self.config)})
+        env.start()
+        self.addCleanup(env.stop)
+        self.calls = []
+
+    def saved(self, **more):
+        self.config.write_text(json.dumps({"dry_run": False, "lead": True, "private": self.name} | more))
+
+    def run_main(self, *argv, repo=None, issues=(), fails=None):
+        """What a command prints, on either stream. repo: GitHub's answer about the private repo, or None for one it won't show.
+
+        issues: the private repo's open ones. fails: the request, such as "POST", that GitHub refuses, naming the repo.
+        """
+        with github(Public.issues, Public.prs, claims=[1], merged=Public.merged):
+            flarefs = lanes.cr.gh
+
+        def gh(*args):
+            if not any(self.name in a for a in args):
+                return flarefs(*args)
+            self.calls.append(args)
+            method = args[args.index("-X") + 1] if "-X" in args else "GET"
+            path = next(a for a in args if a.startswith("repos/"))
+            if repo is None or fails and fails in (method, path.partition("?")[0].rpartition("/")[2]):
+                raise RuntimeError(f"gh: Could not resolve to a Repository with the name '{self.name}'. (HTTP 404)")
+            if path == f"repos/{self.name}":
+                return repo
+            if method == "GET":
+                size, page = (int(re.search(rf"\b{k}=(\d+)", path)[1]) for k in ("per_page", "page"))
+                return list(issues)[size * (page - 1):size * page]
+            return {"number": 12, "html_url": f"https://github.com/{self.name}/issues/12", "title": self.title}
+
+        out = io.StringIO()
+        with mock.patch.object(sys, "argv", ["lanes.py", *argv]), mock.patch.object(lanes.cr, "gh", gh), mock.patch.object(lanes, "missing", lambda: []), \
+                mock.patch.object(lanes, "local_work", lambda *_: (set(), {}, [])), mock.patch.object(lanes, "read_usage", lambda _: None), \
+                mock.patch.object(lanes, "worktrees", lambda: [(str(self.folder), "main")]), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            try:
+                lanes.main()
+            except SystemExit as err:
+                self.assertTrue(err.code)
+                return f"FAILED {out.getvalue()}{err.code}"
+        return out.getvalue()
+
+    def assertUnnamed(self, out):
+        for part in (self.name, *self.name.split("/")):
+            self.assertNotIn(part, out)
+
+    refused = [("a public one", public), ("one the whole enterprise can read", {"private": True, "visibility": "internal"}),
+               ("one that can't be read", None), ("an answer that isn't about a repo", {"message": "Moved"}), ("an answer that's no object", [])]
+
+    def test_setting_it(self):
+        out = self.run_main("config", "--private", self.name, repo=self.private)
+        self.assertEqual(json.loads(self.config.read_text())["private"], self.name)
+        self.assertUnnamed(out)
+        self.assertTrue(json.loads(out)["private"], "it says that one is set")
+        self.assertUnnamed(self.run_main("config"))
+        self.run_main("config", "--private", "")
+        self.assertEqual(json.loads(self.config.read_text())["private"], "")
+
+    def test_setting_one_that_is_not_private_changes_nothing(self):
+        for case, repo in self.refused:
+            with self.subTest(case):
+                out = self.run_main("config", "--private", self.name, "--builders", "3", repo=repo)
+                self.assertIn("FAILED", out)
+                self.assertUnnamed(out)
+                self.assertFalse(self.config.exists())
+
+    def test_setting_one_whose_issues_cannot_be_read_changes_nothing(self):
+        out = self.run_main("config", "--private", self.name, repo=self.private, fails="issues")
+        self.assertIn("FAILED", out)
+        self.assertUnnamed(out)
+        self.assertFalse(self.config.exists())
+
+    def test_setting_what_is_no_repo(self):
+        for value in ("hidden-notes", "https://github.com/" + self.name, self.name + "/issues", "madeup-owner/..", "some one/x", self.name + "?x"):
+            with self.subTest(value):
+                out = self.run_main("config", "--private", value, repo=self.private)
+                self.assertIn("OWNER/REPO", out)
+                self.assertNotIn("hidden-notes", out)
+                self.assertEqual((self.calls, self.config.exists()), ([], False))
+
+    def theirs(self, number, title=None, author=OWNER, **more):
+        return {"number": number, "title": title or self.title, "user": author and {"login": author, "type": "User"}, "body": self.text, **more}
+
+    def test_the_lead_s_plan_lists_the_open_ones(self):
+        self.saved()
+        found = [self.theirs(3), self.theirs(2, pull_request={}), self.theirs(1, "Another")]
+        r = json.loads(self.run_main("plan", "--json", repo=self.private, issues=found))
+        self.assertEqual(r["private"], [{"number": 1, "title": "Another"}, {"number": 3, "title": self.title}])
+        out = self.run_main("plan", repo=self.private, issues=found)
+        self.assertIn(f"private issue 3: {self.title}", out)
+        self.assertUnnamed(json.dumps(r) + out)
+        self.assertNotIn(self.text, json.dumps(r) + out)
+        self.assertEqual({c[0].partition("?")[0] for c in self.calls}, {f"repos/{self.name}", f"repos/{self.name}/issues"}, "it only reads")
+
+    def test_it_lists_more_than_a_page(self):
+        self.saved()
+        r = json.loads(self.run_main("plan", "--json", repo=self.private, issues=[self.theirs(n) for n in range(250, 0, -1)]))
+        self.assertEqual([i["number"] for i in r["private"]], list(range(1, 251)))
+
+    def test_someone_else_s_title_is_not_shown(self):
+        self.saved()
+        r = json.loads(self.run_main("plan", "--json", repo=self.private, issues=[self.theirs(1, author="stranger"), self.theirs(2, author=None)]))
+        self.assertEqual([i["title"] for i in r["private"]], ["(opened by stranger)", "(opened by ghost)"])
+
+    def test_the_round_carries_on_when_it_cannot_be_read(self):
+        before = json.loads(self.run_main("plan", "--json", "--lead", "yes"))
+        self.saved(dry_run=True)
+        for case, repo, fails in [(*c, None) for c in self.refused] + [("its issues", self.private, "issues")]:
+            with self.subTest(case):
+                r = json.loads(self.run_main("plan", "--json", repo=repo, issues=[self.theirs(3)], fails=fails))
+                self.assertIn("The private repo couldn't be read", r["notes"][-1])
+                self.assertUnnamed(json.dumps(r))
+                self.assertNotIn(self.title, json.dumps(r))
+                self.assertEqual((r["do"], r["private"]), (before["do"], []))
+
+    def test_only_the_lead_reads_it(self):
+        self.saved(lead=False)
+        r = json.loads(self.run_main("plan", "--json", repo=self.private, issues=[self.theirs(3)]))
+        self.assertNotIn("private", r)
+        self.assertEqual(self.calls, [])
+
+    def test_without_the_setting_the_plan_is_as_before(self):
+        self.saved(private="")
+        out = self.run_main("plan", "--json") + self.run_main("plan")
+        self.assertNotIn("private", out.lower())
+        self.assertEqual(self.calls, [])
+
+    def test_no_board_has_any_of_it(self):
+        boards = {}
+        for name in (self.name, ""):
+            self.saved(private=name)
+            for argv, path in [(["board", "--public", str(self.folder / "board.json")], self.folder / "board.json"), (["board"], self.folder / ".claude/lanes-board.json")]:
+                path.parent.mkdir(exist_ok=True)
+                with self.subTest(argv, name=name):
+                    out = self.run_main(*argv, repo=self.private, issues=[self.theirs(3)])
+                    board = json.loads(path.read_text())
+                    for text in (out, json.dumps(board)):
+                        self.assertUnnamed(text)
+                        self.assertNotIn(self.title, text)
+                    boards.setdefault(len(argv), []).append({k: v for k, v in board.items() if k not in ("at", "slot")})
+        self.assertEqual(self.calls, [], "a board doesn't even read it")
+        for with_it, without in boards.values():
+            self.assertEqual(with_it, without)
+
+    def file(self, **more):
+        return self.run_main("file-private", self.title, str(self.finding), **more)
+
+    def writes(self):
+        return [c for c in self.calls if "-X" in c]
+
+    def test_filing_one_gives_only_its_number(self):
+        self.saved(lead=False)
+        self.assertEqual(self.file(repo=self.private), "Filed as private issue 12\n")
+        [call] = self.writes()
+        self.assertEqual(call, ("-X", "POST", f"repos/{self.name}/issues", "-f", f"title={self.title}", "-F", f"body=@{self.finding}"))
+        self.assertEqual(self.calls[0], (f"repos/{self.name}",), "it checks the repo first")
+
+    def test_what_cannot_be_filed_goes_in_the_report(self):
+        for case, repo, fails in [(*c, None) for c in self.refused] + [("a write that's refused", self.private, "POST")]:
+            for argv in (["file-private", self.title, str(self.finding)], ["close-private", "12"]):
+                self.saved()
+                self.calls.clear()
+                with self.subTest(case, command=argv[0]):
+                    out = self.run_main(*argv, repo=repo, fails=fails and ("POST" if argv[0] == "file-private" else "PATCH"))
+                    self.assertIn("FAILED", out)
+                    self.assertEqual("in your report" in out, argv[0] == "file-private")
+                    self.assertEqual(len(self.writes()), 1 if fails else 0)
+                    self.assertUnnamed(out)
+                    for part in (self.title, self.text):
+                        self.assertNotIn(part, out)
+
+    def test_nothing_is_written_without_the_setting_or_on_a_dry_run(self):
+        for more, why in [({"private": ""}, "no private repo"), ({"dry_run": True}, "dry run")]:
+            for argv in (["file-private", self.title, str(self.finding)], ["close-private", "12"]):
+                with self.subTest(why, command=argv[0]):
+                    self.saved(**more)
+                    out = self.run_main(*argv, repo=self.private)
+                    self.assertIn(why, out)
+                    self.assertEqual("in your report" in out, argv[0] == "file-private")
+                    self.assertEqual(self.calls, [])
+
+    def test_an_empty_finding_is_not_filed(self):
+        self.saved()
+        self.finding.write_text(" \n")
+        for argv in ([self.title, str(self.finding)], [" ", __file__], [self.title, str(self.folder / "missing.md")]):
+            with self.subTest(argv):
+                self.assertIn("FAILED", self.run_main("file-private", *argv, repo=self.private))
+                self.assertEqual(self.writes(), [])
+
+    def test_closing_one(self):
+        self.saved()
+        self.assertEqual(self.run_main("close-private", "12", repo=self.private), "Closed private issue 12\n")
+        self.assertEqual(self.writes(), [("-X", "PATCH", f"repos/{self.name}/issues/12", "-f", "state=closed")])
+
+
 class Query(unittest.TestCase):
     def test_asks_for_few_check_suites(self):
         # GITHUB_TOKEN has 1,000 GraphQL points an hour for the whole repo. These cost a third of 5 suites and 10 runs.

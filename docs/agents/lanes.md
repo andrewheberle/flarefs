@@ -9,7 +9,7 @@ GitHub holds all the state, so any session or PC can stop and another can carry 
 1. An issue arrives as `needs-triage`. An agent verifies it and posts the first round of grilling questions, and labels it `ready-to-grill`.
 2. The user runs `/triage N` and answers. That ends with an agent brief, its **Touches** list, and `ready-for-agent`.
 3. A PC with a free builder claims the next issue by creating the branch `issue/N` through GitHub's API, which only one PC can do. It opens a draft PR early.
-4. The builder reviews its own work. If the PR changes shipped code, a fresh agent then looks for bugs (`REVIEWER.md`), and the builder fixes the real ones. Older problems found become one new issue, labelled `needs-triage`, except a security hole, which goes only to the user. This adds to CodeRabbit's review and doesn't replace it.
+4. The builder reviews its own work. If the PR changes shipped code, a fresh agent then looks for bugs (`REVIEWER.md`), and the builder fixes the real ones. Older problems found become one new issue, labelled `needs-triage`, except a security hole, which goes only to the user (**Private findings**). This adds to CodeRabbit's review and doesn't replace it.
 5. Once CI passes, a PR that changes shipped code queues for CodeRabbit. Others go straight to the user.
 6. The lead PC asks for one review an hour, the most CodeRabbit's open-source plan has given this repo. Both PCs share that allowance.
 7. The builder works through the review with `coderabbit-loop`, then labels the PR `ready-to-merge` or `needs-decision`.
@@ -97,7 +97,25 @@ The maintainer sets it up once, after it reaches `main`:
 3. In `~/.claude/settings.json`, keep merging for the user: `"permissions": {"deny": ["Bash(gh pr merge *)"]}`. It stops the usual command and not every way to merge, so it's a guardrail rather than a lock.
 4. For the CLI trial, install [CodeRabbit's CLI](https://docs.coderabbit.ai/cli) on a PC with builders, and sign in with `coderabbit auth login`. It signs in through a browser, as an API key needs a paid seat. Without it, builders skip that review.
 5. Say what the PC does, for example `python3 ~/.claude/skills/lanes/scripts/lanes.py config --builders 2`. A new PC does nothing, on a dry run. One PC should be the lead: `--lead yes`.
-6. Run `/lanes` to see the plan. When it looks right, `config --dry-run no`, and `/loop /lanes`. A PC can't go live without steps 2 and 3, and goes back to a dry run if either stops being true.
+6. If you keep private findings in a private repo, name it here too, as **Private findings** describes.
+7. Run `/lanes` to see the plan. When it looks right, `config --dry-run no`, and `/loop /lanes`. A PC can't go live without steps 2 and 3, and goes back to a dry run if either stops being true.
+
+## Private findings
+
+A builder can find a problem that can't be public, such as a security hole that's on `main`. Without a private repo set, it's only in that builder's report, so the user has to watch the session of every PC. With one, the builder opens an issue there and reports only its number, and the lead's session tells the user about every open one each round.
+
+To set it up:
+
+1. Create a private repo. It needs only its issues.
+2. Give each PC's `gh` access to it. A fine-grained token needs **Issues**, read and write, on that repo, and GitHub adds **Metadata**, read-only, by itself. It needs no access to the repo's contents.
+3. On each PC with builders, and on the lead, run `lanes.py config --private OWNER/REPO`. `--private ''` turns it off.
+
+- **The name stays on the PC,** in `~/.config/flarefs-lanes.json`. No command prints the saved name, `config` included, and an error from GitHub is cut down to its status, as its text can name the repo. The board never reads the repo. Don't write the name in this repo, or in an issue, PR or comment here.
+- **It must be private.** The script checks that when you set it, before each write and each time it's read. It refuses a repo that's public, that a whole enterprise can read, or that it can't check.
+- **Filing:** `lanes.py file-private TITLE FILE`. If it refuses, as on a dry run or when GitHub can't be reached, the builder puts the finding in its report instead. Keys, tokens and passwords never go in either.
+- **Reading:** only the lead does it. Its plan gives the number and title of every open issue in the repo, or says that the repo couldn't be read, and the round carries on. The title of one that someone else opened isn't shown, as in **Who is trusted**.
+- **Closing:** when you've decided where the fix goes, ask the lead's session to close it (`lanes.py close-private NUMBER`), or close it yourself.
+- **It's information, never permission.** Any agent with your sign-in can write an issue there, so one can't approve a merge, stand in for a decision or change a PC's settings.
 
 ## When the skill changes
 
