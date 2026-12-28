@@ -365,10 +365,10 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     # Mounts a Volume from wrangler dev through a fault-injecting proxy
-    # (client/internal/integration). integration-windows runs the same
-    # tests on Windows, with the share checks. Then it runs the scenario
-    # suite (client/internal/scenario), which fails if an action's server
-    # calls differ from its budget, and uploads the results.
+    # (client/internal/integration). integration-windows runs the tests on
+    # Windows: those that build on both systems, and Windows' own. Then it
+    # runs the scenario suite (client/internal/scenario), which fails if an
+    # action's server calls differ from its budget, and uploads the results.
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
@@ -427,18 +427,30 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     # Mounts a Volume from wrangler dev with WinFsp (client/internal/
-    # integration), in three parallel jobs: the tests the Linux job runs
-    # (#118); the share checks, which compare Share modes, renames and
-    # deletes across two Sessions with NTFS (#114); and the scenario suite,
-    # which fails if an action's server calls differ from its Windows
-    # budget, as on Linux. The mounts job also maps the Volume through the
-    # WinFsp Launcher, registered with client/contrib/windows (#259).
+    # integration), in three parallel jobs: every test that builds on
+    # Windows but those the mounts job skips (#118, #883); the share checks,
+    # which compare Share modes, renames and deletes across two Sessions
+    # with NTFS (#114); and the scenario suite, which fails if an action's
+    # server calls differ from its Windows budget, as on Linux. The mounts
+    # job also maps the Volume through the WinFsp Launcher, registered with
+    # client/contrib/windows (#259).
+    #
+    # So a new test runs in the mounts job by default. One that can't work
+    # on Windows goes in a _linux_test.go file. One that should, but doesn't
+    # yet, goes in the mounts job's skip list, as ^TestName$, with the issue
+    # that will fix it. The entries are regular expressions, so without the
+    # ^ and $ one also skips every test whose name has it in it.
     strategy:
       fail-fast: false
       matrix:
         include:
           - tests: mounts
-            run: TestTwoMounts|TestKill|TestDrop|TestClose|TestChanges|TestNotifications|TestOtherAccounts|TestLauncher|TestSignedOut|TestVolumeSize|TestTraceHasNames
+            skip:
+              # The share checks job runs these: keep them the same as its
+              # run.
+              - TestShareModes
+              - TestRenameAndDelete
+              - TestPlainDelete
             tags: integration
           - tests: share checks
             run: TestShareModes|TestRenameAndDelete|TestPlainDelete
@@ -533,13 +545,15 @@ jobs:
       - name: Integration tests
         working-directory: client
         env:
+          # Empty for a job without one, which runs every test, or skips none.
           TESTS: ${{ matrix.run }}
+          SKIP: ${{ join(matrix.skip, '|') }}
           TAGS: ${{ matrix.tags }}
           FLAREFS_BENCH_RESULTS: ${{ runner.temp }}/scenarios-windows.json
           # TestLauncher changes the runner's WinFsp Launcher registration
           # and stored token, which a developer's machine shouldn't get.
           FLAREFS_INTEGRATION_LAUNCHER: "1"
-        run: go test -tags "$TAGS" -count=1 -v -timeout 25m -run "$TESTS" ./internal/integration/
+        run: go test -tags "$TAGS" -count=1 -v -timeout 25m -run "$TESTS" -skip "$SKIP" ./internal/integration/
       - name: Upload the scenario results
         if: ${{ !cancelled() && matrix.tests == 'scenarios' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
