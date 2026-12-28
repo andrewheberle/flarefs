@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -34,6 +35,9 @@ import (
 // FLAREFS_BENCH_UPDATE=1 writes each scenario's budget for this platform
 // from the run, instead of checking it.
 
+// This build is the suite's, so its server counts rows.
+func init() { suiteWorker = "test/counting-worker.ts" }
+
 // gap is the wait before each action: longer than the 1 s FUSE lets the
 // kernel cache names and attributes for (gofuse.DefaultTimeout).
 const gap = 1100 * time.Millisecond
@@ -56,7 +60,7 @@ func TestScenarios(t *testing.T) {
 		}
 	}
 	update := os.Getenv("FLAREFS_BENCH_UPDATE") == "1"
-	results := &scenario.Results{Platform: runtime.GOOS, Target: "integration harness, proxy profile " + env.profile.name, CPU: scenario.CPU(), Started: time.Now().UTC()}
+	results := &scenario.Results{Platform: runtime.GOOS, Target: scenario.HarnessTarget + ", proxy profile " + env.profile.name, CPU: scenario.CPU(), Started: time.Now().UTC()}
 	var mu sync.Mutex
 	t.Cleanup(func() {
 		if path := os.Getenv("FLAREFS_BENCH_RESULTS"); path != "" {
@@ -104,8 +108,17 @@ func TestScenarios(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if !r.RowsCounted() {
+				t.Log("the rows weren't counted, so they're neither checked nor written: they need the scenario's own number of runs or fewer, and 2 or more if its content is fixed")
+			}
 			if update {
-				writeBudget(t, sc, budget.With(runtime.GOOS, r))
+				if varied := r.Varied(); len(varied) > 0 {
+					t.Fatalf("the counts of %s differed between runs, so they can't be a budget", strings.Join(varied, ", "))
+				}
+				if err := budget.With(runtime.GOOS, r).WriteFile(filepath.Join("..", "scenario", scenario.Dir), sc); err != nil {
+					t.Fatal(err)
+				}
+				t.Logf("wrote %s", scenario.BudgetFile(sc.Name))
 				return
 			}
 			for _, m := range budget.Check(runtime.GOOS, r) {
@@ -352,20 +365,6 @@ func lastLines(s string, n int) string {
 	return strings.Join(lines, "\n")
 }
 
-// writeBudget writes b as sc's budget, in the source tree.
-func writeBudget(t *testing.T, sc *scenario.Scenario, b scenario.Budget) {
-	t.Helper()
-	var buf bytes.Buffer
-	if err := b.Write(&buf, sc.ActionNames()); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join("..", "scenario", scenario.Dir, scenario.BudgetFile(sc.Name))
-	if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	t.Logf("wrote %s", path)
-}
-
 // mountsTarget runs a scenario on mounts through the proxy, one for each
 // of its Sessions, in a folder of its own.
 type mountsTarget struct {
@@ -466,6 +465,29 @@ func (m *mountsTarget) Counts(ctx context.Context, session string) (scenario.Cou
 		return nil, scenario.InFlight{}, errors.New("the mount's metrics don't say what's in progress")
 	}
 	return c, *f, nil
+}
+
+// Rows returns the rows the server has read and written for the Volume, from
+// the route server/test/counting-worker.ts adds. It asks the server itself,
+// so the proxy sees nothing more than the mounts' traffic.
+func (m *mountsTarget) Rows(ctx context.Context) (*scenario.Rows, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+env.server+"/test/rows/"+volume, nil)
+	if err != nil {
+		return nil, fmt.Errorf("reading the rows: %w", err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("reading the rows: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("reading the rows: %s", resp.Status)
+	}
+	var rows scenario.Rows
+	if err := json.NewDecoder(resp.Body).Decode(&rows); err != nil {
+		return nil, fmt.Errorf("reading the rows: %w", err)
+	}
+	return &rows, nil
 }
 
 // Restart remounts every Session's mount, with an empty cache unless keep

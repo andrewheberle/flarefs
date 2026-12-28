@@ -490,15 +490,23 @@ async function bobSignsIn(context: BrowserContext): Promise<void> {
   await expect(other.getByText("bob@example.com")).toBeVisible();
 }
 
-for (const when of ["before", "while"] as const) {
+for (const [when, expected] of [
+  ["before", 2],
+  // The check before the first new Session found alice, so the page opens
+  // another once the check after it finds bob.
+  ["while", 3],
+  ["just after", 3],
+] as const) {
   test(`someone else who signs in ${when} the page reconnects finds nothing of the first person's`, async ({ context, page }) => {
-    const drop = await droppable(page);
+    let sessions = 0;
+    const drop = await droppable(page, () => sessions++);
     const writer = await start(context, page);
     const folder = `Handover ${when}`;
     await writer.mkdir([folder]);
     await writer.writeFile([folder, "a.txt"], "a");
     await page.goto(`/v/dev/${folder}/`);
     await select(page, "a.txt");
+    expect(sessions).toBe(1);
     await toolbar(page, "Rename").click();
     const dialog = page.getByRole("dialog");
     await dialog.getByLabel("Name").fill("private.txt");
@@ -508,6 +516,31 @@ for (const when of ["before", "while"] as const) {
       await expect(dialog.getByText(DOWN)).toBeVisible();
       await bobSignsIn(context);
       await reconnect();
+    } else if (when === "just after") {
+      // The new Session is alice's, and bob has signed in by the time the
+      // page checks again. The check before the next Session is held back.
+      let checks = 0;
+      let reconnect = (): void => undefined;
+      const held = new Promise<void>((resolve) => {
+        reconnect = resolve;
+      });
+      await page.route(/\/api\/volumes$/, async (route) => {
+        checks++;
+        if (checks === 2) {
+          await bobSignsIn(context);
+        } else if (checks === 3) {
+          await held;
+        }
+        await route.continue();
+      });
+      await drop();
+      // What was alice's goes at once, before the page is back.
+      await expect.poll(() => checks).toBe(3);
+      await expect(dialog).toHaveCount(0);
+      await expect(link(page, "a.txt")).toHaveCount(0);
+      await expect(page.getByText("The connection dropped. Reconnecting…")).toBeVisible();
+      expect(sessions).toBe(2);
+      reconnect();
     } else {
       // The check before the new Session still finds alice, and bob has
       // signed in by the time the page opens it.
@@ -528,8 +561,35 @@ for (const when of ["before", "while"] as const) {
     await expect(page.getByRole("checkbox", { name: "Select a.txt" })).not.toBeChecked();
     // What had the focus went with the first person's page.
     await expect(page.locator("h1")).toBeFocused();
+    await toolbar(page, "New folder").click();
+    await dialog.getByLabel("Name").fill("Bob's");
+    await page.keyboard.press("Enter");
+    await expect(dialog).toHaveCount(0);
+    await expect(link(page, "Bob's")).toBeVisible();
+    expect(sessions).toBe(expected);
   });
 }
+
+test("someone else who signs in just after the page reconnects, and can't use the Volume, is told so", async ({ context, page }) => {
+  let sessions = 0;
+  const drop = await droppable(page, () => sessions++);
+  const writer = await start(context, page);
+  await writer.mkdir(["Not yours"]);
+  await writer.writeFile(["Not yours", "a.txt"], "a");
+  await page.goto("/v/dev/Not yours/");
+  await select(page, "a.txt");
+  await toolbar(page, "Rename").click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await page.route(/\/api\/volumes$/, (route) =>
+    sessions === 1 ? route.continue() : route.fulfill({ json: { email: "bob@example.com", volumes: [] } }),
+  );
+  await drop();
+  await expect(page.getByRole("alert")).toHaveText("This Volume doesn't exist, or isn't on the web for you.");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(link(page, "a.txt")).toHaveCount(0);
+  await expect(page.getByText("Reconnecting…")).toHaveCount(0);
+  expect(sessions).toBe(2);
+});
 
 const box = (page: Page, name: string): Locator => page.getByRole("checkbox", { name: `Select ${name}`, exact: true });
 

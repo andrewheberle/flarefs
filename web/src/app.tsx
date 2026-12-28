@@ -5,7 +5,7 @@ import { chunkStore } from "./chunkstore";
 import { DeleteDialog, MoveDialog, NewFolderDialog, RenameDialog, type Through } from "./dialogs";
 import { bringsFiles, droppedFiles } from "./drop";
 import { faultOf, reasonFor, type Fault } from "./fault";
-import { focusHeading, useFocusLost } from "./focus";
+import { focusHeading, useFocusClear, useFocusLost } from "./focus";
 import { Folder, type FolderState } from "./folder";
 import { formatSize, formatTime } from "./format";
 import { Kind, type Entry } from "./gen/flarefs/v1/flarefs_pb";
@@ -477,15 +477,22 @@ function VolumePage({
             show();
           } else {
             // The browser can have signed in as someone else since the check
-            // before this Session, which is then theirs. So it's asked again
-            // before the Session takes what's left from before it: uploads,
-            // the selection and an open dialog.
+            // before this Session, which may then be either's. So it's asked
+            // again before the Session takes what's left from before it:
+            // uploads, the selection and an open dialog. If it has, the page
+            // reconnects, for a Session that's theirs.
             fetchAccount().then(
               (account) => {
-                if (!stopped && current === s) {
-                  signedInAs(account);
+                if (stopped || current !== s) {
+                  return;
                 }
-                show();
+                const same = account.email === email;
+                signedInAs(account);
+                if (same) {
+                  show();
+                } else {
+                  s.close();
+                }
               },
               () => {
                 // Reconnects, which checks the sign-in again.
@@ -520,6 +527,8 @@ function VolumePage({
   // The folder's view keeps the focus while it's here. It goes when someone
   // else signs in, or the Volume is no longer one the user may use.
   useFocusLost(".toolbar, .listing, .trouble, dialog", focusHeading);
+  const page = useRef<HTMLElement>(null);
+  useFocusClear(page);
 
   // Until there's a folder to show, why the page isn't connected, if it has
   // tried. The same between one attempt and the next, so that it's said once.
@@ -532,7 +541,7 @@ function VolumePage({
   const back = useBack(down, lasting) && connection.status === "connected";
 
   return (
-    <main>
+    <main ref={page}>
       <nav class="crumbs" aria-label="Folders">
         <Link href="/" navigate={navigate}>
           Volumes

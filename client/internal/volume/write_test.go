@@ -52,6 +52,9 @@ type server struct {
 	noOpenExtents bool
 	// hideMissing has the next MissingChunks report nothing missing.
 	hideMissing bool
+	// alsoMissing, if set, is a chunk MissingChunks reports missing though it
+	// wasn't asked about.
+	alsoMissing []byte
 	// hideRemoved leaves out of replies which file a call removed.
 	hideRemoved bool
 	commits     int
@@ -724,6 +727,9 @@ func (s *server) answer(ctx context.Context, m *flarefsv1.ClientMessage) (*flare
 			}
 		}
 		s.hideMissing = false
+		if s.alsoMissing != nil {
+			missing = append(missing, s.alsoMissing)
+		}
 		return &flarefsv1.Reply{Result: &flarefsv1.Reply_MissingChunks{MissingChunks: &flarefsv1.MissingChunksResult{Missing: missing}}}, nil
 	case *flarefsv1.ClientMessage_Commit:
 		cm := c.Commit
@@ -1413,6 +1419,27 @@ func countOf(kinds []string, kind string) int {
 		}
 	}
 	return n
+}
+
+// TestChunkNotAskedAbout checks that a save fails if the server lists a
+// missing chunk it wasn't asked about, without naming it: a chunk's hash
+// would confirm a known file.
+func TestChunkNotAskedAbout(t *testing.T) {
+	s := newServer()
+	hash := sha256.Sum256([]byte("another chunk"))
+	s.alsoMissing = hash[:]
+	_, h, err := newWriteFS(t, s, t.TempDir()).Create(t.Context(), 2, "new.bin", vfs.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, h, string(randomBytes(1, askAbove+1)), 0)
+	err = h.Flush(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "wasn't asked about") {
+		t.Fatalf("Flush = %v, want it to say the chunk wasn't asked about", err)
+	}
+	if strings.Contains(err.Error(), fmt.Sprintf("%x", hash)) {
+		t.Errorf("the error names the chunk: %v", err)
+	}
 }
 
 // TestUnseenChunksAreAskedAboutAboveALimit checks that a Commit uploads

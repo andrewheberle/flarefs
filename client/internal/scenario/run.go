@@ -30,6 +30,13 @@ type Target interface {
 	Restart(ctx context.Context, keep bool) error
 }
 
+// RowCounter is a Target whose server counts the rows it reads and writes,
+// as the integration harness's does. A real server doesn't.
+type RowCounter interface {
+	// Rows returns the Volume's running totals.
+	Rows(ctx context.Context) (*Rows, error)
+}
+
 // Options adjust a Run.
 type Options struct {
 	// Repeat, if above zero, replaces the scenario's repeat count. The
@@ -87,10 +94,15 @@ func (n NotOverlapped) String() string {
 type ActionResult struct {
 	Name string `json:"name"`
 	// Counts are each Session's counts in the first measured run, or nil
-	// against a target without metrics.
+	// against a target without metrics. With a RowCounter, the Volume's are
+	// there too, from the first run whose rows count.
 	Counts map[string]Counts `json:"counts,omitempty"`
+	// Rows splits the Volume's rows in that run by kind of call. No budget
+	// checks the split.
+	Rows *Rows `json:"rows,omitempty"`
 	// Varied names the Sessions whose counts weren't the same in every
-	// run, and PerRun then holds every measured run's counts.
+	// run, or Volume if its rows weren't, and PerRun then holds every
+	// measured run's counts, with the rows of those whose rows count.
 	Varied map[string]bool     `json:"varied,omitempty"`
 	PerRun []map[string]Counts `json:"per_run,omitempty"`
 	// Times are how long each measured run of the action's foreground
@@ -99,6 +111,23 @@ type ActionResult struct {
 	TimesMS  []float64 `json:"times_ms"`
 	MedianMS float64   `json:"median_ms"`
 	P90MS    float64   `json:"p90_ms"`
+}
+
+// RowsCounted reports whether the run counted the server's rows.
+func (r *Result) RowsCounted() bool {
+	return slices.ContainsFunc(r.Actions, func(a ActionResult) bool { return a.Counts[Volume] != nil })
+}
+
+// Varied names the actions whose counts weren't the same in every run, which
+// can't be a budget.
+func (r *Result) Varied() []string {
+	var names []string
+	for _, a := range r.Actions {
+		if len(a.Varied) > 0 {
+			names = append(names, a.Name)
+		}
+	}
+	return names
 }
 
 // ResultError says an operation gave a different result from the one the
@@ -115,7 +144,9 @@ func (e *ResultError) Error() string {
 }
 
 // Run runs sc against tgt. Each run works in a new folder of its own,
-// named run1, run2 and so on, inside the target's folder. It stops at the
+// named run1, run2 and so on, inside the target's folder. All are made
+// before the first run, with a spare after the last, as the rows a listing
+// reads depend on the folders there are. It stops at the
 // first operation whose result differs from the scenario's, with a
 // *ResultError.
 func Run(ctx context.Context, sc *Scenario, tgt Target, opt Options) (*Result, error) {
@@ -133,7 +164,18 @@ func Run(ctx context.Context, sc *Scenario, tgt Target, opt Options) (*Result, e
 	}
 	res := &Result{Scenario: sc.Name, Office: sc.Office, Cache: sc.Cache.String(), Runs: runs - warmup}
 	perRun := make([][]map[string]Counts, len(sc.Actions))
+	perRunRows := make([][]*Rows, len(sc.Actions))
 	times := make([][]time.Duration, len(sc.Actions))
+	// As many as the scenario's own count, if there are fewer runs, so that
+	// its budget still holds.
+	for i := range max(runs, sc.Repeat) {
+		if err := os.Mkdir(filepath.Join(tgt.Dir("a"), runFolder(i+1)), 0o755); err != nil {
+			return nil, fmt.Errorf("making the folder for run %d: %w", i+1, err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(tgt.Dir("a"), "spare"), 0o755); err != nil {
+		return nil, fmt.Errorf("making the spare folder: %w", err)
+	}
 	// A run that stops early still closes its Handles, so its folder can
 	// be removed: Windows refuses to delete a file open without delete
 	// sharing.
@@ -151,14 +193,14 @@ func Run(ctx context.Context, sc *Scenario, tgt Target, opt Options) (*Result, e
 		if !sc.FixedContent {
 			seed[0]++
 		}
-		name := fmt.Sprintf("run%d", i+1)
 		for _, s := range sc.Sessions {
-			r.dirs[s] = filepath.Join(tgt.Dir(s), name)
-		}
-		if err := os.Mkdir(r.dirs["a"], 0o755); err != nil {
-			return nil, fmt.Errorf("making the folder for run %d: %w", r.n, err)
+			r.dirs[s] = filepath.Join(tgt.Dir(s), runFolder(i+1))
 		}
 		measured := i >= warmup
+		// The chunks of fixed content are new to the server in run 1, and
+		// there already in every later one. More runs than the scenario's own
+		// count make more folders, and so other rows than its budget's.
+		rowsCount := measured && (i > 0 || !sc.FixedContent) && runs <= sc.Repeat
 		counts, err := r.do(ctx, "setup", sc.Setup, tgt, opt)
 		if err != nil {
 			return nil, err
@@ -171,6 +213,10 @@ func Run(ctx context.Context, sc *Scenario, tgt Target, opt Options) (*Result, e
 				return nil, err
 			}
 		}
+		rows, err := rowsOf(ctx, tgt)
+		if err != nil {
+			return nil, err
+		}
 		for j, a := range sc.Actions {
 			if err := sleep(ctx, opt.Gap); err != nil {
 				return nil, err
@@ -178,6 +224,13 @@ func Run(ctx context.Context, sc *Scenario, tgt Target, opt Options) (*Result, e
 			after, err := r.do(ctx, a.Name, a.Ops, tgt, opt)
 			if err != nil {
 				return nil, err
+			}
+			rowsAfter, err := rowsOf(ctx, tgt)
+			if err != nil {
+				return nil, err
+			}
+			if rowsCount && rowsAfter != nil {
+				perRunRows[j] = append(perRunRows[j], rowsAfter.Sub(rows))
 			}
 			if measured {
 				times[j] = append(times[j], r.took)
@@ -189,7 +242,7 @@ func Run(ctx context.Context, sc *Scenario, tgt Target, opt Options) (*Result, e
 					perRun[j] = append(perRun[j], d)
 				}
 			}
-			counts = after
+			counts, rows = after, rowsAfter
 		}
 		r.closeAll()
 		res.NotOverlapped = append(res.NotOverlapped, r.notOverlapped...)
@@ -202,12 +255,25 @@ func Run(ctx context.Context, sc *Scenario, tgt Target, opt Options) (*Result, e
 		}
 	}
 	for j, a := range sc.Actions {
-		res.Actions = append(res.Actions, summarise(a.Name, sc.Sessions, perRun[j], times[j]))
+		res.Actions = append(res.Actions, summarise(a.Name, sc.Sessions, perRun[j], perRunRows[j], times[j]))
 	}
 	return res, nil
 }
 
-func summarise(name string, sessions []string, perRun []map[string]Counts, times []time.Duration) ActionResult {
+// runFolder is the name of run n's folder.
+func runFolder(n int) string { return fmt.Sprintf("run%d", n) }
+
+// rowsOf returns the rows tgt's server has read and written, or nil if tgt
+// can't count them.
+func rowsOf(ctx context.Context, tgt Target) (*Rows, error) {
+	c, ok := tgt.(RowCounter)
+	if !ok {
+		return nil, nil
+	}
+	return c.Rows(ctx)
+}
+
+func summarise(name string, sessions []string, perRun []map[string]Counts, rows []*Rows, times []time.Duration) ActionResult {
 	ar := ActionResult{Name: name}
 	for _, t := range times {
 		ar.TimesMS = append(ar.TimesMS, float64(t.Microseconds())/1000)
@@ -217,14 +283,27 @@ func summarise(name string, sessions []string, perRun []map[string]Counts, times
 		return ar
 	}
 	ar.Counts = map[string]Counts{}
+	vary := func(s string) {
+		if ar.Varied == nil {
+			ar.Varied = map[string]bool{}
+		}
+		ar.Varied[s] = true
+	}
 	for _, s := range sessions {
 		ar.Counts[s] = perRun[0][s]
 		for _, r := range perRun[1:] {
 			if !r[s].Budgeted().Equal(perRun[0][s].Budgeted()) {
-				if ar.Varied == nil {
-					ar.Varied = map[string]bool{}
-				}
-				ar.Varied[s] = true
+				vary(s)
+			}
+		}
+	}
+	if len(rows) > 0 {
+		ar.Rows, ar.Counts[Volume] = rows[0], rows[0].counts()
+		// Those left out are the first of the measured runs.
+		for i, r := range perRun[len(perRun)-len(rows):] {
+			r[Volume] = rows[i].counts()
+			if !r[Volume].Equal(ar.Counts[Volume]) {
+				vary(Volume)
 			}
 		}
 	}
