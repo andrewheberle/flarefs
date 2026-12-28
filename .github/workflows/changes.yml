@@ -93,7 +93,7 @@ jobs:
             files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" \
               --jq '.[] | .filename, (.previous_filename // empty)')
           fi
-          .github/scripts/what-changed.sh <<< CHANGELOG.md | tee -a "$GITHUB_OUTPUT"
+          .github/scripts/what-changed.sh <<< "$files" | tee -a "$GITHUB_OUTPUT"
 
   # The release's own pull request (above). Nothing it runs comes from the
   # pull request: the script is main's.
@@ -112,7 +112,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: issue/885 # trial
+          ref: main
           persist-credentials: false
           sparse-checkout: .github/scripts
       - name: Wait for main's Client, Server and Web runs
@@ -124,12 +124,6 @@ jobs:
         run: |
           set -euo pipefail
           status=0
-          # Trial: a commit whose runs were cancelled, one whose runs passed,
-          # and the one this is based on.
-          case $GITHUB_WORKFLOW in
-          Client) HEAD=1cbd794a94b5b23f68e5157f254b8213f951e27b ;;
-          Server) HEAD=4e13eb0e2cadd026129505d7dbf85f6cef95baab ;;
-          esac
           .github/scripts/wait-for-main.sh "$REPO" "$HEAD" | tee "$RUNNER_TEMP/wait.txt" || status=$?
           found=$(tail -n 1 "$RUNNER_TEMP/wait.txt")
           echo "found=$found" >> "$GITHUB_OUTPUT"
