@@ -758,7 +758,7 @@ What a deployment does before it deploys a release newer than the one it runs, o
   - **More names are reserved, as Windows reserves them for devices:** `COM¹`, `COM²`, `COM³`, `LPT¹`, `LPT²`, `LPT³`, `CONIN$` and `CONOUT$`, in upper or lower case, with or without an extension (ADR 0011). A file or folder that already has one can't be opened, renamed or deleted after the upgrade, and nor can anything inside such a folder. So rename it before you deploy. This finds them on a Linux mount, here at `~/flarefs`, with GNU `find`:
 
     ```sh
-    find ~/flarefs/ -regextype posix-extended -iregex '.*/((COM|LPT)(¹|²|³)|CONIN\$|CONOUT\$) *(\.[^/]*)?'
+    find ~/flarefs/ -regextype posix-extended -iregex '.*/((COM|LPT)(¹|²|³)|CON(I|ı)N\$|CONOUT\$)[^[:alnum:]./]*(\.[^/]*)?'
     ```
 
     A deleted file or folder can't be restored after the upgrade to a path that holds such a name, so restore and rename any you still need before it. Restoring a **Backup** into a **Volume** skips files at such a path, and lists them.
