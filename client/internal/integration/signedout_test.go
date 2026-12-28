@@ -26,7 +26,7 @@ import (
 // out, refusing every call, and goes on after flarefs login, with no remount
 // (ADR 0044). It's on a server of its own whose access tokens last 60 s, so
 // the mount finds out at its next call, and revoking a Grant there leaves the
-// harness's sign-in alone. CI's Windows job picks it by the start of its name.
+// harness's sign-in alone.
 func TestSignedOut(t *testing.T) {
 	addr, _, _ := startOwnServer(t, "signed-out", fmt.Sprintf("FLAREFS_ACCESS_TOKEN_TTL:%d", shortTokenTTL))
 	server := "http://" + addr
@@ -143,7 +143,7 @@ func TestSignedOut(t *testing.T) {
 // TestSignedOutOffTheUsersList checks that a mount whose user is taken off the
 // Volume's users list stays mounted with No access, refusing every call, and
 // goes on once they're put back, with no remount and no new sign-in (ADR
-// 0044). CI's Windows job picks it by the start of its name, as TestSignedOut.
+// 0044).
 func TestSignedOutOffTheUsersList(t *testing.T) {
 	const name = "users-list"
 	addr, key, stop := startOwnServer(t, name)

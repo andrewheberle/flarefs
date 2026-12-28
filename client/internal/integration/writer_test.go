@@ -15,8 +15,7 @@ import (
 
 // TestTwoMountsOneWriterAtATime opens a file for writing through one mount,
 // and checks that the other can read it, but can't open it for writing,
-// delete it or replace it until the first closes it (ADR 0043). The name
-// puts it in the Windows job's mounts tests too.
+// delete it or replace it until the first closes it (ADR 0043).
 func TestTwoMountsOneWriterAtATime(t *testing.T) {
 	a := startMount(t, "")
 	b := startMount(t, "")
@@ -126,8 +125,7 @@ func python(t *testing.T) string {
 // TestTwoMountsSQLite holds a SQLite database open on one mount, and
 // checks that the other opens it read-only, as SQLite does when it can't
 // open it for writing, and so can read it but not write it until the first
-// closes it (ADR 0043). The name puts it in the Windows job's mounts tests
-// too.
+// closes it (ADR 0043).
 func TestTwoMountsSQLite(t *testing.T) {
 	py := python(t)
 	a := startMount(t, "")

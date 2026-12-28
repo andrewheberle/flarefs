@@ -12,6 +12,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/andrewheberle/flarefs/client/internal/credential"
 	"github.com/andrewheberle/flarefs/client/internal/userdir"
@@ -19,6 +20,12 @@ import (
 )
 
 const exeSuffix = ".exe"
+
+// deleteLandsWithin is how long after a delete through a mount returns the
+// server may still not have it. Windows' last close of a deleted file sends
+// the Release that removes it and doesn't wait for the reply (#125), so a
+// Session with another connection can ask first.
+const deleteLandsWithin = 10 * time.Second
 
 // wranglerCommand runs the server's wrangler with args, through node, as
 // node_modules\.bin holds only scripts for cmd.exe.

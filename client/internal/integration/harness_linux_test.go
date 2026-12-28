@@ -16,6 +16,10 @@ import (
 
 const exeSuffix = ""
 
+// deleteLandsWithin is how long after a delete through a mount returns the
+// server may still not have it: no time, as it waits for the server's reply.
+const deleteLandsWithin = 0
+
 // wranglerCommand runs the server's wrangler with args.
 func wranglerCommand(server string, args ...string) *exec.Cmd {
 	return exec.Command(filepath.Join(server, "node_modules", ".bin", "wrangler"), args...)

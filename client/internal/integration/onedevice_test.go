@@ -27,8 +27,7 @@ type signInStore interface {
 // TestTwoMountsShareOneSignIn signs in once with flarefs login, then
 // mounts the Volume twice at once with a cache folder each. Each mount renews
 // the sign-in and restarts without disturbing the other, even once its cache
-// folder has been deleted (#597). CI's Windows job picks it by the start of
-// its name.
+// folder has been deleted (#597).
 func TestTwoMountsShareOneSignIn(t *testing.T) {
 	server := "http://" + env.server
 	environ, store := ownSignIns(t, server)

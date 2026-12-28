@@ -52,8 +52,7 @@ func openTestSession(t *testing.T, machine string) *session.Session {
 // TestTwoMountsHolders has two Sessions open a file, one to write it and one
 // to read it, and checks that flarefs holders lists each until it's released,
 // and refuses a path that doesn't exist. The Sessions have no mounts, so each
-// can name a machine of its own. The name puts it in the Windows job's mounts
-// tests too.
+// can name a machine of its own.
 func TestTwoMountsHolders(t *testing.T) {
 	name := fmt.Sprintf("holders-%d.db", time.Now().UnixNano())
 	server := "http://" + env.server

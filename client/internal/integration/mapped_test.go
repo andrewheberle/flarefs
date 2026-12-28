@@ -23,8 +23,7 @@ var mappedWrite = bytes.Repeat([]byte("m"), 1000)
 // mapped through, writes through the view, and unmaps it, with and
 // without flushing the view first. Then the mount that wrote it, and the
 // other one, read the file. Each case runs on a local folder first, NTFS
-// on Windows, for the result FlareFS should match. The name puts it in the
-// Windows job's mounts tests too.
+// on Windows, for the result FlareFS should match.
 //
 // Cleanup on Windows, and Flush at close() on Linux, commit before the
 // write is made. It's committed once the view is unmapped, at Close on
