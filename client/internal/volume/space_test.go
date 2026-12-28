@@ -1220,3 +1220,54 @@ func TestClosingAnOlderVersionKeepsNewerChangesCounted(t *testing.T) {
 		t.Errorf("after the last close, %d bytes free, with %d of 100 used", got, used)
 	}
 }
+
+// TestALateSaveOfADeletedVersionStopsCounting has a view's late writes being
+// saved as the file is deleted here, and another Session call that off before
+// the save's reply is handled. That counts the view's copy again, with a write
+// made during the save, but it's not to be saved any more, so nothing counts
+// once the view closes.
+func TestALateSaveOfADeletedVersionStopsCounting(t *testing.T) {
+	s := newServer()
+	s.holdElsewhere(3)
+	c := &thenElsewhere{server: s}
+	v := testVolumeOn(t, c, s, t.TempDir())
+	find(t, v, "Docs", "a.txt")
+	tellUsage(v, s)
+	fsys := v.cur.Load().fs
+	_, view := mustOpen(t, fsys, classicWrite)
+	mustWrite(t, view, strings.Repeat("x", 52), 8) // to 60 bytes
+	if err := view.Cleanup(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, view, "late", 0)
+	answered := false
+	c.is = func(m *flarefsv1.ClientMessage) bool { return m.GetCommit() != nil }
+	c.elsewhere = func() {
+		answered = true
+		mustWrite(t, view, "more", 4)
+		s.commitElsewhere(3, []byte("theirs!!"))
+		tellUsage(v, s)
+		v.Apply([]*flarefsv1.Change{s.contentChange(3)})
+		req := classicWrite
+		req.Access.Delete = true
+		_, d := mustOpen(t, fsys, req)
+		if _, err := d.SetDelete(t.Context(), true); err != nil {
+			t.Fatal(err)
+		}
+		if err := errors.Join(d.Cleanup(t.Context(), true), d.Close()); err != nil {
+			t.Fatal(err)
+		}
+		v.Apply([]*flarefsv1.Change{s.callOffDelete(3)})
+	}
+	// Whether the save fails doesn't matter: its version was deleted.
+	_ = view.Flush(t.Context())
+	if !answered {
+		t.Fatal("the late writes weren't being saved")
+	}
+	if err := view.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := v.Space().Free; got != 80 {
+		t.Errorf("once the view has closed, %d bytes free, want 80, with nothing here to save", got)
+	}
+}
