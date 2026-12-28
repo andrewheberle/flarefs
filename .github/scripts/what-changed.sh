@@ -9,7 +9,7 @@
 #   client   whether the Client workflow's jobs run
 #   code     whether the Server, Web and Coverage workflows' jobs run
 #   release  whether only the release's files changed, so that no jobs run
-#            and main's own runs decide (wait-for-main.sh)
+#            and main's own checks decide (wait-for-main.sh)
 #   skills   whether the Skills workflow has anything to check
 #
 # Usage: what-changed.sh < files
@@ -74,7 +74,7 @@ if [ "$any" = false ]; then
 	skills=true
 	release=false
 elif [ "$release" = true ]; then
-	echo "Only the release's files changed, so main's runs decide" >&2
+	echo "Only the release's files changed, so main's checks decide" >&2
 	client=false
 	code=false
 fi

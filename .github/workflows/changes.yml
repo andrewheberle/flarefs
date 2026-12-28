@@ -20,9 +20,9 @@ name: Changes
 # release: whether only the release's files changed, as in release-please's
 # pull request. It goes by the files alone, not by the title, branch or
 # author. None of the jobs above run then. With wait-for-main, a second job
-# waits for main's Client, Server and Web runs on the commit the pull request
-# is based on, and fails unless all three passed. This workflow then fails
-# too, and with it client-ok, server-ok and web-ok.
+# waits for main's own client-ok, server-ok and web-ok on the commit the pull
+# request is based on, and fails unless all three passed. This workflow then
+# fails too, and with it the pull request's.
 #
 # skills: whether the Skills workflow has anything to check: a change
 # under .claude/skills/, or to this workflow or skills.yml, which decide
@@ -34,7 +34,7 @@ on:
   workflow_call:
     inputs:
       wait-for-main:
-        description: "Whether a pull request with only the release's files waits for main's runs."
+        description: "Whether a pull request with only the release's files waits for main's checks."
         type: boolean
         default: false
     outputs:
@@ -48,7 +48,7 @@ on:
         description: "'true' if only the release's files changed."
         value: ${{ jobs.changes.outputs.release }}
       main:
-        description: "What the wait for main's runs found. Empty when there was none."
+        description: "What the wait for main's checks found. Empty when there was none."
         value: ${{ jobs.main.outputs.found }}
       skills:
         description: "'true' if a skill, changes.yml or skills.yml changed."
@@ -98,7 +98,7 @@ jobs:
   # The release's own pull request (above). Nothing it runs comes from the
   # pull request: the script is main's.
   main:
-    name: main's runs
+    name: main's checks
     needs: changes
     if: inputs.wait-for-main && needs.changes.outputs.release == 'true'
     runs-on: ubuntu-latest
@@ -115,7 +115,7 @@ jobs:
           ref: main
           persist-credentials: false
           sparse-checkout: .github/scripts
-      - name: Wait for main's Client, Server and Web runs
+      - name: Wait for main's client-ok, server-ok and web-ok
         id: wait
         env:
           GH_TOKEN: ${{ github.token }}
@@ -128,5 +128,5 @@ jobs:
           found=$(tail -n 1 "$RUNNER_TEMP/wait.txt")
           echo "found=$found" >> "$GITHUB_OUTPUT"
           echo "$found" >> "$GITHUB_STEP_SUMMARY"
-          [ "$status" -eq 0 ] || echo "::error title=main's runs::$found"
+          [ "$status" -eq 0 ] || echo "::error title=main's checks::$found"
           exit "$status"
