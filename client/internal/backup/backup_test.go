@@ -1377,6 +1377,53 @@ func TestAnswerBetweenFailures(t *testing.T) {
 	}
 }
 
+// TestAnswerAskedForBeforeAFailure checks that a request that started before
+// another failed doesn't end the outage by succeeding after it.
+func TestAnswerAskedForBeforeAFailure(t *testing.T) {
+	f := newFixture(t)
+	synctest.Test(t, func(t *testing.T) {
+		f.t = t
+		c := f.clientOver(&network{
+			handler: func(http.ResponseWriter, *http.Request) {},
+			fault: func(n int, r *http.Request) (*http.Response, error) {
+				switch n {
+				case 2:
+					return nil, sleep(r.Context(), 10*time.Second)
+				case 3, 4:
+					return unavailable(r)
+				}
+				return nil, nil
+			},
+		})
+		get := func(ctx context.Context) error {
+			_, err := c.get(ctx, "export", nil, 1)
+			return err
+		}
+		if err := get(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		slow := make(chan error, 1)
+		go func() { slow <- get(t.Context()) }()
+		time.Sleep(5 * time.Second)
+		// It stops before it tries again, as that try would end the outage.
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		defer cancel()
+		if err := get(ctx); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("err = %v, want it to be stopped", err)
+		}
+		if err := <-slow; err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(30 * time.Second)
+		if err := get(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if f.warnings() != 1 {
+			t.Errorf("%d warnings, want 1:\n%s", f.warnings(), f.log.String())
+		}
+	})
+}
+
 // TestOutagesApart checks which failed tries are logged as the start of an
 // outage.
 func TestOutagesApart(t *testing.T) {
