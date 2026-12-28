@@ -492,7 +492,8 @@ async function bobSignsIn(context: BrowserContext): Promise<void> {
 
 for (const [when, expected] of [
   ["before", 2],
-  // The first Session after the drop was opened for alice, so it's closed for one of bob's.
+  // The check before the first new Session found alice, so the page opens
+  // another once the check after it finds bob.
   ["while", 3],
   ["just after", 3],
 ] as const) {
@@ -517,18 +518,29 @@ for (const [when, expected] of [
       await reconnect();
     } else if (when === "just after") {
       // The new Session is alice's, and bob has signed in by the time the
-      // page checks again.
-      await page.route(
-        /\/api\/volumes$/,
-        async (route) => {
-          if (sessions === 2) {
-            await bobSignsIn(context);
-          }
-          await route.continue();
-        },
-        { times: 2 },
-      );
+      // page checks again. The check before the next Session is held back.
+      let checks = 0;
+      let reconnect = (): void => undefined;
+      const held = new Promise<void>((resolve) => {
+        reconnect = resolve;
+      });
+      await page.route(/\/api\/volumes$/, async (route) => {
+        checks++;
+        if (checks === 2) {
+          await bobSignsIn(context);
+        } else if (checks === 3) {
+          await held;
+        }
+        await route.continue();
+      });
       await drop();
+      // What was alice's goes at once, before the page is back.
+      await expect.poll(() => checks).toBe(3);
+      await expect(dialog).toHaveCount(0);
+      await expect(link(page, "a.txt")).toHaveCount(0);
+      await expect(page.getByText("The connection dropped. Reconnecting…")).toBeVisible();
+      expect(sessions).toBe(2);
+      reconnect();
     } else {
       // The check before the new Session still finds alice, and bob has
       // signed in by the time the page opens it.

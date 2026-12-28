@@ -21,6 +21,14 @@ async function start(context: BrowserContext, page: Page): Promise<Writer> {
   return Writer.open(other, "dev", NATIVE, await writerKey(NATIVE));
 }
 
+/** Signs the browser in as `email`, in another tab. */
+async function signInElsewhere(context: BrowserContext, email: string): Promise<void> {
+  await fetch(`${PROVIDER}/as?email=${encodeURIComponent(email)}`);
+  const other = await context.newPage();
+  await other.goto("/login?next=/");
+  await expect(other.getByText(email)).toBeVisible();
+}
+
 const link = (page: Page, name: string): Locator => page.getByRole("link", { name, exact: true });
 const upload = (page: Page, name: string): Locator => page.getByRole("region", { name: "Uploads" }).getByRole("listitem", { name, exact: true });
 
@@ -344,10 +352,7 @@ test("files waiting to upload aren't uploaded as someone else who signs in", asy
   );
   await expect.poll(chunks.held).toBeGreaterThan(1);
   await expect(upload(page, "three.txt")).toContainText("Waiting");
-  await fetch(`${PROVIDER}/as?email=${encodeURIComponent("bob@example.com")}`);
-  const other = await context.newPage();
-  await other.goto("/login?next=/");
-  await expect(other.getByText("bob@example.com")).toBeVisible();
+  await signInElsewhere(context, "bob@example.com");
   await chunks.release();
   await drop();
   await expect(upload(page, "three.txt")).toContainText("This browser is now signed in as bob@example.com");
@@ -380,10 +385,7 @@ test("nor as someone who signs in while the page reconnects", async ({ context, 
     async (route) => {
       const response = await route.fetch();
       expect(await response.json()).toMatchObject({ email: "alice@example.com" });
-      await fetch(`${PROVIDER}/as?email=${encodeURIComponent("bob@example.com")}`);
-      const other = await context.newPage();
-      await other.goto("/login?next=/");
-      await expect(other.getByText("bob@example.com")).toBeVisible();
+      await signInElsewhere(context, "bob@example.com");
       await route.fulfill({ response });
     },
     { times: 1 },
@@ -416,10 +418,7 @@ test("each change of who's signed in just after the page reconnects makes it rec
     const email = next.get(sessions);
     if (email !== undefined) {
       next.delete(sessions);
-      await fetch(`${PROVIDER}/as?email=${encodeURIComponent(email)}`);
-      const other = await context.newPage();
-      await other.goto("/login?next=/");
-      await expect(other.getByText(email)).toBeVisible();
+      await signInElsewhere(context, email);
     }
     await route.continue();
   });
