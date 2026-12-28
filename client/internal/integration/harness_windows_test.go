@@ -40,9 +40,32 @@ var signIns struct {
 	keys map[string]bool
 }
 
-// isolateState does nothing: the folder that holds the Device's ID can't be
-// redirected, so the mounts are the user's own Device.
-func isolateState(string) error { return nil }
+// isolateState only notes which of clientFolders were there before the tests:
+// the folder that holds the Device's ID can't be redirected, so the mounts are
+// the user's own Device.
+func isolateState(string) error {
+	dirs, err := clientFolders()
+	if err != nil {
+		return err
+	}
+	foldersAtStart, err = present(dirs)
+	return err
+}
+
+// clientFolders returns the folders every client of this account shares, as
+// Windows has no way to give one its own: the default cache folder, with the
+// Device ID in it, and the config folder.
+func clientFolders() ([]string, error) {
+	local, err := userdir.CacheDir()
+	if err != nil {
+		return nil, err
+	}
+	roaming, err := userdir.ConfigDir()
+	if err != nil {
+		return nil, err
+	}
+	return []string{filepath.Join(local, "flarefs"), filepath.Join(roaming, "flarefs")}, nil
+}
 
 // storeSignIn stores signIn for the server at addr where a mount reads it,
 // as flarefs login would: in Credential Manager, under the entry for addr.
@@ -213,11 +236,15 @@ func ownSignIns(t *testing.T, server string) ([]string, signInStore) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
+	u, err := url.Parse(server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remove := func() {
 		forgetSignIn()
-		if u, err := url.Parse(server); err == nil {
-			_ = store.Delete(credential.Key(u))
-		}
-	})
+		_ = store.Delete(credential.Key(u))
+	}
+	remove()
+	t.Cleanup(remove)
 	return os.Environ(), store
 }

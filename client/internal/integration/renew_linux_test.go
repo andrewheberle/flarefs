@@ -6,12 +6,9 @@ import (
 	"bytes"
 	"fmt"
 	"io"
-	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -153,28 +150,4 @@ func mountSignedInAt(t *testing.T, addr string, flags ...string) *mount {
 	environ := append(os.Environ(), "XDG_STATE_HOME="+state)
 	environ = append(environ, storeSignIn(t, addr, cred.Encode())...)
 	return mountVolumeOn(t, volume, addr, cache, dir, point, extra, environ, flags)
-}
-
-// metric returns the value of the series named, with its labels, in the
-// metrics served at addr.
-func metric(t *testing.T, addr, series string) float64 {
-	t.Helper()
-	resp, err := http.Get("http://" + addr + "/metrics")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	b, err := io.ReadAll(resp.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	m := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(series) + ` (\S+)$`).FindSubmatch(b)
-	if m == nil {
-		t.Fatalf("no %s in the metrics:\n%s", series, b)
-	}
-	v, err := strconv.ParseFloat(string(m[1]), 64)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return v
 }

@@ -6,6 +6,7 @@ package linux
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
@@ -41,6 +42,21 @@ case "$1 $2" in
 *) echo "unexpected: gh $*" >&2; exit 2 ;;
 esac
 `
+
+// gitBash is what the script finds in the shell that Git for Windows has: an
+// uname that names Windows, and a jq that ends its lines with CRLF.
+var gitBash = map[string]string{
+	"uname": `#!/bin/sh
+case $1 in
+-s) echo MINGW64_NT-10.0-26100 ;;
+-m) echo x86_64 ;;
+esac
+`,
+	"jq": `#!/bin/bash
+set -o pipefail
+PATH=${PATH#*:} jq "$@" | sed 's/$/\r/'
+`,
+}
 
 // published is a release as GitHub's API lists it.
 func published(tag string) string {
@@ -86,10 +102,36 @@ func addClient(t *testing.T, fake, tag string) (archive string) {
 	if err := gz.Close(); err != nil {
 		t.Fatal(err)
 	}
-	name := fmt.Sprintf("flarefs_%s_linux_%s.tar.gz", strings.TrimPrefix(tag, "v"), runtime.GOARCH)
+	return addAsset(t, fake, tag, "linux_"+runtime.GOARCH+".tar.gz", b.Bytes())
+}
+
+// addWindowsClient gives the release tag its Windows client's archive and
+// checksums.txt.
+func addWindowsClient(t *testing.T, fake, tag string) (archive string) {
+	t.Helper()
+	var b bytes.Buffer
+	zw := zip.NewWriter(&b)
+	w, err := zw.Create("flarefs.exe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte(tag)); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return addAsset(t, fake, tag, "windows_amd64.zip", b.Bytes())
+}
+
+// addAsset gives the release tag an archive, whose name ends in suffix, and
+// its checksums.txt.
+func addAsset(t *testing.T, fake, tag, suffix string, content []byte) (archive string) {
+	t.Helper()
+	name := fmt.Sprintf("flarefs_%s_%s", strings.TrimPrefix(tag, "v"), suffix)
 	archive = filepath.Join(fake, tag, name)
-	write(t, archive, b.Bytes())
-	write(t, filepath.Join(fake, tag, "checksums.txt"), fmt.Appendf(nil, "%x  %s\n%064d  %s.sbom.json\n", sha256.Sum256(b.Bytes()), name, 0, name))
+	write(t, archive, content)
+	write(t, filepath.Join(fake, tag, "checksums.txt"), fmt.Appendf(nil, "%x  %s\n%064d  %s.sbom.json\n", sha256.Sum256(content), name, 0, name))
 	return archive
 }
 
@@ -113,11 +155,14 @@ func getPrevious(t *testing.T, fake, version string) (tags []string, output stri
 	cmd := exec.Command("./get-previous-client.sh", "owner/repo", manifest, out)
 	cmd.Env = append(os.Environ(), "FAKE="+fake, "PATH="+filepath.Join(fake, "bin")+":"+os.Getenv("PATH"), "RETRY_WAIT=0")
 	b, err := cmd.CombinedOutput()
-	found, globErr := filepath.Glob(filepath.Join(out, "*", "flarefs"))
+	found, globErr := filepath.Glob(filepath.Join(out, "*", "flarefs*"))
 	if globErr != nil {
 		t.Fatal(globErr)
 	}
 	for _, path := range found {
+		if base := filepath.Base(path); base != "flarefs" && base != "flarefs.exe" {
+			continue // the archive
+		}
 		tag := filepath.Base(filepath.Dir(path))
 		if content, err := os.ReadFile(path); err != nil || string(content) != tag {
 			t.Errorf("the client in %s is %q, %v", tag, content, err)
@@ -220,4 +265,37 @@ func TestPreviousClientDownload(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestPreviousClientOnWindows checks that the script gets the Windows clients
+// in Git for Windows' shell, and that one that isn't what the release's
+// checksums.txt says fails.
+func TestPreviousClientOnWindows(t *testing.T) {
+	setUp := func(t *testing.T) (fake, archive string) {
+		t.Helper()
+		fake = fakeGitHub(t, []string{published("v0.12.0"), published("v0.11.0"), published("v0.10.0"), published("v0.9.0")})
+		for name, script := range gitBash {
+			write(t, filepath.Join(fake, "bin", name), []byte(script))
+		}
+		addWindowsClient(t, fake, "v0.10.0")
+		return fake, addWindowsClient(t, fake, "v0.11.0")
+	}
+	t.Run("the last two", func(t *testing.T) {
+		fake, _ := setUp(t)
+		got, output, err := getPrevious(t, fake, "0.11.0")
+		if want := []string{"v0.10.0", "v0.11.0"}; err != nil || !slices.Equal(got, want) {
+			t.Errorf("got the clients of %q, %v, want %q:\n%s", got, err, want, output)
+		}
+	})
+	t.Run("changed", func(t *testing.T) {
+		fake, archive := setUp(t)
+		b, err := os.ReadFile(addWindowsClient(t, fake, "v9.9.9"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, archive, b)
+		if _, output, err := getPrevious(t, fake, "0.11.0"); err == nil {
+			t.Errorf("it passed:\n%s", output)
+		}
+	})
 }

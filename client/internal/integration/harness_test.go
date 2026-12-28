@@ -524,6 +524,16 @@ func startMountAt(t *testing.T, addr, cache string, flags ...string) *mount {
 	return mountOn(t, addr, cache, dir, point, extra, nil, flags)
 }
 
+// startMountWith mounts the Volume from the server at addr, as
+// startMountAt does, with environ as its whole environment, such as for a
+// mount that reads the sign-in flarefs login stored for addr, rather than
+// one the harness made.
+func startMountWith(t *testing.T, addr, cache string, environ []string, flags ...string) *mount {
+	t.Helper()
+	dir, point, extra := newMountpoint(t)
+	return mountOn(t, addr, cache, dir, point, extra, environ, flags)
+}
+
 // startMountOf mounts the Volume vol through the proxy, as startMount
 // mounts the dev Volume.
 func startMountOf(t *testing.T, vol, cache string, flags ...string) *mount {
@@ -613,6 +623,30 @@ func mountVolumeOn(t *testing.T, vol, addr, cache, dir, point string, extra, env
 func (m *mount) logText() string {
 	b, _ := os.ReadFile(m.log)
 	return string(b)
+}
+
+// metric returns the value of the series named, with its labels, in the
+// metrics served at addr.
+func metric(t *testing.T, addr, series string) float64 {
+	t.Helper()
+	resp, err := http.Get("http://" + addr + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(series) + ` (\S+)$`).FindSubmatch(b)
+	if m == nil {
+		t.Fatalf("no %s in the metrics:\n%s", series, b)
+	}
+	v, err := strconv.ParseFloat(string(m[1]), 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
 }
 
 // lostConnection names the mounts whose logs show they lost their
