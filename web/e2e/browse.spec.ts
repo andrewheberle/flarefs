@@ -545,7 +545,7 @@ test("connecting, reconnecting before a folder has shown, and being connected ar
   expect(await announced()).toEqual(["Connecting…"]);
   answer();
   await expect(page.getByRole("alert")).toHaveText(/doesn't exist/);
-  await expect(page.getByRole("status")).toHaveText("");
+  await expect(page.getByRole("status").filter({ hasText: /\S/ })).toHaveCount(0);
   expect(await announced()).toEqual(["Connecting…", "This folder doesn't exist, or has been moved or deleted."]);
 
   // More than one attempt fails.
@@ -611,6 +611,27 @@ test("being connected again isn't said a second time once a folder that was slow
   await trouble.release();
   await expect(page.locator("tbody tr")).toHaveText(["This folder is empty."]);
   expect(await announced()).toEqual([expect.stringMatching(/^The connection dropped/), "Connected.", "Loading…"]);
+});
+
+test("the number selected is said again when a folder that couldn't be read comes back with its selection", async ({ context, page }) => {
+  const announced = await announcements(page);
+  const trouble = await troubleReading(page, "Recovers", "refused");
+  await signIn(page);
+  const writerPage = await context.newPage();
+  await writerPage.goto("/");
+  const writer = await Writer.open(writerPage, "dev", NATIVE, await writerKey(NATIVE));
+  await writer.mkdir(["Recovers"]);
+  await writer.mkdir(["Recovers", "Inner"]);
+  await page.goto("/v/dev/Recovers/");
+  await page.getByRole("checkbox", { name: "Select Inner" }).check();
+  await expect(status(page, "1 selected")).toBeVisible();
+  await trouble.drop();
+  await expect(page.getByRole("alert")).toContainText("Couldn't list this folder");
+  await expect(status(page, "1 selected")).toHaveCount(0);
+  const before = (await announced()).length;
+  await trouble.drop();
+  await expect(status(page, "1 selected")).toBeVisible();
+  expect((await announced()).slice(before)).toContain("1 selected");
 });
 
 test("a Volume that's no longer the user's once the connection drops isn't said to be reconnecting", async ({ page }) => {

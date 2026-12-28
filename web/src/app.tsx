@@ -756,10 +756,23 @@ function FolderView({
   const open =
     dialog === null ? null : <Fragment key="dialog">{dialogOver(dialog, { through, label, path, showHidden: shown, onClose: close })}</Fragment>;
 
-  // The same two children whatever the state, so that an open dialog stays
-  // where it is in the document: moving it would close it.
-  const page = (listing: JSX.Element | null): JSX.Element => (
+  // The same three children whatever the state, so that an open dialog stays
+  // where it is in the document: moving it would close it. The first is the
+  // toolbar only when there's a listing. Otherwise it holds just the number
+  // selected, empty, as a status message has to be there before its text.
+  const page = (listing: JSX.Element | null, tools: { readonly buttons: JSX.Element; readonly others: JSX.Element } | null = null): JSX.Element => (
     <>
+      <div class={tools === null ? undefined : "toolbar"}>
+        {/* Off with aria-disabled while the connection is down, as a button
+            that's disabled loses the focus. */}
+        <div {...(tools === null ? {} : { role: "toolbar", "aria-label": "Changes", class: "buttons" })}>
+          <span role="status" class="count">
+            {picked.length === 0 ? null : `${String(picked.length)} selected`}
+          </span>
+          {tools?.buttons}
+        </div>
+        {tools?.others}
+      </div>
       {listing}
       {open}
     </>
@@ -795,110 +808,107 @@ function FolderView({
       </button>
     </th>
   );
-  return page(
+  const buttons = (
     <>
-      <div class="toolbar">
-        {/* Off with aria-disabled while the connection is down, as a button
-            that's disabled loses the focus. */}
-        <div role="toolbar" aria-label="Changes" class="buttons">
-          {/* Here from the start, and empty while nothing is selected, as a
-              status message has to be there before its text. */}
-          <span role="status" class="count">
-            {picked.length === 0 ? null : `${String(picked.length)} selected`}
-          </span>
-          {/* Keyed, so that one set's buttons never become the other's under
-              the focus. */}
-          {picked.length === 0 ? (
-            <Fragment key="folder">
-              <button
-                type="button"
-                aria-disabled={down}
-                onClick={() => {
-                  openDialog({ kind: "new-folder" });
-                }}
-              >
-                New folder
-              </button>
-              <button
-                type="button"
-                aria-disabled={down}
-                onClick={() => {
-                  if (!down) {
-                    picker.current?.click();
-                  }
-                }}
-              >
-                Upload
-              </button>
-            </Fragment>
-          ) : (
-            <Fragment key="selection">
-              {picked.length === 1
-                ? itemsIn(path, picked).map((item) => (
-                    <button
-                      key="rename"
-                      type="button"
-                      aria-disabled={down}
-                      onClick={() => {
-                        openDialog({ kind: "rename", item });
-                      }}
-                    >
-                      Rename
-                    </button>
-                  ))
-                : null}
-              <button
-                type="button"
-                aria-disabled={down}
-                onClick={() => {
-                  openDialog({ kind: "move", items: itemsIn(path, picked) });
-                }}
-              >
-                Move
-              </button>
-              <button
-                type="button"
-                aria-disabled={down}
-                class="danger"
-                onClick={() => {
-                  openDialog({ kind: "delete", items: itemsIn(path, picked) });
-                }}
-              >
-                Delete
-              </button>
-            </Fragment>
-          )}
-        </div>
-        {/* It takes any kind of file, so a phone offers its photo library too. */}
+      {/* Keyed, so that one set's buttons never become the other's under
+          the focus. */}
+      {picked.length === 0 ? (
+        <Fragment key="folder">
+          <button
+            type="button"
+            aria-disabled={down}
+            onClick={() => {
+              openDialog({ kind: "new-folder" });
+            }}
+          >
+            New folder
+          </button>
+          <button
+            type="button"
+            aria-disabled={down}
+            onClick={() => {
+              if (!down) {
+                picker.current?.click();
+              }
+            }}
+          >
+            Upload
+          </button>
+        </Fragment>
+      ) : (
+        <Fragment key="selection">
+          {picked.length === 1
+            ? itemsIn(path, picked).map((item) => (
+                <button
+                  key="rename"
+                  type="button"
+                  aria-disabled={down}
+                  onClick={() => {
+                    openDialog({ kind: "rename", item });
+                  }}
+                >
+                  Rename
+                </button>
+              ))
+            : null}
+          <button
+            type="button"
+            aria-disabled={down}
+            onClick={() => {
+              openDialog({ kind: "move", items: itemsIn(path, picked) });
+            }}
+          >
+            Move
+          </button>
+          <button
+            type="button"
+            aria-disabled={down}
+            class="danger"
+            onClick={() => {
+              openDialog({ kind: "delete", items: itemsIn(path, picked) });
+            }}
+          >
+            Delete
+          </button>
+        </Fragment>
+      )}
+    </>
+  );
+  const others = (
+    <>
+      {/* It takes any kind of file, so a phone offers its photo library too. */}
+      <input
+        ref={picker}
+        type="file"
+        multiple
+        hidden
+        aria-label="Files to upload"
+        onChange={(event) => {
+          if (down) {
+            // It was open when the connection dropped.
+            setRefused("Those files weren't uploaded, as the connection dropped. Choose them again once it's back.");
+          } else {
+            setRefused(null);
+            upload(path, [...(event.currentTarget.files ?? [])]);
+          }
+          // So that choosing the same file again is a change.
+          event.currentTarget.value = "";
+        }}
+      />
+      <label class="show-hidden">
         <input
-          ref={picker}
-          type="file"
-          multiple
-          hidden
-          aria-label="Files to upload"
+          type="checkbox"
+          checked={shown}
           onChange={(event) => {
-            if (down) {
-              // It was open when the connection dropped.
-              setRefused("Those files weren't uploaded, as the connection dropped. Choose them again once it's back.");
-            } else {
-              setRefused(null);
-              upload(path, [...(event.currentTarget.files ?? [])]);
-            }
-            // So that choosing the same file again is a change.
-            event.currentTarget.value = "";
+            show(event.currentTarget.checked);
           }}
         />
-        <label class="show-hidden">
-          <input
-            type="checkbox"
-            checked={shown}
-            onChange={(event) => {
-              show(event.currentTarget.checked);
-            }}
-          />
-          Show hidden files
-        </label>
-      </div>
+        Show hidden files
+      </label>
+    </>
+  );
+  return page(
+    <>
       {refused === null ? null : <p role="alert">{refused}</p>}
       <table ref={table} class={`listing${target === "here" ? " target" : ""}${down ? " stale" : ""}`}>
         <thead>
@@ -971,6 +981,7 @@ function FolderView({
         </tbody>
       </table>
     </>,
+    { buttons, others },
   );
 }
 
