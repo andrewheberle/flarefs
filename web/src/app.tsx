@@ -5,7 +5,7 @@ import { chunkStore } from "./chunkstore";
 import { DeleteDialog, MoveDialog, NewFolderDialog, RenameDialog, type Through } from "./dialogs";
 import { bringsFiles, droppedFiles } from "./drop";
 import { faultOf, reasonFor, type Fault } from "./fault";
-import { focusHeading, useBarHeight, useFocusLost } from "./focus";
+import { focusHeading, useFocusClear, useFocusLost } from "./focus";
 import { Folder, type FolderState } from "./folder";
 import { formatSize, formatTime } from "./format";
 import { Kind, type Entry } from "./gen/flarefs/v1/flarefs_pb";
@@ -527,6 +527,8 @@ function VolumePage({
   // The folder's view keeps the focus while it's here. It goes when someone
   // else signs in, or the Volume is no longer one the user may use.
   useFocusLost(".toolbar, .listing, .trouble, dialog", focusHeading);
+  const page = useRef<HTMLElement>(null);
+  useFocusClear(page);
 
   // Until there's a folder to show, why the page isn't connected, if it has
   // tried. The same between one attempt and the next, so that it's said once.
@@ -539,7 +541,7 @@ function VolumePage({
   const back = useBack(down, lasting) && connection.status === "connected";
 
   return (
-    <main>
+    <main ref={page}>
       <nav class="crumbs" aria-label="Folders">
         <Link href="/" navigate={navigate}>
           Volumes
@@ -786,8 +788,6 @@ function FolderView({
   // Only what's listed counts as selected, so nothing out of sight is changed.
   const picked = entries.filter((e) => selected.has(e.id));
   const table = useRef<HTMLTableElement>(null);
-  const toolbar = useRef<HTMLDivElement>(null);
-  useBarHeight(toolbar, "--toolbar-height");
   // The rows and the selection as last shown with no dialog open. What a
   // dialog changes is gone from the listing by the time it closes.
   const lastShown = useRef<{ readonly entries: readonly Entry[]; readonly picked: readonly Entry[] }>({ entries: [], picked: [] });
@@ -845,7 +845,7 @@ function FolderView({
   // selected, empty, as a status message has to be there before its text.
   const page = (listing: JSX.Element | null, tools: { readonly buttons: JSX.Element; readonly others: JSX.Element } | null = null): JSX.Element => (
     <>
-      <div ref={toolbar} class={tools === null ? undefined : "toolbar"}>
+      <div class={tools === null ? undefined : "toolbar"}>
         {/* Off with aria-disabled while the connection is down, as a button
             that's disabled loses the focus. */}
         <div {...(tools === null ? {} : { role: "toolbar", "aria-label": "Changes", class: "buttons" })}>

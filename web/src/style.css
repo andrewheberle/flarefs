@@ -379,14 +379,19 @@ dialog .folders .note {
 
 /*
  * What scrolls under the toolbar and the upload list comes clear of them when
- * it gets the focus. The heights are as measured (useBarHeight). This isn't
+ * it gets the focus. The heights are as measured (useFocusClear). This isn't
  * the page's scroll-padding, as that would scroll the page for the focus on
- * the bars' own buttons too.
+ * the bars' own buttons too. Before the toolbar sticks, the upload list can be
+ * over it in a short window.
  */
 main > .crumbs :is(a, h1),
 .trouble button,
 .listing :is(a, button, input) {
   scroll-margin-top: calc(var(--toolbar-height, 0px) + 0.5rem);
+  scroll-margin-bottom: calc(var(--uploads-height, 0px) + 0.5rem);
+}
+
+.toolbar :is(button, input) {
   scroll-margin-bottom: calc(var(--uploads-height, 0px) + 0.5rem);
 }
 
@@ -543,9 +548,6 @@ main > .crumbs :is(a, h1),
     max-height: none;
   }
 
-  main > .crumbs :is(a, h1),
-  .trouble button,
-  .listing :is(a, button, input),
   .uploads button {
     scroll-margin-top: calc(var(--toolbar-height, 0px) + 0.5rem);
     scroll-margin-bottom: 0.5rem;

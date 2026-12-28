@@ -35,42 +35,88 @@ export function useFocusLost(within: string, lost: (had: HTMLElement) => void): 
   });
 }
 
+/** Whether all of `element` is in the window, with neither bar over any of it. */
+function inSight(element: Element, bars: readonly (Element | null)[]): boolean {
+  const { top, bottom } = element.getBoundingClientRect();
+  return (
+    top >= 0 &&
+    bottom <= innerHeight &&
+    bars.every((bar) => {
+      if (bar === null || bar.contains(element)) {
+        return true;
+      }
+      const over = bar.getBoundingClientRect();
+      return bottom <= over.top || top >= over.bottom;
+    })
+  );
+}
+
 /**
- * Keeps the height of `bar`, which sticks to the window's top or foot, in the
- * CSS variable `name`, for the stylesheet to scroll what gets the focus clear
- * of it. When the bar grows over what has the focus already, it scrolls that
- * clear too. If the user had scrolled it out of sight, it stays there.
+ * Keeps what has the focus in `page` clear of the toolbar and the upload list,
+ * which stay in view as the page scrolls. Their heights go in CSS variables,
+ * from which the stylesheet has the browser scroll clear of them whatever gets
+ * the focus. If what has it is in sight, and then isn't as something has
+ * changed size, this scrolls it back. If the user scrolled it out of sight, it
+ * stays there.
  */
-export function useBarHeight(bar: RefObject<HTMLElement | null>, name: "--toolbar-height" | "--uploads-height"): void {
+export function useFocusClear(page: RefObject<HTMLElement | null>): void {
   useLayoutEffect(() => {
-    const element = bar.current;
+    const element = page.current;
     if (element === null) {
       return;
     }
     const root = document.documentElement;
-    let height = 0;
-    const measure = (): void => {
-      const now = element.getBoundingClientRect();
-      const before = height;
-      height = now.height;
-      root.style.setProperty(name, `${String(height)}px`);
+    let heights = "";
+    // What had the focus when last looked at, if it was in sight.
+    let seen: Element | null = null;
+    const look = (resized: boolean): void => {
+      const toolbar = element.querySelector(".toolbar");
+      const uploads = element.querySelector(".uploads");
+      // Nothing scrolls under an upload list that's too big to stay in view.
+      const [top, foot] = [toolbar, uploads].map((bar) =>
+        bar !== null && getComputedStyle(bar).position === "sticky" ? `${String(bar.getBoundingClientRect().height)}px` : "0px",
+      );
+      const now = `${String(top)} ${String(foot)}`;
+      // The browser can scroll by itself to make up for a bar's new height,
+      // and say so before the observer does.
+      const changed = resized || now !== heights;
+      if (now !== heights) {
+        heights = now;
+        root.style.setProperty("--toolbar-height", top ?? null);
+        root.style.setProperty("--uploads-height", foot ?? null);
+      }
       const active = document.activeElement;
-      if (height <= before || active === null || element.contains(active) || active.closest("main") === null || active.closest("dialog") !== null) {
+      // What's in a dialog is in front of the bars.
+      if (active === null || !element.contains(active) || active.closest("dialog") !== null) {
+        seen = null;
         return;
       }
-      const { top, bottom } = active.getBoundingClientRect();
-      const covered = top < now.bottom && bottom > now.top;
-      const coveredBefore = name === "--toolbar-height" ? top < now.top + before : bottom > now.bottom - before;
-      if (covered && !coveredBefore) {
+      const bars = [toolbar, uploads];
+      if (changed && active === seen && !inSight(active, bars)) {
         active.scrollIntoView({ block: "nearest" });
       }
+      seen = inSight(active, bars) ? active : null;
     };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(element, { box: "border-box" });
+    const onResize = (): void => {
+      look(true);
+    };
+    const onMove = (): void => {
+      look(false);
+    };
+    look(false);
+    // Each bar is part of the page's height.
+    const observer = new ResizeObserver(onResize);
+    observer.observe(element);
+    addEventListener("resize", onResize);
+    addEventListener("scroll", onMove, { passive: true });
+    element.addEventListener("focusin", onMove);
     return () => {
       observer.disconnect();
-      root.style.removeProperty(name);
+      removeEventListener("resize", onResize);
+      removeEventListener("scroll", onMove);
+      element.removeEventListener("focusin", onMove);
+      root.style.removeProperty("--toolbar-height");
+      root.style.removeProperty("--uploads-height");
     };
   }, []);
 }

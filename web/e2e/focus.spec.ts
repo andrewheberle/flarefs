@@ -35,7 +35,7 @@ async function openLong(context: BrowserContext, page: Page, folder: string): Pr
   for (let i = 0; i < FILES; i++) {
     await writer.writeFile([folder, nameOf(i)], "old");
   }
-  await page.goto(`/v/dev/${folder}/`);
+  await page.goto(`/v/dev/${encodeURIComponent(folder)}/`);
   await expect(box(page, FILES - 1)).toBeAttached();
 }
 
@@ -176,4 +176,51 @@ test("an upload list that grows over what has the focus scrolls it clear, unless
   await uploadTaken(page, UPLOADS);
   await expect.poll(async () => (await uploads(page).boundingBox())?.height).toBeGreaterThan(tall);
   expect(await scrolled()).toBe(0);
+});
+
+test("a toolbar that grows as a file is ticked doesn't push it under the upload list", async ({ context, page }) => {
+  await page.setViewportSize({ width: 412, height: 915 });
+  await openLong(context, page, "Pushed");
+  await uploadTaken(page, 1);
+  // The last one above the upload list.
+  const above = await page.evaluate(() => {
+    const top = document.querySelector(".uploads")?.getBoundingClientRect().top ?? NaN;
+    return [...document.querySelectorAll("tbody input")].filter((input) => input.getBoundingClientRect().bottom < top).length;
+  });
+  const toolbar = page.locator(".toolbar");
+  const short = (await toolbar.boundingBox())?.height ?? NaN;
+  // As near the upload list as it can be with nothing scrolled.
+  await box(page, above - 1).evaluate((input) => {
+    const top = document.querySelector(".uploads")?.getBoundingClientRect().top ?? NaN;
+    const nav = document.querySelector<HTMLElement>("main > nav");
+    if (nav !== null && input instanceof HTMLElement) {
+      nav.style.paddingBottom = `${String(top - input.getBoundingClientRect().bottom - 10)}px`;
+      input.focus();
+    }
+  });
+  expect(await page.evaluate(() => scrollY)).toBe(0);
+  expect(await focused(page)).toMatchObject({ hiddenBy: null });
+  await page.keyboard.press("Space");
+  await expect(box(page, above - 1)).toBeChecked();
+  expect((await toolbar.boundingBox())?.height).toBeGreaterThan(short);
+  await expect.poll(() => focused(page)).toMatchObject({ hiddenBy: null });
+});
+
+test("the upload list doesn't cover the toolbar's own buttons in a short window, or a row as the window gets shorter", async ({ context, page }) => {
+  await page.setViewportSize({ width: 390, height: 700 });
+  await openLong(context, page, "A long name ".repeat(18).trim());
+  await uploadTaken(page);
+  await box(page, 3).focus();
+  await expect.poll(() => focused(page)).toMatchObject({ hiddenBy: null });
+  await page.setViewportSize({ width: 390, height: 330 });
+  await expect(box(page, 3)).toBeFocused();
+  await expect.poll(() => focused(page)).toMatchObject({ hiddenBy: null });
+  await page.evaluate(() => {
+    scrollTo(0, 0);
+  });
+  await page.getByRole("navigation", { name: "Folders" }).getByRole("link").last().focus();
+  for (let i = 0; i < 3; i++) {
+    await page.keyboard.press("Tab");
+    expect(await focused(page)).toMatchObject({ hiddenBy: null });
+  }
 });
