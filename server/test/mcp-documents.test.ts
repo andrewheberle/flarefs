@@ -6,6 +6,7 @@ import { identify } from "../src/mcp/documents/identify";
 import { hasNoText, hasPictures, MAX_DOCUMENT_CHARS, prepare, tidyTables } from "../src/mcp/documents/render";
 import { connect, hello, type TestClient } from "./client";
 import { compoundFile, docx, openDocument, pdf, pptx, wordParagraph, xlsx, zip } from "./documents";
+import { pngOf } from "./images";
 import { devAuth } from "./key";
 import { ORIGIN, oauthEnv, signInMcp, standInForProvider, type Tokens } from "./oidc";
 import { send } from "./web";
@@ -415,9 +416,7 @@ describe("reading documents' text", () => {
   });
 
   it("still returns images as images and text as text, never sending them to Workers AI", async () => {
-    const png = new Uint8Array(64);
-    png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-    await writeFile("photo.png", png);
+    await writeFile("photo.png", pngOf(1, 1, 64));
     await writeFile("table.csv", new TextEncoder().encode("a,b\n1,2\n"));
     await writeFile("page.html", new TextEncoder().encode("<p>Hello</p>"));
     const ai = fakeAi(() => markdown("never"));
@@ -700,7 +699,8 @@ describe("telling documents apart", () => {
     return new DataView(archive.buffer).getUint32(archive.length - 6, true);
   }
 
-  const types = { name: "[Content_Types].xml", data: '<Types><Override ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>' };
+  const WORD = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml";
+  const types = { name: "[Content_Types].xml", data: `<Types><Override ContentType="${WORD}"/></Types>` };
 
   it.each([
     { name: "a stored content types entry", archive: (): Uint8Array<ArrayBuffer> => zip([{ ...types, stored: true }]), want: { kind: "document", format: "docx" } },
@@ -758,6 +758,64 @@ describe("telling documents apart", () => {
     },
   ])("tells $name", async ({ archive, want }) => {
     expect(await identified("application/zip", archive())).toEqual(want);
+  });
+
+  const EXCEL = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml";
+  const archive = { kind: "other", type: "application/zip" };
+  const word = { kind: "document", format: "docx" };
+
+  it.each([
+    { name: "two main types", xml: `<Types><Override ContentType="${WORD}"/><Override ContentType="${EXCEL}"/></Types>`, want: archive },
+    { name: "two main types, one with a character reference", xml: `<Types><Override ContentType="${WORD}"/><Override ContentType="${EXCEL.replace("+", "&#x0000002b;")}"/></Types>`, want: archive },
+    { name: "a main type only in a comment", xml: `<Types><!-- <Override ContentType="${WORD}"/> --></Types>`, want: archive },
+    { name: "a main type and another in a comment", xml: `<Types><!-- > <Override ContentType="${EXCEL}"/> --><Override ContentType="${WORD}"/></Types>`, want: word },
+    { name: "a main type only in a CDATA section", xml: `<Types><![CDATA[<Override ContentType="${WORD}"/>]]></Types>`, want: archive },
+    { name: "a main type only in a processing instruction", xml: `<Types><?x <Override ContentType="${WORD}"/>?></Types>`, want: archive },
+    { name: "a main type only inside another attribute", xml: `<Types><Override PartName='ContentType="${WORD}"' ContentType="application/xml"/></Types>`, want: archive },
+    { name: "a main type only on an element of another name", xml: `<Types><Note ContentType="${WORD}"/></Types>`, want: archive },
+    { name: "a main type after a comment that never ends", xml: `<Types><!-- <Override ContentType="${WORD}"/></Types>`, want: archive },
+    { name: "a main type in a file with a document type", xml: `<!DOCTYPE Types><Types><Override ContentType="${WORD}"/></Types>`, want: archive },
+    { name: "a tag that isn't XML", xml: `<Types><Override ContentType="${WORD}"/><Override ContentType=x/></Types>`, want: archive },
+    { name: "an element that never ends", xml: `<Types><Override ContentType="${WORD}"/>`, want: archive },
+    { name: "an end tag of another element", xml: `<Types><Override ContentType="${WORD}"/></Type>`, want: archive },
+    { name: "a reference to a character XML doesn't allow", xml: `<Types><Override ContentType="&#11;${WORD}"/></Types>`, want: archive },
+    { name: "a reference past the last character", xml: `<Types><Override ContentType="${WORD}"/><Override ContentType="&#1114112;"/></Types>`, want: archive },
+    { name: "an entity XML doesn't define", xml: `<Types><Override ContentType="${WORD}"/><Override ContentType="&x;"/></Types>`, want: archive },
+    { name: "a reference with a capital X", xml: `<Types><Override ContentType="${WORD.replace("+", "&#X2B;")}"/></Types>`, want: archive },
+    { name: "a main type with references", xml: `<Types><Override ContentType="${WORD.replace("+", "&#x2B;").replace("d", "&#100;")}"/><Default ContentType="a&amp;b"/></Types>`, want: word },
+    { name: "a comment with two hyphens in it", xml: `<Types><!-- a -- b --><Override ContentType="${WORD}"/></Types>`, want: archive },
+    { name: "a comment that ends in three hyphens", xml: `<Types><!-- a ---><Override ContentType="${WORD}"/></Types>`, want: archive },
+    { name: "an empty comment", xml: `<Types><!----><Override ContentType="${WORD}"/></Types>`, want: word },
+    { name: "an undefined entity in another attribute", xml: `<Types><Override PartName="&x;" ContentType="${WORD}"/></Types>`, want: archive },
+    { name: "an undefined entity on another element", xml: `<Types a="&x;"><Override ContentType="${WORD}"/></Types>`, want: archive },
+    { name: "an attribute given twice", xml: `<Types><Override PartName="/a" PartName="/b" ContentType="${WORD}"/></Types>`, want: archive },
+    { name: "two roots", xml: `<Types><Override ContentType="${WORD}"/></Types><Types/>`, want: archive },
+    { name: "text after its root", xml: `<Types><Override ContentType="${WORD}"/></Types> x`, want: archive },
+    { name: "text before its root", xml: `x<Types><Override ContentType="${WORD}"/></Types>`, want: archive },
+    { name: "a CDATA section after its root", xml: `<Types><Override ContentType="${WORD}"/></Types><![CDATA[x]]>`, want: archive },
+    { name: "an undefined entity between its tags", xml: `<Types>&x;<Override ContentType="${WORD}"/></Types>`, want: archive },
+    { name: "comments and spaces around its root", xml: `<!-- a -->\n<Types><Override ContentType="${WORD}"/></Types>\n<!-- b -->\n`, want: word },
+    { name: "one main type twice", xml: `<Types><Default Extension="xml" ContentType="${WORD}"/><Override PartName="/a.xml" ContentType="${WORD}"/></Types>`, want: word },
+    {
+      name: "one main type, with a prefix, a declaration, spaces and an end tag",
+      xml: `\ufeff<?xml version="1.0"?>\n<ct:Types xmlns:ct="x">\n<ct:Override\n PartName = "/a>b.xml"\n ContentType = '${WORD}' ></ct:Override>\n</ct:Types>\n`,
+      want: word,
+    },
+  ])("goes by the XML of a package that has $name", async ({ xml, want }) => {
+    expect(await identified("application/zip", zip([{ name: "[Content_Types].xml", data: xml }]))).toEqual(want);
+  });
+
+  it("doesn't choose between two content types entries", async () => {
+    const entry = (type: string): { name: string; data: string } => ({ name: types.name, data: `<Types><Override ContentType="${type}"/></Types>` });
+    expect(await identified("application/zip", zip([entry(WORD), entry(EXCEL)]))).toEqual(archive);
+  });
+
+  it("stops reading a content types entry at 5 MiB, whatever size the archive claims", async () => {
+    const limit = 5 * 1024 * 1024;
+    const padded = (length: number): Uint8Array<ArrayBuffer> => zip([{ ...types, data: types.data.padEnd(length, " "), claimedSize: types.data.length }]);
+    expect(await identified("application/zip", padded(limit))).toEqual(word);
+    // The padding would make no difference if it were read.
+    expect(await identified("application/zip", padded(limit + 1))).toEqual(archive);
   });
 
   it.each([

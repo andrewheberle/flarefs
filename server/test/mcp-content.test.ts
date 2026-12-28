@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { decodeText, formatSize, sniff } from "../src/mcp/content";
+import { imageSize } from "../src/mcp/image";
 
 const utf8 = (s: string): Uint8Array => new TextEncoder().encode(s);
 
@@ -27,6 +28,93 @@ describe("sniffing a file's type", () => {
     { name: "big-endian UTF-16", head: [...utf16("hello", true)], want: { kind: "maybe-text", encoding: "utf-16be" } },
   ])("tells $name", ({ head, want }) => {
     expect(sniff(new Uint8Array(head))).toEqual(want);
+  });
+});
+
+/** A JPEG segment: its marker, its length and `data`. */
+function segment(marker: number, data: readonly number[]): number[] {
+  return [0xff, marker, (data.length + 2) >> 8, (data.length + 2) & 0xff, ...data];
+}
+
+/** A JPEG frame header's data, of 300 by 200 pixels in 3 components. */
+const FRAME = [8, 0, 200, 300 >> 8, 300 & 0xff, 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1];
+
+describe("reading an image's size", () => {
+  // The first bytes of images of 300 by 200 pixels ImageMagick wrote.
+  it.each([
+    { name: "a PNG", type: "image/png", head: "iVBORw0KGgoAAAANSUhEUgAAASwAAADIAQMAAABoEU4WAAAAA1BMVEX/AAAZ4gk3" },
+    { name: "a GIF with a palette and an extension", type: "image/gif", head: "R0lGODlhLAHIAPAAAP8AAAAAACH5BAAAAAAALAAAAAAsAcgAAAL/hI+py+0Po5y0" },
+    { name: "a lossy WebP", type: "image/webp", head: "UklGRt4AAABXRUJQVlA4INIAAACwEACdASosAcgAP5nM42s5Mi6pICgDIDMJaW7h" },
+    { name: "a lossless WebP", type: "image/webp", head: "UklGRiQAAABXRUJQVlA4TBcAAAAvK8ExAAcQ/Y/+BwAU6f9/iuh/6v/XAAA=" },
+    { name: "an extended WebP", type: "image/webp", head: "UklGRgoBAABXRUJQVlA4WAoAAAAQAAAAKwEAxwAAQUxQSBIAAAABB1DAiAgAKNL/" },
+  ] as const)("reads $name, and refuses it cut short", ({ type, head }) => {
+    const bytes = Uint8Array.fromBase64(head);
+    expect(imageSize(bytes, type)).toEqual({ width: 300, height: 200 });
+    expect(imageSize(bytes.subarray(0, 20), type)).toBeNull();
+  });
+
+  it.each([
+    { name: "progressive", bytes: [0xff, 0xd8, ...segment(0xc2, FRAME)] },
+    // A thumbnail in the camera's details has a frame header of its own.
+    { name: "with a thumbnail first", bytes: [0xff, 0xd8, ...segment(0xe1, [0xff, 0xd8, ...segment(0xc0, [8, 0, 1, 0, 1, 1, 1, 0x11, 0])]), ...segment(0xc0, FRAME)] },
+    { name: "with a table, fill and stray bytes first", bytes: [0xff, 0xd8, ...segment(0xc4, [0, 1, 2]), 0x00, 0x12, 0xff, 0x00, 0xff, 0xff, ...segment(0xc0, FRAME)] },
+  ])("reads a JPEG $name", ({ bytes }) => {
+    expect(imageSize(new Uint8Array(bytes), "image/jpeg")).toEqual({ width: 300, height: 200 });
+  });
+
+  it.each([
+    { name: "that ends before its frame header", bytes: [0xff, 0xd8, ...segment(0xe0, [1, 2, 3])] },
+    { name: "whose pixels come before its frame header", bytes: [0xff, 0xd8, ...segment(0xda, [0]), ...segment(0xc0, FRAME)] },
+    { name: "whose frame header has the wrong length", bytes: [0xff, 0xd8, ...segment(0xc0, [...FRAME, 0])] },
+    { name: "with a segment too short to be one", bytes: [0xff, 0xd8, 0xff, 0xe0, 0, 1, ...segment(0xc0, FRAME)] },
+    { name: "cut short in its frame header", bytes: [0xff, 0xd8, ...segment(0xc0, FRAME).slice(0, 10)] },
+    { name: "of no height", bytes: [0xff, 0xd8, ...segment(0xc0, [8, 0, 0, ...FRAME.slice(3)])] },
+  ])("refuses a JPEG $name", ({ bytes }) => {
+    expect(imageSize(new Uint8Array(bytes), "image/jpeg")).toBeNull();
+  });
+
+  /** `head`, a file's first bytes in base64, with `value` at `at`. */
+  function changed(head: string, at: number, value: number): Uint8Array {
+    const bytes = Uint8Array.fromBase64(head);
+    bytes[at] = value;
+    return bytes;
+  }
+
+  const PNG = "iVBORw0KGgoAAAANSUhEUgAAASwAAADIAQMAAABoEU4WAAAAA1BMVEX/AAAZ4gk3";
+  const LOSSY = "UklGRt4AAABXRUJQVlA4INIAAACwEACdASosAcgAP5nM42s5Mi6pICgDIDMJaW7h";
+  const LOSSLESS = "UklGRiQAAABXRUJQVlA4TBcAAAAvK8ExAAcQ/Y/+BwAU6f9/iuh/6v/XAAA=";
+
+  it.each([
+    { name: "a PNG whose first chunk isn't its header", type: "image/png", bytes: changed(PNG, 12, 0x4a) },
+    { name: "a PNG cut short in its header's checksum", type: "image/png", bytes: Uint8Array.fromBase64(PNG).subarray(0, 32) },
+    { name: "a PNG of an unknown colour type", type: "image/png", bytes: changed(PNG, 25, 1) },
+    { name: "a PNG of a depth its colour type can't have", type: "image/png", bytes: changed(PNG, 24, 3) },
+    { name: "a lossy WebP without its start code", type: "image/webp", bytes: changed(LOSSY, 23, 0) },
+    { name: "a lossless WebP without its signature", type: "image/webp", bytes: changed(LOSSLESS, 20, 0) },
+    { name: "a WebP of an unknown first chunk", type: "image/webp", bytes: changed(LOSSY, 15, 0x58 + 1) },
+  ] as const)("refuses $name", ({ type, bytes }) => {
+    expect(imageSize(bytes, type)).toBeNull();
+  });
+
+  /** A GIF's screen of 10 by 400, without a palette. */
+  const SCREEN = [...utf8("GIF89a"), 10, 0, 0x90, 0x01, 0, 0, 0];
+  /** An image of 1 by 1 at the screen's corner, with a palette of 2 colours, and its data. */
+  const DOT = [0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0x80, 1, 2, 3, 4, 5, 6, 2, 2, 0x44, 0x01, 0];
+  /** An image of 300 by 200 at 5, 6, and its data. */
+  const WIDE = [0x2c, 5, 0, 6, 0, 0x2c, 0x01, 200, 0, 0, 2, 2, 0x44, 0x01, 0];
+
+  it.each([
+    { name: "whose first image reaches past its screen", bytes: [...SCREEN, ...WIDE, 0x3b], want: { width: 305, height: 400 } },
+    { name: "whose later image reaches past its screen", bytes: [...SCREEN, ...DOT, 0x21, 0xf9, 1, 0, 0, ...WIDE, 0x3b], want: { width: 305, height: 400 } },
+    { name: "cut short after its first image", bytes: [...SCREEN, ...DOT, 0x2c, 0], want: { width: 10, height: 400 } },
+    { name: "cut short in the palette of a later image", bytes: [...SCREEN, ...DOT, 0x2c, 0, 0, 0, 0, 0x29, 0x23, 1, 0, 0x80], want: { width: 9001, height: 400 } },
+    { name: "whose code size is too small", bytes: [...SCREEN, 0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 1, 0, 0x3b], want: null },
+    { name: "whose code size is too large", bytes: [...SCREEN, 0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 9, 0, 0x3b], want: null },
+    { name: "with no image", bytes: [...SCREEN, 0x3b], want: null },
+    { name: "whose image has no width", bytes: [...SCREEN, 0x2c, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0x3b], want: null },
+    { name: "whose image's data can't be decoded", bytes: [...SCREEN, 0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 200, 0, 0x3b], want: null },
+  ])("reads a GIF $name", ({ bytes, want }) => {
+    expect(imageSize(new Uint8Array(bytes), "image/gif")).toEqual(want);
   });
 });
 

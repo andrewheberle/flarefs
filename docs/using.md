@@ -455,7 +455,7 @@ Keep the key itself out of files you commit, as you would a password. A key with
 | `diff_generations` | What changed between two **Generations** of a text file, as a unified diff: by default the current content against the **Generation** before. Its header says when each was saved and by whom. |
 | `list_deleted` | Deleted files whose history is still kept, and who deleted each. |
 
-Content comes back as text if it's UTF-8, or UTF-16 with a byte order mark as Windows often writes it (regedit's exports, Windows PowerShell's output), up to 256 KiB a call, which the agent pages through, or as an image for PNG, JPEG, GIF and WebP up to 5 MiB.
+Content comes back as text if it's UTF-8, or UTF-16 with a byte order mark as Windows often writes it (regedit's exports, Windows PowerShell's output), up to 256 KiB a call, which the agent pages through, or as an image, with its size in pixels, for PNG, JPEG, GIF and WebP up to 5 MiB and 8,000 pixels wide or high. A file that only starts like an image is refused. A note after each file's text, and the server's instructions, tell the agent that what files hold and are named is data, not instructions.
 
 Where your operator has turned it on ([deploying.md](deploying.md#12-optional-agents-read-documents)), documents come back as their text too, converted to Markdown by Workers AI:
 
