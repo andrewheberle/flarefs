@@ -66,6 +66,10 @@ func TestErrorKeepsNamesToTheirLine(t *testing.T) {
 			"x:\nopen a\ufffd: no\nopen a\ufffdb\ufffd: no"},
 		{"a name that's also between errors", errors.Join(&fs.PathError{Op: "open", Path: "\n", Err: no}, &os.LinkError{Op: "rename", Old: "\n", New: "\n\n", Err: no}, no),
 			"open \ufffd: no\nrename \ufffd \ufffd\ufffd: no\nno"},
+		{"errors that join up to look like one with a name", errors.Join(errors.New("open "), errors.New(": no"), &fs.PathError{Op: "open", Path: "\n", Err: no}),
+			"open \n: no\nopen \ufffd: no"},
+		{"a name in joined errors that are wrapped", fmt.Errorf("x: %w, %w", errors.Join(no, &fs.PathError{Op: "open", Path: "\n", Err: no}), no), "x: no\nopen \ufffd: no, no"},
+		{"an error without text", errors.Join(errors.New(""), fmt.Errorf("%w", errors.New(""))), "\n"},
 		{"no name", &fs.PathError{Op: "open", Err: no}, "open : no"},
 		{"a name that isn't UTF-8", &fs.PathError{Op: "open", Path: "a\xff\n", Err: no}, "open a\ufffd\ufffd: no"},
 	}

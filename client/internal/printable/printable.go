@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -35,21 +36,9 @@ func Lines(s string) string {
 func Error(err error) string {
 	text := err.Error()
 	// inPath marks the bytes of text that are in such a name. They're all found
-	// before any is changed, as one can hold another. Each is looked for in its
-	// own error's text, as a name can also be the same as what's around it.
+	// before any is changed, as one can hold another.
 	inPath := make([]bool, len(text))
-	for _, p := range paths(err) {
-		for from := 0; ; {
-			i := strings.Index(text[from:], p.text)
-			if i < 0 {
-				break
-			}
-			for k := range p.length {
-				inPath[from+i+p.start+k] = true
-			}
-			from += i + 1
-		}
-	}
+	markPaths(inPath, text, err)
 	var out strings.Builder
 	for i, r := range text {
 		if inPath[i] {
@@ -61,34 +50,56 @@ func Error(err error) string {
 	return out.String()
 }
 
-// pathIn is where a path is in the text of the error that holds it.
-type pathIn struct {
-	text          string
-	start, length int
-}
-
-// paths returns each path that err, or an error it wraps, holds as the os
-// package's errors do: after what was being done and a space.
-func paths(err error) []pathIn {
-	var found []pathIn
+// markPaths marks the bytes of text, which is err's, that are in a path that
+// err, or an error it wraps, holds as the os package's errors do: after what
+// was being done and a space.
+func markPaths(inPath []bool, text string, err error) {
+	mark := func(start, length int) {
+		for i := range length {
+			inPath[start+i] = true
+		}
+	}
 	switch e := err.(type) { //nolint:errorlint // it goes through each error of the tree itself.
 	case *fs.PathError:
-		found = append(found, pathIn{e.Error(), len(e.Op) + 1, len(e.Path)})
+		mark(len(e.Op)+1, len(e.Path))
 	case *os.LinkError:
-		start := len(e.Op) + 1
-		found = append(found, pathIn{e.Error(), start, len(e.Old)}, pathIn{e.Error(), start + len(e.Old) + 1, len(e.New)})
+		mark(len(e.Op)+1, len(e.Old))
+		mark(len(e.Op)+1+len(e.Old)+1, len(e.New))
 	}
+	var wrapped []error
 	switch e := err.(type) { //nolint:errorlint // as above.
 	case interface{ Unwrap() error }:
-		if inner := e.Unwrap(); inner != nil {
-			found = append(found, paths(inner)...)
-		}
+		wrapped = []error{e.Unwrap()}
 	case interface{ Unwrap() []error }:
-		for _, inner := range e.Unwrap() {
-			found = append(found, paths(inner)...)
+		wrapped = e.Unwrap()
+	}
+	wrapped = slices.DeleteFunc(slices.Clone(wrapped), func(e error) bool { return e == nil })
+	texts := make([]string, len(wrapped))
+	for i, e := range wrapped {
+		texts[i] = e.Error()
+	}
+	// errors.Join puts each on a line, so where each is, is known. A name can
+	// make two of them look like another.
+	joined := strings.Join(texts, "\n") == text
+	at := 0
+	for i, e := range wrapped {
+		length := len(texts[i])
+		if joined {
+			markPaths(inPath[at:at+length], texts[i], e)
+			at += length + 1
+			continue
+		}
+		// Elsewhere it's wherever its text is.
+		for from := 0; length > 0; {
+			found := strings.Index(text[from:], texts[i])
+			if found < 0 {
+				break
+			}
+			from += found
+			markPaths(inPath[from:from+length], texts[i], e)
+			from++
 		}
 	}
-	return found
 }
 
 func replace(s string, bad func(rune) bool) string {
