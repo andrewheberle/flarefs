@@ -15,7 +15,7 @@ const RESERVED = new Set([
   "NUL",
   "CONIN$",
   "CONOUT$",
-  ...[..."123456789\u00b9\u00b2\u00b3"].flatMap((digit) => [`COM${digit}`, `LPT${digit}`]),
+  ...["1", "2", "3", "4", "5", "6", "7", "8", "9", "\u00b9", "\u00b2", "\u00b3"].flatMap((digit) => [`COM${digit}`, `LPT${digit}`]),
 ]);
 
 /**
