@@ -581,7 +581,7 @@ It exits with 0 if none of the chunks it found is still lost, 65 if some are, 77
 
 Do this after losing the account or the **Volume**, and once a quarter as a drill, so that you know the **Backup**, the master key and these steps work. To undo a recent mistake across a **Volume** that's still there, a **Rollback** (above) is quicker.
 
-What comes back is every file and folder in the snapshot. **Generation history** and deleted files don't, so keep the old **Backup** folder for as long as you may want them: `--snapshot <ID>` restores a file as it was in an older snapshot.
+What comes back is every file and folder in the snapshot, except any that the restore skips (step 4). **Generation history** and deleted files don't, so keep the old **Backup** folder for as long as you may want them: `--snapshot <ID>` restores a file as it was in an older snapshot.
 
 1. **Set the Backup's master key aside first,** and note where it is. Nothing else opens the **Backup**, and deploying again writes a new key to `$SECRETS_DIR/master-key-1`, over any that's there. If the master key was rotated, it's the newest one the **Backup** has had a run under:
    ```sh
@@ -599,7 +599,9 @@ What comes back is every file and folder in the snapshot. **Generation history**
    It restores 8 files at once, but a large **Volume** can still take days: 1 TiB needs two days at 6 MiB a second, whatever else it does. If the connection isn't busy, as with many small files, a higher `--concurrency` may be faster. Run it on a machine that stays on, near the **Backup**. If it stops, run it again with the same `--snapshot` and `--into-existing`, and it goes on from where it was. Another snapshot would leave a mix of the two, so to change snapshot, start again with an empty **Volume**. It needs `--into-existing` because `/` is otherwise restored only into an empty **Volume**, so that a mistyped command can't put old files over everyone's work.
 
    If it was killed, or the machine went down, up to 8 of the files it was restoring (or as many as `--concurrency` says) may have lost their read-only attribute. Running it again doesn't put that back, and a dry run can't tell which they are. So if that attribute matters, look at the files that should have it afterwards, and set it again where it's missing.
-4. Look at what it printed. It exits with 65 if it skipped any files, and names them.
+4. Look at what it printed. It exits with 65 if it skipped any files, and names them. Deal with each before anyone moves to the new **Volume**, as what was skipped is in neither it nor its **Backups**.
+
+   One skipped because its name or path isn't allowed is skipped every time, such as a file in an old snapshot with a name that's been reserved since (Upgrading from older versions, below). On Linux, restore it with `--to-folder` and the same `--snapshot`, rename it, and copy it into the new **Volume** through a mount. The dry run doesn't warn of one in a folder that the restore would make.
 5. Mount the new **Volume**, and open some files of each kind that matters.
 6. Then, for a real recovery:
    - Put everyone on the new **Volume**'s `users` list, and have them mount it in place of the old one.
@@ -764,12 +766,14 @@ What a deployment does before it deploys a release newer than the one it runs, o
   - **Optional:** to give people or **Service accounts** read-only access, deploy with the config as it is, then add `viewers` in another deploy at least an hour later (Editors and Viewers, above). A **Volume**'s object can run the old release for some minutes after a deploy, and would let a newly added Viewer change files.
   - **Optional:** to let agents read PDF, Word, Excel and OpenDocument text files through the MCP server, add the `ai` block ([deploying.md](deploying.md#12-optional-agents-read-documents), which says what's then sent to Workers AI).
 - **To v0.11.1:** nothing in the Worker's config has to change.
-  - **More names are reserved, as Windows reserves them for devices:** `COM¹`, `COM²`, `COM³`, `LPT¹`, `LPT²`, `LPT³`, `CONIN$` and `CONOUT$`, in upper or lower case, with or without an extension (ADR 0011). A file or folder that already has one can't be opened, renamed or deleted after the upgrade, and nor can anything inside such a folder. So rename it before you deploy. This finds them on a Linux mount, here at `~/flarefs`, with GNU `find`:
+  - **More names are reserved, as Windows reserves them for devices:** `COM¹`, `COM²`, `COM³`, `LPT¹`, `LPT²`, `LPT³`, `CONIN$` and `CONOUT$`, in upper or lower case, with or without an extension (ADR 0011). A file or folder that already has one can't be opened, renamed or deleted after the upgrade, and nor can anything inside such a folder. So rename it before you deploy, and ask the people who use the **Volume** not to make another. This finds them on a Linux mount, here at `~/flarefs`, with GNU `find`. Run it again just before you deploy, in case someone has:
 
     ```sh
     find ~/flarefs/ -regextype posix-extended -iregex '.*/((COM|LPT)(¹|²|³)|CON(I|ı)N\$|CONOUT\$)[^[:alnum:]./]*(\.[^/]*)?'
     ```
 
+    It can also list a name that's still allowed, such as `COM¹_.txt`, which can stay as it is.
+
     A deleted file or folder can't be restored after the upgrade to a path that holds such a name, so restore and rename any you still need before it. Restoring a **Backup** into a **Volume** skips files at such a path, and lists them.
-  - **A computer can't connect if its name holds a control character, a line separator or a character that changes the direction of text.** That's rare. Rename the computer before you deploy.
+  - **A computer can't connect if its name holds a control character, a line or paragraph separator, or a character that changes the direction of text.** That's rare. Rename the computer before you deploy.
 - **Any version:** a deployment made before the bucket lock was documented adds it as in deploying.md step 2.

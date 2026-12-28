@@ -258,7 +258,9 @@ enum Code {
 message Hello {
   // The protocol version the client speaks. The server speaks only version 1.
   uint32 protocol_version = 1;
-  // The client's machine name, for display: 1 to 255 characters.
+  // The client's machine name, for display: 1 to 255 characters, with no
+  // control characters, line or paragraph separators, or characters that
+  // change the direction of text (Unicode's Bidi_Control).
   string machine = 2;
   // Identifies the Device, for its cache key (ADR 0024): 32 lowercase hex
   // characters, random, kept by the client beside its caches. Not secret.

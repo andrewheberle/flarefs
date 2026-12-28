@@ -111,7 +111,8 @@ type Dialer interface {
 // Config sets up a Session.
 type Config struct {
 	Dialer Dialer
-	// Machine is sent in Hello, for display: 1 to 255 characters.
+	// Machine is sent in Hello, for display. The server refuses one that
+	// breaks the rule for Hello's machine in the schema.
 	Machine string
 	// DeviceID is sent in Hello, for the Device's cache key (ADR 0024).
 	// With one, a server that sends no key fails with ErrNoCacheKey.

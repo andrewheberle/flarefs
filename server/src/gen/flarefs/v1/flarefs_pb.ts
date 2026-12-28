@@ -583,7 +583,9 @@ export type Hello = Message<"flarefs.v1.Hello"> & {
   protocolVersion: number;
 
   /**
-   * The client's machine name, for display: 1 to 255 characters.
+   * The client's machine name, for display: 1 to 255 characters, with no
+   * control characters, line or paragraph separators, or characters that
+   * change the direction of text (Unicode's Bidi_Control).
    *
    * @generated from field: string machine = 2;
    */

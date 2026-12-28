@@ -2190,7 +2190,7 @@ export class VolumeObject extends DurableObject<Env> {
       );
     }
     if (!isValidMachine(hello.machine)) {
-      return refusal(id, Code.INVALID_ARGUMENT, "the machine name must be 1-255 characters, with no control characters, line separators or direction controls");
+      return refusal(id, Code.INVALID_ARGUMENT, "the machine name must be 1-255 characters, with no control characters, line or paragraph separators, or direction controls");
     }
     const { deviceId } = hello;
     // A tool call's Session isn't a Device (ADR 0035), so gets no cache key.

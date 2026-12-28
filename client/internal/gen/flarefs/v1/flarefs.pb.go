@@ -1727,7 +1727,9 @@ type Hello struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The protocol version the client speaks. The server speaks only version 1.
 	ProtocolVersion uint32 `protobuf:"varint,1,opt,name=protocol_version,json=protocolVersion,proto3" json:"protocol_version,omitempty"`
-	// The client's machine name, for display: 1 to 255 characters.
+	// The client's machine name, for display: 1 to 255 characters, with no
+	// control characters, line or paragraph separators, or characters that
+	// change the direction of text (Unicode's Bidi_Control).
 	Machine string `protobuf:"bytes,2,opt,name=machine,proto3" json:"machine,omitempty"`
 	// Identifies the Device, for its cache key (ADR 0024): 32 lowercase hex
 	// characters, random, kept by the client beside its caches. Not secret.
