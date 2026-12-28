@@ -4,6 +4,7 @@
   --muted: #6e6e73;
   --bg: #ffffff;
   --line: #e5e5ea;
+  --edge: #76819a;
   --hover: #f2f2f7;
   --link: #0a66c2;
   --danger: #c0271d;
@@ -23,6 +24,7 @@
     --muted: #a1a1a6;
     --bg: #1c1c1e;
     --line: #38383a;
+    --edge: #7e8ba6;
     --hover: #2c2c2e;
     --link: #64a8f0;
     --danger: #ff7a70;
@@ -55,7 +57,12 @@ a:hover {
   align-items: baseline;
   justify-content: space-between;
   gap: 1rem;
-  flex-wrap: wrap;
+}
+
+/* A long email wraps in the room that's left, so that these keep their line. */
+.bar h1,
+.signout {
+  flex: none;
 }
 
 h1 {
@@ -66,6 +73,12 @@ h1 {
 .who {
   color: var(--muted);
   margin-left: auto;
+}
+
+/* An email may have nowhere to break, and be wider than the window. */
+.who,
+main > p {
+  overflow-wrap: anywhere;
 }
 
 .signout {
@@ -200,7 +213,7 @@ dialog input[type="text"] {
   font-size: 16px;
   color: inherit;
   background: var(--bg);
-  border: 1px solid var(--line);
+  border: 1px solid var(--edge);
   border-radius: 6px;
 }
 
@@ -425,8 +438,27 @@ dialog .folders .note {
   clip-path: inset(50%);
 }
 
-/* On a phone, the date and size go under the name, and the sort buttons share one row. */
+/*
+ * On a phone, the email goes under the heading and Sign out, the date and
+ * size go under the name, and the sort buttons share one row.
+ */
 @media (max-width: 640px) {
+  .bar {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    row-gap: 0.25rem;
+    margin-bottom: 1rem;
+  }
+
+  .bar h1 {
+    margin-bottom: 0;
+  }
+
+  .who {
+    grid-area: 2 / 1 / auto / -1;
+    margin-left: 0;
+  }
+
   .listing td.date,
   .listing td.size,
   .listing th.actions {

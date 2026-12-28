@@ -164,6 +164,83 @@ test("a phone shows the date and size under the name", async ({ context, page })
   await expect(page.getByRole("button", { name: "Size" })).toBeVisible();
 });
 
+/** An email of 60 characters with nowhere to break. */
+const LONG_EMAIL = `${"w".repeat(48)}@example.com`;
+
+for (const width of [320, 390, 700, 1280]) {
+  test(`a long email leaves Sign out beside the start page's heading, ${String(width)} px wide`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await signIn(page, LONG_EMAIL);
+    const heading = page.getByRole("heading", { name: "Your Volumes" });
+    const signOut = page.getByRole("button", { name: "Sign out" });
+    const expectBeside = async (): Promise<void> => {
+      await expect(signOut).toBeInViewport({ ratio: 1 });
+      const beside = await heading.boundingBox();
+      const box = await signOut.boundingBox();
+      if (beside === null || box === null) {
+        throw new Error("the heading or Sign out isn't shown");
+      }
+      expect(box.x).toBeGreaterThanOrEqual(beside.x + beside.width);
+      // On its line: the button's middle is within the heading's height.
+      expect(box.y + box.height / 2).toBeGreaterThan(beside.y);
+      expect(box.y + box.height / 2).toBeLessThan(beside.y + beside.height);
+      // No wider than the window, so nothing scrolls sideways.
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    };
+    await expect(page.getByRole("link", { name: "FlareFS dev" })).toBeVisible();
+    await expectBeside();
+
+    // With no Volumes, the page gives the email a second time.
+    await page.route(/\/api\/volumes$/, (route) => route.fulfill({ json: { email: LONG_EMAIL, volumes: [] } }));
+    await page.goto("/");
+    await expect(page.getByText("No Volumes are on the web for")).toBeVisible();
+    await expectBeside();
+  });
+}
+
+/** The contrast of the edge of `field`, as the browser computed it, with the field's own background and with what's around it. */
+function edgeContrast(field: Locator): Promise<{ inside: number; outside: number }> {
+  return field.evaluate((element) => {
+    const rgb = (colour: string): number[] => (colour.match(/[\d.]+/g) ?? []).map(Number);
+    const luminance = (colour: string): number => {
+      const [r = 0, g = 0, b = 0] = rgb(colour).map((v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4));
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const behind = (from: Element | null): string => {
+      for (let e = from; e !== null; e = e.parentElement) {
+        const colour = getComputedStyle(e).backgroundColor;
+        if (rgb(colour)[3] !== 0) {
+          return colour;
+        }
+      }
+      return "rgb(255, 255, 255)";
+    };
+    const { borderTopColor, borderTopStyle, borderTopWidth } = getComputedStyle(element);
+    const against = (colour: string): number => {
+      // A line that isn't drawn still has a computed colour.
+      if (borderTopStyle === "none" || borderTopWidth === "0px") {
+        return 0;
+      }
+      const [dark = 0, light = 0] = [luminance(borderTopColor), luminance(colour)].sort((x, y) => x - y);
+      return Math.floor(((light + 0.05) / (dark + 0.05)) * 100) / 100;
+    };
+    return { inside: against(behind(element)), outside: against(behind(element.parentElement)) };
+  });
+}
+
+for (const colorScheme of ["light", "dark"] as const) {
+  test(`a text field has an edge that can be seen, in a ${colorScheme} browser`, async ({ page }, info) => {
+    await page.emulateMedia({ colorScheme });
+    await signIn(page);
+    await page.goto("/v/dev/");
+    await page.getByRole("button", { name: "New folder" }).click();
+    const contrast = await edgeContrast(page.getByRole("dialog").getByLabel("Name"));
+    info.annotations.push({ type: "contrast", description: JSON.stringify(contrast) });
+    expect(contrast.inside).toBeGreaterThanOrEqual(3);
+    expect(contrast.outside).toBeGreaterThanOrEqual(3);
+  });
+}
+
 test("hidden files are left out until the user asks for them", async ({ context, page }) => {
   await signIn(page);
   const writerPage = await context.newPage();
