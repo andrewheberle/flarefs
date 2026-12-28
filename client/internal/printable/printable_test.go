@@ -64,6 +64,8 @@ func TestErrorKeepsNamesToTheirLine(t *testing.T) {
 		{"names that overlap", &os.LinkError{Op: "rename", Old: " a\n", New: "a\n b\n", Err: no}, "rename  a\ufffd a\ufffd b\ufffd: no"},
 		{"names in two errors", fmt.Errorf("x:\n%w", errors.Join(&fs.PathError{Op: "open", Path: "a\n", Err: no}, &fs.PathError{Op: "open", Path: "a\nb\n", Err: no})),
 			"x:\nopen a\ufffd: no\nopen a\ufffdb\ufffd: no"},
+		{"a name that's also between errors", errors.Join(&fs.PathError{Op: "open", Path: "\n", Err: no}, &os.LinkError{Op: "rename", Old: "\n", New: "\n\n", Err: no}, no),
+			"open \ufffd: no\nrename \ufffd \ufffd\ufffd: no\nno"},
 		{"no name", &fs.PathError{Op: "open", Err: no}, "open : no"},
 		{"a name that isn't UTF-8", &fs.PathError{Op: "open", Path: "a\xff\n", Err: no}, "open a\ufffd\ufffd: no"},
 	}

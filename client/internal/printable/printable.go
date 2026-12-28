@@ -35,16 +35,17 @@ func Lines(s string) string {
 func Error(err error) string {
 	text := err.Error()
 	// inPath marks the bytes of text that are in such a name. They're all found
-	// before any is changed, as one can hold another.
+	// before any is changed, as one can hold another. Each is looked for in its
+	// own error's text, as a name can also be the same as what's around it.
 	inPath := make([]bool, len(text))
 	for _, p := range paths(err) {
-		for from := 0; p != ""; {
-			i := strings.Index(text[from:], p)
+		for from := 0; ; {
+			i := strings.Index(text[from:], p.text)
 			if i < 0 {
 				break
 			}
-			for k := range len(p) {
-				inPath[from+i+k] = true
+			for k := range p.length {
+				inPath[from+i+p.start+k] = true
 			}
 			from += i + 1
 		}
@@ -60,15 +61,22 @@ func Error(err error) string {
 	return out.String()
 }
 
+// pathIn is where a path is in the text of the error that holds it.
+type pathIn struct {
+	text          string
+	start, length int
+}
+
 // paths returns each path that err, or an error it wraps, holds as the os
-// package's errors do.
-func paths(err error) []string {
-	var found []string
+// package's errors do: after what was being done and a space.
+func paths(err error) []pathIn {
+	var found []pathIn
 	switch e := err.(type) { //nolint:errorlint // it goes through each error of the tree itself.
 	case *fs.PathError:
-		found = append(found, e.Path)
+		found = append(found, pathIn{e.Error(), len(e.Op) + 1, len(e.Path)})
 	case *os.LinkError:
-		found = append(found, e.Old, e.New)
+		start := len(e.Op) + 1
+		found = append(found, pathIn{e.Error(), start, len(e.Old)}, pathIn{e.Error(), start + len(e.Old) + 1, len(e.New)})
 	}
 	switch e := err.(type) { //nolint:errorlint // as above.
 	case interface{ Unwrap() error }:

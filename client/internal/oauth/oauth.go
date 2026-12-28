@@ -61,6 +61,20 @@ type Server struct {
 // OAuth server (ADR 0034), so the issuer and every endpoint must be on
 // server's origin: a server can't send a sign-in anywhere else.
 func Discover(ctx context.Context, client *http.Client, server *url.URL) (Server, error) {
+	return discover(ctx, client, server, func(raw string) error { return checkSameOrigin(server, raw) })
+}
+
+// RevocationEndpoint asks the FlareFS server at server where [Revoke] sends a
+// sign-in stored for it. Unlike with [Discover], that can be on another origin,
+// so that a sign-in from before Discover refused those can still be revoked.
+// It gives the server nothing more: it could name itself, and be sent the same.
+func RevocationEndpoint(ctx context.Context, client *http.Client, server *url.URL) (string, error) {
+	srv, err := discover(ctx, client, server, checkEndpoint)
+	return srv.RevocationEndpoint, err
+}
+
+// discover is Discover with check deciding which addresses the server may name.
+func discover(ctx context.Context, client *http.Client, server *url.URL, check func(string) error) (Server, error) {
 	u := *server
 	u.Path = loginPath
 	var login struct {
@@ -74,7 +88,7 @@ func Discover(ctx context.Context, client *http.Client, server *url.URL) (Server
 	if login.ClientID == "" || login.Resource == "" {
 		return Server{}, fmt.Errorf("%s gave no client ID or resource to sign in with", server)
 	}
-	if err := checkSameOrigin(server, login.Issuer); err != nil {
+	if err := check(login.Issuer); err != nil {
 		return Server{}, fmt.Errorf("the issuer %s names: %w", server, err)
 	}
 	var meta struct {
@@ -99,7 +113,7 @@ func Discover(ctx context.Context, client *http.Client, server *url.URL) (Server
 		"token":         meta.TokenEndpoint,
 		"revocation":    meta.RevocationEndpoint,
 	} {
-		if err := checkSameOrigin(server, endpoint); err != nil {
+		if err := check(endpoint); err != nil {
 			return Server{}, fmt.Errorf("the OAuth server's %s endpoint: %w", name, err)
 		}
 	}
