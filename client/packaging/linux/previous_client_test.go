@@ -174,12 +174,6 @@ func TestPreviousClientDownload(t *testing.T) {
 		addClient(t, fake, "v0.10.0")
 		return fake, addClient(t, fake, "v0.11.0")
 	}
-	fails := func(t *testing.T, fake string) {
-		t.Helper()
-		if _, output, err := getPrevious(t, fake, "0.11.0"); err == nil {
-			t.Errorf("it passed:\n%s", output)
-		}
-	}
 	t.Run("fails at first", func(t *testing.T) {
 		fake, _ := setUp(t)
 		write(t, filepath.Join(fake, "failures"), []byte("1\n2\n"))
@@ -187,31 +181,35 @@ func TestPreviousClientDownload(t *testing.T) {
 			t.Errorf("got %q, %v:\n%s", got, err, output)
 		}
 	})
-	t.Run("the list keeps failing", func(t *testing.T) {
-		fake, _ := setUp(t)
-		write(t, filepath.Join(fake, "failures"), []byte(strings.Repeat("x\n", 100)))
-		fails(t, fake)
-	})
-	t.Run("one release has no client", func(t *testing.T) {
-		fake, archive := setUp(t)
-		if err := os.Remove(archive); err != nil {
-			t.Fatal(err)
-		}
-		fails(t, fake)
-	})
-	t.Run("changed", func(t *testing.T) {
-		fake, archive := setUp(t)
-		other := addClient(t, fake, "v9.9.9")
-		b, err := os.ReadFile(other)
-		if err != nil {
-			t.Fatal(err)
-		}
-		write(t, archive, b)
-		fails(t, fake)
-	})
-	t.Run("not in checksums.txt", func(t *testing.T) {
-		fake, archive := setUp(t)
-		write(t, filepath.Join(filepath.Dir(archive), "checksums.txt"), nil)
-		fails(t, fake)
-	})
+	for _, test := range []struct {
+		name    string
+		breakIt func(t *testing.T, fake, archive string)
+	}{
+		{"keeps failing", func(t *testing.T, fake, _ string) {
+			write(t, filepath.Join(fake, "failures"), []byte(strings.Repeat("x\n", 100)))
+		}},
+		{"one release has no client", func(t *testing.T, _, archive string) {
+			if err := os.Remove(archive); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"changed", func(t *testing.T, fake, archive string) {
+			b, err := os.ReadFile(addClient(t, fake, "v9.9.9"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			write(t, archive, b)
+		}},
+		{"not in checksums.txt", func(t *testing.T, _, archive string) {
+			write(t, filepath.Join(filepath.Dir(archive), "checksums.txt"), nil)
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fake, archive := setUp(t)
+			test.breakIt(t, fake, archive)
+			if _, output, err := getPrevious(t, fake, "0.11.0"); err == nil {
+				t.Errorf("it passed:\n%s", output)
+			}
+		})
+	}
 }

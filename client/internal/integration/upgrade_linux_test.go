@@ -4,6 +4,7 @@ package integration
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -18,7 +19,7 @@ import (
 
 // recoveredLine is the one WARN an upgrade may log: that changes an earlier
 // client left unsaved were kept.
-const recoveredLine = "kept them as a Recovered copy beside the file"
+const recoveredLine = "the client stopped before these changes were saved: kept them as a Recovered copy beside the file"
 
 // TestUpgrade checks that a machine can go from each of the last two
 // releases' clients to the one under test (#889). The old client signs in and
@@ -74,36 +75,95 @@ func (c oldClient) run(f func()) {
 	f()
 }
 
-func testUpgradeFrom(t *testing.T, old oldClient) {
+// upgrade is a machine of its own, signed in with the old client, to upgrade.
+// Each check has one, so that the new client's first start on it is on what
+// only the old one has used.
+type upgrade struct {
+	old     oldClient
+	environ []string
+	store   signInStore
+}
+
+func newUpgrade(t *testing.T, old oldClient) upgrade {
+	t.Helper()
 	server := "http://" + env.server
 	environ, store := ownSignIns(t, server)
 	old.run(func() { logIn(t, environ, server) })
+	return upgrade{old: old, environ: environ, store: store}
+}
 
-	// start mounts on the default cache folder, whose place an upgrade
-	// mustn't change either: the last --cache-dir counts, and an empty one is
-	// the default.
-	start := func(t *testing.T, flags ...string) *mount {
-		t.Helper()
-		return startMountWith(t, env.server, "", environ, append([]string{"--cache-dir", ""}, flags...)...)
-	}
-	mountOld := func(t *testing.T) (m *mount) {
-		t.Helper()
-		old.run(func() { m = start(t) })
-		if version := " version=" + strings.TrimPrefix(old.version, "v") + " "; !strings.Contains(m.logText(), version) {
-			t.Fatalf("the client in %s isn't %s", old.bin, old.version)
-		}
-		return m
-	}
-	folder := "upgrade-" + old.version
+// mountNew mounts with the client under test, on the default cache folder,
+// whose place an upgrade mustn't change either: the last --cache-dir counts,
+// and an empty one is the default.
+func (u upgrade) mountNew(t *testing.T, flags ...string) *mount {
+	t.Helper()
+	return startMountWith(t, env.server, "", u.environ, append([]string{"--cache-dir", ""}, flags...)...)
+}
 
+// mountOld mounts as mountNew does, with the old client.
+func (u upgrade) mountOld(t *testing.T) (m *mount) {
+	t.Helper()
+	u.old.run(func() { m = u.mountNew(t) })
+	if version := " version=" + strings.TrimPrefix(u.old.version, "v") + " "; !strings.Contains(m.logText(), version) {
+		t.Fatalf("the client in %s isn't %s", u.old.bin, u.old.version)
+	}
+	return m
+}
+
+// expireSignIn makes the stored sign-in's access token one that has run out,
+// changing nothing else that the old client stored, and returns its refresh
+// token.
+func (u upgrade) expireSignIn(t *testing.T) (refreshToken string) {
+	t.Helper()
+	key := credential.Key(&url.URL{Scheme: "http", Host: env.server})
+	v, err := u.store.Get(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal([]byte(v), &fields); err != nil {
+		t.Fatal(err)
+	}
+	refreshToken, _ = fields["refresh_token"].(string)
+	if refreshToken == "" || fields["expiry"] == nil {
+		t.Fatal("the old client's sign-in has no refresh_token or expiry")
+	}
+	fields["expiry"] = time.Now().Add(-time.Minute).UTC()
+	b, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := u.store.Set(key, string(b)); err != nil {
+		t.Fatal(err)
+	}
+	return refreshToken
+}
+
+// signIn returns the stored sign-in, as the client under test reads it.
+func (u upgrade) signIn(t *testing.T) oauth.Credential {
+	t.Helper()
+	v, err := u.store.Get(credential.Key(&url.URL{Scheme: "http", Host: env.server}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := oauth.Decode(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func testUpgradeFrom(t *testing.T, old oldClient) {
 	mounted := false
 	t.Run("uses the sign-in and the cache", func(t *testing.T) {
+		u := newUpgrade(t, old)
 		files := map[string][]byte{
 			"small.txt": []byte("saved by " + old.version + "\n"),
 			"large.bin": randomBytes(3 << 20),
 			"later.bin": randomBytes(1 << 20),
 		}
-		m := mountOld(t)
+		folder := "upgrade-" + old.version
+		m := u.mountOld(t)
 		if err := os.Mkdir(m.path(folder), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -113,9 +173,9 @@ func testUpgradeFrom(t *testing.T, old oldClient) {
 			}
 		}
 		readsAll(t, m, folder, files)
-		m.stop()
+		unmounts(t, m)
 
-		m = start(t, "--metrics-addr", "127.0.0.1:0")
+		m = u.mountNew(t, "--metrics-addr", "127.0.0.1:0")
 		mounted = true
 		readsAll(t, m, folder, files)
 		found := metricsAddr.FindStringSubmatch(m.logText())
@@ -128,7 +188,7 @@ func testUpgradeFrom(t *testing.T, old oldClient) {
 				t.Errorf("%s: %v hits and %v misses, want only hits: the new client doesn't use what the old one cached", series, hits, misses)
 			}
 		}
-		stopsClean(t, m)
+		logsNothing(t, m)
 	})
 	if !mounted {
 		// The rest would fail the same way, each after a wait.
@@ -136,46 +196,28 @@ func testUpgradeFrom(t *testing.T, old oldClient) {
 	}
 
 	t.Run("renews a sign-in that has run out", func(t *testing.T) {
-		key := credential.Key(&url.URL{Scheme: "http", Host: env.server})
-		stored := func() oauth.Credential {
-			t.Helper()
-			v, err := store.Get(key)
-			if err != nil {
-				t.Fatal(err)
-			}
-			c, err := oauth.Decode(v)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return c
-		}
-		// Signed in again, so that it's the old client's sign-in that's
-		// renewed.
-		old.run(func() { logIn(t, environ, server) })
-		expired := stored()
-		expired.Expiry = time.Now().Add(-time.Minute)
-		if err := store.Set(key, expired.Encode()); err != nil {
-			t.Fatal(err)
-		}
-		m := start(t)
-		if _, err := os.ReadDir(m.path(folder)); err != nil {
+		u := newUpgrade(t, old)
+		expired := u.expireSignIn(t)
+		m := u.mountNew(t)
+		if _, err := os.ReadDir(m.dir); err != nil {
 			t.Error(err)
 		}
-		if c := stored(); c.RefreshToken == expired.RefreshToken || time.Until(c.Expiry) <= 0 {
+		if c := u.signIn(t); c.RefreshToken == expired || time.Until(c.Expiry) <= 0 {
 			t.Error("the new client didn't renew the sign-in")
 		}
-		stopsClean(t, m)
+		logsNothing(t, m)
 	})
 
 	t.Run("recovers unsaved changes", func(t *testing.T) {
+		u := newUpgrade(t, old)
 		// A change inside a file, so its Working copy needs the file's own
 		// content for the rest.
-		saved := randomBytes(3 << 20)
-		m := mountOld(t)
-		if err := writeFile(m.path(filepath.Join(folder, "edited.bin")), saved); err != nil {
+		name, saved := "edited-"+old.version+".bin", randomBytes(3<<20)
+		m := u.mountOld(t)
+		if err := writeFile(m.path(name), saved); err != nil {
 			t.Fatal(err)
 		}
-		f, err := os.OpenFile(m.path(filepath.Join(folder, "edited.bin")), os.O_RDWR, 0)
+		f, err := os.OpenFile(m.path(name), os.O_RDWR, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -189,39 +231,40 @@ func testUpgradeFrom(t *testing.T, old oldClient) {
 
 		want := bytes.Clone(saved)
 		copy(want[1<<20:], change)
-		m = start(t)
+		m = u.mountNew(t)
 		var found []string
 		eventually(t, 10*time.Second, "a Recovered copy of what "+old.version+" left unsaved", func() bool {
-			found, err = filepath.Glob(m.path(filepath.Join(folder, "edited (* unsaved changes *).bin")))
+			found, err = filepath.Glob(m.path("edited-" + old.version + " (* unsaved changes *).bin"))
 			return err == nil && len(found) > 0
 		})
 		if len(found) != 1 || !contentIs(found[0], want) {
 			t.Errorf("Recovered copies %q, want one, with the change", found)
 		}
-		if !contentIs(m.path(filepath.Join(folder, "edited.bin")), saved) {
+		if !contentIs(m.path(name), saved) {
 			t.Error("the file doesn't have what was last saved")
 		}
-		stopsClean(t, m, recoveredLine)
+		logsNothing(t, m, recoveredLine)
 	})
 
 	t.Run("works beside the old client", func(t *testing.T) {
-		before := mountOld(t)
+		u := newUpgrade(t, old)
+		before := u.mountOld(t)
 		// Two mounts of a Volume can't share a cache folder.
-		after := start(t, "--cache-dir", t.TempDir())
+		after := u.mountNew(t, "--cache-dir", t.TempDir())
 		for _, pass := range []struct {
 			name     string
 			from, to *mount
 		}{{"old", before, after}, {"new", after, before}, {"old", before, after}} {
 			// The third save replaces a file that the other has read.
-			path, content := filepath.Join(folder, "by-the-"+pass.name+".bin"), randomBytes(100<<10)
-			if err := writeFile(pass.from.path(path), content); err != nil {
+			name, content := "beside-"+old.version+"-by-the-"+pass.name+".bin", randomBytes(100<<10)
+			if err := writeFile(pass.from.path(name), content); err != nil {
 				t.Fatal(err)
 			}
 			eventually(t, 10*time.Second, "the other client reads what the "+pass.name+" one saved", func() bool {
-				return contentIs(pass.to.path(path), content)
+				return contentIs(pass.to.path(name), content)
 			})
 		}
-		stopsClean(t, after)
+		logsNothing(t, after)
 	})
 }
 
@@ -253,11 +296,20 @@ func readsAll(t *testing.T, m *mount, folder string, files map[string][]byte) {
 	}
 }
 
-// stopsClean unmounts m, and checks that it logged each of expected once, at
-// WARN, and nothing else at WARN or ERROR.
-func stopsClean(t *testing.T, m *mount, expected ...string) {
+// unmounts unmounts m, and checks that it ended by itself.
+func unmounts(t *testing.T, m *mount) {
 	t.Helper()
 	m.stop()
+	if !strings.Contains(m.logText(), "msg=unmounted") {
+		t.Errorf("the mount on %s didn't unmount cleanly", m.dir)
+	}
+}
+
+// logsNothing unmounts m, and checks that it logged nothing at WARN or ERROR
+// but each of expected, once, at WARN.
+func logsNothing(t *testing.T, m *mount, expected ...string) {
+	t.Helper()
+	unmounts(t, m)
 	left := slices.Clone(expected)
 	for line := range strings.Lines(m.logText()) {
 		if !strings.Contains(line, "level=WARN") && !strings.Contains(line, "level=ERROR") {
