@@ -7,6 +7,7 @@ import { Refusal } from "../src/volume/refusal";
 import { closeSession, endGraces, graceSessionsExcept } from "../src/volume/sessions";
 import { ALL, DELETE, READ, WRITE } from "../src/volume/share";
 import { entryById, open, release, type OpenRequest, type OpenResult } from "../src/volume/volume";
+import { connect, hello } from "./client";
 
 const NOW = 1_800_000_000_000_000_000n;
 const LATER = NOW + 1_000n;
@@ -162,6 +163,22 @@ describe("Open's Handles", () => {
       return [id, open(sql, openF("a", WRITE, ALL), NOW).handle];
     });
     expect(second).toBeGreaterThan(first);
+  });
+});
+
+describe("an Open with an unknown disposition", () => {
+  it("is refused, and the Session's next call works", async () => {
+    const client = await connect();
+    await client.call(hello());
+    const path = [crypto.randomUUID()];
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-enum-assignment -- a newer client's disposition isn't in this enum, and the decoder keeps it.
+    const disposition = 99 as Disposition;
+    const refused = await client.call({ case: "open", value: { path, disposition } });
+    const next = await client.call({ case: "open", value: { path, disposition: Disposition.CREATE } });
+    client.close();
+    expect(refused.result).toMatchObject({ case: "error", value: { code: Code.INVALID_ARGUMENT } });
+    // CREATE refuses a name that exists, so the refused Open created nothing.
+    expect(next.result).toMatchObject({ case: "open", value: { created: true } });
   });
 });
 

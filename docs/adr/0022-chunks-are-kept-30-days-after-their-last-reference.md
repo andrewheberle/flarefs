@@ -27,6 +27,8 @@ The **Volume**'s object decides everything, because it sees every **Commit**. A 
   - History is captured whenever content is replaced: at a **Commit**, at an overwrite at Open, and when a rename or delete removes a file.
   - A rename carries a file's history with it.
   - A file that takes a name within 15 seconds of another file leaving it, by a rename or a delete, inherits that file's history, like NTFS's tunneling of creation times.
+    - **Amended by #896: what a file leaving its name costs doesn't grow with the names left lately.** The records of names left are kept for one to two hours, as a restore by a deleted file's last ID uses them for an hour, and the object's alarm clears the old ones, at most once an hour. Before, every rename and delete looked for old ones, which read them all. When a file's history joins another's, one row says so, instead of a change to each record that led to it, and it's written only for a file renamed before or already sharing a history. Indexes by time and by history would do too, but write one or two more rows for every rename and delete.
+    - That leaves an alarm pending for up to two hours after a file or folder is renamed or deleted, and none on a **Volume** where none was. If a pending alarm does stop an object hibernating, that's the most it's kept awake for, after a change.
   - Office saves either by renaming a temporary file over the document, or by renaming the document away, renaming the new file to its name, and deleting the old one. Both keep the document's history.
 - **Which earlier Generations are kept.**
   - Every **Generation** superseded in the last 24 hours, then one per hour for 7 days, one per day for 30 days, and one per week for 180 days.

@@ -6,7 +6,7 @@ import { recordChunk } from "../src/volume/chunks";
 import { commit, type CommitRequest } from "../src/volume/content";
 import { readExtents, type Extent } from "../src/volume/extents";
 import { runBatch, startRun, type Mark, type Report } from "../src/volume/gc";
-import { TUNNEL_NS, lineageOf } from "../src/volume/history";
+import { TUNNEL_KEPT_NS, TUNNEL_NS, clearTunnels, lineageOf, tunneledFrom } from "../src/volume/history";
 import { ALL, DELETE, READ, WRITE } from "../src/volume/share";
 import {
   ROOT,
@@ -115,8 +115,13 @@ function historyOf(sql: SqlStorage, lineage: number): Captured[] {
 
 /** The history of the file now at `name` in the root. */
 function historyAt(sql: SqlStorage, name: string): Captured[] {
+  return historyOf(sql, lineageAt(sql, name));
+}
+
+/** The lineage of the file `name` in the root. */
+function lineageAt(sql: SqlStorage, name: string): number {
   const ino = sql.exec<{ ino: number }>("SELECT ino FROM dirents WHERE parent = ? AND name = ?", ROOT, name).one().ino;
-  return historyOf(sql, lineageOf(sql, ino));
+  return lineageOf(sql, ino);
 }
 
 /** The first chunks of a history's entries, oldest first. */
@@ -378,6 +383,69 @@ describe("history following the name", () => {
       return historyAt(sql, "doc");
     });
     expect(firsts(history)).toEqual([1, 3, 4]);
+  });
+
+  /** Renames the file at `from` to `to`, replacing what's there. */
+  function move(sql: SqlStorage, from: string, to: string, now: bigint): void {
+    const file = openAt(sql, [from], now);
+    rename(sql, { session: "a", id: file.entry.id, handle: file.handle, to: [to], replace: true }, now);
+    release(sql, "a", file.handle, now);
+  }
+
+  it.each([
+    { name: "that has a name", gone: false },
+    { name: "deleted since", gone: true },
+  ])("gives a file created at a name another left the history it moved to since, by more than one rename, for a file $name", async ({ gone }) => {
+    const history = await inVolume((sql) => {
+      write(sql, ["first"], [1], NOW);
+      write(sql, ["c"], [2], NOW);
+      write(sql, ["d"], [3], NOW);
+      move(sql, "first", "second", NOW + seconds(1));
+      // Its history joins c's, and then d's.
+      move(sql, "second", "c", NOW + seconds(2));
+      move(sql, "c", "d", NOW + seconds(3));
+      if (gone) {
+        unlink(sql, { session: "a", folder: ROOT, name: "d", isFolder: false }, NOW + seconds(4));
+      }
+      openAt(sql, ["first"], NOW + seconds(5), Disposition.CREATE);
+      return historyAt(sql, "first");
+    });
+    expect(firsts(history).sort((a, b) => (a ?? 0) - (b ?? 0))).toEqual(gone ? [1, 2, 3] : [2, 3]);
+  });
+
+  it("gives a file created at a name another left the history that file shared, once it replaced a third", async () => {
+    const lineages = await inVolume((sql) => {
+      write(sql, ["doc"], [1], NOW);
+      move(sql, "doc", "x", NOW + seconds(1));
+      // B shares A's history, and leaves it to A as it moves.
+      write(sql, ["doc"], [2], NOW + seconds(2));
+      write(sql, ["c"], [3], NOW + seconds(2));
+      move(sql, "doc", "c", NOW + seconds(3));
+      openAt(sql, ["doc"], NOW + seconds(4), Disposition.CREATE);
+      return { created: lineageAt(sql, "doc"), a: lineageAt(sql, "x") };
+    });
+    expect(lineages.created).toBe(lineages.a);
+  });
+
+  it("leads from a deleted file's ID to its history for an hour, through each history that one joined, however often records are cleared", async () => {
+    const result = await inVolume((sql) => {
+      const doc = write(sql, ["doc"], [1], NOW).id;
+      unlink(sql, { session: "a", folder: ROOT, name: "doc", isFolder: false }, NOW + seconds(1));
+      const second = write(sql, ["doc"], [2], NOW + seconds(2)).id;
+      write(sql, ["c"], [3], NOW + seconds(2));
+      move(sql, "doc", "other", NOW + seconds(3));
+      move(sql, "other", "c", NOW + seconds(4));
+      unlink(sql, { session: "a", folder: ROOT, name: "c", isFolder: false }, NOW + seconds(5));
+      const joined = tunneledFrom(sql, second);
+      clearTunnels(sql, NOW + seconds(1) + TUNNEL_KEPT_NS);
+      const kept = tunneledFrom(sql, second);
+      const next = clearTunnels(sql, NOW + seconds(6) + TUNNEL_KEPT_NS);
+      return { doc, joined, kept, next, after: tunneledFrom(sql, second), rows: sql.exec("SELECT 1 FROM joined_lineages").toArray().length };
+    });
+    expect(result.joined).not.toBeNull();
+    expect(result.joined).not.toBe(result.doc);
+    expect(result.kept).toBe(result.joined);
+    expect(result).toMatchObject({ next: null, after: null, rows: 0 });
   });
 
   it("records a nameless file's Generations under its own last name, not that of a file sharing its history", async () => {
