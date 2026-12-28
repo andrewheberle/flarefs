@@ -21,6 +21,14 @@ async function start(context: BrowserContext, page: Page): Promise<Writer> {
   return Writer.open(other, "dev", NATIVE, await writerKey(NATIVE));
 }
 
+/** Signs the browser in as `email`, in another tab. */
+async function signInElsewhere(context: BrowserContext, email: string): Promise<void> {
+  await fetch(`${PROVIDER}/as?email=${encodeURIComponent(email)}`);
+  const other = await context.newPage();
+  await other.goto("/login?next=/");
+  await expect(other.getByText(email)).toBeVisible();
+}
+
 const link = (page: Page, name: string): Locator => page.getByRole("link", { name, exact: true });
 const upload = (page: Page, name: string): Locator => page.getByRole("region", { name: "Uploads" }).getByRole("listitem", { name, exact: true });
 
@@ -344,10 +352,7 @@ test("files waiting to upload aren't uploaded as someone else who signs in", asy
   );
   await expect.poll(chunks.held).toBeGreaterThan(1);
   await expect(upload(page, "three.txt")).toContainText("Waiting");
-  await fetch(`${PROVIDER}/as?email=${encodeURIComponent("bob@example.com")}`);
-  const other = await context.newPage();
-  await other.goto("/login?next=/");
-  await expect(other.getByText("bob@example.com")).toBeVisible();
+  await signInElsewhere(context, "bob@example.com");
   await chunks.release();
   await drop();
   await expect(upload(page, "three.txt")).toContainText("This browser is now signed in as bob@example.com");
@@ -380,10 +385,7 @@ test("nor as someone who signs in while the page reconnects", async ({ context, 
     async (route) => {
       const response = await route.fetch();
       expect(await response.json()).toMatchObject({ email: "alice@example.com" });
-      await fetch(`${PROVIDER}/as?email=${encodeURIComponent("bob@example.com")}`);
-      const other = await context.newPage();
-      await other.goto("/login?next=/");
-      await expect(other.getByText("bob@example.com")).toBeVisible();
+      await signInElsewhere(context, "bob@example.com");
       await route.fulfill({ response });
     },
     { times: 1 },
@@ -394,6 +396,40 @@ test("nor as someone who signs in while the page reconnects", async ({ context, 
   await expect(link(page, "three.txt")).toHaveCount(0);
   await upload(page, "three.txt").getByRole("button", { name: "Try again" }).click();
   await expect(upload(page, "three.txt")).toContainText("Uploaded");
+});
+
+test("each change of who's signed in just after the page reconnects makes it reconnect once, and keeps the uploads to try again", async ({ context, page }) => {
+  let sessions = 0;
+  const drop = await droppable(page, () => sessions++);
+  const writer = await start(context, page);
+  await writer.mkdir(["Relay"]);
+  await page.goto("/v/dev/Relay/");
+  const chunks = await holdChunks(page);
+  await choose(page, { name: "one.bin", content: randomBytes(3 * 1024 * 1024) });
+  await expect.poll(chunks.held).toBeGreaterThan(0);
+  await chunks.release();
+  // The page checks before each Session and after it. Bob signs in between
+  // the checks around the second Session, and carol around the third.
+  const next = new Map([
+    [2, "bob@example.com"],
+    [3, "carol@example.com"],
+  ]);
+  await page.route(/\/api\/volumes$/, async (route) => {
+    const email = next.get(sessions);
+    if (email !== undefined) {
+      next.delete(sessions);
+      await signInElsewhere(context, email);
+    }
+    await route.continue();
+  });
+  await drop();
+  await expect(upload(page, "one.bin")).toContainText("This browser is now signed in as carol@example.com", { timeout: 15_000 });
+  await expect(page.getByRole("toolbar").getByRole("button", { name: "Upload" })).toBeEnabled();
+  await expect(link(page, "one.bin")).toHaveCount(0);
+  await upload(page, "one.bin").getByRole("button", { name: "Try again" }).click();
+  await expect(upload(page, "one.bin")).toContainText("Uploaded");
+  await expect(link(page, "one.bin")).toBeVisible();
+  expect(sessions).toBe(4);
 });
 
 test("a phone can upload", async ({ context, page }) => {

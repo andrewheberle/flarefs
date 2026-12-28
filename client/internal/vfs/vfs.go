@@ -62,10 +62,15 @@ var ErrSignedOut = errors.New("signed out: sign in again to use the Volume")
 // the server to let it in (ADR 0044).
 var ErrNoAccess = errors.New("no access: the server refused this mount, and the operator may need to put its user on the Volume's users list")
 
+// ErrKeyRefused is returned for every call once the server has refused the
+// mount's service key, which nothing changes: the mount unmounts as soon as
+// its files are closed (ADR 0044).
+var ErrKeyRefused = errors.New("the server refused the mount's service key: it unmounts once its files are closed, and the operator may need to issue a new key")
+
 // IsShutOut reports whether err is a call refused because the mount is
-// Signed out or has No access.
+// Signed out, has No access or had its service key refused.
 func IsShutOut(err error) bool {
-	return errors.Is(err, ErrSignedOut) || errors.Is(err, ErrNoAccess)
+	return errors.Is(err, ErrSignedOut) || errors.Is(err, ErrNoAccess) || errors.Is(err, ErrKeyRefused)
 }
 
 // Space is a mounted Volume's size and free space, in bytes, as the

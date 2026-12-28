@@ -50,13 +50,15 @@ The operator lists and revokes **Grants** with the admin token:
 ```sh
 ADMIN="Authorization: Bearer $(cat "$SECRETS_DIR/admin-token")"
 # A Principal's Grants, or those made on a Device
-curl -H "$ADMIN" "https://$API_HOST/v1/admin/grants?principal=alice@example.com"
+curl -G -H "$ADMIN" "https://$API_HOST/v1/admin/grants" --data-urlencode "principal=alice@example.com"
 curl -H "$ADMIN" "https://$API_HOST/v1/admin/grants?device=<device ID>"
 # Revoke one Grant, all of a Principal's, or all made on a Device
-curl -X DELETE -H "$ADMIN" "https://$API_HOST/v1/admin/grants?principal=alice@example.com&grant=<grant ID>"
-curl -X DELETE -H "$ADMIN" "https://$API_HOST/v1/admin/grants?principal=alice@example.com"
+curl -G -X DELETE -H "$ADMIN" "https://$API_HOST/v1/admin/grants" --data-urlencode "principal=alice@example.com" -d "grant=<grant ID>"
+curl -G -X DELETE -H "$ADMIN" "https://$API_HOST/v1/admin/grants" --data-urlencode "principal=alice@example.com"
 curl -X DELETE -H "$ADMIN" "https://$API_HOST/v1/admin/grants?device=<device ID>"
 ```
+
+Keep `-G` and `--data-urlencode` for an email. In a URL, a `+` means a space, so `alice+files@example.com` put there as it is finds nobody and revokes nothing.
 
 Every **Volume** refuses new **Sessions** with a revoked **Grant** from then on, even while KV, which is only eventually consistent, still shows its tokens. Uploads with it are refused at once too. Downloads can go on for a while:
 
@@ -148,7 +150,7 @@ curl -X POST -H "$ADMIN" "https://$API_HOST/v1/admin/service-accounts" \
 curl -H "$ADMIN" "https://$API_HOST/v1/admin/service-accounts"
 ```
 
-To renew a key before it expires, issue the account a second key, which has the same name and **Device**, and swap it in wherever the old one is kept. A running mount keeps the key it started with, so restart each one that uses the key, such as with `systemctl restart flarefs-service@<volume ID>`, and check that it mounts with the new key. Only then revoke the old one, which ends any mount still using it, with status 77, which the example unit doesn't restart. An account holds at most two live keys, so a third is refused until one is revoked or expires.
+To renew a key before it expires, issue the account a second key, which has the same name and **Device**, and swap it in wherever the old one is kept. A running mount keeps the key it started with, so restart each one that uses the key, such as with `systemctl restart flarefs-service@<volume ID>`, and check that it mounts with the new key. Only then revoke the old one, which ends any mount still using it, with status 77, which the example unit doesn't restart. Such a mount refuses every call as soon as the server refuses its key, reads of what it has cached included. On Linux it unmounts and exits only once its files are closed. Changes it hadn't saved stay on that machine, for the next mount there with a working key of the same account. An account holds at most two live keys, so a third is refused until one is revoked or expires.
 
 ```sh
 # Issue another key on the account

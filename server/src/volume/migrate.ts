@@ -131,7 +131,7 @@ interface Candidate {
 /** What became of one chunk a batch tried to migrate. */
 type Outcome =
   | { readonly kind: "sealed"; readonly hash: ArrayBuffer; readonly len: number; readonly created: boolean }
-  | { readonly kind: "failed"; readonly hash: ArrayBuffer; readonly error: string };
+  | { readonly kind: "failed"; readonly name: string | null; readonly error: string };
 
 /** Where a batch reads and puts chunks: the bucket, the Volume's cipher and its ID. */
 export interface MigrationStore {
@@ -206,7 +206,8 @@ export async function migrateBatch(
     for (const outcome of outcomes) {
       if (outcome.kind === "failed") {
         failed++;
-        console.error({ message: "chunk migration", chunk: toHex(outcome.hash), error: outcome.error });
+        // By its keyed name, as its SHA-256 would confirm a known file.
+        console.error({ message: "chunk migration", chunk: outcome.name, error: outcome.error });
         continue;
       }
       // The row is checked again, as garbage collection may have moved it
@@ -257,20 +258,22 @@ export async function migrateBatch(
 async function seal(store: MigrationStore, candidate: Candidate): Promise<Outcome> {
   const { hash, len } = candidate;
   const hex = toHex(hash);
+  let name: string | null = null;
   try {
+    name = await store.cipher.name(hex);
     const plain = await store.bucket.get(chunkKey(store.volume, hex));
     if (plain === null) {
-      return { kind: "failed", hash, error: "its plaintext object is missing" };
+      return { kind: "failed", name, error: "its plaintext object is missing" };
     }
     const body = await plain.arrayBuffer();
     if (body.byteLength !== len || toHex(await crypto.subtle.digest("SHA-256", body)) !== hex) {
-      return { kind: "failed", hash, error: "its plaintext object doesn't match its row" };
+      return { kind: "failed", name, error: "its plaintext object doesn't match its row" };
     }
     const sealed = await store.cipher.seal(hex, body);
-    const created = await putSealed(store.bucket, sealedChunkKey(store.volume, await store.cipher.name(hex)), sealed);
+    const created = await putSealed(store.bucket, sealedChunkKey(store.volume, name), sealed);
     return { kind: "sealed", hash, len, created };
   } catch (err) {
-    return { kind: "failed", hash, error: err instanceof Error ? err.message : String(err) };
+    return { kind: "failed", name, error: err instanceof Error ? err.message : String(err) };
   }
 }
 

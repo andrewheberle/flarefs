@@ -514,6 +514,91 @@ func TestMountCredentialsEndWithNoAccess(t *testing.T) {
 	})
 }
 
+// TestMountKeyRefused checks that a mount whose service key is refused while
+// it's in use refuses every call from before it's told to unmount, for as long
+// as that takes, with its Session closed and nothing asked of the server.
+func TestMountKeyRefused(t *testing.T) {
+	m := newSignedInMount(t, time.Hour)
+	m.withKey()
+	m.env.serve = func(ctx context.Context, _ mountConfig, v *volume.Volume, _ *slog.Logger, _ opObserver) error {
+		if refused(ctx, v) {
+			t.Error("shut out before the key was refused")
+		}
+		m.unauthorized()
+		m.drop()
+		select {
+		case <-ctx.Done():
+		case <-time.After(10 * time.Second):
+			t.Fatal("not told to unmount 10 s after the key was refused")
+		}
+		// Files in use can hold up the unmount from here on, and the key
+		// working again changes nothing.
+		m.refuse(nil)
+		dials := m.dials.Load()
+		for range 20 {
+			if _, err := v.ReadDir(t.Context(), vfs.RootID); !errors.Is(err, vfs.ErrKeyRefused) {
+				t.Fatalf("a call once the key was refused = %v, want vfs.ErrKeyRefused", err)
+			}
+			time.Sleep(time.Millisecond)
+		}
+		if _, err := v.GetInfo(t.Context(), vfs.RootID); err != nil {
+			t.Errorf("the root's attributes = %v, want them answered", err)
+		}
+		if n := m.dials.Load() - dials; n != 0 {
+			t.Errorf("dialled %d times once the key was refused, want none", n)
+		}
+		return nil
+	}
+	err := run(t.Context(), []string{"mount", m.f.URL, "home", "/mnt", "--cache-dir", filepath.Join(m.dir, "cache")}, m.env)
+	if exitStatus(err) != exitKeyRefused {
+		t.Errorf("mount = %v, with status %d; want %d", err, exitStatus(err), exitKeyRefused)
+	}
+	log := m.stderr.String()
+	if n := strings.Count(log, "the service key was refused"); n != 1 {
+		t.Errorf("the log says %d times that the key was refused, want once:\n%s", n, log)
+	}
+	if strings.Contains(log, "flarefs login") || strings.Contains(log, "no access: ") {
+		t.Errorf("the log says to sign in again, or that access was lost:\n%s", log)
+	}
+}
+
+// TestMountKeyRefusedClosesSession checks that a Session still up as the
+// service key is refused, as by a chunk request, is closed while files hold up
+// the unmount, that no request is then sent with the key, and that the mount
+// exits as it should, all even if it was stopped before.
+func TestMountKeyRefusedClosesSession(t *testing.T) {
+	for _, stopped := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stopped before %t", stopped), func(t *testing.T) {
+			m := newSignedInMount(t, time.Hour)
+			m.withKey()
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			m.env.serve = func(ctx context.Context, cfg mountConfig, _ *volume.Volume, _ *slog.Logger, _ opObserver) error {
+				if stopped {
+					stop()
+					<-ctx.Done()
+				}
+				if _, err := cfg.keys.Refresh(t.Context(), testKey); !errors.Is(err, session.ErrRejected) {
+					t.Errorf("Refresh = %v, want ErrRejected", err)
+				}
+				if _, err := cfg.keys.Token(t.Context()); !errors.Is(err, session.ErrRejected) || !errors.Is(err, errServiceKeyRefused) {
+					t.Errorf("Token once the key was refused = %v, want ErrRejected and errServiceKeyRefused", err)
+				}
+				select {
+				case <-m.last.Load().closed:
+				case <-time.After(5 * time.Second):
+					t.Error("the Session is still open 5 s after the key was refused")
+				}
+				return nil
+			}
+			err := run(ctx, []string{"mount", m.f.URL, "home", "/mnt", "--cache-dir", filepath.Join(m.dir, "cache")}, m.env)
+			if exitStatus(err) != exitKeyRefused {
+				t.Errorf("mount = %v, with status %d; want %d", err, exitStatus(err), exitKeyRefused)
+			}
+		})
+	}
+}
+
 // TestNoAccessPace checks that calls to a mount with No access have it ask the
 // server at most once a minute, with one try each time, and that it doesn't
 // ask while nothing calls.

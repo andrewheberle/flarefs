@@ -22,7 +22,8 @@ import (
 // signIn is whether the server lets the mount in. It's shut out once its
 // sign-in ends, Signed out, or the server refuses it for another reason, with
 // No access (ADR 0044): every call fails with vfs.ErrSignedOut or
-// vfs.ErrNoAccess, those under way included, until SignIn. Two exceptions
+// vfs.ErrNoAccess, those under way included, until SignIn. Once its service
+// key is refused, they fail with vfs.ErrKeyRefused for good. Two exceptions
 // keep the mount itself usable: the root's attributes are answered, so a
 // drive can still be mapped, and so is the Volume's size and free space, as
 // last known.
@@ -67,14 +68,25 @@ func (v *Volume) SignOut() { v.shutOut(vfs.ErrSignedOut) }
 func (v *Volume) LoseAccess(reason error) bool {
 	// Not wrapped, as a call would then be taken to fail for the reason.
 	was := v.shutOut(fmt.Errorf("%w (%v)", vfs.ErrNoAccess, reason))
-	return was == nil || !errors.Is(*was, vfs.ErrNoAccess)
+	return was == nil || errors.Is(*was, vfs.ErrSignedOut)
 }
 
-// shutOut makes every call fail with err until SignIn, and returns what they
-// failed with until now, or nil.
+// RefuseKey is SignOut for a mount whose service key the server refuses:
+// calls fail with vfs.ErrKeyRefused, with no look at whether the mount is let
+// in again, and nothing called later changes that.
+func (v *Volume) RefuseKey() { v.shutOut(vfs.ErrKeyRefused) }
+
+// keyRefused reports whether the mount's service key was refused.
+func (v *Volume) keyRefused() bool { return errors.Is(v.shutOutBy(), vfs.ErrKeyRefused) }
+
+// shutOut makes every call fail with err until SignIn, unless the service key
+// was refused, and returns what they failed with until now, or nil.
 func (v *Volume) shutOut(err error) (was *error) {
 	v.signIn.mu.Lock()
 	defer v.signIn.mu.Unlock()
+	if v.keyRefused() {
+		return v.signIn.out.Load()
+	}
 	// In this order, for begin: once ended counts it, out and last are set.
 	v.signIn.last.Store(&err)
 	was = v.signIn.out.Swap(&err)
@@ -85,7 +97,8 @@ func (v *Volume) shutOut(err error) (was *error) {
 	return was
 }
 
-// ShutOut reports whether the mount is Signed out or has No access.
+// ShutOut reports whether the mount is Signed out, has No access or had its
+// service key refused.
 func (v *Volume) ShutOut() bool { return v.shutOutBy() != nil }
 
 // SignedOut reports whether the mount is Signed out.
@@ -102,7 +115,7 @@ func (v *Volume) shutOutBy() error {
 	return nil
 }
 
-// SignOuts counts the calls to SignOut and LoseAccess, for SignIn. It waits
+// SignOuts counts the times the mount was shut out, for SignIn. It waits
 // for one under way.
 func (v *Volume) SignOuts() uint64 {
 	v.signIn.mu.Lock()
@@ -114,11 +127,12 @@ func (v *Volume) SignOuts() uint64 {
 // a new Session and Reconnected has been called for it, and saves in the
 // background what couldn't be saved while it was shut out. signOuts is what
 // SignOuts was before that Session was opened: if the mount has been shut out
-// since too, it stays so, and SignIn returns false.
+// since too, or its service key was refused, it stays so, and SignIn returns
+// false.
 func (v *Volume) SignIn(signOuts uint64) bool {
 	v.signIn.mu.Lock()
 	defer v.signIn.mu.Unlock()
-	if v.signIn.ended.Load() != signOuts {
+	if v.signIn.ended.Load() != signOuts || v.keyRefused() {
 		return false
 	}
 	v.signIn.out.Store(nil)
@@ -134,10 +148,16 @@ func (v *Volume) letIn(ctx context.Context) error {
 	if !v.ShutOut() {
 		return nil
 	}
-	if v.opts.CheckSignIn != nil {
-		v.opts.CheckSignIn(ctx, true)
-	}
+	v.checkSignIn(ctx, true)
 	return v.shutOutBy()
+}
+
+// checkSignIn looks whether the mount is let in again, waiting for the answer
+// if wait is set. A refused service key never is.
+func (v *Volume) checkSignIn(ctx context.Context, wait bool) {
+	if v.opts.CheckSignIn != nil && !v.keyRefused() {
+		v.opts.CheckSignIn(ctx, wait)
+	}
 }
 
 // op is one call on the Volume, in the era it began in.
@@ -213,9 +233,7 @@ func (v *Volume) shutOutRoot(ctx context.Context) (_ vfs.Entry, ok bool) {
 	if !v.ShutOut() {
 		return vfs.Entry{}, false
 	}
-	if v.opts.CheckSignIn != nil {
-		v.opts.CheckSignIn(ctx, false)
-	}
+	v.checkSignIn(ctx, false)
 	if e, ok := v.cur.Load().fs.Cached(nil); ok {
 		return e, true
 	}

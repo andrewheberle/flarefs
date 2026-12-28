@@ -492,12 +492,13 @@ async function deleteOrphans(
           await store.bucket.delete(sealedChunkKey(store.volume, name));
           outcomes.set(name, "deleted");
         } catch (err) {
-          const error = err instanceof Error ? err.message : String(err);
-          if (LOCKED.test(error)) {
+          if (LOCKED.test(err instanceof Error ? err.message : String(err))) {
             outcomes.set(name, "locked");
             return;
           }
-          console.error({ message: "garbage collection delete", volume: store.volume, object: name, error });
+          // Without its name: that's a chunk's SHA-256 if it's in plaintext,
+          // which would confirm a known file, and nothing here says so.
+          logDeleteError(store, 1, err);
           outcomes.set(name, "failed");
         }
       }),
@@ -669,6 +670,16 @@ class Names {
   /** Reports whether a row expects an object named `name`. */
   has(name: string): boolean {
     return this.find(name) >= 0;
+  }
+
+  /**
+   * Reports whether `name`, which it holds with its size, is a plaintext
+   * chunk's SHA-256 rather than a keyed name: if so it starts as its
+   * chunk's does, which a keyed name does only once in 4 billion.
+   */
+  isPlaintext(name: string): boolean {
+    const i = this.find(name);
+    return this.highs[i] === this.hashes[i];
   }
 
   /** How many names whose object should be in R2 the listing didn't find. */
@@ -912,7 +923,9 @@ export class Listing {
         const matched = this.names.see(name, object.size);
         if (matched === false) {
           this.mismatched++;
-          console.error({ message: "garbage collection listing", volume: store.volume, object: name, size: object.size, problem: "wrong size" });
+          // One in plaintext is named by its SHA-256, which would confirm a known file.
+          const shown = this.names.isPlaintext(name) ? "in plaintext" : name;
+          console.error({ message: "garbage collection listing", volume: store.volume, object: shown, size: object.size, problem: "wrong size" });
         } else if (matched === null) {
           if (!store.held && BigInt(object.uploaded.getTime()) * NS_PER_MS < oldest) {
             orphans.push(name);

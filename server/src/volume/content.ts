@@ -65,9 +65,6 @@ export const MAX_EXTENTS = 400_000;
 /** A SHA-256's length in bytes. */
 const SHA256_LENGTH = 32;
 
-/** The most missing chunks a Commit's refusal names. */
-const LISTED_PROBLEMS = 5;
-
 /** A file's content, as {@link getExtents} returns it. */
 export interface Content {
   readonly generation: number;
@@ -796,25 +793,29 @@ function requireKept(sql: SqlStorage, ino: number, generation: number): void {
   requireChunks(sql, lostAmong(readHeldChunks(sql, ino, generation), lost));
 }
 
-/** Refuses extents naming a chunk the Volume lacks, has condemned or is deleting, or giving it the wrong length. */
+/**
+ * Refuses extents naming a chunk the Volume lacks, has condemned or is
+ * deleting, or giving it the wrong length. The refusal only counts them, as
+ * clients log it, and a hash would confirm a known file.
+ */
 function requireChunks(sql: SqlStorage, extents: readonly Extent[]): void {
-  const problems = new Map<string, string>();
+  const lacking = new Set<string>();
+  const wrongLength = new Set<string>();
   for (const extent of extents) {
     const length = chunkLength(sql, extent.sha256);
     if (length !== extent.length) {
-      const hash = toHex(extent.sha256);
-      problems.set(
-        hash,
-        length === null
-          ? `the Volume has no chunk ${hash}`
-          : `chunk ${hash} is ${String(length)} bytes, not ${String(extent.length)}`,
-      );
+      (length === null ? lacking : wrongLength).add(toHex(extent.sha256));
     }
   }
-  if (problems.size > 0) {
-    const listed = [...problems.values()].slice(0, LISTED_PROBLEMS);
-    const more = problems.size - listed.length;
-    throw new Refusal(Code.MISSING_CHUNK, listed.join("; ") + (more > 0 ? `; and ${String(more)} more` : ""));
+  const problems: string[] = [];
+  if (lacking.size > 0) {
+    problems.push(`the Volume lacks ${String(lacking.size)} of the chunks`);
+  }
+  if (wrongLength.size > 0) {
+    problems.push(`the length given is wrong for ${String(wrongLength.size)} of the chunks`);
+  }
+  if (problems.length > 0) {
+    throw new Refusal(Code.MISSING_CHUNK, problems.join(", and "));
   }
 }
 

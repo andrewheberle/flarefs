@@ -681,14 +681,19 @@ describe("listing R2", () => {
 
   it("counts a failed delete of an object without a row, and deletes it at the next listing", async () => {
     const { volume, stub } = fresh();
-    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
     await inVolume(stub, volume, async (v) => {
       const chunk = await newChunk();
       await orphan(v, chunk);
+      // Without a row, nothing says that this name is a plaintext chunk's SHA-256.
+      const plain = await newChunk();
+      await env.CHUNKS.put(chunkKey(volume, plain.hash), plain.bytes);
       const failing = bucketWith({ delete: () => Promise.reject(new Error("R2 is down")) });
       const t0 = nowNs() + ORPHAN_AGE_NS + 1n;
-      expect(await wholeRun(v, t0, v.store(failing))).toMatchObject({ orphansDeleted: 0, failed: 1 });
-      expect(await wholeRun(v, t0 + LIST_INTERVAL_NS)).toMatchObject({ orphansDeleted: 1 });
+      expect(await wholeRun(v, t0, v.store(failing))).toMatchObject({ orphansDeleted: 0, failed: 2 });
+      expect(error).toHaveBeenCalledWith(expect.objectContaining({ message: "garbage collection delete", error: "R2 is down" }));
+      expect(JSON.stringify(error.mock.calls)).not.toContain(plain.hash);
+      expect(await wholeRun(v, t0 + LIST_INTERVAL_NS)).toMatchObject({ orphansDeleted: 2 });
     });
   });
 
@@ -773,6 +778,10 @@ describe("listing R2", () => {
       const report = await wholeRun(v, nowNs() + ORPHAN_AGE_NS + 1n);
       expect(report).toMatchObject({ listed: 4, missing: 1, mismatched: 2, orphansDeleted: 0, orphansKept: 0, lost: 3 });
       expect(error).toHaveBeenCalledWith(expect.objectContaining({ message: "garbage collection listing", problem: "wrong size" }));
+      // One in plaintext is named by its SHA-256, which would confirm a known file.
+      expect(error).toHaveBeenCalledWith(expect.objectContaining({ object: await v.cipher.name(wrong.hash), size: 150 }));
+      expect(error).toHaveBeenCalledWith(expect.objectContaining({ object: "in plaintext", size: 49 }));
+      expect(JSON.stringify(error.mock.calls)).not.toContain(plainWrong.hash);
       for (const chunk of [missing, wrong, plainWrong, fine, fineInPlaintext]) {
         expect(v.row(chunk)?.state).toBe(ChunkState.LIVE);
       }
