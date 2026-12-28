@@ -1,5 +1,6 @@
 import { expect, request, test, type Locator, type Page } from "@playwright/test";
-import { droppable, stayDown } from "./connection";
+import { announcements } from "./announced";
+import { droppable, slowReplies, stayDown, troubleReading } from "./connection";
 import { expectHeadingFocused, pressOn } from "./keyboard";
 import { Writer, writerKey } from "./writer";
 
@@ -467,4 +468,209 @@ test("the last folder's listing goes as soon as another is opened, before a key 
   });
   expect(left).toEqual({ heading: "Next", toolbars: 0 });
   await expect(page.locator("tbody tr")).toHaveText(["This folder is empty."]);
+});
+
+/** The page's status message that says `text`. */
+const status = (page: Page, text: string): Locator => page.getByRole("status").filter({ hasText: text });
+
+/** Holds back the answers to which Volumes there are, until the returned function is called. */
+async function slowVolumes(page: Page): Promise<() => void> {
+  let answer = (): void => undefined;
+  const asked = new Promise<void>((resolve) => {
+    answer = resolve;
+  });
+  await page.route(/\/api\/volumes$/, async (route) => {
+    await asked;
+    await route.continue();
+  });
+  return () => {
+    answer();
+  };
+}
+
+test("loading is a status message only once it has lasted, and moving between folders that load at once says nothing", async ({ context, page }) => {
+  const announced = await announcements(page);
+  const replies = await slowReplies(page);
+  await signIn(page);
+  const writerPage = await context.newPage();
+  await writerPage.goto("/");
+  const writer = await Writer.open(writerPage, "dev", NATIVE, await writerKey(NATIVE));
+  await writer.mkdir(["Quiet"]);
+  await writer.mkdir(["Quiet", "Inner"]);
+
+  // The Volumes.
+  const answer = await slowVolumes(page);
+  await page.goto("/");
+  await expect(page.getByText("Loading…")).toBeVisible();
+  expect(await announced()).toEqual([]);
+  await expect(status(page, "Loading…")).toBeVisible();
+  await expect(page.getByText("Loading…")).toHaveCount(1);
+  answer();
+  await expect(page.getByRole("link", { name: "FlareFS dev" })).toBeVisible();
+  await expect(page.getByRole("status")).toHaveText("");
+  expect(await announced()).toEqual(["Loading…"]);
+
+  // Folders that load at once.
+  await page.goto("/v/dev/");
+  await page.getByRole("link", { name: "Quiet", exact: true }).click();
+  await page.getByRole("link", { name: "Inner", exact: true }).click();
+  await expect(page.locator("tbody tr")).toHaveText(["This folder is empty."]);
+  expect(await announced()).toEqual([]);
+
+  // One that doesn't.
+  replies.hold();
+  await page.getByRole("link", { name: "Quiet", exact: true }).click();
+  await expect(page.getByText("Loading…")).toBeVisible();
+  await expect(status(page, "Loading…")).toBeVisible();
+  await replies.release();
+  await expect(page.getByRole("link", { name: "Inner", exact: true })).toBeVisible();
+  await expect(page.getByText("Loading…")).toHaveCount(0);
+  expect(await announced()).toEqual(["Loading…"]);
+});
+
+test("connecting, reconnecting before a folder has shown, and being connected are status messages, once each", async ({ page }) => {
+  const announced = await announcements(page);
+  await signIn(page);
+  const answer = await slowVolumes(page);
+  await page.goto("/v/dev/Nowhere/Else/");
+  await expect(page.getByText("Connecting…")).toBeVisible();
+  await expect(status(page, "Connecting…")).toBeVisible();
+  await expect(page.getByText("Connecting…")).toHaveCount(1);
+  expect(await announced()).toEqual(["Connecting…"]);
+  // Opening another folder meanwhile is still the same wait. Long enough for
+  // it to be said again, if it were.
+  await page.getByRole("link", { name: "Nowhere", exact: true }).click();
+  await expectHeadingFocused(page, "Nowhere");
+  await page.waitForTimeout(1_500);
+  expect(await announced()).toEqual(["Connecting…"]);
+  answer();
+  await expect(page.getByRole("alert")).toHaveText(/doesn't exist/);
+  await expect(page.getByRole("status").filter({ hasText: /\S/ })).toHaveCount(0);
+  expect(await announced()).toEqual(["Connecting…", "This folder doesn't exist, or has been moved or deleted."]);
+
+  // More than one attempt fails.
+  let attempts = 0;
+  await page.unroute(/\/api\/volumes$/);
+  await page.route(/\/api\/volumes$/, (route) => {
+    attempts++;
+    return route.abort();
+  });
+  await page.goto("/v/dev/");
+  await expect(status(page, "Reconnecting…")).toBeVisible();
+  await expect.poll(() => attempts).toBeGreaterThan(1);
+  await page.unroute(/\/api\/volumes$/);
+  await expect(status(page, "Connected.")).toHaveCount(1);
+  await expect(page.getByRole("toolbar")).toBeVisible();
+  expect(await announced()).toEqual([expect.stringMatching(/ Reconnecting…$/), "Connected."]);
+});
+
+test("a dropped connection and its return are status messages, once each, whatever is opened meanwhile", async ({ context, page }) => {
+  const announced = await announcements(page);
+  const drop = await droppable(page);
+  await signIn(page);
+  const writerPage = await context.newPage();
+  await writerPage.goto("/");
+  const writer = await Writer.open(writerPage, "dev", NATIVE, await writerKey(NATIVE));
+  await writer.mkdir(["Heard"]);
+  await writer.mkdir(["Heard", "Inner"]);
+  await page.goto("/v/dev/Heard/");
+  await expect(page.getByRole("link", { name: "Inner", exact: true })).toBeVisible();
+  const notice = "The connection dropped. Reconnecting… You can't make changes until it's back, and this list may be out of date.";
+  for (const opens of [false, true]) {
+    const before = (await announced()).length;
+    const reconnect = await stayDown(page);
+    await drop();
+    await expect(status(page, "Reconnecting…")).toHaveText(notice);
+    if (opens) {
+      await page.getByRole("link", { name: "Inner", exact: true }).click();
+      await expect(status(page, "Reconnecting…")).toHaveText("The connection dropped. Reconnecting…");
+    }
+    await reconnect();
+    await expect(status(page, "Connected.")).toHaveCount(1);
+    await expect(page.getByText("Reconnecting…")).toHaveCount(0);
+    expect((await announced()).slice(before)).toEqual([notice, "Connected."]);
+  }
+});
+
+test("being connected again isn't said a second time once a folder that was slow to load is there", async ({ context, page }) => {
+  const announced = await announcements(page);
+  const trouble = await troubleReading(page, "Sluggish", "held");
+  await signIn(page);
+  const writerPage = await context.newPage();
+  await writerPage.goto("/");
+  const writer = await Writer.open(writerPage, "dev", NATIVE, await writerKey(NATIVE));
+  await writer.mkdir(["Sluggish"]);
+  await page.goto("/v/dev/");
+  await expect(page.getByRole("link", { name: "Sluggish", exact: true })).toBeVisible();
+  const reconnect = await stayDown(page);
+  await trouble.drop();
+  await expect(status(page, "Reconnecting…")).toBeVisible();
+  await page.getByRole("link", { name: "Sluggish", exact: true }).click();
+  await reconnect();
+  await expect(status(page, "Loading…")).toBeVisible();
+  await trouble.release();
+  await expect(page.locator("tbody tr")).toHaveText(["This folder is empty."]);
+  expect(await announced()).toEqual([expect.stringMatching(/^The connection dropped/), "Connected.", "Loading…"]);
+});
+
+test("the number selected is said again when a folder that couldn't be read comes back with its selection", async ({ context, page }) => {
+  const announced = await announcements(page);
+  const trouble = await troubleReading(page, "Recovers", "refused");
+  await signIn(page);
+  const writerPage = await context.newPage();
+  await writerPage.goto("/");
+  const writer = await Writer.open(writerPage, "dev", NATIVE, await writerKey(NATIVE));
+  await writer.mkdir(["Recovers"]);
+  await writer.mkdir(["Recovers", "Inner"]);
+  await page.goto("/v/dev/Recovers/");
+  await page.getByRole("checkbox", { name: "Select Inner" }).check();
+  await expect(status(page, "1 selected")).toBeVisible();
+  await trouble.drop();
+  await expect(page.getByRole("alert")).toContainText("Couldn't list this folder");
+  await expect(status(page, "1 selected")).toHaveCount(0);
+  const before = (await announced()).length;
+  await trouble.drop();
+  await expect(status(page, "1 selected")).toBeVisible();
+  expect((await announced()).slice(before)).toContain("1 selected");
+});
+
+test("a Volume that's no longer the user's once the connection drops isn't said to be reconnecting", async ({ page }) => {
+  const drop = await droppable(page);
+  await signIn(page);
+  await page.goto("/v/dev/");
+  await expect(page.getByRole("toolbar")).toBeVisible();
+  await page.route(/\/api\/volumes$/, (route) => route.fulfill({ json: { email: "alice@example.com", volumes: [] } }));
+  await drop();
+  await expect(page.getByRole("alert")).toHaveText(/isn't on the web for you/);
+  await expect(page.getByRole("status")).toHaveText("");
+  await expect(page.getByText("Reconnecting…")).toHaveCount(0);
+});
+
+test("the number selected is a status message, said once when everything is selected", async ({ context, page }) => {
+  const announced = await announcements(page);
+  await signIn(page);
+  const writerPage = await context.newPage();
+  await writerPage.goto("/");
+  const writer = await Writer.open(writerPage, "dev", NATIVE, await writerKey(NATIVE));
+  await writer.mkdir(["Many"]);
+  for (const name of ["One", "Two", "Three"]) {
+    await writer.mkdir(["Many", name]);
+  }
+  await page.goto("/v/dev/Many/");
+  const newFolder = page.getByRole("button", { name: "New folder" });
+  const before = await newFolder.boundingBox();
+  const all = page.getByRole("checkbox", { name: "Select all" });
+  await all.check();
+  await expect(status(page, "3 selected")).toBeVisible();
+  expect(await announced()).toEqual(["3 selected"]);
+  await page.getByRole("checkbox", { name: "Select Two" }).uncheck();
+  await expect(status(page, "2 selected")).toBeVisible();
+  await all.check();
+  await all.uncheck();
+  await expect(page.getByText("selected")).toHaveCount(0);
+  expect(await announced()).toEqual(["3 selected", "2 selected", "3 selected"]);
+  // The empty message takes no room.
+  const toolbar = await page.getByRole("toolbar").boundingBox();
+  expect(await newFolder.boundingBox()).toEqual(before);
+  expect(before?.x).toBe(toolbar?.x);
 });
