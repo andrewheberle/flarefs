@@ -303,6 +303,25 @@ describe("chunk migration", () => {
     expect(log).toHaveBeenLastCalledWith(expect.objectContaining({ migrated: 1, failed: 2, remaining: 2 }));
   });
 
+  it("counts a chunk it can't store sealed as failed, and logs why without its hash", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { name, stub } = fresh();
+    const [chunk] = await plaintext(stub, name, 1);
+    if (chunk === undefined) {
+      throw new Error("expected a chunk");
+    }
+    const keyed = await (await chunkCipher(await stub.chunkKey())).name(chunk.hash);
+    await env.CHUNKS.put(sealedChunkKey(name, keyed), new Uint8Array(3));
+    await startPassWith(stub);
+    await drain(stub);
+
+    expect(await rowOf(stub, chunk.hash)).toEqual({ encrypted: 0, migrated: null });
+    expect(error).toHaveBeenCalledWith({ message: "chunk migration", chunk: keyed, error: expect.stringContaining("R2 holds 3 bytes") as unknown });
+    expect(log).toHaveBeenLastCalledWith(expect.objectContaining({ migrated: 0, failed: 1, remaining: 1 }));
+    expect(JSON.stringify([error.mock.calls, log.mock.calls])).not.toContain(chunk.hash);
+  });
+
   it("leaves a deleting chunk alone", async () => {
     vi.spyOn(console, "log").mockImplementation(() => undefined);
     const { name, stub } = fresh();

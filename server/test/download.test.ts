@@ -4,7 +4,7 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import { disposition, parseRange } from "../src/download";
 import { Disposition, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
 import { connect, hello, type TestClient } from "./client";
-import { sealedKeyOf } from "./sealed";
+import { cipherOf, sealOf, sealedKeyOf } from "./sealed";
 import { devAuth } from "./key";
 import { standInForProvider, type Browser } from "./oidc";
 import { WEB_ORIGIN, send, signInWeb } from "./web";
@@ -306,6 +306,20 @@ describe("the download route", () => {
       expect(await lost(missing)).toBe(true);
     });
     expect(await lost(file.hashes[0] ?? "")).toBe(false);
+    vi.restoreAllMocks();
+  });
+
+  it("cuts a download short when a chunk is of the wrong length, and logs which without its hash", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const file = await write(client, `short-${crypto.randomUUID()}.bin`, [10, 10]);
+    const hash = file.hashes[1] ?? "";
+    await env.CHUNKS.put(await sealedKeyOf(hash), await sealOf(await cipherOf(), { hash, bytes: new Uint8Array(4) }));
+    const response = await web(fileUrl(file.id));
+    await expect(response.arrayBuffer()).rejects.toThrow();
+    await vi.waitFor(() => {
+      expect(error).toHaveBeenCalledWith({ message: "streaming a download", volume: "dev", error: "chunk 2 of 2 is 4 bytes, not 10" });
+    });
+    expect(JSON.stringify(error.mock.calls)).not.toContain(hash);
     vi.restoreAllMocks();
   });
 
