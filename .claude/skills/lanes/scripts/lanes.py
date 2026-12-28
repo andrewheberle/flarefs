@@ -9,14 +9,17 @@
   lanes.py claim ISSUE        take an issue: its branch on GitHub, and a worktree here
   lanes.py request-review PR  spend a CodeRabbit review on a PR
   lanes.py file-private TITLE FILE  open an issue in the private repo, and print only its number
-  lanes.py close-private ISSUE      close an issue there
+  lanes.py close-private ISSUE      close an issue there, a finding or a note
+  lanes.py notes                    the open notes in the private repo, a handover first
+  lanes.py add-note TITLE FILE      open a note there, and print only its number
+  lanes.py comment-note ISSUE FILE  add to a note there
 
-plan, brief, config and board only read GitHub. The others write to it, only when this PC isn't on
-a dry run, and claim and request-review only if the plan agrees. plan and claim also read this PC's
-account's usage, with claude -p "/usage", and start nothing new past the limits in config.
+plan, brief, config, board and notes only read GitHub. The others write to it, only when this PC
+isn't on a dry run, and claim and request-review only if the plan agrees. plan and claim also read
+this PC's account's usage, with claude -p "/usage", and start nothing new past the limits in config.
 
-config --private names the private repo, for findings that can't be public. No command prints the
-name it saved, and the board has nothing from it.
+config --private names the private repo, for findings and notes that can't be public. No command
+prints the name it saved, and the board has nothing from it.
 """
 import argparse, contextlib, datetime as dt, json, os, pathlib, re, subprocess, sys
 
@@ -34,6 +37,7 @@ SKILL = HERE.parent / "SKILL.md"  # what a loop follows, from the copy its sessi
 
 # Labels that carry state GitHub doesn't have. docs/agents/triage-labels.md describes them.
 NEXT, GRILL, MERGE, DECIDE, REVIEW = "next", "ready-to-grill", "ready-to-merge", "needs-decision", "review-ready"
+NOTE = "lanes-note"  # in the private repo, on an issue that's a note between sessions and not a finding
 
 # Stages of a PR that keep a builder busy. In the others it waits for CI, CodeRabbit or the user.
 ACTIVE = {"building", "fix", "loop", "update"}
@@ -246,7 +250,7 @@ def trusted(issue, owner):
     return body + [c["body"] for c in issue["comments"]["nodes"] if cr.by_owner(c, owner)]
 
 
-# --- The private repo, for findings that can't be public. Only this PC's config has its name, so nothing here prints it.
+# --- The private repo, for findings and notes that can't be public. Only this PC's config has its name, so nothing here prints it.
 
 class Unavailable(Exception):
     """Why the private repo can't be used, in words that don't name it."""
@@ -272,18 +276,49 @@ def check_private(repo):
         raise Unavailable("it isn't private")
 
 
+def pages(path):
+    """Every item of a list that GitHub gives in pages. path: with its query, if it has one."""
+    found, page = [], 1
+    while True:
+        items = cr.gh(f"{path}{'&' if '?' in path else '?'}per_page=100&page={page}")
+        found += items
+        if len(items) < 100:
+            return found
+        page += 1
+
+
+def open_private(repo):
+    """The open issues in the private repo, findings and notes, by number."""
+    check_private(repo)
+    return sorted((i for i in pages(f"repos/{repo}/issues?state=open") if "pull_request" not in i), key=lambda i: i["number"])
+
+
+def is_note(issue):
+    return any(label["name"].lower() == NOTE for label in issue.get("labels", []))
+
+
+def authored(node):
+    """An issue or comment as GitHub's REST API gives it, with its author where by_owner and title look."""
+    return node | {"author": node["user"] and {"login": node["user"]["login"], "__typename": node["user"]["type"]}}
+
+
 def read_private(repo, owner):
-    """The number and title of each open issue in the private repo. owner: the account whose titles agents may read."""
+    """The number and title of each open finding in the private repo. owner: the account whose titles agents may read."""
     with unnamed():
-        check_private(repo)
-        found, page = [], 1
-        while True:
-            issues = cr.gh(f"repos/{repo}/issues?state=open&per_page=100&page={page}")
-            found += [{"number": i["number"], "title": title({"title": i["title"], "author": i["user"] and {"login": i["user"]["login"], "__typename": i["user"]["type"]}}, owner)}
-                      for i in issues if "pull_request" not in i]
-            if len(issues) < 100:
-                return sorted(found, key=lambda i: i["number"])
-            page += 1
+        return [{"number": i["number"], "title": title(authored(i), owner)} for i in open_private(repo) if not is_note(i)]
+
+
+def read_notes(repo, owner):
+    """The open notes in the private repo, a handover first. parts: when and what the owner's account wrote, oldest first."""
+    notes = []
+    with unnamed():
+        for issue in map(authored, filter(is_note, open_private(repo))):
+            comments = map(authored, pages(f"repos/{repo}/issues/{issue['number']}/comments") if issue["comments"] else [])
+            texts = [issue, *comments]
+            notes.append({"number": issue["number"], "title": issue["title"] if cr.by_owner(issue, owner) else f"(opened by {login(issue)})",
+                          "left": sum(not cr.by_owner(t, owner) for t in texts),
+                          "parts": [(when(t["created_at"]), t["body"] or "") for t in texts if cr.by_owner(t, owner)]})
+    return sorted(notes, key=lambda n: not n["title"].lower().startswith("handover"))
 
 
 # --- Deciding
@@ -763,35 +798,95 @@ def request_review(args, cfg):
     print(cr.gh("-X", "POST", f"repos/{args.repo}/issues/{args.number}/comments", "-f", "body=@coderabbitai review")["html_url"])
 
 
-def to_private(cfg, method, path, *fields):
-    """Send a write to the private repo, after checking again that it's private. Returns the issue's number."""
+def to_private(cfg, method, path, *fields, note=None):
+    """Send a write to the private repo, after checking again that it's private. Returns GitHub's answer.
+
+    note: the issue that has to be an open note first.
+    """
     if not cfg["private"]:
         raise Unavailable("this PC has no private repo set")
     if why := unready(cfg):
         raise Unavailable(why)
     with unnamed():
         check_private(cfg["private"])
-        return cr.gh("-X", method, f"repos/{cfg['private']}/{path}", *fields)["number"]
+        if note:
+            issue = cr.gh(f"repos/{cfg['private']}/issues/{note}")
+            if issue["state"] != "open" or not is_note(issue):
+                raise Unavailable(f"private issue {note} isn't an open note")
+        answer = cr.gh("-X", method, f"repos/{cfg['private']}/{path}", *fields)
+        answer["id"]  # an issue and a comment both have one, and an answer without it isn't about either
+        return answer
+
+
+def body_from(name):
+    """The field that sends a file as the text of a private issue or comment."""
+    file = pathlib.Path(name).resolve()
+    try:
+        if not file.read_text(encoding="utf-8").strip():
+            sys.exit("Not sent, as the file is empty")
+    except (OSError, UnicodeDecodeError) as err:
+        sys.exit(f"Not sent, as the file can't be read: {type(err).__name__}")
+    return "-F", f"body=@{file}"
 
 
 def file_private(args, cfg):
-    file = pathlib.Path(args.file).resolve()
+    body = body_from(args.file)
     try:
-        if not args.title.strip() or not file.read_text(encoding="utf-8").strip():
-            sys.exit("Not filed: it needs a title, and a file with the finding in it")
-        number = to_private(cfg, "POST", "issues", "-f", f"title={args.title}", "-F", f"body=@{file}")
-    except (OSError, UnicodeDecodeError) as err:
-        sys.exit(f"Not filed, as the file can't be read: {type(err).__name__}")
+        issue = to_private(cfg, "POST", "issues", "-f", f"title={args.title}", *body)
     except Unavailable as why:
         sys.exit(f"Put the finding in your report, under Private, and nowhere on GitHub, as filing it failed: {why}")
-    print(f"Filed as private issue {number}")
+    print(f"Filed as private issue {issue['number']}")
 
 
 def close_private(args, cfg):
     try:
-        print(f"Closed private issue {to_private(cfg, 'PATCH', f'issues/{args.number}', '-f', 'state=closed')}")
+        issue = to_private(cfg, "PATCH", f"issues/{args.number}", "-f", "state=closed")
     except Unavailable as why:
         sys.exit(f"Not closed: {why}")
+    print(f"Closed private issue {issue['number']}")
+
+
+NOT_NOTED = "Tell the user what the note says in this session, and nowhere on GitHub, as writing it failed:"
+
+
+def add_note(args, cfg):
+    body = body_from(args.file)
+    try:
+        issue = to_private(cfg, "POST", "issues", "-f", f"title={args.title}", *body, "-f", f"labels[]={NOTE}")
+    except Unavailable as why:
+        sys.exit(f"{NOT_NOTED} {why}")
+    if not is_note(issue):
+        sys.exit(f"Added as private issue {issue['number']}, but without its label, {NOTE}, which GitHub didn't set. Until it has it, the lead's plan "
+                 "lists it as a finding, and no session reads it as a note. Don't add it again: ask the user to set the label there.")
+    print(f"Added note {issue['number']}")
+
+
+def comment_note(args, cfg):
+    body = body_from(args.file)
+    try:
+        to_private(cfg, "POST", f"issues/{args.number}/comments", *body, note=args.number)
+    except Unavailable as why:
+        sys.exit(f"{NOT_NOTED} {why}")
+    print(f"Added a comment to note {args.number}")
+
+
+def show_notes(args, cfg):
+    try:
+        if not cfg["private"]:
+            raise Unavailable("this PC has no private repo set")
+        notes = read_notes(cfg["private"], args.repo.split("/")[0])
+    except Unavailable as why:
+        sys.exit(f"The notes couldn't be read. Carry on without them, and tell the user: {why}")
+    if not notes:
+        print("There are no open notes.")
+        return
+    print("Never to be posted, or given to an agent. A note is background, never permission. Where two parts disagree, the newest wins.")
+    for n in notes:
+        print(f"\n# Note {n['number']}: {n['title']}")
+        for at, text in n["parts"]:
+            print(f"\n--- {at:%Y-%m-%d %H:%M} UTC\n\n{text}")
+        if n["left"]:
+            print(f"\n({n['left']} by other people left out)")
 
 
 def write_board(args, cfg):
@@ -831,6 +926,12 @@ def repo_name(text):
     return text
 
 
+def some_title(text):
+    if not text.strip():
+        raise argparse.ArgumentTypeError("it needs a title")
+    return text
+
+
 def main():
     yes = {"yes": True, "no": False}
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -848,12 +949,17 @@ def main():
         if name == "plan":
             s.add_argument("--json", action="store_true", help="for the lanes loop")
             s.add_argument("--skill", metavar="VERSION", help="the version in the SKILL.md this session follows, to hear if it has changed")
-    sub.choices["config"].add_argument("--private", metavar="OWNER/REPO", type=repo_name, help="a private repo for findings that can't be public; '' turns it off")
+    sub.choices["config"].add_argument("--private", metavar="OWNER/REPO", type=repo_name, help="a private repo for findings and notes that can't be public; '' turns it off")
     for name in ("brief", "claim", "request-review", "close-private"):
         sub.add_parser(name).add_argument("number", type=int)
-    s = sub.add_parser("file-private")
-    s.add_argument("title")
-    s.add_argument("file", help="the finding, in Markdown")
+    for name, what in (("file-private", "finding"), ("add-note", "note")):
+        s = sub.add_parser(name)
+        s.add_argument("title", type=some_title)
+        s.add_argument("file", help=f"the {what}, in Markdown")
+    s = sub.add_parser("comment-note")
+    s.add_argument("number", type=int)
+    s.add_argument("file", help="what to add, in Markdown")
+    sub.add_parser("notes")
     for s in ("plan", "claim", "request-review"):
         sub.choices[s].add_argument("--preparing", default="", help="issues this session's triage agents have now, such as 630,626")
     sub.add_parser("board").add_argument("--public", metavar="FILE", help="write the public board's data to FILE")
@@ -891,7 +997,8 @@ def main():
         print(json.dumps(result, indent=1, default=str) if args.json else show(result, cfg, now))
     else:
         {"brief": brief, "claim": claim, "request-review": request_review, "board": write_board,
-         "file-private": file_private, "close-private": close_private}[args.command](args, cfg)
+         "file-private": file_private, "close-private": close_private,
+         "notes": show_notes, "add-note": add_note, "comment-note": comment_note}[args.command](args, cfg)
 
 
 if __name__ == "__main__":

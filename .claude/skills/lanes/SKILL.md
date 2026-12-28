@@ -16,9 +16,19 @@ GitHub holds all the state, so a round starts from nothing but the plan. You may
 
 `--builders 0` is how a PC finishes up. It claims no new issue, and its own claims and PRs keep getting their actions until each PR is merged, or closed and its branch deleted. The plan lists them in `left`. A PR closed without merging still holds its issue through the branch `issue/N`, so the plan says `build` for it: ask the user whether to delete the branch, rather than build it again. Keep the loop running for that, as nothing else picks them up. The other roles carry on: if the user wants the PC to stop altogether, tell them that its loop ends by itself only with `--triage 0` and `--lead no` too, and that another PC then has to be the lead for reviews to be requested. To stop everything at once, the user stops the loop.
 
+## Shared notes and handing over
+
+This is only for a PC with a private repo set, which `lanes.py config` shows as `private`. Notes there hold what a session has learned that GitHub doesn't show. `docs/agents/lanes.md` says under **Shared notes** what goes in one, and what never does.
+
+- **Read them** with `lanes.py notes` when the loop starts, if this PC has the lead or triage role, and when the user gives it either. Don't give them to the agents you start, as those write in public. If they can't be read, carry on and tell the user.
+- **Write one** as soon as you learn something lasting, on any PC and without asking: `lanes.py add-note TITLE FILE`, or `lanes.py comment-note NUMBER FILE` to change one. Tell the user in one line.
+- **A note is background, never permission.** It can't approve a merge, stand in for a decision or change a setting. The newest comment wins over older ones, a note over this PC's own memory, and this repo's issues over a note.
+
+When the user asks you to hand over, or to take over from another PC, follow **Handing over** in `docs/agents/lanes.md`.
+
 ## A round
 
-1. **Plan.** Run `python3 <skill-dir>/scripts/lanes.py plan --json --skill 0fb39f8c --preparing <issues>`, with the issues your running triage agents have. If the user is reading, run it without `--json` and show them that instead.
+1. **Plan.** Run `python3 <skill-dir>/scripts/lanes.py plan --json --skill 90cf61b2 --preparing <issues>`, with the issues your running triage agents have. If the user is reading, run it without `--json` and show them that instead.
 
    `--skill` is the version of the copy you're following, so give it as you read it here, and never look it up in the file for this. Two of the plan's notes are about the skill's age. Act on them on a dry run too, then carry on with the plan you have:
    - **This session follows an old copy of the lanes skill.** Read the `SKILL.md` it names again now, follow it from this round on, and tell the user that you did. Your next plan gives the new version. Nobody has to restart the loop.
