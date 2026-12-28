@@ -156,11 +156,13 @@ function streamRange(
       const from = at - offset;
       const to = Math.min(extent.length, end - offset + 1);
       const chunk = await read(extent.hash);
+      // By its place, as the error is logged, and its hash would confirm a known file.
+      const which = `chunk ${String(index + 1)} of ${String(file.extents.length)}`;
       if (chunk === null) {
-        throw new Error(`chunk ${extent.hash} is missing`);
+        throw new Error(`${which} is missing`);
       }
       if (chunk.byteLength !== extent.length) {
-        throw new Error(`chunk ${extent.hash} is ${String(chunk.byteLength)} bytes, not ${String(extent.length)}`);
+        throw new Error(`${which} is ${String(chunk.byteLength)} bytes, not ${String(extent.length)}`);
       }
       const bytes = chunk.subarray(from, to);
       controller.enqueue(bytes);

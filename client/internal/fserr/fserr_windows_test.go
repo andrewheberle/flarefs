@@ -26,7 +26,7 @@ func TestOfFullLocalDisk(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			// As a failed write, and a read whose chunk can't be cached,
 			// return it.
-			for _, doing := range []string{"writing Working copy 7", "caching chunk 0a"} {
+			for _, doing := range []string{"writing Working copy 7", "caching a chunk"} {
 				err := fmt.Errorf("%s: %w", doing, &fs.PathError{Op: "write", Path: `C:\cache\7`, Err: tt.errno})
 				if got := Of(err).NTStatus; got != StatusDiskFull {
 					t.Errorf("Of(%v).NTStatus = %#x, want STATUS_DISK_FULL", err, got)
