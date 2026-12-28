@@ -94,6 +94,8 @@ A Linux mount and a Windows mount of one **Volume** at once is tested by hand, w
 go test -tags integration,bench -count=1 -v -timeout 30m -run TestScenarios ./internal/integration/
 ```
 
+CI runs it in jobs of its own, beside the integration tests: `scenarios` on Linux, and `integration (windows, scenarios)`.
+
 Each scenario's counts are checked against the budget committed beside it. On Linux and Windows a difference either way fails, so a change that adds or removes server calls updates the budget in the same PR, and the diff shows it. Times are reported, never checked. A scenario also fails if any of its mounts tried a chunk request again, as the counts cover only transfers that finished, so a stall would pass as a slow run. The failure quotes the lines those mounts logged of why. An action's counts are read once nothing has changed them for 300 ms and none of the mounts has a server call or chunk transfer in progress (`flarefs_server_calls_in_flight` and `flarefs_chunk_transfers_in_flight`), so a slow reply isn't missed. One still in progress after 30 s fails the scenario. It fails too if an operation meant to overlap its action's background started after the background had ended, as its time would mean nothing ([Operations that overlap](internal/scenario/scenarios/README.md#operations-that-overlap)).
 
 - `FLAREFS_BENCH_UPDATE=1` writes the budgets for the platform from the run, instead of checking them.
