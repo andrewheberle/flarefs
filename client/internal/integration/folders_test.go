@@ -78,11 +78,19 @@ func borrowFolders(t *testing.T, dirs, atStart []string) {
 // removeFolders removes dirs, which borrowFolders has set aside.
 func removeFolders(t *testing.T, dirs []string) {
 	t.Helper()
-	for _, dir := range dirs {
-		if err := retry(func() error { return os.RemoveAll(dir) }); err != nil {
-			t.Fatal(err)
-		}
+	if err := retry(func() error { return removeAll(dirs) }); err != nil {
+		t.Fatal(err)
 	}
+}
+
+// removeAll tries to remove every one of dirs, even if one fails, as a folder
+// can be put back only once what took its place has gone.
+func removeAll(dirs []string) error {
+	var errs []error
+	for _, dir := range dirs {
+		errs = append(errs, os.RemoveAll(dir))
+	}
+	return errors.Join(errs...)
 }
 
 // retry calls f until it succeeds, for up to 10 s, as Windows may not let go
@@ -194,4 +202,16 @@ func TestUpgradeFolders(t *testing.T) {
 			asBefore(t, dirs)
 		})
 	}
+
+	t.Run("a folder that can't be removed", func(t *testing.T) {
+		dirs := folders(t)
+		// RemoveAll refuses a path that ends in a dot, on every system.
+		stuck := dirs[1] + string(filepath.Separator) + "."
+		if err := removeAll([]string{stuck, dirs[0]}); err == nil {
+			t.Error("no error for the folder that can't be removed")
+		}
+		if found, err := present(dirs); err != nil || len(found) != 0 {
+			t.Errorf("%q are left, %v; want the other folder removed", found, err)
+		}
+	})
 }

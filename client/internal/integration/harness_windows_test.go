@@ -242,7 +242,9 @@ func ownSignIns(t *testing.T, server string) ([]string, signInStore) {
 	}
 	remove := func() {
 		forgetSignIn()
-		_ = store.Delete(credential.Key(u))
+		if err := store.Delete(credential.Key(u)); err != nil && !errors.Is(err, credential.ErrNotFound) {
+			t.Errorf("removing the test's sign-in: %v", err)
+		}
 	}
 	remove()
 	t.Cleanup(remove)
