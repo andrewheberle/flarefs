@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { ComponentChildren, JSX } from "preact";
+import { reasonFor } from "./fault";
 import { useFocusLost } from "./focus";
 import { Folder, type FolderState } from "./folder";
 import { Kind, type Entry } from "./gen/flarefs/v1/flarefs_pb";
@@ -7,9 +8,10 @@ import { isHidden } from "./hidden";
 import { changeProblem, createProblem, failuresTitle, moveItems, planDelete, runDelete, type DeletePlan, type Failure, type Item } from "./operations";
 import type { VolumeSession } from "./session";
 import { sortEntries } from "./sort";
+import { CONNECTED, useBack } from "./status";
 
-/** The **Session** a dialog makes its change through, or `why` it can't be made now. */
-export type Through = { readonly session: VolumeSession } | { readonly session: null; readonly why: string };
+/** The **Session** a dialog makes its change through, or `why` it can't be made now, such as while the connection is `down`. */
+export type Through = { readonly session: VolumeSession } | { readonly session: null; readonly down: boolean; readonly why: string };
 
 /** How many names or failures a dialog lists before it only counts the rest. */
 const LISTED = 10;
@@ -100,9 +102,15 @@ function Choices({
   /** Makes the change. Without it the button submits the form it's in, which checks for itself. */
   readonly onAct?: () => void;
 }): JSX.Element {
+  const back = useBack(through.session === null && through.down);
   return (
     <>
-      {through.session === null ? <p role="status">{through.why}</p> : null}
+      {/* Here from the start, as some screen readers miss a message that comes
+          along with its element. They don't hear the page's own, behind the
+          dialog. */}
+      <div role="status">
+        {through.session === null ? <p>{through.why}</p> : back ? <p class="hidden">{CONNECTED}</p> : null}
+      </div>
       <div class="choices">
         <button type="button" onClick={onCancel}>
           {cancel}
@@ -409,7 +417,7 @@ function pickerNote(state: FolderState): string {
     case "missing":
       return "This folder has been moved or deleted.";
     case "failed":
-      return `Couldn't list this folder: ${state.error}`;
+      return `This folder couldn't be listed. ${reasonFor(state.fault, "listing a folder")}.`;
     default: {
       const unhandled: never = state;
       throw new Error(`unhandled state ${JSON.stringify(unhandled)}`);

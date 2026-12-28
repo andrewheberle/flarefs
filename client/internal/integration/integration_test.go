@@ -155,7 +155,6 @@ func TestDropPastTheTimeoutLosesNothing(t *testing.T) {
 // TestCloseKeepsATimeSetWhileOpen sets a file's last write time while it's
 // open with changes, as an archiver or a copy does, and checks that the
 // Commit at its close keeps that time rather than stamping its own (#135).
-// The name matches the Windows job's tests too.
 func TestCloseKeepsATimeSetWhileOpen(t *testing.T) {
 	a := startMount(t, "")
 	b := startMount(t, "")
@@ -212,8 +211,17 @@ func TestLostConnectionIsSeen(t *testing.T) {
 // the drop is noticed within about 10 s, and a lookup that needs the
 // server waits, then is answered once the traffic flows again.
 func TestRideOutAStall(t *testing.T) {
-	a := startMount(t, "")
+	// A file the stalled mount hasn't looked up, in a folder it hasn't listed.
+	// It's there before the mount starts, as a Windows mount lists the folder
+	// of each file that another creates, to tell Explorer.
 	b := startMount(t, "")
+	if err := os.Mkdir(b.path("stall-new"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFile(b.path("stall-new/file.txt"), []byte("new")); err != nil {
+		t.Fatal(err)
+	}
+	a := startMount(t, "")
 	if err := os.Mkdir(a.path("stall-cached"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -222,13 +230,6 @@ func TestRideOutAStall(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := os.ReadDir(a.path("stall-cached")); err != nil {
-		t.Fatal(err)
-	}
-	// A file this mount hasn't looked up, in a folder it hasn't listed.
-	if err := os.Mkdir(b.path("stall-new"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := writeFile(b.path("stall-new/file.txt"), []byte("new")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -469,30 +470,36 @@ func TestLargeFileSavesSendWhatChanged(t *testing.T) {
 	})
 	a.stop() // flushes the spans not yet written
 	b.stop()
-	deltas := spanAttribute[bool](t, traceFile, "commit", "flarefs.delta")
+	deltas := spanAttribute[bool](t, traceFile, "flarefs.delta", "commit")
 	// Windows can commit the new file more than once, as it's written.
 	if n := len(deltas); n < 3 || !deltas[n-2] || !deltas[n-1] {
 		t.Fatalf("the Commits carried deltas: %v, want the last two", deltas)
 	}
 	// 32 MiB is about 120 extents, each about 40 bytes of a whole list.
 	const small = 1000
-	sent := spanAttribute[float64](t, traceFile, "call commit", "flarefs.message_bytes")
+	sent := spanAttribute[float64](t, traceFile, "flarefs.message_bytes", "call commit")
 	if n := len(sent); n < 3 || sent[n-2] > small || sent[n-1] > small {
 		t.Errorf("the Commits' messages were %.0f bytes, want the last two to carry only what changed", sent)
 	}
 	// They come with the Open where there is one (#512): on Windows, as Linux
-	// makes none for an open that only reads.
-	got := append(spanAttribute[float64](t, readTrace, "call open", "flarefs.reply_bytes"),
-		spanAttribute[float64](t, readTrace, "call get_extents", "flarefs.reply_bytes")...)
-	if n := len(got); n < 2 || slices.Max(got) <= small || got[n-1] > small {
-		t.Errorf("the other mount's extents came in %.0f bytes, want the whole list, then only what changed", got)
+	// makes none for an open that only reads. Windows also asks for them on
+	// their own if a push comes while the file is open.
+	got := spanAttribute[float64](t, readTrace, "flarefs.reply_bytes", "call open", "call get_extents")
+	whole := 0
+	for _, n := range got {
+		if n > small {
+			whole++
+		}
+	}
+	if n := len(got); n < 2 || whole != 1 || got[n-1] > small {
+		t.Errorf("the other mount's extents came in %.0f bytes, want the whole list once, then only what changed", got)
 	}
 	t.Logf("the Commits' messages were %.0f bytes, and the extents read %.0f", sent, got)
 }
 
 // spanAttribute returns the values of an attribute in the spans of a trace
-// file with the given name, in the order they ended.
-func spanAttribute[T any](t *testing.T, path, span, attribute string) []T {
+// file with the given names, in the order they ended.
+func spanAttribute[T any](t *testing.T, path, attribute string, names ...string) []T {
 	t.Helper()
 	type attributes struct {
 		Name       string
@@ -501,7 +508,7 @@ func spanAttribute[T any](t *testing.T, path, span, attribute string) []T {
 	var values []T
 	for _, s := range readSpans[attributes](t, path) {
 		for _, attr := range s.Attributes {
-			if v, ok := attr[attribute].(T); ok && s.Name == span {
+			if v, ok := attr[attribute].(T); ok && slices.Contains(names, s.Name) {
 				values = append(values, v)
 			}
 		}

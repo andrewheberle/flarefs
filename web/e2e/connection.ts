@@ -100,8 +100,83 @@ export async function troubleReading(
   };
 }
 
+/**
+ * Puts the page's Session through the test, and decides what becomes of its
+ * Lookups of a path that ends in `name`, in turn: refused with a code, or held
+ * back until the returned function is called. The rest go through.
+ */
+export async function troubleListing(page: Page, name: string, fates: readonly (Code | "held")[]): Promise<() => Promise<void>> {
+  const left = [...fates];
+  let late: (() => void) | null = null;
+  await page.routeWebSocket(/\/session$/, (ws) => {
+    const server = ws.connectToServer();
+    ws.onMessage((message) => {
+      const { id, call } = typeof message === "string" ? { id: 0n, call: { case: undefined } } : fromBinary(ClientMessageSchema, message);
+      const fate = call.case === "lookup" && call.value.path.at(-1) === name ? left.shift() : undefined;
+      if (fate === undefined) {
+        server.send(message);
+      } else if (fate === "held") {
+        late = () => {
+          server.send(message);
+        };
+      } else {
+        const reply = { id, result: { case: "error" as const, value: { code: fate, detail: "refused by the test" } } };
+        ws.send(Buffer.from(toBinary(ServerMessageSchema, create(ServerMessageSchema, { kind: { case: "reply", value: reply } }))));
+      }
+    });
+  });
+  return async () => {
+    await expect.poll(() => late !== null).toBe(true);
+    late?.();
+    late = null;
+  };
+}
+
 /** Keeps the page from reconnecting, until the returned function is called. */
 export async function stayDown(page: Page): Promise<() => Promise<void>> {
   await page.route(/\/api\/volumes$/, (route) => route.abort());
   return () => page.unroute(/\/api\/volumes$/);
+}
+
+/** Replies to the page's Session, held back between {@link hold} and {@link release}, as on a slow connection, or lost as it drops. */
+export async function slowReplies(page: Page): Promise<{ readonly hold: () => void; readonly release: () => Promise<void>; readonly drop: () => Promise<void> }> {
+  let held = false;
+  let close = (): Promise<void> => Promise.reject(new Error("there's no connection to drop"));
+  const late: (() => void)[] = [];
+  await page.routeWebSocket(/\/session$/, (ws) => {
+    const server = ws.connectToServer();
+    close = async () => {
+      await server.close({ code: 3001 });
+      await ws.close({ code: 3001 });
+    };
+    server.onMessage((message) => {
+      if (held) {
+        late.push(() => {
+          ws.send(message);
+        });
+      } else {
+        ws.send(message);
+      }
+    });
+  });
+  return {
+    hold: () => {
+      held = true;
+    },
+    /** Waits for a reply to have been held back, and lets it through. */
+    release: async () => {
+      await expect.poll(() => late.length).toBeGreaterThan(0);
+      held = false;
+      for (const send of late.splice(0)) {
+        send();
+      }
+    },
+    /** Waits for a reply to have been held back, and drops the connection without it. */
+    drop: async () => {
+      await expect.poll(() => late.length).toBeGreaterThan(0);
+      held = false;
+      late.length = 0;
+      await close();
+    },
+  };
 }

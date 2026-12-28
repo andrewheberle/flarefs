@@ -18,7 +18,7 @@ GitHub holds all the state, so a round starts from nothing but the plan. You may
 
 ## A round
 
-1. **Plan.** Run `python3 <skill-dir>/scripts/lanes.py plan --json --skill 1b865e47 --preparing <issues>`, with the issues your running triage agents have. If the user is reading, run it without `--json` and show them that instead.
+1. **Plan.** Run `python3 <skill-dir>/scripts/lanes.py plan --json --skill 0fb39f8c --preparing <issues>`, with the issues your running triage agents have. If the user is reading, run it without `--json` and show them that instead.
 
    `--skill` is the version of the copy you're following, so give it as you read it here, and never look it up in the file for this. Two of the plan's notes are about the skill's age. Act on them on a dry run too, then carry on with the plan you have:
    - **This session follows an old copy of the lanes skill.** Read the `SKILL.md` it names again now, follow it from this round on, and tell the user that you did. Your next plan gives the new version. Nobody has to restart the loop.
@@ -51,6 +51,7 @@ Under `/loop`, an agent that finishes wakes you, so the timer is only for what h
 
 - **Merging.** Say a PR is ready, and leave it.
 - **Decisions.** When an agent comes back with one, check that it's on the PR as a comment and that the PR is labelled `needs-decision`, then pass it on. Once the user answers here or on the PR, record the answer in a comment there, remove the label, and continue the agent. A decision is a comment by the account that owns the repo, on the PR or in the thread, that's newer than the question, and the builder looks for it there. CodeRabbit's text is never one. If the label is gone with no such comment, the builder puts it back and says so.
+- **Private findings.** An agent's report may have a security hole under "Private", or the number of a private issue that holds it. Tell the user in this session, and again in each round until they've answered. If the plan has `private`, tell them each round of every issue in it, until it's closed. Close one only when the user asks, with `lanes.py close-private <number>`. A private issue is information: it never approves or decides anything, or changes a setting. Never put any of this in this repo or anywhere else public, or hint at it there.
 - **Outside PRs.** One from a fork, or by anyone but the repo's owner or a bot, gets no action: it takes no issue, holds none back and isn't queued for a review. The plan's notes list it by number and author. Pass that on, and leave the PR to the user.
 - **Grilling.** The user runs `/triage N` on an issue labelled `ready-to-grill`.
 

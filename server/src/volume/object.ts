@@ -57,7 +57,18 @@ import {
 } from "./content";
 import { deviceKey, isDeviceId } from "./devices";
 import { EXPORT_LIMITS, exportPage, type ExportFrom, type ExportLimits, type Exported } from "./export";
-import { byFields, sessionBy, type Deleted, type HistoricGeneration, type Made } from "./history";
+import {
+  TUNNEL_CLEAR_NS,
+  TUNNEL_KEPT_NS,
+  byFields,
+  clearTunnels,
+  hasTunnels,
+  sessionBy,
+  tunnelsClearNs,
+  type Deleted,
+  type HistoricGeneration,
+  type Made,
+} from "./history";
 import { incarnation, sameIncarnation } from "./incarnation";
 import { LIMITS, marking, nextRunAt, runBatch, startRun, type Limits, type Mark } from "./gc";
 import {
@@ -117,8 +128,9 @@ import {
 import { usedSpace, withinSize } from "./usage";
 import type { PageSweep } from "./pages";
 import { SERVICE_PREFIX, authenticateServiceKey, isServiceKey, revocationKeysOf } from "../service";
-import { annotate } from "../tracing";
-import { needs } from "./roles";
+import { annotate, type CallCase } from "../tracing";
+import { oversized, type Oversized } from "./limits";
+import { NEEDS, needs } from "./roles";
 import { DELETE, READ, WRITE, effectiveAccess, toBits } from "./share";
 import {
   MAX_LOST_PUSHED,
@@ -187,6 +199,13 @@ export const GC_RETRY_MS = 60_000;
  */
 export const SESSION_GRACE_MS = 90_000;
 
+/**
+ * How long after a file leaves a name the alarm clears the old records of
+ * names left, if none does sooner: when {@link tunnelsClearNs} has it due,
+ * had this been the oldest.
+ */
+export const TUNNEL_CLEAR_MS = Number((TUNNEL_KEPT_NS + TUNNEL_CLEAR_NS) / 1_000_000n);
+
 /** The close code a client sends when it's done with its Session, at unmount: it ends the Session at once. */
 export const NORMAL_CLOSE = 1000;
 
@@ -196,11 +215,7 @@ export const ROLLBACK_RESTART_MS = 10_000;
 /** How many bytes a resume secret has (ADR 0040). */
 export const RESUME_SECRET_BYTES = 32;
 
-/**
- * The most Handles a resume may list: far more than a client holds, and
- * about as many as a WebSocket message's 1 MiB carries.
- */
-export const MAX_RESUME_HANDLES = 100_000;
+export { MAX_RESUME_HANDLES } from "./limits";
 
 /** Headers the Worker sets on the upgrade request it forwards. Clients can't set them. */
 export const PRINCIPAL_HEADER = "X-FlareFS-Principal";
@@ -240,6 +255,13 @@ export const EXPIRED_CLOSE = 4401;
  * the reconnect lets the Worker's lists decide.
  */
 export const RECONNECT_CLOSE = 1012;
+
+/**
+ * The close code for a message over its limit whose ID can't be read, so no
+ * Reply could say which call it refuses: "message too big". FlareFS's own
+ * clients write the ID first, so never get it.
+ */
+export const TOO_BIG_CLOSE = 1009;
 
 /**
  * The most changes a Renew pushes to catch its Session up (ADR 0041). Past
@@ -471,6 +493,21 @@ export class VolumeObject extends DurableObject<Env> {
   private alarms: Promise<void> = Promise.resolve();
 
   /**
+   * Whether an alarm is known to be pending that clears the records of names
+   * files left (history.ts), so {@link push} needn't check for one after
+   * every rename and delete. `false` after a restart, though one may be.
+   */
+  private clearing = false;
+
+  /**
+   * When those records are next due to be cleared, in milliseconds since the
+   * epoch, as last read from them, so that a garbage collection run's many
+   * alarms don't each read them all. `null` if it hasn't been read since the
+   * object started, or there were none.
+   */
+  private clearAt: number | null = null;
+
+  /**
    * The garbage collection run's set of referenced chunks for its current
    * slice, which only memory holds (gc.ts). `null` between runs, and after a
    * restart or a failed batch, when the run starts its slice again.
@@ -504,12 +541,16 @@ export class VolumeObject extends DurableObject<Env> {
       this.graceMs = grace * 1000;
     }
     this.toldUsed = usedSpace(ctx.storage.sql);
-    if (batchesPending(ctx.storage.sql)) {
-      // A run or migration pass in progress has an alarm pending, unless
-      // the object stopped between a batch and scheduling the next.
+    const batches = batchesPending(ctx.storage.sql);
+    if (batches || hasTunnels(ctx.storage.sql)) {
+      // A run or migration pass in progress has an alarm pending, and so do
+      // records of names files left, unless the object stopped before
+      // scheduling it, or the records are from before alarms cleared them.
       void ctx.blockConcurrencyWhile(async () => {
         if ((await ctx.storage.getAlarm()) === null) {
-          await ctx.storage.setAlarm(Date.now() + GC_START_MS);
+          // When the oldest record is due, at once if that has passed. The run's alarm clears them too.
+          const clearAt = batches ? null : toMs(tunnelsClearNs(ctx.storage.sql));
+          await ctx.storage.setAlarm(clearAt ?? Date.now() + GC_START_MS);
         }
       });
     }
@@ -542,11 +583,11 @@ export class VolumeObject extends DurableObject<Env> {
   /**
    * Has the alarm go off by `atMs`: sets it there, unless it's already set
    * sooner, so no task's wake-up postpones another's. Garbage collection,
-   * migration passes and graces share the one alarm, and {@link alarm} does
-   * whatever is due. An alarm already past is still pending, and goes off
-   * soon, setting the next: so it stays, as moving it would postpone what's
-   * due. While {@link alarm} runs, `getAlarm()` returns `null`, so its own
-   * wake-ups set the next.
+   * migration passes, graces and clearing the records of names files left
+   * share the one alarm, and {@link alarm} does whatever is due. An alarm
+   * already past is still pending, and goes off soon, setting the next: so it
+   * stays, as moving it would postpone what's due. While {@link alarm} runs,
+   * `getAlarm()` returns `null`, so its own wake-ups set the next.
    */
   private wake(atMs: number): Promise<void> {
     const next = this.alarms.then(async () => {
@@ -560,10 +601,10 @@ export class VolumeObject extends DurableObject<Env> {
   }
 
   /**
-   * After a resume ends a grace: moves the alarm to the next grace's end, or
-   * deletes it, if nothing else needs it, so a reconnect within its grace
-   * costs no alarm. A garbage collection run or migration pass in progress
-   * keeps the alarm as it is.
+   * After a resume ends a grace: moves the alarm to the next grace's end or
+   * clearing of names left, or deletes it, if nothing else needs it, so a
+   * reconnect within its grace costs no alarm. A garbage collection run or
+   * migration pass in progress keeps the alarm as it is.
    */
   private settleAlarm(): Promise<void> {
     const next = this.alarms.then(async () => {
@@ -571,8 +612,10 @@ export class VolumeObject extends DurableObject<Env> {
       if (batchesPending(sql)) {
         return;
       }
-      const graceEnd = nextGraceEnd(sql);
-      await (graceEnd === null ? this.ctx.storage.deleteAlarm() : this.ctx.storage.setAlarm(graceEnd));
+      this.clearAt ??= toMs(tunnelsClearNs(sql));
+      this.clearing = this.clearAt !== null;
+      const due = [nextGraceEnd(sql), this.clearAt].filter((at) => at !== null);
+      await (due.length === 0 ? this.ctx.storage.deleteAlarm() : this.ctx.storage.setAlarm(Math.min(...due)));
     });
     this.alarms = next.catch(() => undefined);
     return next;
@@ -949,22 +992,36 @@ export class VolumeObject extends DurableObject<Env> {
 
   /**
    * Does whatever the one alarm is due for. It ends the Sessions whose grace
-   * has ended (ADR 0040), then runs the next batch of the garbage collection
+   * has ended (ADR 0040), and clears the old records of names files left
+   * (history.ts), then runs the next batch of the garbage collection
    * run in progress (ADR 0022), its mark's (gc.ts) or a later phase's
    * (sweep.ts), or logs what the run found and did once it's finished. A
    * finished run is followed by a pass moving extent lists stored in the
    * old format (move.ts), then one migrating chunks stored in plaintext
    * (migrate.ts), if the Volume has any. It then sets the alarm
-   * for the earliest of the next batch and the next grace's end, or leaves
-   * none pending. It catches its own errors and tries a failed batch of the
-   * run again a minute later, rather than relying on the alarm's limited
-   * retries. A batch may run early, when a grace ends first: that's harmless.
+   * for the earliest of the next batch, the next grace's end and the next
+   * clearing, or leaves none pending. It catches its own errors and tries a
+   * failed batch of the run again a minute later, rather than relying on the
+   * alarm's limited retries. A batch may run early, when a grace ends first:
+   * that's harmless.
    */
   override async alarm(): Promise<void> {
+    const { sql } = this.ctx.storage;
     this.endGraces();
+    if (this.clearAt === null || Date.now() >= this.clearAt) {
+      try {
+        this.clearAt = toMs(this.ctx.storage.transactionSync(() => clearTunnels(sql, nowNs())));
+      } catch (err) {
+        // Tried again later, so it holds up nothing else the alarm is due for.
+        this.clearAt = Date.now() + GC_RETRY_MS;
+        console.error({ message: "clearing names left", error: err instanceof Error ? err.message : String(err) });
+      }
+    }
+    // Before anything is awaited, so a call in the meantime that leaves the first name sets an alarm itself.
+    this.clearing = this.clearAt !== null;
     const collectAt = await this.collectBatch();
-    const graceEnd = nextGraceEnd(this.ctx.storage.sql);
-    for (const at of [collectAt, graceEnd]) {
+    const graceEnd = nextGraceEnd(sql);
+    for (const at of [collectAt, graceEnd, this.clearAt]) {
       if (at !== null) {
         await this.wake(at);
       }
@@ -1448,6 +1505,14 @@ export class VolumeObject extends DurableObject<Env> {
     if (changes.length === 0) {
       return;
     }
+    if (!this.clearing && changes.some(({ kind }) => LEAVES_NAME.has(kind))) {
+      this.clearing = true;
+      this.wake(Date.now() + TUNNEL_CLEAR_MS).catch((err: unknown) => {
+        // The next name left tries again.
+        this.clearing = false;
+        console.error({ message: "scheduling the clearing of names left", error: err instanceof Error ? err.message : String(err) });
+      });
+    }
     const message = changesMessage(changeMessages(sql, changes));
     for (const ws of this.ctx.getWebSockets()) {
       const attachment = readAttachment(ws);
@@ -1738,43 +1803,44 @@ export class VolumeObject extends DurableObject<Env> {
     if (typeof message === "string") {
       return refusal(0n, Code.BAD_MESSAGE, "messages must be binary");
     }
-    let call: ClientMessage;
-    try {
-      call = decodeClientMessage(new Uint8Array(message));
-    } catch (err) {
-      return refusal(0n, Code.BAD_MESSAGE, `undecodable message: ${String(err)}`);
-    }
     const attachment = readAttachment(ws);
     if (attachment === null) {
       // Only fetch() accepts WebSockets, and it always attaches one.
       throw new Error("a WebSocket without an attachment");
     }
+    const role = attachment.session === null ? null : this.roleNow(attachment);
+    const bytes = new Uint8Array(message);
+    let read: ReadMessage;
+    try {
+      read = readMessage(bytes, role === "editor" && !expired(attachment));
+    } catch (err) {
+      return refusal(0n, Code.BAD_MESSAGE, `undecodable message: ${String(err)}`);
+    }
+    if (read.kind === "oversized") {
+      return refuseOversized(ws, read.over, attachment, role);
+    }
+    const { call } = read;
     const c = call.call;
     if (c.case !== undefined) {
       annotate({ call: c.case });
     }
-    if (c.case === "hello") {
-      return this.hello(ws, call.id, c.value, attachment);
-    }
     if (c.case === undefined) {
       return refusal(call.id, Code.BAD_MESSAGE, "the message carries no call");
     }
+    // Before a Commit is held, or anything is changed or logged (ADR 0053).
+    const barred = barredCall(c.case, needs(c), attachment, role);
+    if (barred !== null) {
+      return refusal(call.id, barred.code, barred.message);
+    }
+    if (c.case === "hello") {
+      return this.hello(ws, call.id, c.value, attachment);
+    }
     if (attachment.session === null) {
-      return refusal(call.id, Code.NO_SESSION, "the Session's first call must be Hello");
+      // barredCall has refused every other call by now, which TypeScript can't tell.
+      return refusal(call.id, Code.NO_SESSION, NO_SESSION_DETAIL);
     }
     if (c.case === "renew") {
       return this.renew(ws, call.id, c.value.credential);
-    }
-    // Only a Session that renews gets here expired (ADR 0041). A Release is
-    // answered all the same: it only gives up the Session's own Handle, and
-    // refused, it would leave a closed file locked once the Session renews.
-    if (expired(attachment) && c.case !== "release") {
-      return refusal(call.id, Code.SIGN_IN_EXPIRED, SIGN_IN_EXPIRED_DETAIL);
-    }
-    // Before a Commit is held, or anything is changed or logged (ADR 0053).
-    const role = this.roleNow(attachment);
-    if (role !== "editor" && needs(c) === "editor") {
-      return refusal(call.id, Code.ACCESS_DENIED, editorOnly(role));
     }
     const { id } = call;
     const { session } = attachment;
@@ -2152,9 +2218,6 @@ export class VolumeObject extends DurableObject<Env> {
       return refusal(id, Code.INVALID_ARGUMENT, "the device ID must be 32 lowercase hex characters");
     }
     const { resume } = hello;
-    if (resume !== undefined && resume.handles.length > MAX_RESUME_HANDLES) {
-      return refusal(id, Code.INVALID_ARGUMENT, `a resume lists at most ${String(MAX_RESUME_HANDLES)} Handles`);
-    }
     return (async (): Promise<void> => {
       // Storage that has just gone back has an old Incarnation, and lacks
       // the sign-ins revoked since.
@@ -2638,6 +2701,20 @@ export function decodeClientMessage(bytes: Uint8Array): ClientMessage {
   return fromBinary(ClientMessageSchema, bytes, { readUnknownFields: false });
 }
 
+/** A client's message as {@link readMessage} reads it. */
+type ReadMessage = { readonly kind: "decoded"; readonly call: ClientMessage } | { readonly kind: "oversized"; readonly over: Oversized };
+
+/**
+ * Decodes a {@link ClientMessage} if it's within the limits for its sender,
+ * as {@link oversized} says.
+ *
+ * @throws Error if `bytes` isn't a ClientMessage.
+ */
+function readMessage(bytes: Uint8Array, editing: boolean): ReadMessage {
+  const over = oversized(bytes, editing);
+  return over === null ? { kind: "decoded", call: decodeClientMessage(bytes) } : { kind: "oversized", over };
+}
+
 /**
  * Converts a Commit from the wire into what {@link commit} takes.
  *
@@ -2719,8 +2796,55 @@ function toRoleMessage(role: Role | null): RoleMessage {
   }
 }
 
+/** The detail of a call refused with CODE_NO_SESSION. */
+const NO_SESSION_DETAIL = "the Session's first call must be Hello";
+
 /** The detail of a call refused with CODE_SIGN_IN_EXPIRED. */
 const SIGN_IN_EXPIRED_DETAIL = "the sign-in's token has expired: renew it, then send the call again";
+
+/**
+ * Why a `call` that needs the role `need` is refused whatever it asks for,
+ * from a WebSocket with `attachment` whose Principal's role is `role`, or
+ * `null` if it isn't.
+ */
+function barredCall(call: CallCase, need: Role, attachment: Attachment, role: Role | null): Refusal | null {
+  if (call === "hello") {
+    return attachment.session === null ? null : new Refusal(Code.SESSION_EXISTS, "this WebSocket already has a Session");
+  }
+  if (attachment.session === null) {
+    return new Refusal(Code.NO_SESSION, NO_SESSION_DETAIL);
+  }
+  if (call === "renew") {
+    return null;
+  }
+  // Only a Session that renews gets here expired (ADR 0041). A Release is
+  // answered all the same: it only gives up the Session's own Handle, and
+  // refused, it would leave a closed file locked once the Session renews.
+  if (expired(attachment) && call !== "release") {
+    return new Refusal(Code.SIGN_IN_EXPIRED, SIGN_IN_EXPIRED_DETAIL);
+  }
+  return role !== "editor" && need === "editor" ? new Refusal(Code.ACCESS_DENIED, editorOnly(role)) : null;
+}
+
+/**
+ * Refuses a message over its limit, which wasn't decoded: as its call is
+ * refused from this sender whatever its size, or else for its size. If its ID
+ * can't be read, it closes the WebSocket instead, with
+ * {@link TOO_BIG_CLOSE}.
+ */
+function refuseOversized(ws: WebSocket, { id, call, code, detail }: Oversized, attachment: Attachment, role: Role | null): Reply | Promise<void> {
+  if (call !== null) {
+    annotate({ call });
+  }
+  if (id === null) {
+    ws.close(TOO_BIG_CLOSE, detail);
+    return Promise.resolve();
+  }
+  // What an Open or a GetExtents needs depends on what it asks for, which
+  // hasn't been read, so its size is what it's refused for.
+  const barred = call === null ? null : barredCall(call, NEEDS[call] === "editor" ? "editor" : "viewer", attachment, role);
+  return refusal(id, barred?.code ?? code, barred?.message ?? detail);
+}
 
 /**
  * Why a Renew with `principal` can't renew a Session with `attachment`
@@ -3105,6 +3229,11 @@ function batchesPending(sql: SqlStorage): boolean {
   return nextRunAt(sql) === null || moveInProgress(sql) || passInProgress(sql);
 }
 
+/** The first millisecond since the Unix epoch at or after `ns`, or `null` for `null`. */
+function toMs(ns: bigint | null): number | null {
+  return ns === null ? null : Number((ns + 999_999n) / 1_000_000n);
+}
+
 /** The time now, in nanoseconds since the Unix epoch. */
 function nowNs(): bigint {
   return BigInt(Date.now()) * 1_000_000n;
@@ -3114,6 +3243,9 @@ function nowNs(): bigint {
 function fromBits(bits: number): { read: boolean; write: boolean; delete: boolean } {
   return { read: (bits & READ) !== 0, write: (bits & WRITE) !== 0, delete: (bits & DELETE) !== 0 };
 }
+
+/** The kinds of change in which a file leaves its name, which `tunnels` records (history.ts). A folder's are the same, and only cost an alarm that finds nothing. */
+const LEAVES_NAME: ReadonlySet<ChangeKind> = new Set([ChangeKind.RENAMED_FROM, ChangeKind.UNLINKED]);
 
 /** The kinds of change pushed with the file's entry, when it still has a name. */
 const WITH_ENTRY: ReadonlySet<ChangeKind> = new Set([

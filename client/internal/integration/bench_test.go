@@ -213,8 +213,8 @@ func TestScenariosNeedWhatIsInProgress(t *testing.T) {
 }
 
 // stallAfter is how long a scenario may go without finishing a run before
-// it's taken to have stalled: over 3 times the longest a passing run has
-// taken, 91 s for a run of save-in-large-folder on Windows.
+// it's taken to have stalled: over 5 times the longest that a passing run
+// takes, about 53 s for one of write-large-file in CI.
 const stallAfter = 5 * time.Minute
 
 // stallWatch fails a scenario that stops making progress, and shows what

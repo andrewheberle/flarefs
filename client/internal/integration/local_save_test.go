@@ -17,8 +17,7 @@ import (
 // was there before, as on a local file system: each case runs in a local
 // folder first, for the result to match. Linux shares one set of cached
 // pages between a file's opens, so a reader that's answered with the old
-// content also spoils what the new open reads (#619). The name puts it in
-// the Windows job's mounts tests too.
+// content also spoils what the new open reads (#619).
 func TestChangesReachOpenReaders(t *testing.T) {
 	m := startMount(t, "")
 	local := t.TempDir()

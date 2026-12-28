@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -2543,5 +2545,554 @@ func TestExtentCacheLimitRaces(t *testing.T) {
 	}
 	if n := x.estimate(); n > x.limit {
 		t.Errorf("the cache estimates %d bytes with nothing open, past its limit of %d", n, x.limit)
+	}
+}
+
+// newLimit returns a SharedLimit for the tests' Stores to share.
+func newLimit(t *testing.T, limit int64) *SharedLimit {
+	t.Helper()
+	l, err := NewSharedLimit(limit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
+// joinLimit opens a Store in dir that shares l, with a key of its own made
+// from key.
+func joinLimit(t *testing.T, l *SharedLimit, dir string, key byte) *Store {
+	t.Helper()
+	s, err := l.OpenStore(t.Context(), dir, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetKey(bytes.Repeat([]byte{key}, KeyLength)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.background.Wait)
+	return s
+}
+
+// putNumbered puts numbered chunk i, of n bytes, in s and returns its hash.
+func putNumbered(t *testing.T, s *Store, i, n int) [32]byte {
+	t.Helper()
+	b, e := numbered(i, n)
+	if err := s.Put(e.Hash, b); err != nil {
+		t.Fatal(err)
+	}
+	return e.Hash
+}
+
+// TestSharedLimitEvictsAcrossStores checks that Stores sharing a limit drop
+// the chunk read least recently in any of them, whichever is written to.
+func TestSharedLimitEvictsAcrossStores(t *testing.T) {
+	const size = 100
+	l := newLimit(t, 3*(size+sealOverhead))
+	a, b := joinLimit(t, l, t.TempDir(), 1), joinLimit(t, l, t.TempDir(), 2)
+	a0 := putNumbered(t, a, 0, size)
+	b1 := putNumbered(t, b, 1, size)
+	a2 := putNumbered(t, a, 2, size)
+	// Reading the oldest leaves b's as the next to go.
+	mustRead(t, a, Extent{Hash: a0, Length: size}, firstOf(numbered(0, size)))
+	b3 := putNumbered(t, b, 3, size)
+	b4 := putNumbered(t, b, 4, size)
+	for _, c := range []struct {
+		name string
+		s    *Store
+		hash [32]byte
+		want bool
+	}{
+		{"a's chunk 0, read since", a, a0, true},
+		{"b's chunk 1", b, b1, false},
+		{"a's chunk 2", a, a2, false},
+		{"b's chunk 3", b, b3, true},
+		{"b's chunk 4", b, b4, true},
+	} {
+		if got := c.s.Has(c.hash); got != c.want {
+			t.Errorf("%s: cached %t, want %t", c.name, got, c.want)
+		}
+		if _, err := os.Stat(c.s.fileOf(c.hash)); (err == nil) != c.want {
+			t.Errorf("%s: its file: %v, want it kept %t", c.name, err, c.want)
+		}
+	}
+	const sealed, limit = size + sealOverhead, 3 * (size + sealOverhead)
+	if got, want := a.Stats(), (StoreStats{Hits: 1, Evictions: 1, Used: sealed, Limit: limit}); got != want {
+		t.Errorf("a's Stats() = %+v, want %+v", got, want)
+	}
+	if got, want := b.Stats(), (StoreStats{Evictions: 1, Used: 2 * sealed, Limit: limit}); got != want {
+		t.Errorf("b's Stats() = %+v, want %+v", got, want)
+	}
+}
+
+func firstOf(b []byte, _ Extent) []byte { return b }
+
+// TestSharedLimitJoinedWhenFull checks that a Store that joins a limit its
+// others already fill puts its chunks among theirs by when each was last
+// read, and that the oldest of them all go.
+func TestSharedLimitJoinedWhenFull(t *testing.T) {
+	const size = 100
+	// b's folder, from a run before, whose chunks were last read 3 hours ago
+	// and just now, going by their files' times.
+	dir := t.TempDir()
+	before := joinLimit(t, newLimit(t, 1<<20), dir, 2)
+	bOld, bNew := putNumbered(t, before, 10, size), putNumbered(t, before, 11, size)
+	before.Close()
+	now := time.Now()
+	setFileTime(t, before, bOld, now.Add(-3*time.Hour))
+
+	// a's were last read 4 and 2 hours ago, and one since it opened.
+	dirA := t.TempDir()
+	before = joinLimit(t, newLimit(t, 1<<20), dirA, 1)
+	a0, a1, a2 := putNumbered(t, before, 0, size), putNumbered(t, before, 1, size), putNumbered(t, before, 2, size)
+	before.Close()
+	setFileTime(t, before, a0, now.Add(-4*time.Hour))
+	setFileTime(t, before, a1, now.Add(-2*time.Hour))
+	setFileTime(t, before, a2, now.Add(-5*time.Hour))
+	l := newLimit(t, 3*(size+sealOverhead))
+	a := joinLimit(t, l, dirA, 1)
+	mustRead(t, a, Extent{Hash: a2, Length: size}, firstOf(numbered(2, size)))
+
+	b := joinLimit(t, l, dir, 2)
+	for _, c := range []struct {
+		name string
+		s    *Store
+		hash [32]byte
+		want bool
+	}{
+		{"a's, read 4 hours ago", a, a0, false},
+		{"b's, read 3 hours ago", b, bOld, false},
+		{"a's, read 2 hours ago", a, a1, true},
+		{"a's, read since it opened", a, a2, true},
+		{"b's, read last", b, bNew, true},
+	} {
+		if got := c.s.Has(c.hash); got != c.want {
+			t.Errorf("%s: cached %t, want %t", c.name, got, c.want)
+		}
+	}
+	// The next to go is the oldest of both, then the one read before b joined.
+	putNumbered(t, b, 12, size)
+	if a.Has(a1) || !a.Has(a2) || !b.Has(bNew) {
+		t.Error("the next chunk to go wasn't the one read 2 hours ago")
+	}
+	mustRead(t, a, Extent{Hash: a2, Length: size}, firstOf(numbered(2, size)))
+	putNumbered(t, b, 13, size)
+	if !a.Has(a2) || b.Has(bNew) {
+		t.Error("a chunk that joined outlived one read since")
+	}
+}
+
+// setFileTime sets when the chunk's file says it was last read.
+func setFileTime(t *testing.T, s *Store, hash [32]byte, at time.Time) {
+	t.Helper()
+	if err := os.Chtimes(s.fileOf(hash), at, at); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// filesIn returns how many files dirs hold, and their bytes.
+func filesIn(t *testing.T, dirs ...string) (n int, size int64) {
+	t.Helper()
+	for _, dir := range dirs {
+		err := filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			info, err := d.Info()
+			if err != nil {
+				return err
+			}
+			n++
+			size += info.Size()
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return n, size
+}
+
+// TestSharedLimitAfterRestart checks that Stores opened again after a restart
+// still keep the total under the limit, dropping the chunks read longest ago
+// whichever Store they're in, also if the limit is smaller now.
+func TestSharedLimitAfterRestart(t *testing.T) {
+	const size, sealed, each = 100, 100 + sealOverhead, 4
+	dirs := []string{t.TempDir(), t.TempDir(), t.TempDir()}
+	open := func(limit int64) []*Store {
+		l := newLimit(t, limit)
+		var stores []*Store
+		for i, dir := range dirs {
+			stores = append(stores, joinLimit(t, l, dir, byte(i+1)))
+		}
+		return stores
+	}
+	stores := open(int64(len(dirs)) * each * sealed)
+	now := time.Now()
+	// In turn, so each Store has chunks of every age: number 0 the oldest.
+	var hashes [][32]byte
+	for i := range len(dirs) * each {
+		s := stores[i%len(dirs)]
+		hashes = append(hashes, putNumbered(t, s, i, size))
+		setFileTime(t, s, hashes[i], now.Add(time.Duration(i-100)*time.Minute))
+	}
+	for _, s := range stores {
+		s.Close()
+	}
+
+	for _, keep := range []int{12, 7, 5} {
+		limit := int64(keep*sealed + sealed/2)
+		stores = open(limit)
+		if n, used := filesIn(t, dirs...); n != keep || used > limit {
+			t.Errorf("limit of %d: %d files of %d bytes on disk, want %d files", limit, n, used, keep)
+		}
+		for i, h := range hashes {
+			if got, want := stores[i%len(dirs)].Has(h), i >= len(hashes)-keep; got != want {
+				t.Errorf("limit of %d: chunk %d cached %t, want %t", limit, i, got, want)
+			}
+		}
+		for _, s := range stores {
+			s.Close()
+		}
+	}
+}
+
+// TestSharedLimitClose checks that a closed Store's chunks no longer count
+// towards the limit, and that the others leave its files alone.
+func TestSharedLimitClose(t *testing.T) {
+	const size = 100
+	l := newLimit(t, 2*(size+sealOverhead))
+	dir := t.TempDir()
+	a, b := joinLimit(t, l, dir, 1), joinLimit(t, l, t.TempDir(), 2)
+	a0 := putNumbered(t, a, 0, size)
+	a.Close()
+	b1, b2 := putNumbered(t, b, 1, size), putNumbered(t, b, 2, size)
+	if !b.Has(b1) || !b.Has(b2) {
+		t.Error("a closed Store's chunk still takes room")
+	}
+	if _, err := os.Stat(a.fileOf(a0)); err != nil {
+		t.Errorf("a closed Store's file: %v", err)
+	}
+	// Its folder can join again, where its chunk is now the oldest.
+	again := joinLimit(t, l, dir, 1)
+	if again.Has(a0) || !b.Has(b1) || !b.Has(b2) {
+		t.Error("the chunk read longest ago wasn't the one to go")
+	}
+}
+
+// TestSharedLimitKeepsStoresApart checks that a chunk in one Store is never
+// found through another that shares its limit (ADR 0018), and that dropping
+// one Store's copy leaves the other's.
+func TestSharedLimitKeepsStoresApart(t *testing.T) {
+	const size = 100
+	// With the same key, their names for a chunk are the same too, so only
+	// their indexes and folders keep them apart.
+	l := newLimit(t, 1<<20)
+	same, sameToo := joinLimit(t, l, t.TempDir(), 1), joinLimit(t, l, t.TempDir(), 1)
+	if h := putNumbered(t, same, 0, size); sameToo.Has(h) {
+		t.Error("Has finds a chunk of another Store with the same key")
+	}
+
+	l = newLimit(t, 2*(size+sealOverhead))
+	a, b := joinLimit(t, l, t.TempDir(), 1), joinLimit(t, l, t.TempDir(), 2)
+	h := putNumbered(t, a, 0, size)
+	if b.Has(h) {
+		t.Error("Has finds another Store's chunk")
+	}
+	if _, err := b.Read(t.Context(), h); !errors.Is(err, ErrNotCached) {
+		t.Errorf("Read of another Store's chunk: err = %v, want ErrNotCached", err)
+	}
+	if a.fileOf(h) == b.fileOf(h) || filepath.Base(a.fileOf(h)) == filepath.Base(b.fileOf(h)) {
+		t.Error("both Stores name the chunk's file the same")
+	}
+	putNumbered(t, b, 0, size)
+	putNumbered(t, b, 1, size) // drops a's copy
+	if a.Has(h) || !b.Has(h) {
+		t.Errorf("cached in a %t and in b %t, want only in b", a.Has(h), b.Has(h))
+	}
+}
+
+// TestSharedLimitMakesRoomOnAFullDisk checks that a Store writing to a full
+// disk makes room with the least recently read chunks of the Stores that
+// share its limit, down to 64 MiB between them.
+func TestSharedLimitMakesRoomOnAFullDisk(t *testing.T) {
+	const size = 1 << 20
+	d := useFaultyDisk(t)
+	l := newLimit(t, 1<<30)
+	a, b := joinLimit(t, l, t.TempDir(), 1), joinLimit(t, l, t.TempDir(), 2)
+	// Neither holds 64 MiB of its own, but together they hold more.
+	var held [][32]byte
+	for i := range 40 {
+		held = append(held, putNumbered(t, a, i, size))
+	}
+	for i := range 30 {
+		putNumbered(t, b, 100+i, size)
+	}
+	full := int64(70 * (size + sealOverhead))
+	d.failUnless(errDiskFull, func(n int) bool { return a.Stats().Used+b.Stats().Used+int64(n) <= full })
+	added := putNumbered(t, b, 200, size)
+	if !b.Has(added) {
+		t.Error("the new chunk isn't cached")
+	}
+	for i, h := range held {
+		// Two go, as a chunk needs a little more room than its file.
+		if got, want := a.Has(h), i >= 2; got != want {
+			t.Errorf("a's chunk %d: cached %t, want %t", i, got, want)
+		}
+	}
+	if got := a.Stats().Evictions; got != 2 {
+		t.Errorf("a counted %d evictions, want 2", got)
+	}
+	if got := b.Stats().Evictions; got != 0 {
+		t.Errorf("b counted %d evictions, want 0", got)
+	}
+
+	// While nothing helps, they stop dropping chunks at 64 MiB.
+	d.fail(errDiskFull)
+	for i := range 5 {
+		c, e := numbered(300+i, size)
+		if err := b.Put(e.Hash, c); err == nil {
+			t.Fatal("a chunk was written to a full disk")
+		}
+	}
+	if got, want := a.Stats().Used+b.Stats().Used, int64(64*(size+sealOverhead)); got != want {
+		t.Errorf("the Stores hold %d bytes on a disk that stays full, want %d", got, want)
+	}
+}
+
+// TestSharedLimitMakesRoomPastAnothersStuckFile checks that a file that can't
+// be removed, in one Store, doesn't keep the others that share its limit from
+// making room.
+func TestSharedLimitMakesRoomPastAnothersStuckFile(t *testing.T) {
+	const size, sealed = 1 << 20, 1<<20 + sealOverhead
+	d := useFaultyDisk(t)
+	l := newLimit(t, 1<<30)
+	a, b := joinLimit(t, l, t.TempDir(), 1), joinLimit(t, l, t.TempDir(), 2)
+	stuck := putNumbered(t, a, 0, size)
+	var held [][32]byte
+	for i := range 69 {
+		held = append(held, putNumbered(t, b, 100+i, size))
+	}
+	// No system removes a folder that isn't empty.
+	if err := os.Remove(a.fileOf(stuck)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(a.fileOf(stuck), "in the way"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	d.failUnless(errDiskFull, func(n int) bool { return a.Stats().Used+b.Stats().Used+int64(n) <= 70*sealed })
+	if added := putNumbered(t, b, 200, size); !b.Has(added) {
+		t.Error("the new chunk isn't cached")
+	}
+	if !a.Has(stuck) || a.Stats().Used != sealed {
+		t.Error("the chunk whose file couldn't be removed isn't counted any more")
+	}
+	for i, h := range held {
+		if got, want := b.Has(h), i >= 2; got != want {
+			t.Errorf("chunk %d: cached %t, want %t", i, got, want)
+		}
+	}
+}
+
+// TestSharedLimitConcurrently reads and writes several Stores that share a
+// limit too small for them at once, while another joins and leaves. It's for
+// the race detector, and checks that every read is right and that the Stores
+// agree with their folders at the end.
+func TestSharedLimitConcurrently(t *testing.T) {
+	const size, count, rounds = 1000, 12, 60
+	limit := int64(10 * (size + sealOverhead))
+	l := newLimit(t, limit)
+	var chunks [][]byte
+	var extents []Extent
+	for i := range count {
+		b, e := numbered(i, size)
+		chunks, extents = append(chunks, b), append(extents, e)
+	}
+	open := func(dir string, key byte) (*Store, error) {
+		s, err := l.OpenStore(t.Context(), dir, newFakeFetcher(chunks...), nil)
+		if err != nil {
+			return nil, err
+		}
+		return s, s.SetKey(bytes.Repeat([]byte{key}, KeyLength))
+	}
+	dirs := []string{t.TempDir(), t.TempDir(), t.TempDir()}
+	var stores []*Store
+	for i, dir := range dirs {
+		s, err := open(dir, byte(i+1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(s.background.Wait)
+		stores = append(stores, s)
+	}
+	// Windows refuses to remove or replace a file while a read has it open, so
+	// there an evicted chunk's file can stay, and a write can fail.
+	// It says so with ERROR_ACCESS_DENIED or ERROR_SHARING_VIOLATION.
+	windows := runtime.GOOS == "windows"
+	inUse := func(err error) bool {
+		return windows && (errors.Is(err, syscall.Errno(5)) || errors.Is(err, syscall.Errno(32)))
+	}
+	var wg sync.WaitGroup
+	for i, s := range stores {
+		for w := range 3 {
+			wg.Go(func() {
+				got := make([]byte, size)
+				for r := range rounds {
+					n := (r*(w+1) + i) % count
+					e, want := extents[n], chunks[n]
+					switch w {
+					case 0:
+						if err := s.Put(e.Hash, want); err != nil && !inUse(err) {
+							t.Errorf("putting chunk %d: %v", n, err)
+						}
+					case 1:
+						// Evicted twice while it was being read is no fault.
+						if _, err := s.ReadAt(t.Context(), e, got, 0); err != nil {
+							if !inUse(err) && !strings.Contains(err.Error(), "keeps being evicted") {
+								t.Errorf("reading chunk %d: %v", n, err)
+							}
+						} else if !bytes.Equal(got, want) {
+							t.Errorf("read the wrong bytes for chunk %d", n)
+						}
+					case 2:
+						if b, err := s.Read(t.Context(), e.Hash); err == nil && !bytes.Equal(b, want) {
+							t.Errorf("read the wrong bytes for chunk %d by its hash", n)
+						} else if err != nil && !inUse(err) && !errors.Is(err, ErrNotCached) {
+							t.Errorf("reading chunk %d by its hash: %v", n, err)
+						}
+					}
+				}
+			})
+		}
+	}
+	joining := t.TempDir()
+	wg.Go(func() {
+		for r := range rounds / 4 {
+			s, err := open(joining, 9)
+			if err != nil {
+				t.Errorf("joining: %v", err)
+				return
+			}
+			if err := s.Put(extents[r%count].Hash, chunks[r%count]); err != nil {
+				t.Errorf("putting a chunk in the Store that joined: %v", err)
+			}
+			s.Close()
+		}
+	})
+	wg.Wait()
+	var used int64
+	for i, s := range stores {
+		s.background.Wait()
+		st := s.Stats()
+		used += st.Used
+		// It can hold less: a chunk that two writers put at once, and that was
+		// evicted between them, is counted without its file until it's read.
+		if _, onDisk := filesIn(t, dirs[i]); !windows && onDisk > st.Used {
+			t.Errorf("Store %d counts %d bytes, but its folder holds %d", i, st.Used, onDisk)
+		}
+		if st.Damaged != 0 {
+			t.Errorf("Store %d dropped %d chunks as damaged", i, st.Damaged)
+		}
+	}
+	if used == 0 || used > limit {
+		t.Errorf("the Stores hold %d bytes, want some, within the limit of %d", used, limit)
+	}
+}
+
+// TestStoreRead checks reads that know only a chunk's hash: the size comes
+// from what's stored, and a chunk that can't be used is dropped and reported
+// as missing.
+func TestStoreRead(t *testing.T) {
+	const size = 1234
+	tests := []struct {
+		name string
+		// put puts a chunk under the hash numbered chunk 0 has, or doesn't.
+		put     func(t *testing.T, s *Store, hash [32]byte)
+		found   bool
+		damaged uint64
+	}{
+		{"cached", func(t *testing.T, s *Store, _ [32]byte) { putNumbered(t, s, 0, size) }, true, 0},
+		{"missing", func(*testing.T, *Store, [32]byte) {}, false, 0},
+		{"damaged", func(t *testing.T, s *Store, hash [32]byte) {
+			putNumbered(t, s, 0, size)
+			b, err := os.ReadFile(s.fileOf(hash))
+			if err != nil {
+				t.Fatal(err)
+			}
+			b[len(b)/2] ^= 1
+			if err := os.WriteFile(s.fileOf(hash), b, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, false, 1},
+		// It opens, but isn't what its name says.
+		{"wrong", func(t *testing.T, s *Store, hash [32]byte) {
+			other, _ := numbered(1, size)
+			if err := s.Put(hash, other); err != nil {
+				t.Fatal(err)
+			}
+		}, false, 1},
+	}
+	for _, tt := range tests {
+		for _, restart := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/restart=%t", tt.name, restart), func(t *testing.T) {
+				want, e := numbered(0, size)
+				dir := t.TempDir()
+				s := joinLimit(t, newLimit(t, 1<<20), dir, 1)
+				tt.put(t, s, e.Hash)
+				if restart {
+					s.Close()
+					s = joinLimit(t, newLimit(t, 1<<20), dir, 1)
+				}
+				got, err := s.Read(t.Context(), e.Hash)
+				if tt.found {
+					if err != nil || !bytes.Equal(got, want) {
+						t.Errorf("Read = %d bytes, %v; want the chunk's %d", len(got), err, size)
+					}
+				} else if !errors.Is(err, ErrNotCached) {
+					t.Errorf("Read: err = %v, want ErrNotCached", err)
+				}
+				if s.Has(e.Hash) != tt.found {
+					t.Errorf("Has = %t after the read, want %t", !tt.found, tt.found)
+				}
+				st := s.Stats()
+				if hit := st.Hits == 1; hit != tt.found || st.Damaged != tt.damaged {
+					t.Errorf("%d hits and %d damaged, want a hit %t and %d damaged", st.Hits, st.Damaged, tt.found, tt.damaged)
+				}
+			})
+		}
+	}
+}
+
+// TestStoreReadOrdersEviction checks that a read by hash alone keeps its
+// chunk from being the next dropped, now and after a restart.
+func TestStoreReadOrdersEviction(t *testing.T) {
+	const size, sealed = 100, 100 + sealOverhead
+	dir := t.TempDir()
+	s := joinLimit(t, newLimit(t, 2*sealed), dir, 1)
+	first, second := putNumbered(t, s, 0, size), putNumbered(t, s, 1, size)
+	s.Close()
+	setFileTime(t, s, first, time.Now().Add(-3*time.Hour))
+	setFileTime(t, s, second, time.Now().Add(-2*time.Hour))
+
+	s = joinLimit(t, newLimit(t, 2*sealed), dir, 1)
+	if _, err := s.Read(t.Context(), first); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	// Room for one: the one just read.
+	s = joinLimit(t, newLimit(t, sealed), dir, 1)
+	if !s.Has(first) || s.Has(second) {
+		t.Errorf("after a restart, cached %t and %t; want only the first, read last", s.Has(first), s.Has(second))
+	}
+	s.Close()
+
+	s = joinLimit(t, newLimit(t, 2*sealed), t.TempDir(), 1)
+	putNumbered(t, s, 0, size)
+	putNumbered(t, s, 1, size)
+	if _, err := s.Read(t.Context(), first); err != nil {
+		t.Fatal(err)
+	}
+	putNumbered(t, s, 2, size)
+	if !s.Has(first) || s.Has(second) {
+		t.Errorf("cached %t and %t; want only the first, read last", s.Has(first), s.Has(second))
 	}
 }

@@ -1,9 +1,10 @@
-# A document in a folder of 1,000 files, saved through one Session while
+# A document in a folder of 200 files, saved through one Session while
 # the other has the folder listed: first in place, then as Office saves,
 # writing a temporary file and renaming it over the document. After each
 # save, the other Session looks at the document and lists the folder, as
 # Explorer does. The pushed changes can cost it the whole folder's listing
-# again (#126).
+# again (#126), which its budget catches at any size. So the folder has only
+# 200 files, as seeding 1,000 took most of the scenario's time (#885).
 sessions 2
 cache warm
 repeat 3
@@ -11,7 +12,7 @@ warmup 1
 
 setup
 mkdir docs ok
-seeds docs 1000 1024 ok
+seeds docs 200 1024 ok
 seed docs/report.docx 20480 ok
 @b list docs ok
 @b stat docs/report.docx ok

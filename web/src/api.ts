@@ -18,23 +18,76 @@ export class SignedOut extends Error {
   override readonly name = "SignedOut";
 }
 
+/** How a request to the Worker failed. */
+export type RequestFault =
+  /** It answered with an error's HTTP status. */
+  | { readonly kind: "status"; readonly status: number }
+  /** The request or its answer didn't get through. */
+  | { readonly kind: "no-answer" }
+  /** The answer isn't one the app understands. */
+  | { readonly kind: "unexpected-answer" };
+
+/** A request to the Worker that failed. */
+export class RequestFailed extends Error {
+  override readonly name = "RequestFailed";
+
+  constructor(readonly fault: RequestFault) {
+    super(requestFaultText(fault));
+  }
+}
+
+function requestFaultText(fault: RequestFault): string {
+  switch (fault.kind) {
+    case "status":
+      return `the server answered ${String(fault.status)}`;
+    case "no-answer":
+      return "the server didn't answer";
+    case "unexpected-answer":
+      return "the server's answer wasn't one the app understands";
+    default: {
+      const unhandled: never = fault;
+      throw new Error(`unhandled fault ${JSON.stringify(unhandled)}`);
+    }
+  }
+}
+
+/** Waits for a request, or for its answer's body, which fails if the connection does. */
+async function answered<T>(answer: Promise<T>): Promise<T> {
+  try {
+    return await answer;
+  } catch {
+    throw new RequestFailed({ kind: "no-answer" });
+  }
+}
+
+/** Reads an answer's JSON, whose shape `parse` checks. */
+async function readAnswer<T>(response: Response, parse: (value: unknown) => T): Promise<T> {
+  const text = await answered(response.text());
+  try {
+    return parse(JSON.parse(text));
+  } catch {
+    throw new RequestFailed({ kind: "unexpected-answer" });
+  }
+}
+
 /**
  * Asks the Worker who is signed in and which Volumes they may use. The
  * Worker renews the browser's sign-in if it needs it, so the app asks before
  * each Session it opens, whose WebSocket upgrade doesn't renew it.
  *
- * @throws {@link SignedOut} if the browser isn't signed in, or Error if the
- * request fails or the answer isn't an {@link Account}.
+ * @throws {@link SignedOut} if the browser isn't signed in, or
+ * {@link RequestFailed} if the request fails or the answer isn't an
+ * {@link Account}.
  */
 export async function fetchAccount(fetcher: typeof fetch = fetch): Promise<Account> {
-  const response = await fetcher("/api/volumes", { headers: { Accept: "application/json" } });
+  const response = await answered(fetcher("/api/volumes", { headers: { Accept: "application/json" } }));
   if (response.status === 401) {
     throw new SignedOut("not signed in");
   }
   if (!response.ok) {
-    throw new Error(`the server answered ${String(response.status)}`);
+    throw new RequestFailed({ kind: "status", status: response.status });
   }
-  return parseAccount(await response.json());
+  return readAnswer(response, parseAccount);
 }
 
 /** Checks the Worker's answer has the shape the app expects. */
@@ -70,33 +123,32 @@ const RENEW_RETRY_MS = 30_000;
  * is `unavailable`.
  */
 export async function renewSession(volume: string, session: string, fetcher: typeof fetch = fetch): Promise<Renewal> {
-  let response: Response;
   try {
-    response = await fetcher(renewPath(volume), {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({ session }),
-    });
+    const response = await answered(
+      fetcher(renewPath(volume), {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ session }),
+      }),
+    );
+    switch (response.status) {
+      case 200:
+        return await readAnswer(response, parseRenewal);
+      case 401:
+        return { kind: "signed-out" };
+      case 404:
+      case 409:
+        // The Session has gone, or the Volume closed it: its WebSocket's close
+        // starts the usual reconnect.
+        return { kind: "ended" };
+      default:
+        throw new RequestFailed({ kind: "status", status: response.status });
+    }
   } catch (err) {
-    return { kind: "unavailable", reason: err instanceof Error ? err.message : String(err), retryMs: RENEW_RETRY_MS };
-  }
-  switch (response.status) {
-    case 200:
-      break;
-    case 401:
-      return { kind: "signed-out" };
-    case 404:
-    case 409:
-      // The Session has gone, or the Volume closed it: its WebSocket's close
-      // starts the usual reconnect.
-      return { kind: "ended" };
-    default:
-      return { kind: "unavailable", reason: `the server answered ${String(response.status)}`, retryMs: RENEW_RETRY_MS };
-  }
-  try {
-    return parseRenewal(await response.json());
-  } catch (err) {
-    return { kind: "unavailable", reason: err instanceof Error ? err.message : String(err), retryMs: RENEW_RETRY_MS };
+    if (!(err instanceof RequestFailed)) {
+      throw err;
+    }
+    return { kind: "unavailable", failure: err, retryMs: RENEW_RETRY_MS };
   }
 }
 
