@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/andrewheberle/flarefs/client/internal/printable"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
@@ -427,7 +428,7 @@ func hintMissing(err error) error {
 	return err
 }
 
-func (e *bucketError) Error() string { return errStore.Error() + ": " + e.text }
+func (e *bucketError) Error() string { return errStore.Error() + ": " + printable.Line(e.text) }
 
 // Is reports what the error means to a Backup.
 func (e *bucketError) Is(target error) bool {

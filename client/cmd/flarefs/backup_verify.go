@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/andrewheberle/flarefs/client/internal/backup"
+	"github.com/andrewheberle/flarefs/client/internal/printable"
 	"github.com/andrewheberle/simplecommand"
 	"github.com/bep/simplecobra"
 	"github.com/spf13/cobra"
@@ -130,7 +131,7 @@ func printProblem(out io.Writer, p backup.Problem) error {
 	if in == "" {
 		in = "every snapshot"
 	}
-	if _, err := fmt.Fprintf(out, "%s: %s\n", in, p.Text); err != nil {
+	if _, err := fmt.Fprintf(out, "%s: %s\n", printable.Line(in), printable.Line(p.Text)); err != nil {
 		return fmt.Errorf("printing a problem: %w", err)
 	}
 	return nil
@@ -149,7 +150,7 @@ func printVerified(out io.Writer, volume string, cfg backupVerifyConfig, done ba
 		opened = fmt.Sprintf("records opened %d, chunks opened %d", done.Records, done.Opened)
 	}
 	if _, err := fmt.Fprintf(out, "Checked the Backup of the Volume %s: snapshots %d, chunks there %d, problems %d; %s; %s\n",
-		volume, done.Snapshots, done.Chunks, done.Problems, read, opened); err != nil {
+		printable.Line(volume), done.Snapshots, done.Chunks, done.Problems, read, opened); err != nil {
 		return fmt.Errorf("printing what was checked: %w", err)
 	}
 	return nil

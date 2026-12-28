@@ -164,7 +164,11 @@ async function identifyZip(size: number, read: (start: number, end: number) => P
     }
     throw err;
   }
-  const types = entries.find((e) => e.name === "[Content_Types].xml");
+  const [types, second] = entries.filter((e) => e.name === "[Content_Types].xml");
+  if (second !== undefined) {
+    // Which of the two counts depends on the reader.
+    return zip;
+  }
   if (types !== undefined) {
     return identifyPackage(types, size, read);
   }
@@ -228,7 +232,147 @@ async function identifyPackage(
     }
     throw err;
   }
-  // XML quotes an attribute's value in either kind of quote.
-  const listed = new Set(Array.from(xml.matchAll(/ContentType\s*=\s*(?:"([^"]*)"|'([^']*)')/g), (m) => (m[1] ?? m[2] ?? "").toLowerCase()));
-  return PACKAGES.find((p) => listed.has(p.type.toLowerCase()))?.is ?? unknown;
+  // Exactly one main type: a package that names two could be read as either.
+  const listed = contentTypes(xml);
+  const main = PACKAGES.filter((p) => listed?.has(p.type.toLowerCase()) === true);
+  return main.length === 1 ? (main[0]?.is ?? unknown) : unknown;
+}
+
+/** A start tag, up to the end of its name. */
+const START_TAG = /<([^\s<>/=!?"']+)/y;
+/** An end tag, whole. */
+const END_TAG = /<\/([^\s<>]+)\s*>/y;
+/** An attribute, with its value in either kind of quote. */
+const ATTRIBUTE = /\s+([^\s<>/="']+)\s*=\s*(?:"([^"<]*)"|'([^'<]*)')/y;
+/** The end of a start tag, or of an empty element's. */
+const TAG_CLOSE = /\s*\/?>/y;
+
+/** What `pattern`, a sticky one, matches of `text` at `at`. */
+function matchAt(pattern: RegExp, text: string, at: number): RegExpExecArray | null {
+  pattern.lastIndex = at;
+  return pattern.exec(text);
+}
+
+/**
+ * Reads the content types that `xml`, a package's `[Content_Types].xml`,
+ * gives its parts, in lower case: the `ContentType` of each `Default` and
+ * `Override` element, leaving out comments, CDATA sections and processing
+ * instructions. It goes through the text once, whatever it holds.
+ *
+ * @returns the types, or `null` if it isn't XML a package can have, which
+ * includes any with a document type.
+ */
+function contentTypes(xml: string): ReadonlySet<string> | null {
+  const types = new Set<string>();
+  // The names of the elements that haven't ended yet.
+  const open: string[] = [];
+  let roots = 0;
+  // Where the last tag, comment or the like ended.
+  let at = 0;
+  for (;;) {
+    const next = xml.indexOf("<", at);
+    const text = xml.slice(at, next < 0 ? xml.length : next);
+    // Only white space can be outside the root element.
+    if (open.length === 0 ? /[^ \t\r\n]/.test(text) : unescapeXml(text) === null) {
+      return null;
+    }
+    if (next < 0) {
+      return roots === 1 && open.length === 0 ? types : null;
+    }
+    at = next;
+    const skipped = SKIPPED.find((s) => xml.startsWith(s.start, at));
+    if (skipped !== undefined) {
+      const body = at + skipped.start.length;
+      const end = xml.indexOf(skipped.end, body);
+      if (end < 0 || (skipped.start === COMMENT && xml.indexOf("--", body) !== end) || (skipped.start === CDATA && open.length === 0)) {
+        return null;
+      }
+      at = end + skipped.end.length;
+      continue;
+    }
+    const endTag = matchAt(END_TAG, xml, at);
+    if (endTag !== null) {
+      if (open.pop() !== endTag[1]) {
+        return null;
+      }
+      at += endTag[0].length;
+      continue;
+    }
+    const tag = matchAt(START_TAG, xml, at);
+    if (tag === null) {
+      return null;
+    }
+    at += tag[0].length;
+    if (open.length === 0) {
+      roots++;
+    }
+    // Without its namespace's prefix, if it has one.
+    const fullName = tag[1] ?? "";
+    const name = fullName.split(":").at(-1);
+    const attributes = new Map<string, string>();
+    for (let attribute = matchAt(ATTRIBUTE, xml, at); attribute !== null; attribute = matchAt(ATTRIBUTE, xml, at)) {
+      at += attribute[0].length;
+      const key = attribute[1] ?? "";
+      const value = unescapeXml(attribute[2] ?? attribute[3] ?? "");
+      if (value === null || attributes.has(key)) {
+        return null;
+      }
+      attributes.set(key, value);
+    }
+    const type = attributes.get("ContentType");
+    if (type !== undefined && (name === "Default" || name === "Override")) {
+      types.add(type.trim().toLowerCase());
+    }
+    const close = matchAt(TAG_CLOSE, xml, at);
+    if (close === null) {
+      return null;
+    }
+    if (!close[0].endsWith("/>")) {
+      open.push(fullName);
+    }
+    at += close[0].length;
+  }
+}
+
+/** What starts a comment, whose text can't hold two hyphens together. */
+const COMMENT = "<!--";
+/** What starts a CDATA section, which is text, so can only be in an element. */
+const CDATA = "<![CDATA[";
+
+/** The parts of XML that hold no elements, by how each starts and ends. */
+const SKIPPED: readonly { readonly start: string; readonly end: string }[] = [
+  { start: COMMENT, end: "-->" },
+  { start: CDATA, end: "]]>" },
+  { start: "<?", end: "?>" },
+];
+
+const XML_ENTITIES: ReadonlyMap<string, string> = new Map([
+  ["amp", "&"],
+  ["lt", "<"],
+  ["gt", ">"],
+  ["quot", '"'],
+  ["apos", "'"],
+]);
+
+/** The characters XML allows, which a reference must name one of. */
+const XML_CHARACTER = /^[\t\n\r\u{20}-\u{d7ff}\u{e000}-\u{fffd}\u{10000}-\u{10ffff}]$/u;
+
+/**
+ * Replaces the character references and the five entities XML defines in
+ * `text` by what they stand for.
+ *
+ * @returns the text, or `null` if an `&` in it starts neither.
+ */
+function unescapeXml(text: string): string | null {
+  const invalid: string[] = [];
+  const plain = text.replace(/&(?:#x([0-9a-fA-F]+);|#([0-9]+);|([a-z]+);)?/g, (whole, hex?: string, decimal?: string, name?: string) => {
+    const point = hex !== undefined ? Number.parseInt(hex, 16) : Number(decimal);
+    const character = name !== undefined ? XML_ENTITIES.get(name) : point <= 0x10ffff ? String.fromCodePoint(point) : undefined;
+    if (character === undefined || !XML_CHARACTER.test(character)) {
+      invalid.push(whole);
+      return "";
+    }
+    return character;
+  });
+  return invalid.length === 0 ? plain : null;
 }

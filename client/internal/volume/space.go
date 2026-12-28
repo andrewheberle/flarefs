@@ -31,7 +31,9 @@ const unlimitedTotal = 1 << 50
 // arrives just before, so for a moment the free space can be off. After a
 // reconnect that can't catch up (ADR 0048), nothing says what another Session
 // saved, and the client doesn't ask, so the free space can be off until this
-// machine next saves the file or closes it for the last time (#748).
+// machine next saves the file or closes it for the last time (#748). So it can
+// for a file without a name, deleted while it's open: a push has no entry for
+// one, so a size that another Session saves it at never arrives.
 type space struct {
 	mu    sync.Mutex
 	usage session.Usage
@@ -312,10 +314,14 @@ func (f *FS) countWhole(id uint64, view viewer) {
 	s.settleLocked(id, g, view)
 }
 
-// dropped stops counting the file id's growth: its Working copy was
-// discarded, or its committed size is no longer known. Its next change
-// asks for its committed size again. A size allocated to it stays, counted
-// whole until then: the file was deleted, or its size isn't known.
+// dropped stops counting the file id's unsaved changes: the file was deleted,
+// so they won't be saved. A size allocated to it stays until Deallocate, and
+// still counts only past the committed size, as the server keeps the file in
+// the Used space until its last Handle in any Session closes (ADR 0037), or
+// for good if another Session calls the deletion off while it's Delete
+// pending. Once the server has removed it, the free space can read too high by
+// up to that size, until Deallocate. A file with nothing allocated is no
+// longer tracked, so its next change asks for its committed size again.
 func (f *FS) dropped(id uint64) {
 	s := &f.space
 	s.mu.Lock()
@@ -332,7 +338,7 @@ func (s *space) droppedLocked(id uint64) {
 	s.pending -= g.counted
 	delete(s.files, id)
 	if g.allocated > 0 {
-		kept := &growth{allocated: g.allocated}
+		kept := &growth{gen: g.gen, committed: g.committed, allocated: g.allocated}
 		s.trackLocked(id, kept)
 		s.recountLocked(kept)
 	}
@@ -399,9 +405,10 @@ func (f *FS) keptAfterConflict(ctx context.Context, id uint64, view viewer) {
 	}
 }
 
-// droppedIfSaved is dropped, unless the file's Working copy has unsaved
-// changes or one is being written to it, whose growth it leaves counted. It
-// reports whether it did.
+// droppedIfSaved is dropped after a conflicted save, unless the file's Working
+// copy has unsaved changes or one is being written to it, whose growth it
+// leaves counted. It reports whether it did. The file has another Session's
+// size by now, so a size allocated to it counts whole until that's known.
 func (f *FS) droppedIfSaved(id uint64, view viewer) bool {
 	s := &f.space
 	s.mu.Lock()
@@ -412,10 +419,14 @@ func (f *FS) droppedIfSaved(id uint64, view viewer) bool {
 		return false
 	}
 	s.droppedLocked(id)
+	if g := s.files[id]; g != nil {
+		g.gen, g.committed = 0, 0
+		s.recountLocked(g)
+	}
 	return true
 }
 
-// recommit counts a size kept allocated to the file id after dropped
+// recommit counts a size kept allocated to the file id after droppedIfSaved
 // against the file's size as it now is, rather than whole: the file wasn't
 // emptied, as its save conflicted. If that can't be read, it stays counted
 // whole.

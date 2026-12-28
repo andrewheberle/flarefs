@@ -6,8 +6,10 @@
 # while the version is 0.x, so GitHub's "latest" release can't be used. Each
 # archive is checked against its release's checksums.txt.
 #
-# It leaves each client at <out folder>/<tag>/flarefs. A release that doesn't
-# exist yet is skipped with a notice, and one that can't be downloaded fails.
+# It leaves each client at <out folder>/<tag>/flarefs, or flarefs.exe in the
+# shell that Git for Windows has, where it gets the Windows clients. A release
+# that doesn't exist yet is skipped with a notice, and one that can't be
+# downloaded fails.
 #
 # Usage, with gh signed in or GH_TOKEN set:
 #   packaging/linux/get-previous-client.sh <owner/repo> <manifest> <new out folder>
@@ -25,6 +27,15 @@ x86_64) arch=amd64 ;;
 aarch64) arch=arm64 ;;
 *)
 	echo "no release has a client for $(uname -m)" >&2
+	exit 1
+	;;
+esac
+
+case $(uname -s) in
+Linux) archive=linux_$arch.tar.gz ;;
+MINGW* | MSYS*) archive=windows_$arch.zip ;;
+*)
+	echo "no release has a client for $(uname -s)" >&2
 	exit 1
 	;;
 esac
@@ -52,22 +63,36 @@ list() {
 
 fetch() {
 	dir=$out/$1
-	name=flarefs_${1#v}_linux_$arch.tar.gz
+	name=flarefs_${1#v}_$archive
 	rm -rf "$dir" &&
 		mkdir "$dir" &&
 		gh release download "$1" --repo "$repository" --dir "$dir" --pattern "$name" --pattern checksums.txt &&
 		awk -v name="$name" '$2 == name' "$dir/checksums.txt" >"$dir/checksum" &&
 		(cd "$dir" && sha256sum -c checksum) &&
-		tar -xzf "$dir/$name" -C "$dir" flarefs
+		extract "$dir" "$name"
 }
 
+# extract runs in the folder, as tar would take a Windows path's drive for a
+# host. Git for Windows has no unzip, and its own tar can't read a zip, but the
+# one that comes with Windows can.
+extract() (
+	cd "$1" &&
+		case $2 in
+		*.zip) "$SYSTEMROOT/System32/tar.exe" -xf "$2" flarefs.exe ;;
+		*) tar -xzf "$2" flarefs ;;
+		esac
+)
+
 try list
-tags=$(jq -rs --arg current "$(jq -er '."."' "$manifest")" '
+tags=$(jq -rs --slurpfile manifest "$manifest" '
 	def version: ltrimstr("v") | split(".") | map(tonumber);
-	[.[][] | select(.draft | not) | .tag_name
+	($manifest[0]["."] | version) as $current
+	| [.[][] | select(.draft | not) | .tag_name
 		| select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))
-		| select(version <= ($current | version))]
+		| select(version <= $current)]
 	| sort_by(version) | reverse | .[:2][]' "$out/releases.json")
+# On Windows, jq ends its lines with CRLF.
+tags=$(printf '%s' "$tags" | tr -d '\r')
 
 # Both at once.
 count=0
