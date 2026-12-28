@@ -2833,14 +2833,16 @@ function barredCall(call: CallCase, need: Role, attachment: Attachment, role: Ro
  * {@link TOO_BIG_CLOSE}.
  */
 function refuseOversized(ws: WebSocket, { id, call, code, detail }: Oversized, attachment: Attachment, role: Role | null): Reply | Promise<void> {
-  annotate({ call });
+  if (call !== null) {
+    annotate({ call });
+  }
   if (id === null) {
     ws.close(TOO_BIG_CLOSE, detail);
     return Promise.resolve();
   }
   // What an Open or a GetExtents needs depends on what it asks for, which
   // hasn't been read, so its size is what it's refused for.
-  const barred = barredCall(call, NEEDS[call] === "editor" ? "editor" : "viewer", attachment, role);
+  const barred = call === null ? null : barredCall(call, NEEDS[call] === "editor" ? "editor" : "viewer", attachment, role);
   return refusal(id, barred?.code ?? code, barred?.message ?? detail);
 }
 

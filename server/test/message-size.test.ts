@@ -216,8 +216,14 @@ describe("a message over its limit is refused, without being decoded", () => {
     expect(codeOf(await client.sendRaw(tooLong, ID))).toBe(Code.INVALID_NAME);
     const large = message(COMMIT, field(10, new Uint8Array(byteLimit("commit", true))));
     expect(codeOf(await client.sendRaw(undecodable(large), ID))).toBe(Code.INVALID_ARGUMENT);
-    const tiny = message(COMMIT, field(5, NOTHING, MAX_EXTENTS + 1));
-    expect((await client.sendRaw(undecodable(tiny), ID)).result.value).toMatchObject({ code: Code.INVALID_ARGUMENT, detail: "a file has at most 400000 extents" });
+    const tiny = message(COMMIT, field(5, NOTHING, MAX_EXTENTS + 2));
+    expect((await client.sendRaw(undecodable(tiny), ID)).result.value).toMatchObject({ code: Code.INVALID_ARGUMENT, detail: "a file has at most 400000 extents, and a delta no more splices and extents than that" });
+    client.close();
+  });
+
+  it("with no call near its start", async () => {
+    const client = await dial(VIEWER);
+    expect(codeOf(await client.sendRaw(undecodable(concat(idField, field(100, new Uint8Array(SMALL_CALL_BYTES), 10))), ID))).toBe(Code.BAD_MESSAGE);
     client.close();
   });
 
@@ -256,12 +262,14 @@ describe("oversized", () => {
     { name: "a Hello's packed Handles", max: MAX_RESUME_HANDLES, of: (n) => message(HELLO, field(5, field(3, new Uint8Array(n)))) },
     { name: "a Hello's Handles, unpacked", max: MAX_RESUME_HANDLES, of: (n) => message(HELLO, field(5, new Uint8Array(2 * n).map((_, i) => (i % 2 === 0 ? 0x18 : 0)))) },
     { name: "a Hello's Handles, in many lists", max: MAX_RESUME_HANDLES, of: (n) => message(HELLO, field(5, field(3, new Uint8Array(n - 1))), field(5, field(3, new Uint8Array(1)))) },
-    { name: "a Commit's extents", max: MAX_EXTENTS, of: (n) => message(COMMIT, field(5, NOTHING, n)) },
-    { name: "a Commit's extents, in many Commits", max: MAX_EXTENTS, of: (n) => concat(message(COMMIT, field(5, NOTHING, n - 1)), field(COMMIT, field(5, NOTHING))) },
+    { name: "a Commit's extents", max: MAX_EXTENTS + 1, of: (n) => message(COMMIT, field(5, NOTHING, n)) },
+    { name: "a Commit's extents, in many Commits", max: MAX_EXTENTS + 1, of: (n) => concat(message(COMMIT, field(5, NOTHING, n - 1)), field(COMMIT, field(5, NOTHING))) },
     { name: "a Commit's chunks uploading", max: MAX_EXTENTS, of: (n) => message(COMMIT, field(10, NOTHING, n)) },
-    { name: "a delta's splices", max: MAX_EXTENTS, of: (n) => message(COMMIT, field(11, field(1, NOTHING, n))) },
-    { name: "what a delta's splices insert", max: MAX_EXTENTS, of: (n) => message(COMMIT, field(11, field(1, field(3, NOTHING, 2), Math.floor(n / 2))), field(11, field(1, field(3, NOTHING, n % 2)))) },
-    { name: "a new file's extents", max: MAX_EXTENTS, of: (n) => message(CREATE_FILE, field(3, NOTHING, n)) },
+    { name: "a delta's splices", max: MAX_EXTENTS + 1, of: (n) => message(COMMIT, field(11, field(1, NOTHING, n))) },
+    { name: "a delta's splices and what they insert", max: MAX_EXTENTS + 1, of: (n) => message(COMMIT, field(11, field(1, NOTHING, n % 2)), field(11, field(1, field(3, NOTHING), Math.floor(n / 2)))) },
+    { name: "a Commit's extents and its delta's", max: MAX_EXTENTS + 1, of: (n) => message(COMMIT, field(5, NOTHING, n - 2), field(11, field(1, field(3, NOTHING)))) },
+    { name: "the hashes of a Commit and a later call", max: MAX_EXTENTS, of: (n) => concat(message(COMMIT, field(10, NOTHING, n - 1)), field(MISSING_CHUNKS, field(1, NOTHING))) },
+    { name: "a new file's extents", max: MAX_EXTENTS + 1, of: (n) => message(CREATE_FILE, field(3, NOTHING, n)) },
     { name: "a new file's path", max: 16_384, of: (n) => message(CREATE_FILE, field(1, NOTHING, n)) },
     { name: "the hashes asked about", max: MAX_EXTENTS, of: (n) => message(MISSING_CHUNKS, field(1, NOTHING, n)) },
   ];
@@ -284,6 +292,15 @@ describe("oversized", () => {
     const call = field(LOOKUP, field(1, new Uint8Array(SMALL_CALL_BYTES)));
     expect(oversized(concat(call, idField), true)).toMatchObject({ id: ID });
     expect(oversized(concat(call, field(100, NOTHING, 100), idField), true)).toMatchObject({ id: null });
+  });
+
+  it("looks for the call only near the start of a large message", () => {
+    const unknown = field(100, NOTHING, 100);
+    const large = field(100, new Uint8Array(SMALL_CALL_BYTES));
+    const lookup = field(LOOKUP, NOTHING);
+    expect(oversized(concat(idField, unknown, lookup), false)).toBeNull();
+    expect(oversized(concat(idField, unknown, large, lookup), true)).toMatchObject({ id: ID, call: null, code: Code.BAD_MESSAGE });
+    expect(oversized(concat(unknown, large, idField, lookup), true)).toMatchObject({ id: null, call: null });
   });
 
   it.each([

@@ -34,8 +34,8 @@ export const MAX_RESUME_HANDLES = 100_000;
 export interface Oversized {
   /** The message's ID, or `null` if it isn't near the call it's refused for. */
   readonly id: bigint | null;
-  /** The call it's refused for. */
-  readonly call: CallCase;
+  /** The call it's refused for, or `null` if none is near its start. */
+  readonly call: CallCase | null;
   /** The code and detail for a sender who may make the call. */
   readonly code: Code;
   readonly detail: string;
@@ -96,7 +96,7 @@ export function byteLimit(call: CallCase, editing: boolean): number {
   return (editing ? LONG_CALL_BYTES[call] : undefined) ?? SMALL_CALL_BYTES;
 }
 
-/** The most items a message may list in one field, over all the times the field is given. */
+/** The most items a message may list in the fields that share the limit, over all the times they're given. */
 interface ListLimit {
   readonly max: number;
   readonly code: Code;
@@ -105,7 +105,17 @@ interface ListLimit {
 
 const listLimit = (max: number, code: Code, detail: string): ListLimit => ({ max, code, detail });
 
-const FILE_EXTENTS = listLimit(MAX_EXTENTS, Code.INVALID_ARGUMENT, `a file has at most ${String(MAX_EXTENTS)} extents`);
+/**
+ * What a call says of a file's content: its extents, or a delta's splices and
+ * the extents they insert. They're counted together, as a call that filled
+ * each would take several times the memory of the largest one a client sends.
+ * The client sends the whole list once a delta's would be as many, and the
+ * one more is for a delta that puts the most extents in one splice.
+ */
+const CONTENT = listLimit(MAX_EXTENTS + 1, Code.INVALID_ARGUMENT, `a file has at most ${String(MAX_EXTENTS)} extents, and a delta no more splices and extents than that`);
+
+/** Hashes on their own, counted together for the same reason. */
+const HASHES = listLimit(MAX_EXTENTS, Code.INVALID_ARGUMENT, `a call lists at most ${String(MAX_EXTENTS)} hashes`);
 
 /** Each name in a path has a character and a separator at least. */
 const PATH = listLimit(Math.ceil(MAX_PATH_LENGTH / 2), Code.INVALID_NAME, `a path can't be longer than ${String(MAX_PATH_LENGTH)} characters`);
@@ -120,12 +130,12 @@ const NAMES_ONLY: ReadonlySet<CallCase> = new Set(["lookup", "open", "rename", "
  */
 const LISTS: ReadonlyMap<DescField, ListLimit> = new Map([
   [ResumeSchema.field.handles, listLimit(MAX_RESUME_HANDLES, Code.INVALID_ARGUMENT, `a resume lists at most ${String(MAX_RESUME_HANDLES)} Handles`)],
-  [CommitSchema.field.extents, FILE_EXTENTS],
-  [CommitSchema.field.uploading, listLimit(MAX_EXTENTS, Code.INVALID_ARGUMENT, `a Commit lists at most ${String(MAX_EXTENTS)} chunks uploading`)],
-  [DeltaSchema.field.splices, listLimit(MAX_EXTENTS, Code.INVALID_ARGUMENT, `a delta has at most ${String(MAX_EXTENTS)} splices`)],
-  [SpliceSchema.field.insert, listLimit(MAX_EXTENTS, Code.INVALID_ARGUMENT, `a delta inserts at most ${String(MAX_EXTENTS)} extents`)],
-  [CreateFileSchema.field.extents, FILE_EXTENTS],
-  [MissingChunksSchema.field.hashes, listLimit(MAX_EXTENTS, Code.INVALID_ARGUMENT, `ask about at most ${String(MAX_EXTENTS)} hashes at once`)],
+  [CommitSchema.field.extents, CONTENT],
+  [CommitSchema.field.uploading, HASHES],
+  [DeltaSchema.field.splices, CONTENT],
+  [SpliceSchema.field.insert, CONTENT],
+  [CreateFileSchema.field.extents, CONTENT],
+  [MissingChunksSchema.field.hashes, HASHES],
   [LookupSchema.field.path, PATH],
   [OpenSchema.field.path, PATH],
   [CreateFileSchema.field.path, PATH],
@@ -213,8 +223,12 @@ function wireIn(tag: number): WireType {
   return wire;
 }
 
-/** How many of a message's fields after a refused call are looked at for its ID, which every encoder writes first. */
-const ID_WITHIN = 8;
+/**
+ * How many fields of a message are looked at for what every encoder writes
+ * first: the call, in one larger than {@link SMALL_CALL_BYTES}, and after a
+ * refused call, the ID.
+ */
+const FIELDS_SEARCHED = 8;
 
 /**
  * Checks the size of a client's message, and of each list in it, from its
@@ -230,7 +244,12 @@ const ID_WITHIN = 8;
 export function oversized(bytes: Uint8Array, editing: boolean): Oversized | null {
   const walker = new Walker(bytes);
   let id: bigint | null = null;
-  while (walker.pos < bytes.length) {
+  let called = false;
+  for (let fields = 0; walker.pos < bytes.length; fields++) {
+    if (!called && fields >= FIELDS_SEARCHED && bytes.length > SMALL_CALL_BYTES) {
+      // Which limit it has isn't known, and finding out could take a walk of all of it.
+      return { id, call: null, code: Code.BAD_MESSAGE, detail: `the message is ${String(bytes.length)} bytes, with no call near its start` };
+    }
     const tag = walker.tag();
     const number = tag >>> 3;
     const wire = wireIn(tag);
@@ -239,6 +258,7 @@ export function oversized(bytes: Uint8Array, editing: boolean): Oversized | null
       continue;
     }
     const call = CALLS.get(number);
+    called ||= call !== undefined;
     const start = walker.pos;
     const over = (call === undefined ? null : lengthRefusal(bytes.length, call, editing)) ?? walker.field(CLIENT_MESSAGE[number], number, wire, bytes.length);
     if (call !== undefined && over !== null) {
@@ -294,7 +314,7 @@ class Walker {
     const { length } = this.bytes;
     this.pos = start;
     this.pos = this.contentEnd(length);
-    for (let fields = 0; fields < ID_WITHIN && this.pos < length; fields++) {
+    for (let fields = 0; fields < FIELDS_SEARCHED && this.pos < length; fields++) {
       const tag = this.tag();
       const number = tag >>> 3;
       const wire = wireIn(tag);
