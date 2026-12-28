@@ -17,8 +17,14 @@ Keep temporary files, such as a PR's description, in a folder of your own named 
 4. Run every check `AGENTS.md` lists for the areas you touched. For one that can't run here, such as a Windows test, say so in the PR and let CI run it.
    - On a small PC a scenario can fail at random with "a chunk transfer stalled or failed", with nothing wrong in the change. Run that scenario again by itself. If that's all that ever fails, say so in the PR and let CI decide.
    - An integration run that's killed or times out leaves its `wrangler dev` and mounts behind. Unmount them with `fusermount3 -u`, and stop the processes under the `/tmp/flarefs-integration-*` folder of your own run.
-5. Run the Skill tool's `mattpocock-skills:code-review` against `origin/main`, and fix what holds up. CodeRabbit reviews are scarce, so it should find nothing you could have.
-6. Bring the title and description up to `AGENTS.md`'s rules for PRs, the cost paragraph included. Then `gh pr ready`, and carry on with **Fix checks** until they pass.
+5. Run the Skill tool's `mattpocock-skills:code-review` against `origin/main`, and fix what holds up. It checks the repo's standards and the brief.
+6. If the PR changes shipped code, rather than only docs, tests or CI, have a fresh agent look for bugs. CodeRabbit reviews are scarce, and this finds real problems that it doesn't.
+   - Commit first, run `git fetch origin main`, and save the brief to a file in your scratch folder. Then start one general-purpose agent: "Read `<skill-dir>/REVIEWER.md` and review the change in WORKTREE. The brief is in FILE." Leave out your own reasoning and doubts, so that it judges the code afresh. Change nothing in the worktree until it reports.
+   - Check each finding against the code. Fix the real ones that this change causes, with a test where one can show it. Do this once: don't review the fixes again.
+   - Leave a problem that was there before the change, and put it in your **Report**.
+   - **A security hole that's on `main` never goes on GitHub**, in a commit, a comment or the PR. Put it only in your **Report**, marked private.
+   - Add a line to the PR's description with the counts only, such as "Our own review: 4 findings, 3 fixed, 1 not real".
+7. Bring the title and description up to `AGENTS.md`'s rules for PRs, the cost paragraph included. Then `gh pr ready`, and carry on with **Fix checks** until they pass.
 
 You're done when the PR is out of draft, its required checks pass, and every acceptance criterion in the brief is met or explained in the description.
 
