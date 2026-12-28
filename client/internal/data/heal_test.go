@@ -6,8 +6,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -38,7 +40,7 @@ func (f *fakeUploader) Upload(_ context.Context, hash [32]byte, chunk []byte) er
 	defer f.mu.Unlock()
 	if f.fail[hash] {
 		// As HTTPFetcher.Upload words a refusal.
-		return fmt.Errorf("uploading chunk %x: 403 Forbidden", hash)
+		return errors.New("uploading a chunk: 403 Forbidden")
 	}
 	if f.uploaded == nil {
 		f.uploaded = map[[32]byte][]byte{}
@@ -84,7 +86,14 @@ func TestHealerKeepsHashesOutOfItsLog(t *testing.T) {
 	failing := []byte("a chunk whose upload fails")
 	hash := sha256.Sum256(failing)
 	var log bytes.Buffer
-	up := &fakeUploader{fail: map[[32]byte]bool{hash: true}}
+	// The real one, as its error is what's logged.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) }))
+	t.Cleanup(srv.Close)
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	up := HTTPFetcher{Server: u, Volume: "vol", Tokens: staticTokens("secret")}
 	h := NewHealer(fakeHolder{hash: failing}, up, slog.New(slog.NewTextHandler(&log, nil)))
 	h.Heal(t.Context(), [][]byte{hash[:]})
 	h.Wait()
