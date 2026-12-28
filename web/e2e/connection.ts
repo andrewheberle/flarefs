@@ -105,3 +105,46 @@ export async function stayDown(page: Page): Promise<() => Promise<void>> {
   await page.route(/\/api\/volumes$/, (route) => route.abort());
   return () => page.unroute(/\/api\/volumes$/);
 }
+
+/** Replies to the page's Session, held back between {@link hold} and {@link release}, as on a slow connection, or lost as it drops. */
+export async function slowReplies(page: Page): Promise<{ readonly hold: () => void; readonly release: () => Promise<void>; readonly drop: () => Promise<void> }> {
+  let held = false;
+  let close = (): Promise<void> => Promise.reject(new Error("there's no connection to drop"));
+  const late: (() => void)[] = [];
+  await page.routeWebSocket(/\/session$/, (ws) => {
+    const server = ws.connectToServer();
+    close = async () => {
+      await server.close({ code: 3001 });
+      await ws.close({ code: 3001 });
+    };
+    server.onMessage((message) => {
+      if (held) {
+        late.push(() => {
+          ws.send(message);
+        });
+      } else {
+        ws.send(message);
+      }
+    });
+  });
+  return {
+    hold: () => {
+      held = true;
+    },
+    /** Waits for a reply to have been held back, and lets it through. */
+    release: async () => {
+      await expect.poll(() => late.length).toBeGreaterThan(0);
+      held = false;
+      for (const send of late.splice(0)) {
+        send();
+      }
+    },
+    /** Waits for a reply to have been held back, and drops the connection without it. */
+    drop: async () => {
+      await expect.poll(() => late.length).toBeGreaterThan(0);
+      held = false;
+      late.length = 0;
+      await close();
+    },
+  };
+}

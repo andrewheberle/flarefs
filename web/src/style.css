@@ -137,6 +137,12 @@ dialog button {
   padding: 0 0.5rem;
 }
 
+/* On the page all the time, for screen readers, so it gives back the gap too. */
+.toolbar .count:empty {
+  padding: 0;
+  margin-right: -0.5rem;
+}
+
 .toolbar button.danger,
 dialog button.danger {
   color: var(--danger);

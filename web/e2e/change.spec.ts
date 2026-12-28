@@ -1,5 +1,6 @@
 import { expect, test, type BrowserContext, type Locator, type Page } from "@playwright/test";
-import { dropAt, droppable, stayDown, troubleReading } from "./connection";
+import { announcements } from "./announced";
+import { dropAt, droppable, slowReplies, stayDown, troubleReading } from "./connection";
 import { expectHeadingFocused, pressOn, tabTo } from "./keyboard";
 import { Writer, writerKey } from "./writer";
 
@@ -87,49 +88,6 @@ test("creates, renames, moves and deletes", async ({ context, page }) => {
   await page.reload();
   await expect(page.locator("tbody tr")).toHaveText(["This folder is empty."]);
 });
-
-/** Replies to the page's Session, held back between {@link hold} and {@link release}, as on a slow connection, or lost as it drops. */
-async function slowReplies(page: Page): Promise<{ readonly hold: () => void; readonly release: () => Promise<void>; readonly drop: () => Promise<void> }> {
-  let held = false;
-  let close = (): Promise<void> => Promise.reject(new Error("there's no connection to drop"));
-  const late: (() => void)[] = [];
-  await page.routeWebSocket(/\/session$/, (ws) => {
-    const server = ws.connectToServer();
-    close = async () => {
-      await server.close({ code: 3001 });
-      await ws.close({ code: 3001 });
-    };
-    server.onMessage((message) => {
-      if (held) {
-        late.push(() => {
-          ws.send(message);
-        });
-      } else {
-        ws.send(message);
-      }
-    });
-  });
-  return {
-    hold: () => {
-      held = true;
-    },
-    /** Waits for a reply to have been held back, and lets it through. */
-    release: async () => {
-      await expect.poll(() => late.length).toBeGreaterThan(0);
-      held = false;
-      for (const send of late.splice(0)) {
-        send();
-      }
-    },
-    /** Waits for a reply to have been held back, and drops the connection without it. */
-    drop: async () => {
-      await expect.poll(() => late.length).toBeGreaterThan(0);
-      held = false;
-      late.length = 0;
-      await close();
-    },
-  };
-}
 
 test("a dialog gives focus back when it closes, and one closed early leaves the next alone", async ({ context, page }) => {
   const replies = await slowReplies(page);
@@ -333,6 +291,24 @@ test("a dropped connection keeps the focus on a dialog's main button, and where 
   await page.keyboard.press("Enter");
   await expect(dialog).toHaveCount(0);
   expect((await writer.list(["Halfway", "Target"])).map((e) => e.name)).toEqual(["a.txt"]);
+});
+
+test("an open dialog says the connection dropped, and is back, once each", async ({ context, page }) => {
+  const announced = await announcements(page);
+  const drop = await droppable(page);
+  const writer = await start(context, page);
+  await writer.mkdir(["Told"]);
+  await page.goto("/v/dev/Told/");
+  await toolbar(page, "New folder").click();
+  const dialog = page.getByRole("dialog");
+  const status = dialog.getByRole("status");
+  await expect(status).toHaveText("");
+  const reconnect = await stayDown(page);
+  await drop();
+  await expect(status).toHaveText(DOWN);
+  await reconnect();
+  await expect(status).toHaveText("Connected again.");
+  expect(await announced()).toEqual([DOWN, "Connected again."]);
 });
 
 test("no change can be started while the connection is down", async ({ context, page }) => {

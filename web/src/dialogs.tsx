@@ -7,6 +7,7 @@ import { isHidden } from "./hidden";
 import { changeProblem, createProblem, failuresTitle, moveItems, planDelete, runDelete, type DeletePlan, type Failure, type Item } from "./operations";
 import type { VolumeSession } from "./session";
 import { sortEntries } from "./sort";
+import { CONNECTED_AGAIN, useBack } from "./status";
 
 /** The **Session** a dialog makes its change through, or `why` it can't be made now. */
 export type Through = { readonly session: VolumeSession } | { readonly session: null; readonly why: string };
@@ -100,9 +101,15 @@ function Choices({
   /** Makes the change. Without it the button submits the form it's in, which checks for itself. */
   readonly onAct?: () => void;
 }): JSX.Element {
+  const back = useBack(through.session === null);
   return (
     <>
-      {through.session === null ? <p role="status">{through.why}</p> : null}
+      {/* Here from the start, as some screen readers miss a message that comes
+          along with its element. They don't hear the page's own, behind the
+          dialog. */}
+      <div role="status">
+        {through.session === null ? <p>{through.why}</p> : back ? <p class="hidden">{CONNECTED_AGAIN}</p> : null}
+      </div>
       <div class="choices">
         <button type="button" onClick={onCancel}>
           {cancel}
