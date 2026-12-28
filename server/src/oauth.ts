@@ -84,6 +84,19 @@ function clientKey(kind: FirstParty): string {
  */
 const DEVICE_KEY_PREFIX = "flarefs:device:";
 
+/**
+ * The prefix of the keys the library keeps Grants under:
+ * `grant:<user ID>:<Grant ID>`. That isn't part of its API, so only
+ * {@link grantKey} and {@link principalsWithGrants} rely on it, and a test
+ * compares what they find with the library's own listing.
+ */
+const GRANT_KEY_PREFIX = "grant:";
+
+/** The KV key the library keeps a Grant under. */
+function grantKey(userId: string, grantId: string): string {
+  return `${GRANT_KEY_PREFIX}${userId}:${grantId}`;
+}
+
 /** What a Grant's tokens carry, and its metadata records: who it's for, and which Device and Sessions are its. */
 export interface GrantProps {
   /** The Principal: the provider's email, in lower case. */
@@ -301,7 +314,7 @@ async function revocationOf(server: OAuthAuthorizationServer<Env>, request: Requ
     return null;
   }
   const [userId = "", grantId = ""] = parts;
-  const grant: unknown = await env.OAUTH_KV.get(`grant:${userId}:${grantId}`, "json");
+  const grant: unknown = await env.OAUTH_KV.get(grantKey(userId, grantId), "json");
   if (typeof grant !== "object" || grant === null) {
     return null;
   }
@@ -681,15 +694,36 @@ async function replaceDeviceGrants(
 }
 
 /** The user IDs of everyone who has signed in on `device`. */
-async function devicePrincipals(env: Env, device: string): Promise<string[]> {
-  const prefix = `${DEVICE_KEY_PREFIX}${device}:`;
-  const users: string[] = [];
+function devicePrincipals(env: Env, device: string): Promise<string[]> {
+  return keysAfter(env, `${DEVICE_KEY_PREFIX}${device}:`);
+}
+
+/**
+ * Everyone who has a Grant, with how many, sorted by email. It lists the
+ * Grants' keys, up to 1,000 a list, and reads none of the Grants.
+ */
+async function principalsWithGrants(env: Env): Promise<PrincipalGrants[]> {
+  const counts = new Map<string, number>();
+  for (const key of await keysAfter(env, GRANT_KEY_PREFIX)) {
+    // Neither ID holds a colon: see userIdOf.
+    const userId = key.slice(0, key.indexOf(":"));
+    counts.set(userId, (counts.get(userId) ?? 0) + 1);
+  }
+  return [...counts]
+    .map(([userId, grants]) => ({ principal: decodeURIComponent(userId), grants }))
+    .sort((a, b) => (a.principal < b.principal ? -1 : 1));
+}
+
+/** What follows `prefix` in the name of each KV key that starts with it. */
+async function keysAfter(env: Env, prefix: string): Promise<string[]> {
+  const names: string[] = [];
   let cursor: string | undefined;
   for (;;) {
     const page = await env.OAUTH_KV.list(cursor === undefined ? { prefix } : { prefix, cursor });
-    users.push(...page.keys.map((k) => k.name.slice(prefix.length)));
+    names.push(...page.keys.map((k) => k.name.slice(prefix.length)));
+    // Not whether the page has keys: an empty one can have more after it.
     if (page.list_complete) {
-      return users;
+      return names;
     }
     cursor = page.cursor;
   }
@@ -937,8 +971,17 @@ export interface GrantView {
   readonly key: string;
 }
 
+/** A Principal who has a Grant, as the admin routes list everyone. */
+export interface PrincipalGrants {
+  readonly principal: string;
+  /** How many Grants they have. */
+  readonly grants: number;
+}
+
 /** What the admin routes need of the OAuth server: Grants listed and revoked. */
 export interface GrantStore {
+  /** Everyone who has a Grant, sorted by email. */
+  principals(): Promise<PrincipalGrants[]>;
   /** A Principal's Grants. */
   byPrincipal(email: string): Promise<GrantView[]>;
   /** The Grants of everyone who has signed in on a Device, made there. */
@@ -969,6 +1012,7 @@ export function grantStore(env: Env, config: OAuthConfig): GrantStore {
   const byPrincipal = async (email: string): Promise<GrantView[]> =>
     (await listGrants(oauth, userIdOf(email))).map(view).filter((g): g is GrantView => g !== null);
   return {
+    principals: () => principalsWithGrants(env),
     byPrincipal,
     byDevice: async (device) => {
       const users = await devicePrincipals(env, device);

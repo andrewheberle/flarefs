@@ -383,11 +383,12 @@ export async function registerMcpClient(name = "An agent"): Promise<ClientReques
 }
 
 /**
- * Signs in through a newly registered MCP client, start to finish,
- * consenting on the Worker's page, and returns its tokens, for `/mcp`.
+ * Signs in through the MCP client `given`, or else a newly registered one,
+ * start to finish, consenting on the Worker's page, and returns its tokens,
+ * for `/mcp`.
  */
-export async function signInMcp(provider: Provider, claims?: Claims): Promise<Tokens> {
-  const client = await registerMcpClient();
+export async function signInMcp(provider: Provider, claims?: Claims, given?: ClientRequest): Promise<Tokens> {
+  const client = given ?? (await registerMcpClient());
   const browser = new Browser();
   const html = await (await authorize(browser, client)).text();
   const handle = /name="handle" value="([^"]+)"/.exec(html)?.[1] ?? "";

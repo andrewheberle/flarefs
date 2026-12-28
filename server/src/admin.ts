@@ -16,6 +16,9 @@ const MASTER_KEYS_PATH = `${ADMIN_PREFIX}master-keys`;
 /** Listing and revoking Grants (ADR 0034). */
 const GRANTS_PATH = `${ADMIN_PREFIX}grants`;
 
+/** Listing everyone who has a Grant. */
+const GRANT_PRINCIPALS_PATH = `${GRANTS_PATH}/principals`;
+
 /** Issuing, listing, renewing and revoking service accounts (ADR 0036). */
 const SERVICE_ACCOUNTS_PATH = `${ADMIN_PREFIX}service-accounts`;
 
@@ -135,7 +138,10 @@ export interface RevocationReport {
  * opened, then revokes the Grants, and logs one line. Without `grant`, it
  * also closes the Principal's or Device's other Sessions, whose Grants may
  * have expired (ADR 0041).
- * Without the OAuth server, the route doesn't exist.
+ *
+ * `GET /v1/admin/grants/principals` lists the email of everyone who has a
+ * Grant, with how many, so one can be found by a part of it. It only reads,
+ * and logs nothing. Without the OAuth server, neither route exists.
  *
  * `/v1/admin/service-accounts` issues and lists service accounts (ADR
  * 0036), `/v1/admin/service-accounts/<name>/keys` issues another key on
@@ -169,6 +175,9 @@ export async function serveAdmin(
   const { pathname } = new URL(request.url);
   if (pathname === GRANTS_PATH && grants !== null) {
     return serveGrants(request, volumes, grants);
+  }
+  if (pathname === GRANT_PRINCIPALS_PATH && grants !== null) {
+    return serveGrantPrincipals(request, grants);
   }
   if ((pathname === SERVICE_ACCOUNTS_PATH || pathname.startsWith(`${SERVICE_ACCOUNTS_PATH}/`)) && accounts !== null) {
     return serveServiceAccounts(request, pathname, volumes, accounts);
@@ -307,6 +316,17 @@ function parseTarget(body: object | null, now: number): RollbackTarget | string 
 
 function messageOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
+}
+
+/**
+ * Lists everyone who has a Grant, with how many. It's a route of its own, so
+ * that a filter left out of {@link serveGrants}, or misspelt, never means everyone.
+ */
+async function serveGrantPrincipals(request: Request, grants: GrantStore): Promise<Response> {
+  if (request.method !== "GET") {
+    return new Response("Method not allowed", { status: 405, headers: { Allow: "GET" } });
+  }
+  return Response.json({ principals: await grants.principals() }, { headers: { "Cache-Control": "no-store" } });
 }
 
 /** Lists or revokes Grants, chosen by the request's query. */
