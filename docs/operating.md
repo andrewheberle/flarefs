@@ -755,9 +755,9 @@ What a deployment does before it deploys a release newer than the one it runs, o
   - **Optional:** to give people or **Service accounts** read-only access, deploy with the config as it is, then add `viewers` in another deploy at least an hour later (Editors and Viewers, above). A **Volume**'s object can run the old release for some minutes after a deploy, and would let a newly added Viewer change files.
   - **Optional:** to let agents read PDF, Word, Excel and OpenDocument text files through the MCP server, add the `ai` block ([deploying.md](deploying.md#12-optional-agents-read-documents), which says what's then sent to Workers AI).
 - **To v0.11.1:** nothing in the Worker's config has to change.
-  - **More names are reserved, as Windows reserves them for devices:** `COM¹`, `COM²`, `COM³`, `LPT¹`, `LPT²`, `LPT³`, `CONIN$` and `CONOUT$`, in upper or lower case, with or without an extension (ADR 0011). A file or folder that already has one can't be opened, renamed or deleted after the upgrade, and nor can anything inside such a folder. So rename it before you deploy. This finds them on a Linux mount, here at `~/flarefs`:
+  - **More names are reserved, as Windows reserves them for devices:** `COM¹`, `COM²`, `COM³`, `LPT¹`, `LPT²`, `LPT³`, `CONIN$` and `CONOUT$`, in upper or lower case, with or without an extension (ADR 0011). A file or folder that already has one can't be opened, renamed or deleted after the upgrade, and nor can anything inside such a folder. So rename it before you deploy. This finds them on a Linux mount, here at `~/flarefs`, with GNU `find`:
 
     ```sh
-    find ~/flarefs -regextype posix-extended -iregex '.*/((COM|LPT)(¹|²|³)|CONIN\$|CONOUT\$) *(\.[^/]*)?'
+    find ~/flarefs/ -regextype posix-extended -iregex '.*/((COM|LPT)(¹|²|³)|CONIN\$|CONOUT\$) *(\.[^/]*)?'
     ```
 - **Any version:** a deployment made before the bucket lock was documented adds it as in deploying.md step 2.
