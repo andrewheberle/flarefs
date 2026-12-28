@@ -160,12 +160,15 @@ func TestRunCountsRows(t *testing.T) {
 		name, header string
 		want         Counts
 		varied       bool
+		repeat       int
 	}{
 		// The chunks of fixed content are new to the server in run 1 alone.
-		{"fixed content leaves run 1 out", "content fixed\nrepeat 3\n", Counts{"rows_read": 1}, false},
-		{"a warmup leaves it out already", "content fixed\nrepeat 2\nwarmup 1\n", Counts{"rows_read": 1}, false},
-		{"random content keeps it", "repeat 2\n", Counts{"rows_read": 101}, true},
-		{"nothing is left of one run", "content fixed\n", nil, false},
+		{"fixed content leaves run 1 out", "content fixed\nrepeat 3\n", Counts{"rows_read": 1}, false, 0},
+		{"a warmup leaves it out already", "content fixed\nrepeat 2\nwarmup 1\n", Counts{"rows_read": 1}, false, 0},
+		{"random content keeps it", "repeat 2\n", Counts{"rows_read": 101}, true, 0},
+		{"nothing is left of one run", "content fixed\n", nil, false, 0},
+		{"fewer runs than the scenario's", "content fixed\nrepeat 4\n", Counts{"rows_read": 1}, false, 2},
+		{"more runs make more folders", "repeat 2\n", nil, false, 3},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -173,7 +176,7 @@ func TestRunCountsRows(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			r, err := Run(t.Context(), sc, &rowsTarget{filesTarget: newFilesTarget(t)}, Options{Quiet: 10 * time.Millisecond})
+			r, err := Run(t.Context(), sc, &rowsTarget{filesTarget: newFilesTarget(t)}, Options{Repeat: tt.repeat, Quiet: 10 * time.Millisecond})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -202,19 +205,32 @@ func TestRunMakesItsFoldersFirst(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
-	want := []string{"run1", "run2", "spare"}
-	if _, err := Run(t.Context(), sc, Folder(dir), Options{Logf: func(string, ...any) {
-		var got []string
-		entries, err := os.ReadDir(dir)
-		for _, e := range entries {
-			got = append(got, e.Name())
-		}
-		if err != nil || !reflect.DeepEqual(got, want) {
-			t.Errorf("folders %v, %v after a run, want %v", got, err, want)
-		}
-	}}); err != nil {
-		t.Fatal(err)
+	tests := []struct {
+		name   string
+		repeat int
+		want   []string
+	}{
+		{"the scenario's runs", 0, []string{"run1", "run2", "spare"}},
+		{"fewer runs", 1, []string{"run1", "run2", "spare"}},
+		{"more runs", 3, []string{"run1", "run2", "run3", "spare"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			logf := func(string, ...any) {
+				var got []string
+				entries, err := os.ReadDir(dir)
+				for _, e := range entries {
+					got = append(got, e.Name())
+				}
+				if err != nil || !reflect.DeepEqual(got, tt.want) {
+					t.Errorf("folders %v, %v after a run, want %v", got, err, tt.want)
+				}
+			}
+			if _, err := Run(t.Context(), sc, Folder(dir), Options{Repeat: tt.repeat, Logf: logf}); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 

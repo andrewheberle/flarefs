@@ -153,7 +153,9 @@ func Run(ctx context.Context, sc *Scenario, tgt Target, opt Options) (*Result, e
 	perRun := make([][]map[string]Counts, len(sc.Actions))
 	perRunRows := make([][]*Rows, len(sc.Actions))
 	times := make([][]time.Duration, len(sc.Actions))
-	for i := range runs {
+	// As many as the scenario's own count, if there are fewer runs, so that
+	// its budget still holds.
+	for i := range max(runs, sc.Repeat) {
 		if err := os.Mkdir(filepath.Join(tgt.Dir("a"), runFolder(i+1)), 0o755); err != nil {
 			return nil, fmt.Errorf("making the folder for run %d: %w", i+1, err)
 		}
@@ -183,8 +185,9 @@ func Run(ctx context.Context, sc *Scenario, tgt Target, opt Options) (*Result, e
 		}
 		measured := i >= warmup
 		// The chunks of fixed content are new to the server in run 1, and
-		// there already in every later one.
-		rowsCount := measured && (i > 0 || !sc.FixedContent)
+		// there already in every later one. More runs than the scenario's own
+		// count make more folders, and so other rows than its budget's.
+		rowsCount := measured && (i > 0 || !sc.FixedContent) && runs <= sc.Repeat
 		counts, err := r.do(ctx, "setup", sc.Setup, tgt, opt)
 		if err != nil {
 			return nil, err

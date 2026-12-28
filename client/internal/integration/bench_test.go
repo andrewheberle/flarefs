@@ -118,7 +118,7 @@ func TestScenarios(t *testing.T) {
 				t.Error(m)
 			}
 			if !r.RowsCounted() {
-				t.Log("the rows weren't checked: run 1 stores fixed content's chunks, so it needs a second run")
+				t.Log("the rows weren't checked: they need the scenario's own number of runs or fewer, and 2 or more if its content is fixed")
 			}
 		})
 	}

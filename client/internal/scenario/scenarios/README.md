@@ -110,7 +110,11 @@ These aren't budgeted:
 
 The rows come from a Worker file for tests only, `server/test/counting-worker.ts`, which wraps the real object. The deployed Worker has none of it, so `flarefs-bench` can't see rows on a real mount: it leaves those lines out, and says so.
 
-With `content fixed`, run 1's chunks are new to the server and later runs' aren't. So rows leave run 1 out, though its calls, bytes and time still count. A run with `FLAREFS_BENCH_REPEAT=1` then has no rows to check, and says so.
+With `content fixed`, run 1's chunks are new to the server and later runs' aren't. So rows leave run 1 out, though its calls, bytes and time still count.
+
+Rows also depend on how many run folders there are, so `FLAREFS_BENCH_REPEAT` must be no more than the scenario's own `repeat` for its rows to be checked, and at least 2 with `content fixed`. Otherwise the suite says that they weren't.
+
+A **Release** isn't waited for, so the next operation can overtake it, and an action's rows can then differ by one or two between runs. If a new scenario's do, put a `wait` after the `close`, as `folder-of-files` does.
 
 CI requires an exact match on Linux and Windows, so a change to the calls, bytes or rows of an action updates both platforms' budgets in the same PR. To write the budgets from a run, set `FLAREFS_BENCH_UPDATE=1`, then review the diff.
 
