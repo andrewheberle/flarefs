@@ -2859,6 +2859,40 @@ func TestSharedLimitMakesRoomOnAFullDisk(t *testing.T) {
 	}
 }
 
+// TestSharedLimitMakesRoomPastAnothersStuckFile checks that a file that can't
+// be removed, in one Store, doesn't keep the others that share its limit from
+// making room.
+func TestSharedLimitMakesRoomPastAnothersStuckFile(t *testing.T) {
+	const size, sealed = 1 << 20, 1<<20 + sealOverhead
+	d := useFaultyDisk(t)
+	l := newLimit(t, 1<<30)
+	a, b := joinLimit(t, l, t.TempDir(), 1), joinLimit(t, l, t.TempDir(), 2)
+	stuck := putNumbered(t, a, 0, size)
+	var held [][32]byte
+	for i := range 69 {
+		held = append(held, putNumbered(t, b, 100+i, size))
+	}
+	// No system removes a folder that isn't empty.
+	if err := os.Remove(a.fileOf(stuck)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(a.fileOf(stuck), "in the way"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	d.failUnless(errDiskFull, func(n int) bool { return a.Stats().Used+b.Stats().Used+int64(n) <= 70*sealed })
+	if added := putNumbered(t, b, 200, size); !b.Has(added) {
+		t.Error("the new chunk isn't cached")
+	}
+	if !a.Has(stuck) || a.Stats().Used != sealed {
+		t.Error("the chunk whose file couldn't be removed isn't counted any more")
+	}
+	for i, h := range held {
+		if got, want := b.Has(h), i >= 2; got != want {
+			t.Errorf("chunk %d: cached %t, want %t", i, got, want)
+		}
+	}
+}
+
 // TestSharedLimitConcurrently reads and writes several Stores that share a
 // limit too small for them at once, while another joins and leaves. It's for
 // the race detector, and checks that every read is right and that the Stores
@@ -2892,7 +2926,11 @@ func TestSharedLimitConcurrently(t *testing.T) {
 	}
 	// Windows refuses to remove or replace a file while a read has it open, so
 	// there an evicted chunk's file can stay, and a write can fail.
-	strict := runtime.GOOS != "windows"
+	// It says so with ERROR_ACCESS_DENIED or ERROR_SHARING_VIOLATION.
+	windows := runtime.GOOS == "windows"
+	inUse := func(err error) bool {
+		return windows && (errors.Is(err, syscall.Errno(5)) || errors.Is(err, syscall.Errno(32)))
+	}
 	var wg sync.WaitGroup
 	for i, s := range stores {
 		for w := range 3 {
@@ -2903,13 +2941,13 @@ func TestSharedLimitConcurrently(t *testing.T) {
 					e, want := extents[n], chunks[n]
 					switch w {
 					case 0:
-						if err := s.Put(e.Hash, want); err != nil && strict {
+						if err := s.Put(e.Hash, want); err != nil && !inUse(err) {
 							t.Errorf("putting chunk %d: %v", n, err)
 						}
 					case 1:
 						// Evicted twice while it was being read is no fault.
 						if _, err := s.ReadAt(t.Context(), e, got, 0); err != nil {
-							if strict && !strings.Contains(err.Error(), "keeps being evicted") {
+							if !inUse(err) && !strings.Contains(err.Error(), "keeps being evicted") {
 								t.Errorf("reading chunk %d: %v", n, err)
 							}
 						} else if !bytes.Equal(got, want) {
@@ -2918,7 +2956,7 @@ func TestSharedLimitConcurrently(t *testing.T) {
 					case 2:
 						if b, err := s.Read(t.Context(), e.Hash); err == nil && !bytes.Equal(b, want) {
 							t.Errorf("read the wrong bytes for chunk %d by its hash", n)
-						} else if err != nil && strict && !errors.Is(err, ErrNotCached) {
+						} else if err != nil && !inUse(err) && !errors.Is(err, ErrNotCached) {
 							t.Errorf("reading chunk %d by its hash: %v", n, err)
 						}
 					}
@@ -2948,7 +2986,7 @@ func TestSharedLimitConcurrently(t *testing.T) {
 		used += st.Used
 		// It can hold less: a chunk that two writers put at once, and that was
 		// evicted between them, is counted without its file until it's read.
-		if _, onDisk := filesIn(t, dirs[i]); strict && onDisk > st.Used {
+		if _, onDisk := filesIn(t, dirs[i]); !windows && onDisk > st.Used {
 			t.Errorf("Store %d counts %d bytes, but its folder holds %d", i, st.Used, onDisk)
 		}
 		if st.Damaged != 0 {

@@ -106,6 +106,11 @@ const roomBeyond = 8 << 10
 // disk: the smallest --cache-size.
 const roomFloor = 64 << 20
 
+// stuckTries is how many files that can't be removed are passed over to make
+// room under a shared limit, so a disk that removes nothing doesn't hold up
+// every Store while each file is tried.
+const stuckTries = 16
+
 // uncachedMessage is the warning docs/using.md tells users to look for.
 const uncachedMessage = "file content can't be cached on this machine, so it may be downloaded each time it's read: check the disk that holds the cache folder"
 
@@ -851,7 +856,11 @@ func (s *Store) Cached(ctx context.Context, hash [32]byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	name := k.name(hash)
+	return s.cachedNamed(ctx, k, k.name(hash), hash)
+}
+
+// cachedNamed is Cached for the chunk k names name.
+func (s *Store) cachedNamed(ctx context.Context, k *sealer, name, hash [32]byte) ([]byte, error) {
 	s.mu.Lock()
 	el, ok := s.byName[name]
 	inMemory, uncached := s.uncached(name)
@@ -880,18 +889,20 @@ func (s *Store) Cached(ctx context.Context, hash [32]byte) ([]byte, error) {
 // Read returns a chunk the cache holds, for a reader that knows only its
 // hash, as a request to a Shared cache does (#152). It's Cached, but counts
 // as a read: the chunk becomes the last to be dropped, and a hit is counted. A
-// miss isn't, as nothing was downloaded.
+// miss isn't, as nothing was downloaded. As with Cached, any other failure to
+// read the file is returned, and the chunk kept, as it says nothing about what
+// the file holds.
 func (s *Store) Read(ctx context.Context, hash [32]byte) ([]byte, error) {
 	k, err := s.key()
 	if err != nil {
 		return nil, err
 	}
-	b, err := s.Cached(ctx, hash)
+	name := k.name(hash)
+	b, err := s.cachedNamed(ctx, k, name, hash)
 	if err != nil {
 		return nil, err
 	}
 	s.hits.Add(1)
-	name := k.name(hash)
 	var stale bool
 	s.mu.Lock()
 	if el, ok := s.byName[name]; ok {
@@ -1210,32 +1221,43 @@ func (s *Store) write(ctx context.Context, k *sealer, name, hash [32]byte, b []b
 // makeRoom drops the pool's least recently read chunks until at least need
 // bytes are freed, or dropping another would take it below roomFloor. It reports
 // whether it freed any. It stops at a file it can't remove, such as one that's
-// open on Windows, and returns why: that chunk stays cached.
+// open on Windows, and returns why: that chunk stays cached. Under a shared
+// limit it passes over up to stuckTries of them first, so one Store's file
+// doesn't keep the others from making room.
 func (p *pool) makeRoom(need int64) (bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	var freed int64
-	for freed < need {
-		el := p.lru.Back()
-		if el == nil {
-			break
-		}
+	var stuck int
+	var why error
+	for el := p.lru.Back(); el != nil && freed < need; {
 		c := el.Value.(*chunk)
 		if p.total-c.size < roomFloor {
 			break
 		}
 		err := os.Remove(c.store.path(c.name))
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return freed > 0, fmt.Errorf("making room for it: %w", err)
+			why = fmt.Errorf("making room for it: %w", err)
+			if stuck++; !p.shared || stuck > stuckTries {
+				break
+			}
+			el = el.Prev()
+			continue
 		}
+		// Before forget takes el out of the list.
+		next := el.Prev()
 		c.store.forget(el)
 		c.store.evictions.Add(1)
 		// A file that had already gone frees nothing.
 		if err == nil {
 			freed += c.size
 		}
+		el = next
 	}
-	return freed > 0, nil
+	if freed >= need {
+		why = nil
+	}
+	return freed > 0, why
 }
 
 // warnUncached logs that a chunk couldn't be cached, for the reason err gives,
