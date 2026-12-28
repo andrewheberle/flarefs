@@ -925,3 +925,86 @@ func TestLateWritesStopCountingOnceLeft(t *testing.T) {
 		})
 	}
 }
+
+// TestDeletionCalledOff deletes a file with space set aside for it, which
+// another Session has open, and that Session calls the deletion off. The file
+// stays in the Used space throughout, so what's set aside counts only past its
+// size, however this machine hears of it.
+func TestDeletionCalledOff(t *testing.T) {
+	calledOff := func(s *server) *flarefsv1.Change {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.files[3].deletePending = false
+		return &flarefsv1.Change{Id: 3, Parent: 2, Kind: flarefsv1.ChangeKind_CHANGE_KIND_INFO, Entry: s.entry(3)}
+	}
+	cleanup := func(t *testing.T, h vfs.Handle) {
+		t.Helper()
+		if err := h.Cleanup(t.Context(), true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tests := []struct {
+		name string
+		do   func(t *testing.T, v *Volume, s *server, h vfs.Handle)
+	}{
+		{"not yet", func(t *testing.T, _ *Volume, _ *server, h vfs.Handle) { cleanup(t, h) }},
+		{"the push comes after the close", func(t *testing.T, v *Volume, s *server, h vfs.Handle) {
+			cleanup(t, h)
+			v.Apply([]*flarefsv1.Change{calledOff(s)})
+		}},
+		{"the push comes just before the close", func(t *testing.T, v *Volume, s *server, h vfs.Handle) {
+			v.Apply([]*flarefsv1.Change{calledOff(s)})
+			cleanup(t, h)
+		}},
+		{"a reconnect that can't catch up misses the push", func(t *testing.T, v *Volume, s *server, h vfs.Handle) {
+			cleanup(t, h)
+			calledOff(s)
+			v.Hello(hello("one"))
+			tellUsage(v, s)
+			v.Reconnected(false)
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newServer() // a.txt holds 8 bytes
+			s.holdElsewhere(3)
+			v := testVolume(t, s, t.TempDir())
+			find(t, v, "Docs", "a.txt")
+			tellUsage(v, s)
+			req := classicWrite
+			req.Access.Delete = true
+			_, h, err := v.Open(t.Context(), req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := v.Allocate(t.Context(), 3, 50); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.SetDelete(t.Context(), true); err != nil {
+				t.Fatal(err)
+			}
+			tt.do(t, v, s, h)
+			if got := v.Space().Free; got != 38 {
+				t.Errorf("%d bytes free, want 38: 20 used, and 42 set aside past the file's 8", got)
+			}
+			_, other, err := v.Create(t.Context(), 2, "b.txt", vfs.CreateOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = other.Close() }()
+			if _, err := other.WriteAt(t.Context(), bytes.Repeat([]byte("o"), 38), 0); err != nil {
+				t.Errorf("a write to another file, of what's free: %v", err)
+			}
+			if err := other.Truncate(t.Context(), 0); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.Close(); err != nil {
+				t.Fatal(err)
+			}
+			v.Deallocate(3)
+			if got := v.Space().Free; got != 80 {
+				t.Errorf("after the last close, %d bytes free, want 80", got)
+			}
+		})
+	}
+}

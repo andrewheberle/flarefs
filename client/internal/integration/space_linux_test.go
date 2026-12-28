@@ -276,6 +276,47 @@ func TestFallocateKeepSizeHeldUntilTheLastClose(t *testing.T) {
 	}
 }
 
+// TestFallocateKeepSizeOfADeletedFile deletes a file that has space reserved
+// past its end while a program has it open. The server still counts the file,
+// so only what's reserved past its size counts here, and another file's write
+// that fits succeeds (#947).
+func TestFallocateKeepSizeOfADeletedFile(t *testing.T) {
+	const size, reserved, otherSize = 92 << 10, 120 << 10, 100 << 10
+	m := startMountOf(t, smallVolume, "")
+	path, other := m.path("fallocate-deleted.bin"), m.path("fallocate-beside.bin")
+	t.Cleanup(func() {
+		_ = os.Remove(path)
+		_ = os.Remove(other)
+	})
+	waitForFree(t, m.dir, smallVolumeSize)
+	if err := writeFile(path, randomBytes(size)); err != nil {
+		t.Fatal(err)
+	}
+	waitForFree(t, m.dir, smallVolumeSize-size)
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	if err := syscall.Fallocate(int(f.Fd()), fallocKeepSize, 0, reserved); err != nil {
+		t.Fatalf("fallocate: %v", err)
+	}
+	waitForFree(t, m.dir, smallVolumeSize-reserved)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, free := statSpace(t, m.dir); free != smallVolumeSize-reserved {
+		t.Errorf("%d bytes free once deleted, want %d as before", free, smallVolumeSize-reserved)
+	}
+	if err := writeFile(other, randomBytes(otherSize)); err != nil {
+		t.Errorf("writing another file into what's free: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	waitForFree(t, m.dir, smallVolumeSize-otherSize)
+}
+
 // TestFallocateKeepSizeWithoutAVolumeSize succeeds, and changes nothing.
 func TestFallocateKeepSizeWithoutAVolumeSize(t *testing.T) {
 	m := startMount(t, "")
