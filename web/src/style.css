@@ -73,6 +73,7 @@ h1 {
 }
 
 .signout button,
+.trouble button,
 .toolbar button,
 .uploads button,
 dialog button {
@@ -83,6 +84,12 @@ dialog button {
   border-radius: 6px;
   padding: 0.25rem 0.75rem;
   cursor: pointer;
+}
+
+/* The technical reason that something failed, for someone to pass on. */
+.support {
+  color: var(--muted);
+  font-size: 0.87rem;
 }
 
 .volumes {
@@ -148,6 +155,7 @@ dialog button.danger {
   color: var(--danger);
 }
 
+.trouble button[aria-disabled="true"],
 .toolbar button[aria-disabled="true"],
 dialog button[aria-disabled="true"],
 dialog button:disabled {

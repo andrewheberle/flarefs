@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { SignedOut, fetchAccount, parseAccount, parseRenewal, renewSession, signInHref } from "../src/api";
+import { RequestFailed, SignedOut, fetchAccount, parseAccount, parseRenewal, renewSession, signInHref } from "../src/api";
 
 describe("parseAccount", () => {
   it("accepts the Worker's answer", () => {
@@ -34,9 +34,26 @@ describe("fetchAccount", () => {
     await expect(fetchAccount(fetcher)).rejects.toBeInstanceOf(SignedOut);
   });
 
-  it("throws when the Worker refuses", async () => {
-    const fetcher = (): Promise<Response> => Promise.resolve(new Response("no", { status: 403 }));
-    await expect(fetchAccount(fetcher)).rejects.toThrow("403");
+  /** An answer cut off partway through its body. */
+  const cutOff = (): Response =>
+    new Response(
+      new ReadableStream({
+        start: (controller) => {
+          controller.error(new TypeError("network error"));
+        },
+      }),
+    );
+
+  it.each([
+    { name: "an error's status", answer: () => Promise.resolve(new Response("no", { status: 500 })), fault: { kind: "status", status: 500 } },
+    { name: "no answer", answer: () => Promise.reject(new TypeError("Failed to fetch")), fault: { kind: "no-answer" } },
+    { name: "an answer cut off", answer: () => Promise.resolve(cutOff()), fault: { kind: "no-answer" } },
+    { name: "an answer that isn't JSON", answer: () => Promise.resolve(new Response("<html>")), fault: { kind: "unexpected-answer" } },
+    { name: "an answer of another shape", answer: () => Promise.resolve(Response.json({ volumes: [] })), fault: { kind: "unexpected-answer" } },
+  ])("throws RequestFailed with $name", async ({ answer, fault }) => {
+    const failure = await fetchAccount(answer).catch((err: unknown) => err);
+    expect(failure).toBeInstanceOf(RequestFailed);
+    expect(failure).toMatchObject({ fault });
   });
 });
 
@@ -79,7 +96,7 @@ describe("renewSession", () => {
 
   it("answers unavailable when the request fails", async () => {
     const fetcher = (): Promise<Response> => Promise.reject(new TypeError("Failed to fetch"));
-    await expect(renewSession("dev", "s1", fetcher)).resolves.toMatchObject({ kind: "unavailable", reason: "Failed to fetch" });
+    await expect(renewSession("dev", "s1", fetcher)).resolves.toMatchObject({ kind: "unavailable", failure: { fault: { kind: "no-answer" } } });
   });
 });
 

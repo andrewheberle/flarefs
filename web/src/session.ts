@@ -14,7 +14,7 @@ import {
   type LookupResult,
   type Reply,
 } from "./gen/flarefs/v1/flarefs_pb";
-import { SignedOut } from "./api";
+import { SignedOut, type RequestFailed } from "./api";
 import type { Piece } from "./chunker";
 
 /** The protocol version the app speaks. */
@@ -35,7 +35,7 @@ export type Renewal =
   /** The Session has gone, or the Volume refused to renew it and closed it. */
   | { readonly kind: "ended" }
   /** It couldn't be asked, or couldn't answer, for a reason that may pass: try again after `retryMs`. */
-  | { readonly kind: "unavailable"; readonly reason: string; readonly retryMs: number };
+  | { readonly kind: "unavailable"; readonly failure: RequestFailed; readonly retryMs: number };
 
 /** Asks the Worker to renew the sign-in of the Session with ID `session`. */
 export type Renewer = (session: string) => Promise<Renewal>;
@@ -120,7 +120,10 @@ export class Disconnected extends Error {
   override readonly name = "Disconnected";
 }
 
-/** A call wasn't sent, as the sign-in had expired and couldn't be renewed, though the connection is up. */
+/**
+ * A call wasn't sent, as the sign-in had expired and couldn't be renewed,
+ * though the connection is up. Its cause is the {@link RequestFailed}.
+ */
 export class NotRenewed extends Disconnected {}
 
 /** The parts of a browser WebSocket a {@link WebSocketSession} uses. */
@@ -573,7 +576,7 @@ export class WebSocketSession implements VolumeSession {
         this.close();
         throw new Disconnected("the Session's sign-in couldn't be renewed");
       case "unavailable":
-        throw new NotRenewed(`the Session's sign-in couldn't be renewed: ${renewal.reason}`);
+        throw new NotRenewed(`the Session's sign-in couldn't be renewed: ${renewal.failure.message}`, { cause: renewal.failure });
       default: {
         const unhandled: never = renewal;
         throw new Error(`unhandled renewal ${JSON.stringify(unhandled)}`);

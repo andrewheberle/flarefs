@@ -100,6 +100,38 @@ export async function troubleReading(
   };
 }
 
+/**
+ * Puts the page's Session through the test, and decides what becomes of its
+ * Lookups of a path that ends in `name`, in turn: refused with a code, or held
+ * back until the returned function is called. The rest go through.
+ */
+export async function troubleListing(page: Page, name: string, fates: readonly (Code | "held")[]): Promise<() => Promise<void>> {
+  const left = [...fates];
+  let late: (() => void) | null = null;
+  await page.routeWebSocket(/\/session$/, (ws) => {
+    const server = ws.connectToServer();
+    ws.onMessage((message) => {
+      const { id, call } = typeof message === "string" ? { id: 0n, call: { case: undefined } } : fromBinary(ClientMessageSchema, message);
+      const fate = call.case === "lookup" && call.value.path.at(-1) === name ? left.shift() : undefined;
+      if (fate === undefined) {
+        server.send(message);
+      } else if (fate === "held") {
+        late = () => {
+          server.send(message);
+        };
+      } else {
+        const reply = { id, result: { case: "error" as const, value: { code: fate, detail: "refused by the test" } } };
+        ws.send(Buffer.from(toBinary(ServerMessageSchema, create(ServerMessageSchema, { kind: { case: "reply", value: reply } }))));
+      }
+    });
+  });
+  return async () => {
+    await expect.poll(() => late !== null).toBe(true);
+    late?.();
+    late = null;
+  };
+}
+
 /** Keeps the page from reconnecting, until the returned function is called. */
 export async function stayDown(page: Page): Promise<() => Promise<void>> {
   await page.route(/\/api\/volumes$/, (route) => route.abort());

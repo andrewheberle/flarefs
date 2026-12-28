@@ -1,6 +1,6 @@
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { SignedOut } from "../src/api";
+import { RequestFailed, SignedOut } from "../src/api";
 import {
   ChangeKind,
   ChangesSchema,
@@ -571,7 +571,7 @@ describe("renewing a WebSocketSession's sign-in (ADR 0041)", () => {
 
   it("still sends a call within the margin when the renewal may pass, until the sign-in expires", async () => {
     vi.useFakeTimers({ toFake: ["Date"], now: 1_000_000_000 });
-    const r = renewer({ kind: "unavailable", reason: "the server answered 503", retryMs: 30_000 });
+    const r = renewer({ kind: "unavailable", failure: new RequestFailed({ kind: "status", status: 503 }), retryMs: 30_000 });
     const session = await openedWith(new FakeSocket(renewingServer(Date.now() + 60_000)), r.renew);
     await expect(session.lookup(["a"])).resolves.toMatchObject({ entry: { name: "a" } });
     vi.setSystemTime(Date.now() + 60_000);
@@ -591,7 +591,7 @@ describe("renewing a WebSocketSession's sign-in (ADR 0041)", () => {
 
   it("keeps its Session open when the renewal may pass", async () => {
     const socket = new FakeSocket(renewingServer(Date.now() + 3_600_000));
-    const session = await openedWith(socket, renewer({ kind: "unavailable", reason: "503", retryMs: 30_000 }).renew);
+    const session = await openedWith(socket, renewer({ kind: "unavailable", failure: new RequestFailed({ kind: "status", status: 503 }), retryMs: 30_000 }).renew);
     await expect(session.renew()).rejects.toBeInstanceOf(Disconnected);
     expect(socket.closed).toBe(false);
   });

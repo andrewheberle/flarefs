@@ -4,6 +4,7 @@ import { SignedOut, fetchAccount, renewSession, signIn, type Account } from "./a
 import { chunkStore } from "./chunkstore";
 import { DeleteDialog, MoveDialog, NewFolderDialog, RenameDialog, type Through } from "./dialogs";
 import { bringsFiles, droppedFiles } from "./drop";
+import { faultOf, reasonFor, type Fault } from "./fault";
 import { focusHeading, useFocusLost } from "./focus";
 import { Folder, type FolderState } from "./folder";
 import { formatSize, formatTime } from "./format";
@@ -116,22 +117,40 @@ function placeOf(state: unknown): number {
   return typeof state === "number" ? state : 0;
 }
 
+/** How the start page stands. */
+type Start =
+  /** With whether it's because the user chose to try again. */
+  | { readonly status: "loading"; readonly retrying: boolean }
+  | { readonly status: "failed"; readonly fault: Fault }
+  | { readonly status: "ready"; readonly account: Account };
+
 /** The Volumes the user may use. */
 function StartPage({ navigate }: { readonly navigate: Navigate }): JSX.Element {
-  const [account, setAccount] = useState<Account | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [start, setStart] = useState<Start>({ status: "loading", retrying: false });
+  const load = (): void => {
+    fetchAccount().then(
+      (account) => {
+        setStart({ status: "ready", account });
+      },
+      (err: unknown) => {
+        if (err instanceof SignedOut) {
+          signIn();
+          return;
+        }
+        setStart({ status: "failed", fault: faultOf(err) });
+      },
+    );
+  };
   useEffect(() => {
     document.title = "FlareFS";
-    fetchAccount().then(setAccount, (err: unknown) => {
-      if (err instanceof SignedOut) {
-        signIn();
-        return;
-      }
-      setError(err instanceof Error ? err.message : String(err));
-    });
+    load();
   }, []);
-  const loading = account === null && error === null;
+  const account = start.status === "ready" ? start.account : null;
+  const loading = start.status === "loading";
+  const retrying = loading && start.retrying;
   const lasting = useLasting(loading ? "account" : null);
+  // Try again goes once the Volumes are there.
+  useFocusLost(".trouble", focusHeading);
 
   return (
     <main>
@@ -147,9 +166,19 @@ function StartPage({ navigate }: { readonly navigate: Navigate }): JSX.Element {
         )}
       </header>
       <Status waiting={loading ? "Loading…" : null} lasting={lasting} />
-      {error !== null ? (
-        <p role="alert">Couldn't load your Volumes: {error}</p>
-      ) : account === null ? null : account.volumes.length === 0 ? (
+      {account === null ? (
+        start.status === "failed" || retrying ? (
+          <Trouble
+            message="Your Volumes couldn't be loaded. Try again in a minute."
+            reason={start.status === "failed" ? reasonFor(start.fault, "loading the Volumes") : null}
+            off={retrying}
+            onRetry={() => {
+              setStart({ status: "loading", retrying: true });
+              load();
+            }}
+          />
+        ) : null
+      ) : account.volumes.length === 0 ? (
         <p>No Volumes are on the web for {account.email}.</p>
       ) : (
         <ul class="volumes">
@@ -163,6 +192,43 @@ function StartPage({ navigate }: { readonly navigate: Navigate }): JSX.Element {
         </ul>
       )}
     </main>
+  );
+}
+
+/**
+ * Says that something couldn't be loaded, and offers to try again. The button
+ * stays while it does, so that it keeps the focus if that fails too.
+ */
+function Trouble({
+  message,
+  reason,
+  off,
+  onRetry,
+}: {
+  readonly message: string;
+  /** The technical reason, or `null` while it's being tried again, when the message goes too. */
+  readonly reason: string | null;
+  /** Whether trying again is off for now, as it's under way or the connection is down. */
+  readonly off: boolean;
+  readonly onRetry: () => void;
+}): JSX.Element {
+  return (
+    <div class="trouble">
+      {/* Goes and comes back with each try, so that it's announced each time. */}
+      {reason === null ? null : <p role="alert">{message}</p>}
+      <button
+        type="button"
+        aria-disabled={off}
+        onClick={() => {
+          if (!off) {
+            onRetry();
+          }
+        }}
+      >
+        Try again
+      </button>
+      {reason === null ? null : <p class="support">{reason}</p>}
+    </div>
   );
 }
 
@@ -196,14 +262,17 @@ function Status({
 /** How long to wait before each reconnect, in turn, then the last again. */
 const RECONNECT_DELAYS_MS = [1_000, 2_000, 5_000, 10_000, 30_000];
 
+/** Why the page isn't connected: its connection dropped, or why it couldn't connect. */
+type Lost = "dropped" | Fault;
+
 /** A connection to a Volume's Session, as the page shows it. */
 type Connection =
   /** The Volume isn't one the user may use from the web. */
   | { readonly status: "unavailable" }
   /** With why the last attempt failed, or the connection before it dropped, if one did. */
-  | { readonly status: "connecting"; readonly reason: string | null }
+  | { readonly status: "connecting"; readonly reason: Lost | null }
   | { readonly status: "connected"; readonly session: WebSocketSession }
-  | { readonly status: "waiting"; readonly reason: string };
+  | { readonly status: "waiting"; readonly reason: Lost };
 
 /**
  * A Volume's folder, over a Session that reconnects when it drops. The folder
@@ -329,7 +398,7 @@ function VolumePage({
       socket?.close();
     };
     // Why the page isn't connected, once it has tried.
-    let reason: string | null = null;
+    let reason: Lost | null = null;
     const connect = (): void => {
       setConnection({ status: "connecting", reason });
       // The WebSocket can't say why it was refused, so check first that the
@@ -358,7 +427,7 @@ function VolumePage({
             signIn();
             return;
           }
-          retry(err instanceof Error ? err.message : String(err));
+          retry(faultOf(err));
         },
       );
     };
@@ -392,7 +461,7 @@ function VolumePage({
             dropped = s.resumable;
             uploads.connect(null);
             if (!stopped) {
-              retry("The connection dropped.");
+              retry("dropped");
             }
           });
           const show = (): void => {
@@ -429,12 +498,12 @@ function VolumePage({
         },
         (err: unknown) => {
           if (!stopped) {
-            retry(err instanceof Error ? err.message : String(err));
+            retry(faultOf(err));
           }
         },
       );
     };
-    const retry = (why: string): void => {
+    const retry = (why: Lost): void => {
       reason = why;
       setConnection({ status: "waiting", reason: why });
       timer = setTimeout(connect, RECONNECT_DELAYS_MS[Math.min(attempt, RECONNECT_DELAYS_MS.length - 1)]);
@@ -450,7 +519,7 @@ function VolumePage({
 
   // The folder's view keeps the focus while it's here. It goes when someone
   // else signs in, or the Volume is no longer one the user may use.
-  useFocusLost(".toolbar, .listing, dialog", focusHeading);
+  useFocusLost(".toolbar, .listing, .trouble, dialog", focusHeading);
 
   // Until there's a folder to show, why the page isn't connected, if it has
   // tried. The same between one attempt and the next, so that it's said once.
@@ -494,7 +563,7 @@ function VolumePage({
       </nav>
       <Status waiting={waiting} lasting={lasting}>
         {failing !== null ? (
-          <p>{failing} Reconnecting…</p>
+          <p>{failing === "dropped" ? "The connection dropped." : "This Volume couldn't be opened."} Reconnecting…</p>
         ) : down ? (
           <p class="notice">
             <strong>The connection dropped.</strong> Reconnecting…
@@ -506,6 +575,7 @@ function VolumePage({
           <p class="hidden">{CONNECTED}</p>
         ) : null}
       </Status>
+      {failing === null || failing === "dropped" ? null : <p class="support">{reasonFor(failing, "connecting to a Volume")}</p>}
       {connection.status === "unavailable" ? (
         <p role="alert">This Volume doesn't exist, or isn't on the web for you.</p>
       ) : shownTo !== null ? (
@@ -545,6 +615,8 @@ type Standing = "loading" | "settled" | "down" | "down-listed";
 interface Listing {
   readonly state: FolderState;
   readonly readOn: WebSocketSession | null;
+  /** Whether it's being read because the user chose to try again. */
+  readonly retrying?: boolean;
 }
 
 const UNREAD: Listing = { state: { status: "loading" }, readOn: null };
@@ -585,7 +657,9 @@ function FolderView({
   readonly upload: (folder: readonly string[], files: readonly File[]) => void;
 }): JSX.Element {
   // What's shown, and the Session it was read on: `null` until it's read.
-  const [{ state, readOn }, setListing] = useState<Listing>(UNREAD);
+  const [{ state, readOn, retrying = false }, setListing] = useState<Listing>(UNREAD);
+  // Counts the times the user has tried again to read a folder.
+  const [tries, setTries] = useState(0);
   const [sort, setSort] = useState<Sort>({ key: "name", descending: false });
   const [selected, setSelected] = useState<ReadonlySet<bigint>>(new Set());
   const key = path.join("/");
@@ -629,7 +703,7 @@ function FolderView({
     };
     // The path's joined form stands for the path, which is a new array on
     // each render.
-  }, [session, key, reloads]);
+  }, [session, key, reloads, tries]);
   // The connection is down, or is back and the listing isn't up to date yet.
   const down = session === null || (readOn !== null && readOn !== session);
   const standing: Standing = down ? (state.status === "ready" ? "down-listed" : "down") : state.status === "loading" ? "loading" : "settled";
@@ -726,8 +800,8 @@ function FolderView({
     }
   };
   // A row takes the focus with it when it goes, and so do the toolbar's
-  // buttons for what's selected.
-  useFocusLost(".toolbar, .listing", (had) => {
+  // buttons for what's selected. Try again goes once there's a listing.
+  useFocusLost(".toolbar, .listing, .trouble", (had) => {
     const id = had.closest<HTMLElement>("tr[data-id]")?.dataset.id;
     focusNear(id === undefined ? lastShown.current.picked.at(-1) : lastShown.current.entries.find((e) => e.id.toString() === id));
   });
@@ -778,15 +852,31 @@ function FolderView({
     </>
   );
 
+  const trouble = (fault: Fault | null): JSX.Element => (
+    <Trouble
+      message="This folder couldn't be listed. Try again in a minute."
+      reason={fault === null ? null : reasonFor(fault, "listing a folder")}
+      // Once the connection is back, the folder is read again anyway.
+      off={down || retrying}
+      onRetry={() => {
+        setListing({ ...UNREAD, retrying: true });
+        setTries((n) => n + 1);
+      }}
+    />
+  );
+
   switch (state.status) {
     case "loading":
+      if (retrying) {
+        return page(trouble(null));
+      }
       // The page says so with its status messages, unless they say that the
       // connection is down.
       return page(down ? <p>Loading…</p> : null);
     case "missing":
       return page(<p role="alert">This folder doesn't exist, or has been moved or deleted.</p>);
     case "failed":
-      return page(<p role="alert">Couldn't list this folder: {state.error}</p>);
+      return page(trouble(state.fault));
     case "ready":
       break;
     default: {
