@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -140,6 +142,82 @@ func TestWriteReportSaysWhatDidNotOverlap(t *testing.T) {
 	}
 	if want := "  didn't overlap: run 1, list, line 28 (list): the background had already ended"; !strings.Contains(out.String(), want) {
 		t.Errorf("the report lacks %q:\n%s", want, out.String())
+	}
+}
+
+func TestWriteReportSaysRowsWereNotChecked(t *testing.T) {
+	budget, err := scenario.LoadBudget("create-rename-delete")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &scenario.Result{Scenario: "create-rename-delete", Cache: "warm", Runs: 1}
+	for _, name := range []string{"create", "rename", "delete"} {
+		c := scenario.Counts{}
+		for k, n := range budget {
+			if k.Action == name && k.Platform == runtime.GOOS && k.Session == "a" {
+				c[k.Counter] = n
+			}
+		}
+		r.Actions = append(r.Actions, scenario.ActionResult{Name: name, Counts: map[string]scenario.Counts{"a": c}, TimesMS: []float64{1}})
+	}
+	var out strings.Builder
+	if err := writeReport(&out, r); err != nil {
+		t.Fatal(err)
+	}
+	if want := "  not checked: the rows the server read and wrote"; !strings.Contains(out.String(), want) {
+		t.Errorf("the report lacks %q:\n%s", want, out.String())
+	}
+	if strings.Contains(out.String(), "differs from the budget") {
+		t.Errorf("the report has a mismatch for what a real mount can't count:\n%s", out.String())
+	}
+}
+
+// TestBudgetWritesAnotherPlatforms checks that budget writes the platform
+// the results are of, and leaves the others' lines alone.
+func TestBudgetWritesAnotherPlatforms(t *testing.T) {
+	results := func(varied map[string]bool) string {
+		path := filepath.Join(t.TempDir(), "results.json")
+		r := scenario.Results{Platform: "windows", Scenarios: []*scenario.Result{{Scenario: "create-rename-delete", Actions: []scenario.ActionResult{{
+			Name:   "create",
+			Counts: map[string]scenario.Counts{"a": {"open": 9, "fs/Create": 3}, scenario.Volume: {"rows_read": 70}},
+			Varied: varied,
+		}}}}}
+		if err := r.WriteFile(path); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	dir := t.TempDir()
+	if err := run(t.Context(), []string{"budget", "-dir", dir, results(nil)}, io.Discard, io.Discard); err != nil {
+		t.Fatalf("budget = %v", err)
+	}
+	f, err := os.Open(filepath.Join(dir, "create-rename-delete.budget"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	got, err := scenario.ParseBudget(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := scenario.LoadBudget("create-rename-delete")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k := range want {
+		if k.Platform == "windows" {
+			delete(want, k)
+		}
+	}
+	want[scenario.BudgetKey{Action: "create", Platform: "windows", Session: "a", Counter: "open"}] = 9
+	want[scenario.BudgetKey{Action: "create", Platform: "windows", Session: scenario.Volume, Counter: "rows_read"}] = 70
+	if !maps.Equal(got, want) {
+		t.Errorf("the budget is %v, want %v", got, want)
+	}
+
+	err = run(t.Context(), []string{"budget", "-dir", t.TempDir(), results(map[string]bool{"a": true})}, io.Discard, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "differed between runs") {
+		t.Errorf("budget = %v, want a refusal of counts that varied", err)
 	}
 }
 

@@ -1,10 +1,16 @@
-# Server calls and chunk transfers in one run of each action, by platform
-# and Session, as the scenario suite counts them. Counters not listed are
-# zero. Update it with the suite, rather than by hand (scenarios/README.md).
+# What one run of each action costs, by platform and Session, as the
+# scenario suite counts it: server calls, chunk transfers and their bytes.
+# The rows the server read and wrote are for the whole Volume. Counters not
+# listed are zero. Update it with the suite, rather than by hand
+# (scenarios/README.md).
 # action platform session counter count
 fill linux a open 1
+fill linux volume rows_read 18
+fill linux volume rows_written 4
 fill windows a open 1
 close linux a commit 1
 close linux a release 1
+close linux volume rows_read 35
+close linux volume rows_written 7
 close windows a commit 1
 close windows a release 1

@@ -2,10 +2,13 @@ package scenario
 
 import (
 	"bufio"
+	"bytes"
 	"cmp"
 	"fmt"
 	"io"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,7 +19,8 @@ import (
 // expected to be zero.
 type Budget map[BudgetKey]int64
 
-// BudgetKey says which count a budget line is for.
+// BudgetKey says which count a budget line is for. Session is Volume for the
+// rows the server read and wrote.
 type BudgetKey struct {
 	Action, Platform, Session, Counter string
 }
@@ -60,25 +64,61 @@ type Mismatch struct {
 	// Varied says the count wasn't the same in every run, so there's no
 	// one count to compare.
 	Varied bool
+	// Missing says what the budget has no lines for on Platform, though the
+	// run counted it, as in a budget from before the suite did.
+	Missing, Platform string
 }
 
 func (m Mismatch) String() string {
-	if m.Varied {
-		return fmt.Sprintf("%s: Session %s's counts differed between runs, so they can't be checked against the budget", m.Action, m.Session)
+	if m.Missing != "" {
+		return fmt.Sprintf("the budget has no lines for the %s on %s: write them with FLAREFS_BENCH_UPDATE=1, or with flarefs-bench budget from CI's results file (client/internal/scenario/scenarios/README.md)", m.Missing, m.Platform)
 	}
-	return fmt.Sprintf("%s: Session %s's %s: the budget is %d, the run made %d", m.Action, m.Session, m.Counter, m.Budget, m.Made)
+	whose := "Session " + m.Session
+	if m.Session == Volume {
+		whose = "the Volume"
+	}
+	if m.Varied {
+		return fmt.Sprintf("%s: %s's counts differed between runs, so they can't be checked against the budget", m.Action, whose)
+	}
+	return fmt.Sprintf("%s: %s's %s: the budget is %d, the run made %d", m.Action, whose, m.Counter, m.Budget, m.Made)
 }
+
+// has reports whether b has a line for platform that match accepts.
+func (b Budget) has(platform string, match func(BudgetKey) bool) bool {
+	for k := range b {
+		if k.Platform == platform && match(k) {
+			return true
+		}
+	}
+	return false
+}
+
+// isRows and isBytes report whether k is for what budgets didn't always have.
+func isRows(k BudgetKey) bool  { return k.Session == Volume }
+func isBytes(k BudgetKey) bool { return strings.HasSuffix(k.Counter, bytesSuffix) }
 
 // Check compares a scenario's result on platform with the budget. A
 // scenario with no counts, run against a plain folder, has nothing to
-// check.
+// check, nor do the rows of a run that couldn't count them.
 func (b Budget) Check(platform string, r *Result) []Mismatch {
 	var out []Mismatch
+	noRows := r.RowsCounted() && !b.has(platform, isRows)
+	if noRows {
+		out = append(out, Mismatch{Missing: "rows read and written", Platform: platform})
+	}
+	noBytes := !b.has(platform, isBytes) &&
+		b.has(platform, func(k BudgetKey) bool { return k.Counter == "upload" || k.Counter == "download" })
+	if noBytes {
+		out = append(out, Mismatch{Missing: "bytes sent", Platform: platform})
+	}
 	for _, a := range r.Actions {
 		if a.Counts == nil {
 			continue
 		}
 		for _, s := range slices.Sorted(maps.Keys(a.Counts)) {
+			if s == Volume && noRows {
+				continue
+			}
 			if a.Varied[s] {
 				out = append(out, Mismatch{Action: a.Name, Session: s, Varied: true})
 				continue
@@ -94,8 +134,8 @@ func (b Budget) Check(platform string, r *Result) []Mismatch {
 				}
 			}
 			for _, c := range slices.Sorted(maps.Keys(counters)) {
-				want := b[BudgetKey{a.Name, platform, s, c}]
-				if made[c] != want {
+				k := BudgetKey{a.Name, platform, s, c}
+				if want := b[k]; made[c] != want && !(noBytes && isBytes(k)) {
 					out = append(out, Mismatch{Action: a.Name, Session: s, Counter: c, Budget: want, Made: made[c]})
 				}
 			}
@@ -105,11 +145,12 @@ func (b Budget) Check(platform string, r *Result) []Mismatch {
 }
 
 // With returns a copy of b with platform's counts replaced by the
-// result's, for writing a budget from a run.
+// result's, for writing a budget from a run. It keeps the rows if the run
+// didn't count them.
 func (b Budget) With(platform string, r *Result) Budget {
 	out := Budget{}
 	for k, v := range b {
-		if k.Platform != platform {
+		if k.Platform != platform || isRows(k) && !r.RowsCounted() {
 			out[k] = v
 		}
 	}
@@ -124,9 +165,11 @@ func (b Budget) With(platform string, r *Result) Budget {
 }
 
 // BudgetHeader starts every budget file.
-const BudgetHeader = `# Server calls and chunk transfers in one run of each action, by platform
-# and Session, as the scenario suite counts them. Counters not listed are
-# zero. Update it with the suite, rather than by hand (scenarios/README.md).
+const BudgetHeader = `# What one run of each action costs, by platform and Session, as the
+# scenario suite counts it: server calls, chunk transfers and their bytes.
+# The rows the server read and wrote are for the whole Volume. Counters not
+# listed are zero. Update it with the suite, rather than by hand
+# (scenarios/README.md).
 # action platform session counter count
 `
 
@@ -151,6 +194,18 @@ func (b Budget) Write(w io.Writer, actions []string) error {
 		if _, err := fmt.Fprintf(w, "%s %s %s %s %d\n", k.Action, k.Platform, k.Session, k.Counter, b[k]); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// WriteFile writes b as sc's budget file in dir.
+func (b Budget) WriteFile(dir string, sc *Scenario) error {
+	var buf bytes.Buffer
+	if err := b.Write(&buf, sc.ActionNames()); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, BudgetFile(sc.Name)), buf.Bytes(), 0o644); err != nil {
+		return fmt.Errorf("writing the budget: %w", err)
 	}
 	return nil
 }

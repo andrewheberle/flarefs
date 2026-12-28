@@ -10,7 +10,8 @@
 // (flarefs mount --metrics-addr), which is where the counts come from.
 //
 // flarefs-bench convert turns a Process Monitor capture of Office into a
-// scenario file, flarefs-bench series turns a results file into the JSON
+// scenario file, flarefs-bench budget writes budgets from a results file,
+// flarefs-bench series turns a results file into the JSON
 // that bench-data's history of scenario times records, flarefs-bench
 // compare reports the actions whose times changed against main's latest
 // runs (#576), and flarefs-bench chart draws headline actions over time as
@@ -76,6 +77,7 @@ func parseFlags(args []string, stderr io.Writer) (*config, error) {
 	fs.Usage = func() {
 		_, _ = fmt.Fprint(stderr, `Usage: flarefs-bench -a MOUNT -a-metrics ADDR [flags]
        flarefs-bench convert [flags] CAPTURE.csv
+       flarefs-bench budget [flags] RESULTS.json
        flarefs-bench series [flags] RESULTS.json
        flarefs-bench compare [flags] DATA.js RESULTS-DIR
        flarefs-bench chart -platform linux|windows -actions A,B,... [flags] DATA.js
@@ -166,6 +168,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		switch args[0] {
 		case "convert":
 			return runConvert(args[1:], stdout, stderr)
+		case "budget":
+			return runBudget(args[1:], stdout, stderr)
 		case "series":
 			return runSeries(ctx, args[1:], stdout, stderr)
 		case "compare":
@@ -246,7 +250,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 
 // writeReport writes r, then the operations that didn't overlap their action's
 // background and the differences from the budget, neither of which is an
-// error.
+// error, and whether the budget's rows went unchecked.
 func writeReport(w io.Writer, r *scenario.Result) error {
 	if err := scenario.Report(w, r); err != nil {
 		return err
@@ -260,6 +264,9 @@ func writeReport(w io.Writer, r *scenario.Result) error {
 	}
 	for _, m := range budget.Check(runtime.GOOS, r) {
 		_, _ = fmt.Fprintf(w, "  differs from the budget: %s\n", m)
+	}
+	if !r.RowsCounted() {
+		_, _ = fmt.Fprintln(w, "  not checked: the rows the server read and wrote, which only the integration harness's server counts")
 	}
 	return nil
 }

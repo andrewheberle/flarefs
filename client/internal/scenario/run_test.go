@@ -132,6 +132,92 @@ close h ok
 	}
 }
 
+// rowsTarget is a filesTarget whose server also counts rows: one read by a
+// lookup for each file there is, 100 more in run 1, and one written by an
+// alarm each time it's asked.
+type rowsTarget struct {
+	*filesTarget
+	asked int64
+}
+
+func (r *rowsTarget) Rows(context.Context) (*Rows, error) {
+	r.asked++
+	var read int64
+	err := filepath.WalkDir(string(r.Folder), func(p string, d fs.DirEntry, err error) error {
+		if err == nil && d.Type().IsRegular() {
+			read++
+			if filepath.Base(filepath.Dir(p)) == "run1" {
+				read += 100
+			}
+		}
+		return err
+	})
+	return &Rows{Calls: map[string]RowCount{"lookup": {Read: read}}, Apart: map[string]RowCount{"alarm": {Written: r.asked}}}, err
+}
+
+func TestRunCountsRows(t *testing.T) {
+	tests := []struct {
+		name, header string
+		want         Counts
+		varied       bool
+	}{
+		// The chunks of fixed content are new to the server in run 1 alone.
+		{"fixed content leaves run 1 out", "content fixed\nrepeat 3\n", Counts{"rows_read": 1}, false},
+		{"a warmup leaves it out already", "content fixed\nrepeat 2\nwarmup 1\n", Counts{"rows_read": 1}, false},
+		{"random content keeps it", "repeat 2\n", Counts{"rows_read": 101}, true},
+		{"nothing is left of one run", "content fixed\n", nil, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sc, err := Parse(strings.NewReader(tt.header+"action add\nseed a.txt 10 ok\n"), "rows")
+			if err != nil {
+				t.Fatal(err)
+			}
+			r, err := Run(t.Context(), sc, &rowsTarget{filesTarget: newFilesTarget(t)}, Options{Quiet: 10 * time.Millisecond})
+			if err != nil {
+				t.Fatal(err)
+			}
+			a := r.Actions[0]
+			if !reflect.DeepEqual(a.Counts[Volume], tt.want) || a.Varied[Volume] != tt.varied || r.RowsCounted() != (tt.want != nil) {
+				t.Errorf("rows %v (varied %v, counted %v), want %v (varied %v)", a.Counts[Volume], a.Varied, r.RowsCounted(), tt.want, tt.varied)
+			}
+			if len(a.TimesMS) != r.Runs {
+				t.Errorf("%d times of %d measured runs: the times still use run 1", len(a.TimesMS), r.Runs)
+			}
+			if tt.want == nil {
+				return
+			}
+			split := &Rows{Calls: map[string]RowCount{"lookup": {Read: tt.want["rows_read"]}}, Apart: map[string]RowCount{"alarm": {Written: 1}}}
+			if !reflect.DeepEqual(a.Rows, split) {
+				t.Errorf("by kind of call: %v, want %v", a.Rows, split)
+			}
+		})
+	}
+}
+
+// TestRunMakesItsFoldersFirst checks that every run has the same folders
+// beside its own, as the rows a listing reads depend on them.
+func TestRunMakesItsFoldersFirst(t *testing.T) {
+	sc, err := Parse(strings.NewReader("repeat 2\naction a\nlist . ok\n"), "folders")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	want := []string{"run1", "run2", "spare"}
+	if _, err := Run(t.Context(), sc, Folder(dir), Options{Logf: func(string, ...any) {
+		var got []string
+		entries, err := os.ReadDir(dir)
+		for _, e := range entries {
+			got = append(got, e.Name())
+		}
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("folders %v, %v after a run, want %v", got, err, want)
+		}
+	}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // releasesTarget is a plain folder where each new file sends a Release that
 // isn't waited for, as a close does, counted by the client's own metrics.
 type releasesTarget struct {
@@ -546,7 +632,7 @@ func TestSummariseVaried(t *testing.T) {
 		{"a": {"open": 1, "fs/Read": 3}},
 		{"a": {"open": 2}},
 	}
-	ar := summarise("act", []string{"a"}, perRun, []time.Duration{3 * time.Millisecond, time.Millisecond, 2 * time.Millisecond})
+	ar := summarise("act", []string{"a"}, perRun, nil, []time.Duration{3 * time.Millisecond, time.Millisecond, 2 * time.Millisecond})
 	if !ar.Varied["a"] || len(ar.PerRun) != 3 {
 		t.Errorf("varied %v, %d runs kept", ar.Varied, len(ar.PerRun))
 	}
@@ -554,7 +640,7 @@ func TestSummariseVaried(t *testing.T) {
 		t.Errorf("median %v, p90 %v, want 2 and 3", ar.MedianMS, ar.P90MS)
 	}
 	// fs/ counters alone differing isn't a variation.
-	ar = summarise("act", []string{"a"}, perRun[:2], nil)
+	ar = summarise("act", []string{"a"}, perRun[:2], nil, nil)
 	if ar.Varied != nil {
 		t.Errorf("varied %v, want none", ar.Varied)
 	}

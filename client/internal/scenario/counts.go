@@ -14,12 +14,65 @@ import (
 // Counts are a Session's running totals, by counter:
 //   - a server call's kind, as the call oneof in proto/ names it, such as
 //     open, commit or release;
-//   - upload and download, chunk transfers;
+//   - upload and download, chunk transfers, and upload_bytes and
+//     download_bytes, their content;
 //   - changes, changes by other Sessions pushed to this one;
 //   - fs/ and an operation's name, the file system operations the mount
 //     answered. These depend on the kernel's caching, so budgets leave
 //     them out.
+//
+// The Volume's, under Volume, are the rows its server read and wrote,
+// rows_read and rows_written.
 type Counts map[string]int64
+
+// bytesSuffix ends the counters of chunk transfers' bytes.
+const bytesSuffix = "_bytes"
+
+// Volume stands in a Session's place for what's counted for the whole
+// Volume: the rows its server read and wrote.
+const Volume = "volume"
+
+// RowCount is rows read and written, as Cloudflare bills them.
+type RowCount struct {
+	Read    int64 `json:"read"`
+	Written int64 `json:"written"`
+}
+
+// Rows are the rows a Volume's server has read and written, by what it was
+// doing.
+type Rows struct {
+	// Calls is by kind of call, with upload for a chunk's, which lands the
+	// Commit waiting for it, and other for one the server's counter doesn't
+	// know.
+	Calls map[string]RowCount `json:"calls"`
+	// Apart is work outside a call, such as garbage collection's, which no
+	// budget covers.
+	Apart map[string]RowCount `json:"apart,omitempty"`
+}
+
+// Sub returns r minus before, leaving out what didn't change.
+func (r *Rows) Sub(before *Rows) *Rows {
+	sub := func(after, before map[string]RowCount) map[string]RowCount {
+		d := map[string]RowCount{}
+		for k, v := range after {
+			if n := (RowCount{v.Read - before[k].Read, v.Written - before[k].Written}); n != (RowCount{}) {
+				d[k] = n
+			}
+		}
+		return d
+	}
+	return &Rows{Calls: sub(r.Calls, before.Calls), Apart: sub(r.Apart, before.Apart)}
+}
+
+// counts returns the calls' rows added up, without counters of zero.
+func (r *Rows) counts() Counts {
+	c := Counts{}
+	for _, n := range r.Calls {
+		c["rows_read"] += n.Read
+		c["rows_written"] += n.Written
+	}
+	return c.Sub(nil)
+}
 
 // FSPrefix starts the counters of file system operations.
 const FSPrefix = "fs/"
@@ -94,6 +147,7 @@ type counters map[string]func(labels map[string]string) string
 var counter = counters{
 	"flarefs_server_call_duration_seconds_count":    func(l map[string]string) string { return l["call"] },
 	"flarefs_chunk_transfer_duration_seconds_count": func(l map[string]string) string { return l["direction"] },
+	"flarefs_chunk_transfer_bytes_total":            func(l map[string]string) string { return l["direction"] + bytesSuffix },
 	"flarefs_session_changes_applied_total":         func(map[string]string) string { return "changes" },
 	"flarefs_fs_operation_duration_seconds_count":   func(l map[string]string) string { return FSPrefix + l["op"] },
 }

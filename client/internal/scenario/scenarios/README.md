@@ -1,6 +1,6 @@
 # Scenarios
 
-Each `.scn` file is a scenario: recorded file system calls that stand for user actions, replayed against a folder by the scenario suite (#162). Each `.budget` file beside it holds the server calls and chunk transfers each action makes, per platform. The format is modelled on dbench's loadfile.
+Each `.scn` file is a scenario: recorded file system calls that stand for user actions, replayed against a folder by the scenario suite (#162). Each `.budget` file beside it holds what each action costs, per platform: its server calls, its chunk transfers and their bytes, and the rows the server reads and writes. The format is modelled on dbench's loadfile.
 
 ## The format
 
@@ -21,7 +21,7 @@ The header comes first, with these lines, all optional:
 
 Then `setup`, on a line of its own, followed by the operations that make the starting files. Then one or more `action NAME` lines, each followed by the operations measured together as that action. The setup isn't counted or timed.
 
-Each run works in a new folder of its own, `run1`, `run2` and so on, inside the folder the suite is given. Paths are relative to it, with `/` between names. Handles are named, and the name is reused once the Handle is closed. Handles still open after the last action are closed, unmeasured.
+Each run works in a new folder of its own, `run1`, `run2` and so on, inside the folder the suite is given. The suite makes them all before the first run, with one named `spare` after the last, as the rows a listing reads depend on the folders there are. Paths are relative to it, with `/` between names. Handles are named, and the name is reused once the Handle is closed. Handles still open after the last action are closed, unmeasured.
 
 An operation line is an optional `&` (to run it in the background), an optional `@b` (for **Session** b; `@a` is the default), the operation, its arguments, and the status the local file system gives it. The run stops at the first status that differs.
 
@@ -88,19 +88,40 @@ list docs ok
 ## Checks
 
 - **Against a plain folder:** `go test ./internal/scenario/` runs every scenario for the platform it runs on against a temporary folder, and fails if any status differs from the one recorded. CI runs it on Linux and Windows.
-- **Against a mount:** the integration harness runs them with `-tags integration,bench`. It mounts the **Volume** through the 60 ms proxy, one mount per **Session**, and counts each action's server calls and chunk transfers from the mount's metrics. It then compares them with the budget (`client/README.md`).
+- **Against a mount:** the integration harness runs them with `-tags integration,bench`. It mounts the **Volume** through the 60 ms proxy, one mount per **Session**, and counts each action's server calls, chunk transfers and their bytes from the mount's metrics, and the rows from the server. It then compares them with the budget (`client/README.md`).
 - **Against a real mount:** `flarefs-bench` runs them against mounts already running, such as production's, and reports differences from the budget without failing (`client/README.md`).
 
 ## Budgets
 
-A budget line is the action, the platform, the **Session**, the counter, and its count in one run. A counter not listed is zero. The counters are:
+A budget line is the action, the platform, the **Session**, the counter, and its count in one run. A counter not listed is zero. A **Session**'s counters are:
 - the server calls, by the name the `call` oneof in `proto/` gives them, such as `open`, `commit` or `release`;
 - `upload` and `download`, the chunk transfers;
+- `upload_bytes` and `download_bytes`, the chunks' content in those transfers;
 - `changes`, the changes pushed from other **Sessions**.
 
-The file system operations the mount answered are reported but not budgeted, as they depend on the kernel's caching.
+A line with `volume` in the **Session**'s place is for the whole **Volume**, whichever **Session** caused it:
+- `rows_read` and `rows_written`, the rows of every SQL statement the **Volume**'s Durable Object ran for the action's calls, as Cloudflare bills them.
 
-CI requires an exact match on Linux and Windows, so a change that adds or removes calls updates both platforms' budgets in the same PR. To write the budgets from a run, set `FLAREFS_BENCH_UPDATE=1`, then review the diff. CI's Windows scenario job uploads its results as the `scenarios-windows` artifact, which holds the counts for the Windows lines when there's no Windows machine to run the suite on.
+These aren't budgeted:
+- **The file system operations** the mount answered, which depend on the kernel's caching. They're reported.
+- **The size of messages.** It isn't steady, as IDs grow. So a **Commit** that sends its whole chunk list rather than a delta shows only in the server's `commit-cost.test.ts`.
+- **Rows outside a call:** the object's alarm, which includes garbage collection's batches, the object starting again, and a WebSocket closing. The results file has them for each action under `rows`, in `apart`.
+- **Which call the rows were for.** The results file has that too, under `rows`, in `calls`. A **Commit** sent with its chunks mostly does its work when the last chunk arrives, so its rows are under `upload`. A way into the object that the counter doesn't know is under `other`, and still in the total.
+
+The rows come from a Worker file for tests only, `server/test/counting-worker.ts`, which wraps the real object. The deployed Worker has none of it, so `flarefs-bench` can't see rows on a real mount: it leaves those lines out, and says so.
+
+With `content fixed`, run 1's chunks are new to the server and later runs' aren't. So rows leave run 1 out, though its calls, bytes and time still count. A run with `FLAREFS_BENCH_REPEAT=1` then has no rows to check, and says so.
+
+CI requires an exact match on Linux and Windows, so a change to the calls, bytes or rows of an action updates both platforms' budgets in the same PR. To write the budgets from a run, set `FLAREFS_BENCH_UPDATE=1`, then review the diff.
+
+For a platform you can't run the suite on, take the budgets from CI. Its scenario jobs upload their results as the `scenarios-linux` and `scenarios-windows` artifacts, even when the budgets don't match. Download one from the pull request's Client run, and write its platform's lines from it, from `client/`:
+
+```sh
+gh run download RUN-ID -n scenarios-windows
+go run ./cmd/flarefs-bench budget scenarios-windows.json
+```
+
+It refuses results whose counts differed between runs. A scenario that failed for another reason isn't in the results, so its lines stay as they were.
 
 ## Capturing an Office action
 
