@@ -4,6 +4,11 @@
 # cp -r and rm -r do. Session b lists the new folder before the rename, so
 # that its listing afterwards shows whether the rename cost it the folder.
 #
+# The client doesn't wait for a closed file's Release, so the next file's
+# create could reach the server before it or after, and the Release then reads
+# a row more or less. The waits in copy-in, which its time leaves out, let
+# each Release finish first, so that the rows are the same every run (#881).
+#
 # These are plain calls, not the calls that Explorer makes to copy or delete
 # a folder on Windows (#735).
 sessions 2
@@ -52,30 +57,39 @@ mkdir copy ok
 open h copy/f001 create rw - file ok
 write h 0 20480 ok
 close h ok
+wait 200 ok
 open h copy/f002 create rw - file ok
 write h 0 20480 ok
 close h ok
+wait 200 ok
 open h copy/f003 create rw - file ok
 write h 0 20480 ok
 close h ok
+wait 200 ok
 open h copy/f004 create rw - file ok
 write h 0 20480 ok
 close h ok
+wait 200 ok
 open h copy/f005 create rw - file ok
 write h 0 20480 ok
 close h ok
+wait 200 ok
 open h copy/f006 create rw - file ok
 write h 0 20480 ok
 close h ok
+wait 200 ok
 open h copy/f007 create rw - file ok
 write h 0 20480 ok
 close h ok
+wait 200 ok
 open h copy/f008 create rw - file ok
 write h 0 20480 ok
 close h ok
+wait 200 ok
 open h copy/f009 create rw - file ok
 write h 0 20480 ok
 close h ok
+wait 200 ok
 open h copy/f010 create rw - file ok
 write h 0 20480 ok
 close h ok

@@ -66,6 +66,12 @@ var env struct {
 	wrangler int
 }
 
+// suiteWorker is the Worker file the harness's own wrangler dev runs, from
+// server/, or empty for the real one that wrangler.jsonc names. The scenario
+// suite's build sets it, to count rows. A test's own server is always the
+// real one.
+var suiteWorker string
+
 func TestMain(m *testing.M) {
 	os.Exit(run(m))
 }
@@ -218,16 +224,20 @@ func runWrangler(tmp, name string, port int, vars ...string) (string, int, error
 		bucketVolume, testUser, "svc:"+backupAccount,
 		restoredVolume, testUser, "svc:"+backupAccount, restoredVolumeSize,
 		wholeVolume, testUser, "svc:"+backupAccount, newVolume, testUser)
-	args := []string{"dev",
+	args := []string{"dev"}
+	if name == "" && suiteWorker != "" {
+		args = append(args, suiteWorker)
+	}
+	args = append(args,
 		"--ip", "127.0.0.1", "--port", fmt.Sprint(port),
 		"--persist-to", state,
-		"--var", "FLAREFS_ADMIN_TOKEN:" + env.adminToken,
-		"--var", "FLAREFS_VOLUMES:" + volumes,
-		"--var", "FLAREFS_OIDC:" + oidc,
-		"--var", "FLAREFS_OIDC_CLIENT_SECRET:" + providerSecret,
+		"--var", "FLAREFS_ADMIN_TOKEN:"+env.adminToken,
+		"--var", "FLAREFS_VOLUMES:"+volumes,
+		"--var", "FLAREFS_OIDC:"+oidc,
+		"--var", "FLAREFS_OIDC_CLIENT_SECRET:"+providerSecret,
 		// Chunk passes on (ADR 0046), so the client's chunk requests meet a
 		// server that issues them.
-		"--var", "FLAREFS_CHUNK_PASS_KEY:" + rand.Text() + rand.Text()}
+		"--var", "FLAREFS_CHUNK_PASS_KEY:"+rand.Text()+rand.Text())
 	for _, v := range vars {
 		args = append(args, "--var", v)
 	}
