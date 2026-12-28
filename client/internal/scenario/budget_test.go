@@ -96,6 +96,92 @@ func TestCheck(t *testing.T) {
 	}
 }
 
+func TestCheckRowsAndBytes(t *testing.T) {
+	budget := Budget{
+		{"save", "linux", "a", "upload"}:            1,
+		{"save", "linux", "a", "upload_bytes"}:      20480,
+		{"save", "linux", Volume, "rows_read"}:      71,
+		{"save", "linux", Volume, "rows_written"}:   11,
+		{"save", "windows", "a", "upload"}:          1,
+		{"save", "windows", Volume, "rows_read"}:    71,
+		{"save", "darwin", "a", "upload"}:           1,
+		{"save", "darwin", "a", "upload_bytes"}:     20480,
+		{"save", "freebsd", Volume, "rows_read"}:    71,
+		{"save", "freebsd", Volume, "rows_written"}: 11,
+	}
+	uploaded := Counts{"upload": 1, "upload_bytes": 20480}
+	rows := Counts{"rows_read": 71, "rows_written": 11}
+	const update = "write them with FLAREFS_BENCH_UPDATE=1, or with flarefs-bench budget from CI's results file (client/internal/scenario/scenarios/README.md)"
+	tests := []struct {
+		name, platform string
+		counts         map[string]Counts
+		want           []string
+	}{
+		{"match", "linux", map[string]Counts{"a": uploaded, Volume: rows}, nil},
+		{
+			"more of each", "linux",
+			map[string]Counts{"a": {"upload": 1, "upload_bytes": 20481}, Volume: {"rows_read": 72, "rows_written": 12}},
+			[]string{
+				"save: Session a's upload_bytes: the budget is 20480, the run made 20481",
+				"save: the Volume's rows_read: the budget is 71, the run made 72",
+				"save: the Volume's rows_written: the budget is 11, the run made 12",
+			},
+		},
+		{"no rows at all, which a budget can't list", "darwin", map[string]Counts{"a": uploaded, Volume: {}}, nil},
+		{"rows not counted, as on a real mount", "linux", map[string]Counts{"a": uploaded}, nil},
+		{
+			"a budget from before bytes", "windows", map[string]Counts{"a": uploaded, Volume: {"rows_read": 71}},
+			[]string{"the budget has no lines for the bytes sent on windows: " + update},
+		},
+		{
+			"a budget from before rows", "darwin", map[string]Counts{"a": uploaded, Volume: rows},
+			[]string{"the budget has no lines for the rows read and written on darwin: " + update},
+		},
+		{
+			"a first upload isn't an old budget", "freebsd", map[string]Counts{"a": uploaded, Volume: rows},
+			[]string{
+				"save: Session a's upload: the budget is 0, the run made 1",
+				"save: Session a's upload_bytes: the budget is 0, the run made 20480",
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got []string
+			for _, m := range budget.Check(tt.platform, &Result{Actions: []ActionResult{{Name: "save", Counts: tt.counts}}}) {
+				got = append(got, m.String())
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("Check = %q\nwant %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestWithKeepsRowsNotCounted checks that a budget written from a run that
+// couldn't count rows keeps those it had.
+func TestWithKeepsRowsNotCounted(t *testing.T) {
+	old := Budget{
+		{"save", "linux", "a", "open"}:         3,
+		{"save", "linux", Volume, "rows_read"}: 71,
+	}
+	tests := []struct {
+		name   string
+		counts map[string]Counts
+		want   Budget
+	}{
+		{"not counted", map[string]Counts{"a": {"open": 1}}, Budget{{"save", "linux", "a", "open"}: 1, {"save", "linux", Volume, "rows_read"}: 71}},
+		{"counted", map[string]Counts{"a": {"open": 1}, Volume: {"rows_read": 5}}, Budget{{"save", "linux", "a", "open"}: 1, {"save", "linux", Volume, "rows_read"}: 5}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := old.With("linux", &Result{Actions: []ActionResult{{Name: "save", Counts: tt.counts}}}); !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("With = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestWithAndWrite(t *testing.T) {
 	old := Budget{
 		{"save", "linux", "a", "open"}:     3,

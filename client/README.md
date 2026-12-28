@@ -96,7 +96,8 @@ A Linux mount and a Windows mount of one **Volume** at once is tested by hand, w
 ### Scenario suite
 
 `internal/scenario` replays recorded file system calls that stand for user actions, such as creating, renaming and deleting a file, or saving a document another **Session** has open (#162). Its format and scenarios are in [`internal/scenario/scenarios`](internal/scenario/scenarios/README.md). With the `bench` tag as well, the integration harness runs each scenario against mounts through the proxy, one per **Session**, and reports for each action:
-- its server calls by kind, and its chunk uploads and downloads, from each mount's metrics;
+- its server calls by kind, and its chunk uploads and downloads with their bytes, from each mount's metrics;
+- the rows the server read and wrote for it, from a test-only Worker file the suite starts `wrangler dev` with (`server/test/counting-worker.ts`);
 - its median and p90 time.
 
 ```sh
@@ -105,9 +106,9 @@ go test -tags integration,bench -count=1 -v -timeout 30m -run TestScenarios ./in
 
 CI runs it in jobs of its own, beside the integration tests: `scenarios` on Linux, and `integration (windows, scenarios)`.
 
-Each scenario's counts are checked against the budget committed beside it. On Linux and Windows a difference either way fails, so a change that adds or removes server calls updates the budget in the same PR, and the diff shows it. Times are reported, never checked. A scenario also fails if any of its mounts tried a chunk request again, as the counts cover only transfers that finished, so a stall would pass as a slow run. The failure quotes the lines those mounts logged of why. An action's counts are read once nothing has changed them for 300 ms and none of the mounts has a server call or chunk transfer in progress (`flarefs_server_calls_in_flight` and `flarefs_chunk_transfers_in_flight`), so a slow reply isn't missed. One still in progress after 30 s fails the scenario. It fails too if an operation meant to overlap its action's background started after the background had ended, as its time would mean nothing ([Operations that overlap](internal/scenario/scenarios/README.md#operations-that-overlap)).
+Each scenario's counts are checked against the budget committed beside it. On Linux and Windows a difference either way fails, so a change that moves an action's server calls, bytes or rows updates the budget in the same PR, and the diff shows it. What each count means and leaves out is in [Budgets](internal/scenario/scenarios/README.md#budgets). Times are reported, never checked. A scenario also fails if any of its mounts tried a chunk request again, as the counts cover only transfers that finished, so a stall would pass as a slow run. The failure quotes the lines those mounts logged of why. An action's counts are read once nothing has changed them for 300 ms and none of the mounts has a server call or chunk transfer in progress (`flarefs_server_calls_in_flight` and `flarefs_chunk_transfers_in_flight`), so a slow reply isn't missed. One still in progress after 30 s fails the scenario. It fails too if an operation meant to overlap its action's background started after the background had ended, as its time would mean nothing ([Operations that overlap](internal/scenario/scenarios/README.md#operations-that-overlap)).
 
-- `FLAREFS_BENCH_UPDATE=1` writes the budgets for the platform from the run, instead of checking them.
+- `FLAREFS_BENCH_UPDATE=1` writes the budgets for the platform from the run, instead of checking them. For a platform you can't run, `flarefs-bench budget` writes them from CI's results file ([Budgets](internal/scenario/scenarios/README.md#budgets)).
 - `FLAREFS_BENCH_REPEAT` changes how many times each scenario runs.
 - `FLAREFS_BENCH_RESULTS` names a file to write the results to as JSON. CI keeps it as an artifact.
 - The results name the machine's CPU when it's known, and the job summary then gives it beside that platform's table. Some ARM machines' `/proc/cpuinfo` names none, and their results leave it out. GitHub's runners differ, and on some of them a few actions are slower (#581). Nothing is compared or charted by it, and results from before it still read.
@@ -147,6 +148,7 @@ go run ./cmd/flarefs-bench -a /mnt/flarefs -a-metrics 127.0.0.1:9464 -results re
 - A client from before the `_in_flight` metrics doesn't say what it has in progress. `flarefs-bench` warns of each such mount, and goes by the counts staying the same alone, so they may miss a late reply.
 - Let nothing else use those mounts during a run. Their other calls are counted too, and one long transfer can keep an action from finishing, which fails the scenario after 30 s.
 - Cold-cache scenarios run only with `-restart`, a shell command that restarts every mount with an empty cache. A clean unmount keeps the folder listings, so the command stops the mount's unit, removes its `volumes/<volume-id>/listings` under `--cache-dir`, and starts it again, as with `systemctl --user stop`, `rm` and `systemctl --user start`. It must return once the old mounts have stopped, and each mount must serve metrics at the same address again.
+- A real server doesn't count its rows, so the budgets' rows aren't checked, and each report says so.
 - Differences from the budgets are reported, but don't fail the run, as a real **Volume** has other users and other latencies.
 - When an operation didn't overlap its action's background, the report has a `didn't overlap` line naming the run, the action and the operation, and the results file lists it. The run doesn't fail, as how long the background takes depends on the network. That action's time means nothing: ignore it, or run the scenario again.
 - `-run` picks scenarios by a regular expression, and `-repeat` sets the number of runs. The results file has the same format as CI's.
