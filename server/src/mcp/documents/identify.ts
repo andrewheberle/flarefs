@@ -164,7 +164,11 @@ async function identifyZip(size: number, read: (start: number, end: number) => P
     }
     throw err;
   }
-  const types = entries.find((e) => e.name === "[Content_Types].xml");
+  const [types, second] = entries.filter((e) => e.name === "[Content_Types].xml");
+  if (second !== undefined) {
+    // Which of the two counts depends on the reader.
+    return zip;
+  }
   if (types !== undefined) {
     return identifyPackage(types, size, read);
   }
@@ -234,10 +238,13 @@ async function identifyPackage(
   return main.length === 1 ? (main[0]?.is ?? unknown) : unknown;
 }
 
-/** A start tag's name, an end tag, an attribute with its value in either kind of quote, and a start tag's end. */
+/** A start tag, up to the end of its name. */
 const START_TAG = /<([^\s<>/=!?"']+)/y;
+/** An end tag, whole. */
 const END_TAG = /<\/[^<>]*>/y;
+/** An attribute, with its value in either kind of quote. */
 const ATTRIBUTE = /\s+([^\s<>/="']+)\s*=\s*(?:"([^"<]*)"|'([^'<]*)')/y;
+/** The end of a start tag, or of an empty element's. */
 const TAG_CLOSE = /\s*\/?>/y;
 
 /** What `pattern`, a sticky one, matches of `text` at `at`. */

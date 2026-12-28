@@ -17,8 +17,8 @@ export interface ImageSize {
 }
 
 /**
- * Reads the size of the image `bytes`, a whole file of `type`, as
- * {@link sniff} gives it.
+ * Reads the size of the image `bytes`, a whole file whose first bytes are
+ * those of `type`.
  *
  * @returns the size, or `null` if its header doesn't parse.
  */
@@ -116,28 +116,60 @@ function jpegSize(view: DataView): ImageSize | null {
 }
 
 /**
- * A GIF gives the size of its screen, then holds blocks, the first image
- * among them. That image can reach past the screen, which some viewers then
- * enlarge, so the size is what holds both.
+ * A GIF gives the size of its screen, then holds blocks, each image's among
+ * them. An image can reach past the screen, so the size is what holds the
+ * screen and every image. Only the first image must parse: a file cut short
+ * after it still shows.
  */
 function gifSize(view: DataView): ImageSize | null {
-  const flags = view.getUint8(10);
-  // The palette, if there's one, follows the screen's 7 bytes.
-  let at = 13 + ((flags & 0x80) === 0 ? 0 : 3 * 2 ** ((flags & 0x07) + 1));
-  while (view.getUint8(at) === 0x21) {
-    // An extension: its label, then blocks that each give their length, up to an empty one.
-    at += 2;
-    while (view.getUint8(at) !== 0) {
-      at += 1 + view.getUint8(at);
+  let width = view.getUint16(6, true);
+  let height = view.getUint16(8, true);
+  let images = 0;
+  let at = 13 + paletteBytes(view.getUint8(10));
+  try {
+    for (;;) {
+      const block = view.getUint8(at);
+      if (block === 0x21) {
+        // An extension: its label, then its data.
+        at = afterBlocks(view, at + 2);
+        continue;
+      }
+      if (block !== 0x2c) {
+        break;
+      }
+      const w = view.getUint16(at + 5, true);
+      const h = view.getUint16(at + 7, true);
+      const data = at + 10 + paletteBytes(view.getUint8(at + 9));
+      // The data starts with its code size, which leaves room for codes of up to 12 bits.
+      const codeSize = view.getUint8(data);
+      if (w === 0 || h === 0 || codeSize < 1 || codeSize > 11) {
+        break;
+      }
+      width = Math.max(width, view.getUint16(at + 1, true) + w);
+      height = Math.max(height, view.getUint16(at + 3, true) + h);
+      images++;
+      at = afterBlocks(view, data + 1);
     }
-    at++;
+  } catch (err) {
+    // The file's end, before the block that marks it.
+    if (!(err instanceof RangeError)) {
+      throw err;
+    }
   }
-  if (view.getUint8(at) !== 0x2c) {
-    return null;
+  return images > 0 ? { width, height } : null;
+}
+
+/** The bytes of the palette that a GIF's `flags`, its screen's or an image's, say follows. */
+function paletteBytes(flags: number): number {
+  return (flags & 0x80) === 0 ? 0 : 3 * 2 ** ((flags & 0x07) + 1);
+}
+
+/** Where a GIF's data from `at` ends: blocks that each give their length, up to an empty one. */
+function afterBlocks(view: DataView, at: number): number {
+  for (let length = view.getUint8(at); length !== 0; length = view.getUint8(at)) {
+    at += 1 + length;
   }
-  const right = view.getUint16(at + 1, true) + view.getUint16(at + 5, true);
-  const bottom = view.getUint16(at + 3, true) + view.getUint16(at + 7, true);
-  return { width: Math.max(view.getUint16(6, true), right), height: Math.max(view.getUint16(8, true), bottom) };
+  return at + 1;
 }
 
 /** A WebP's first chunk is a lossy image, a lossless one, or the header of the extended format. */

@@ -71,10 +71,22 @@ describe("reading an image's size", () => {
     expect(imageSize(new Uint8Array(bytes), "image/jpeg")).toBeNull();
   });
 
-  it("gives a GIF whose first image reaches past its screen the size that holds both", () => {
-    // A screen of 10 by 400, no palette, then an image of 300 by 200 at 5, 6.
-    const gif = [...utf8("GIF89a"), 10, 0, 0x90, 0x01, 0, 0, 0, 0x2c, 5, 0, 6, 0, 0x2c, 0x01, 200, 0, 0];
-    expect(imageSize(new Uint8Array(gif), "image/gif")).toEqual({ width: 305, height: 400 });
+  /** A GIF's screen of 10 by 400, without a palette. */
+  const SCREEN = [...utf8("GIF89a"), 10, 0, 0x90, 0x01, 0, 0, 0];
+  /** An image of 1 by 1 at the screen's corner, with a palette of 2 colours, and its data. */
+  const DOT = [0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0x80, 1, 2, 3, 4, 5, 6, 2, 2, 0x44, 0x01, 0];
+  /** An image of 300 by 200 at 5, 6, and its data. */
+  const WIDE = [0x2c, 5, 0, 6, 0, 0x2c, 0x01, 200, 0, 0, 2, 2, 0x44, 0x01, 0];
+
+  it.each([
+    { name: "whose first image reaches past its screen", bytes: [...SCREEN, ...WIDE, 0x3b], want: { width: 305, height: 400 } },
+    { name: "whose later image reaches past its screen", bytes: [...SCREEN, ...DOT, 0x21, 0xf9, 1, 0, 0, ...WIDE, 0x3b], want: { width: 305, height: 400 } },
+    { name: "cut short after its first image", bytes: [...SCREEN, ...DOT, 0x2c, 0], want: { width: 10, height: 400 } },
+    { name: "with no image", bytes: [...SCREEN, 0x3b], want: null },
+    { name: "whose image has no width", bytes: [...SCREEN, 0x2c, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0x3b], want: null },
+    { name: "whose image's data can't be decoded", bytes: [...SCREEN, 0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 200, 0, 0x3b], want: null },
+  ])("reads a GIF $name", ({ bytes, want }) => {
+    expect(imageSize(new Uint8Array(bytes), "image/gif")).toEqual(want);
   });
 });
 

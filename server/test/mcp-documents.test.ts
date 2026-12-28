@@ -699,7 +699,8 @@ describe("telling documents apart", () => {
     return new DataView(archive.buffer).getUint32(archive.length - 6, true);
   }
 
-  const types = { name: "[Content_Types].xml", data: '<Types><Override ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>' };
+  const WORD = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml";
+  const types = { name: "[Content_Types].xml", data: `<Types><Override ContentType="${WORD}"/></Types>` };
 
   it.each([
     { name: "a stored content types entry", archive: (): Uint8Array<ArrayBuffer> => zip([{ ...types, stored: true }]), want: { kind: "document", format: "docx" } },
@@ -759,7 +760,6 @@ describe("telling documents apart", () => {
     expect(await identified("application/zip", archive())).toEqual(want);
   });
 
-  const WORD = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml";
   const EXCEL = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml";
   const archive = { kind: "other", type: "application/zip" };
   const word = { kind: "document", format: "docx" };
@@ -784,6 +784,11 @@ describe("telling documents apart", () => {
     },
   ])("goes by the XML of a package that has $name", async ({ xml, want }) => {
     expect(await identified("application/zip", zip([{ name: "[Content_Types].xml", data: xml }]))).toEqual(want);
+  });
+
+  it("doesn't choose between two content types entries", async () => {
+    const entry = (type: string): { name: string; data: string } => ({ name: types.name, data: `<Types><Override ContentType="${type}"/></Types>` });
+    expect(await identified("application/zip", zip([entry(WORD), entry(EXCEL)]))).toEqual(archive);
   });
 
   it("stops reading a content types entry at 5 MiB, whatever size the archive claims", async () => {
