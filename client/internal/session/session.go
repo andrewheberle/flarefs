@@ -15,6 +15,7 @@ import (
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/logattr"
+	"github.com/andrewheberle/flarefs/client/internal/printable"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -84,7 +85,7 @@ func (e *RefusalError) Error() string {
 	if !tracing.Names() || e.Detail == "" {
 		return fmt.Sprintf("refused with %s", e.Code)
 	}
-	return fmt.Sprintf("refused with %s: %s", e.Code, e.Detail)
+	return fmt.Sprintf("refused with %s: %s", e.Code, printable.Line(e.Detail))
 }
 
 // Transport is one connection to the server, carrying binary messages.

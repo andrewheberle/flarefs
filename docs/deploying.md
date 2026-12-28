@@ -12,7 +12,7 @@ You need:
 - R2 turned on for the account, which takes a payment method even within its free tier.
 - A zone on the same account for the server's hostname, such as `flarefs.example.com`, with no DNS record of that name yet. The web app, if you want it, takes a second hostname in a zone on the account.
 - An OpenID Connect identity provider you administer, such as Entra ID, Google or Cloudflare Access. Users sign in through it (ADR 0034).
-- Node 26, git, `openssl` and `curl`, on Linux, macOS or WSL.
+- Node 26.3 or a later 26, with the npm it comes with (11.16 or later), git, `openssl` and `curl`, on Linux, macOS or WSL.
 
 FlareFS keeps its master key in the Secrets Store, which Cloudflare still calls an open beta. It uses one of the account's 100 secrets, or two while a rotation runs.
 

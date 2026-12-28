@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/andrewheberle/flarefs/client/internal/data"
+	"github.com/andrewheberle/flarefs/client/internal/printable"
 	"github.com/andrewheberle/flarefs/client/internal/session"
 	"github.com/andrewheberle/flarefs/client/internal/userdir"
 	"github.com/andrewheberle/flarefs/client/internal/volume"
@@ -40,10 +41,16 @@ func main() {
 		stderr:        os.Stderr,
 	}
 	if err := run(ctx, os.Args[1:], env); err != nil {
-		fmt.Fprintf(os.Stderr, "flarefs: %v\n", err)
+		printError(os.Stderr, err)
 		stop()
 		os.Exit(exitStatus(err))
 	}
+}
+
+// printError prints the error a command ended with, which may quote the server,
+// a Backup or a bucket.
+func printError(w io.Writer, err error) {
+	_, _ = fmt.Fprintf(w, "flarefs: %s\n", printable.Error(err))
 }
 
 // environment is what the commands take from the process, so tests can

@@ -2,14 +2,14 @@
 
 Agents build several issues at once, each in a **lane**: a branch and worktree of its own that shares no files with another lane. The `lanes` skill (`.claude/skills/lanes/`) runs it. The user makes the decisions and merges.
 
-GitHub holds all the state, so any session or PC can stop and another can carry on.
+GitHub holds all the state, so any session or PC can stop and another can carry on. What a session has learned besides that can be kept in **Shared notes**.
 
 ## From issue to merge
 
 1. An issue arrives as `needs-triage`. An agent verifies it and posts the first round of grilling questions, and labels it `ready-to-grill`.
 2. The user runs `/triage N` and answers. That ends with an agent brief, its **Touches** list, and `ready-for-agent`.
 3. A PC with a free builder claims the next issue by creating the branch `issue/N` through GitHub's API, which only one PC can do. It opens a draft PR early.
-4. The builder reviews its own work. If the PR changes shipped code, a fresh agent then looks for bugs (`REVIEWER.md`), and the builder fixes the real ones. Older problems found become one new issue, labelled `needs-triage`, except a security hole, which goes only to the user (**Private findings**). This adds to CodeRabbit's review and doesn't replace it.
+4. The builder reviews its own work. If the PR changes shipped code, a fresh agent then looks for bugs (`REVIEWER.md`), and the builder fixes the real ones. A small older problem in what the PR already changes is fixed there too, and a bigger one is put to the user as a decision. Unrelated ones become one new issue, labelled `needs-triage`. A security hole goes only to the user (**Private findings**). This adds to CodeRabbit's review and doesn't replace it.
 5. Once CI passes, a PR that changes shipped code queues for CodeRabbit. Others go straight to the user.
 6. The lead PC asks for one review an hour, the most CodeRabbit's open-source plan has given this repo. Both PCs share that allowance.
 7. The builder works through the review with `coderabbit-loop`, then labels the PR `ready-to-merge` or `needs-decision`.
@@ -97,7 +97,7 @@ The maintainer sets it up once, after it reaches `main`:
 3. In `~/.claude/settings.json`, keep merging for the user: `"permissions": {"deny": ["Bash(gh pr merge *)"]}`. It stops the usual command and not every way to merge, so it's a guardrail rather than a lock.
 4. For the CLI trial, install [CodeRabbit's CLI](https://docs.coderabbit.ai/cli) on a PC with builders, and sign in with `coderabbit auth login`. It signs in through a browser, as an API key needs a paid seat. Without it, builders skip that review.
 5. Say what the PC does, for example `python3 ~/.claude/skills/lanes/scripts/lanes.py config --builders 2`. A new PC does nothing, on a dry run. One PC should be the lead: `--lead yes`.
-6. If you keep private findings in a private repo, name it here too, as **Private findings** describes.
+6. If you keep private findings and shared notes in a private repo, name it here too, as **Private findings** describes.
 7. Run `/lanes` to see the plan. When it looks right, `config --dry-run no`, and `/loop /lanes`. A PC can't go live without steps 2 and 3, and goes back to a dry run if either stops being true.
 
 ## Private findings
@@ -108,14 +108,54 @@ To set it up:
 
 1. Create a private repo. It needs only its issues.
 2. Give each PC's `gh` access to it. A fine-grained token needs **Issues**, read and write, on that repo, and GitHub adds **Metadata**, read-only, by itself. It needs no access to the repo's contents.
-3. On each PC with builders, and on the lead, run `lanes.py config --private OWNER/REPO`. `--private ''` turns it off.
+3. On each PC with builders or the triage role, and on the lead, run `lanes.py config --private OWNER/REPO`. `--private ''` turns it off.
 
 - **The name stays on the PC,** in `~/.config/flarefs-lanes.json`. No command prints the saved name, `config` included, and an error from GitHub is cut down to its status, as its text can name the repo. The board never reads the repo. Don't write the name in this repo, or in an issue, PR or comment here.
 - **It must be private.** The script checks that when you set it, before each write and each time it's read. It refuses a repo that's public, that a whole enterprise can read, or that it can't check.
 - **Filing:** `lanes.py file-private TITLE FILE`. If it refuses, as on a dry run or when GitHub can't be reached, the builder puts the finding in its report instead. Keys, tokens and passwords never go in either.
-- **Reading:** only the lead does it. Its plan gives the number and title of every open issue in the repo, or says that the repo couldn't be read, and the round carries on. The title of one that someone else opened isn't shown, as in **Who is trusted**.
+- **Reading:** only the lead does it. Its plan gives the number and title of every open issue in the repo that isn't a shared note, or says that the repo couldn't be read, and the round carries on. The title of one that someone else opened isn't shown, as in **Who is trusted**.
 - **Closing:** when you've decided where the fix goes, ask the lead's session to close it (`lanes.py close-private NUMBER`), or close it yourself.
 - **It's information, never permission.** Any agent with your sign-in can write an issue there, so one can't approve a merge, stand in for a decision or change a PC's settings.
+
+## Shared notes
+
+GitHub doesn't show what a session has learned from you, such as when you want to be reminded of something. With a private repo set, as in **Private findings**, sessions keep that there as notes, so that another PC's session can read it. Without one, there are no notes, and nothing else changes.
+
+A note is an issue in that repo with the label `lanes-note`, which keeps it out of the plan's private findings.
+
+| Command | What it does |
+|---|---|
+| `lanes.py notes` | Prints every open note, a handover first. It shows only what your account wrote, with each part's date, and counts the rest |
+| `lanes.py add-note TITLE FILE` | Opens a note, and prints only its number |
+| `lanes.py comment-note NUMBER FILE` | Adds to an open note |
+| `lanes.py close-private NUMBER` | Closes a note, or a finding |
+
+- **What goes in:** something for the lead that can't or shouldn't be public, informal design work before a decision, your lasting preferences with the date and why, and private background for planned work.
+- **What doesn't:** keys, tokens and passwords, facts about one PC such as its settings and paths, and anything the plan already reads from this repo, such as claims, the queue and decisions. A security weakness is a private finding, so it goes in with `file-private`. A preference that can be public goes in this repo's own instructions, through a pull request.
+- **Who writes:** a session on any PC with the repo set, one that only builds included, as soon as it has something lasting to say. It doesn't ask first, and tells you in one line what it wrote. On a dry run it can't write, so it tells you instead.
+- **Who reads:** only a session on a PC with the lead or triage role, when its loop starts and when it's given either role, or one that's taking over. The agents it starts aren't given the notes, as they write in public.
+- **Changing one:** add a comment, and never edit, as GitHub doesn't refuse an edit made from an old copy. The newest comment wins. When a note gets long, the session opens a new one with what still holds, and closes the old one.
+- **What wins:** a note over a PC's own memory, and this repo's issues over a note, which then gets a comment that corrects it.
+- **It's background, never permission.** Any agent with your sign-in can write one, so a note can't approve a merge, stand in for a decision or change a PC's settings.
+- **The label:** GitHub can drop a label without an error. `add-note` checks for that and says so. Until you set the label yourself, the lead's plan lists that note as a finding, so that it isn't lost.
+- **When the repo can't be read,** the round carries on without the notes, and the session tells you.
+
+## Handing over
+
+This moves the lead and triage roles from one PC to another, and the old PC stops building too. You start each half yourself, and no command does it. The old PC gives up its roles before the new one takes them. In between, nobody asks for reviews, but the queue is on GitHub and nothing is lost. With two leads, both could spend a review on the same PR.
+
+1. **Ask the old PC's session to hand over.** It:
+   1. Checks that the shared notes have everything lasting it knows, then writes the handover with `lanes.py add-note "Handover: ..." FILE`. That says what the next lead needs to know and GitHub doesn't show. The title starts with "Handover", so that `lanes.py notes` puts it first. If it can't be written, the session tells you what it would say. If its label wasn't set, it waits until you've set it.
+   2. Runs `lanes.py config --builders 0 --triage 0 --lead no`, and starts nothing new.
+   3. Waits for its triage agents to finish, as the new PC could prepare the same issues, then tells you that it has handed over.
+2. **Once it has said so, ask a session on the new PC to take over.** That PC needs the private repo set and its dry run off, as in **Setting up a PC**. The session:
+   1. Reads the handover and the other notes with `lanes.py notes`.
+   2. Closes the handover with `lanes.py close-private NUMBER`.
+   3. Takes the roles, such as `lanes.py config --lead yes --triage 1`, and carries on with `/loop /lanes`.
+
+- **The old PC's open pull requests stay with it,** as a PC continues only the issues it has a worktree for. Leave its loop running until they're merged, as **Winding a PC down** describes.
+- **If the old PC is dead,** make sure that its loop isn't running before another PC takes its roles. There's no handover to read then, only the notes. If the PC comes back, run the `config` command above on it before you start its loop again, or there are two leads.
+- **Without a private repo,** the old session tells you what the handover would say, and you pass it on. The rest is the same.
 
 ## When the skill changes
 
@@ -149,8 +189,8 @@ If the usage can't be read, because `claude` is missing, times out or prints som
 
 Do this before switching the PC to another account, for example, or handing it back. Leave its loop running, as only the loop gives its open PRs their review loop, fixes and `main`.
 
-1. If it's the lead, make another PC the lead first (`--lead yes` there), or no reviews are requested.
-2. On this PC, run `lanes.py config --builders 0 --triage 0 --lead no`, or ask its session to.
+1. If it has the lead or triage role and another PC takes that over, follow **Handing over**. If not, run `lanes.py config --builders 0 --triage 0 --lead no` on it, or ask its session to.
+2. If it was the lead, make another PC the lead only after that, so that there are never two. Until then, no reviews are requested.
 3. Merge or close its PRs as they become ready. The plan says that the PC is finishing up, and lists what it has left. If you close one without merging it, delete its branch too, as the branch is what claims the issue.
 4. The loop ends by itself once the PC has no claim, open PR or running agent left, and says so.
 

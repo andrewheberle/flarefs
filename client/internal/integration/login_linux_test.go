@@ -152,13 +152,3 @@ func TestLoginSignsInThroughTheProvider(t *testing.T) {
 		t.Errorf("history with a revoked sign-in = %v, want it to say to run flarefs login:\n%s", err, out)
 	}
 }
-
-// startMountWith mounts the Volume from the server at addr, as
-// startMountAt does, with environ as its whole environment, such as for a
-// mount that reads the sign-in flarefs login stored for addr, rather than
-// one the harness made.
-func startMountWith(t *testing.T, addr, cache string, environ []string, flags ...string) *mount {
-	t.Helper()
-	dir, point, extra := newMountpoint(t)
-	return mountOn(t, addr, cache, dir, point, extra, environ, flags)
-}

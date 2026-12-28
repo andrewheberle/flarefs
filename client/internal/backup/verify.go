@@ -19,6 +19,7 @@ import (
 	"time"
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"github.com/andrewheberle/flarefs/client/internal/printable"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
 	"go.opentelemetry.io/otel/attribute"
@@ -197,7 +198,7 @@ func (v *verification) key(found foundSnapshots) error {
 	}
 	newest := slices.MaxFunc(all, func(a, b manifest) int { return strings.Compare(a.ID, b.ID) })
 	if v.cfg.Master != nil && v.cfg.Master.ID() != newest.MasterKeyID {
-		return fmt.Errorf("the Backup needs the master key with the ID %s, and the one given has the ID %s", newest.MasterKeyID, v.cfg.Master.ID())
+		return fmt.Errorf("the Backup needs the master key with the ID %s, and the one given has the ID %s", printable.Line(newest.MasterKeyID), v.cfg.Master.ID())
 	}
 	var err error
 	v.cipher, err = v.reader.openKey(newest.MasterKeyID, v.cfg.Master)

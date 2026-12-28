@@ -31,6 +31,10 @@ func isolateState(tmp string) error {
 	return os.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "device-state"))
 }
 
+// clientFolders returns the folders every client of this account shares: none,
+// as ownSignIns gives a test's clients folders of their own.
+func clientFolders() ([]string, error) { return nil, nil }
+
 // tearDownSignIns removes what storeSignIn stored: nothing, as each mount's
 // credentials file is in a temporary folder of the test's.
 func tearDownSignIns() {}

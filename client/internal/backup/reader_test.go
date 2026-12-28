@@ -639,3 +639,19 @@ func TestRunSkipsADanglingManifest(t *testing.T) {
 		t.Errorf("the run failed: %v", err)
 	}
 }
+
+// TestSnapshotIDsArePrintable checks that a manifest whose snapshot's ID would
+// start a line of its own in an error counts as one that can't be read.
+func TestSnapshotIDsArePrintable(t *testing.T) {
+	files := fstest.MapFS{
+		"snapshots/1\nroot.json":          {Data: []byte(`{"format": 1, "id": "1\nroot"}`)},
+		"snapshots/20270102T030405Z.json": {Data: []byte(`{"format": 1, "id": "20270102T030405Z"}`)},
+	}
+	found, err := readSnapshots(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(found.finished) != 1 || found.finished[0].ID != "20270102T030405Z" || len(found.unreadable) != 1 {
+		t.Errorf("found %+v, want one snapshot and one that can't be read", found)
+	}
+}

@@ -6,7 +6,7 @@ To run FlareFS on your own Cloudflare account, follow [docs/deploying.md](../doc
 
 ## Run it locally
 
-Needs Node 26 (`.node-version`).
+Needs Node 26 (`.node-version`), with npm 11.16 or later, which Node 26.3 and later come with.
 
 ```sh
 npm ci                     # also runs `wrangler types`

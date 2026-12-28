@@ -1,4 +1,4 @@
-//go:build integration && linux
+//go:build integration
 
 package integration
 
@@ -25,8 +25,14 @@ const recoveredLine = "the client stopped before these changes were saved: kept 
 // releases' clients to the one under test (#889). The old client signs in and
 // mounts, and the new one then uses what it left: its sign-in, its Device ID,
 // what it cached, and the changes it hadn't saved. The old clients are those
-// in the folder FLAREFS_PREVIOUS_CLIENTS names, each at <tag>/flarefs, as
-// packaging/linux/get-previous-client.sh leaves them.
+// in the folder FLAREFS_PREVIOUS_CLIENTS names, each at <tag>/flarefs, or
+// flarefs.exe, as packaging/linux/get-previous-client.sh leaves them.
+//
+// Each check starts on a machine that only the old client has used. On Windows
+// that means emptying the places that every client of an account shares, so a
+// pull request that has the client keep something in a new place there adds it
+// to clientFolders, or to ownSignIns for a sign-in. Without that, what the new
+// client left in one check could hide a break in the next, or cause one.
 //
 // A failure means that people who upgrade lose something, so fix the client
 // rather than the test. If a release breaks upgrades on purpose, the pull
@@ -50,13 +56,18 @@ func TestUpgrade(t *testing.T) {
 	if _, err := os.Stat(dir); err != nil {
 		t.Fatalf("FLAREFS_PREVIOUS_CLIENTS: %v: %s", err, get)
 	}
-	bins, err := filepath.Glob(filepath.Join(dir, "v*", "flarefs"))
+	bins, err := filepath.Glob(filepath.Join(dir, "v*", "flarefs"+exeSuffix))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(bins) == 0 {
 		t.Skipf("%s has no clients, so there's no release to upgrade from: %s", dir, get)
 	}
+	folders, err := clientFolders()
+	if err != nil {
+		t.Fatal(err)
+	}
+	borrowFolders(t, folders, foldersAtStart)
 	for _, bin := range bins {
 		old := oldClient{version: filepath.Base(filepath.Dir(bin)), bin: bin}
 		t.Run("from "+old.version, func(t *testing.T) { testUpgradeFrom(t, old) })
@@ -88,6 +99,11 @@ func newUpgrade(t *testing.T, old oldClient) upgrade {
 	t.Helper()
 	server := "http://" + env.server
 	environ, store := ownSignIns(t, server)
+	folders, err := clientFolders()
+	if err != nil {
+		t.Fatal(err)
+	}
+	removeFolders(t, folders)
 	old.run(func() { logIn(t, environ, server) })
 	return upgrade{old: old, environ: environ, store: store}
 }
