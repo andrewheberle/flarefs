@@ -1,15 +1,21 @@
 import type { JSX } from "preact";
+import { useRef } from "preact/hooks";
+import { useBarHeight } from "./focus";
 import type { Conflict, UploadAs } from "./upload";
 import { stoppable, type UploadItem, type UploadState, type Uploads } from "./uploads";
 
 /** The page's uploads, each with its progress, or what the user can do about it. */
 export function UploadList({ uploads, items }: { readonly uploads: Uploads; readonly items: readonly UploadItem[] }): JSX.Element | null {
-  if (items.length === 0) {
-    return null;
-  }
+  return items.length === 0 ? null : <List uploads={uploads} items={items} />;
+}
+
+/** The list, while there's anything in it. */
+function List({ uploads, items }: { readonly uploads: Uploads; readonly items: readonly UploadItem[] }): JSX.Element {
+  const list = useRef<HTMLElement>(null);
+  useBarHeight(list, "--uploads-height");
   const finished = items.filter(({ state }) => state.status === "done");
   return (
-    <section class="uploads" aria-label="Uploads">
+    <section ref={list} class="uploads" aria-label="Uploads">
       <div class="bar">
         <h2>Uploads</h2>
         {finished.length === 0 ? null : (

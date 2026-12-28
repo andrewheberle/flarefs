@@ -1,3 +1,4 @@
+import type { RefObject } from "preact";
 import { useLayoutEffect } from "preact/hooks";
 
 /**
@@ -32,4 +33,44 @@ export function useFocusLost(within: string, lost: (had: HTMLElement) => void): 
       had.focus();
     }
   });
+}
+
+/**
+ * Keeps the height of `bar`, which sticks to the window's top or foot, in the
+ * CSS variable `name`, for the stylesheet to scroll what gets the focus clear
+ * of it. When the bar grows over what has the focus already, it scrolls that
+ * clear too. If the user had scrolled it out of sight, it stays there.
+ */
+export function useBarHeight(bar: RefObject<HTMLElement | null>, name: "--toolbar-height" | "--uploads-height"): void {
+  useLayoutEffect(() => {
+    const element = bar.current;
+    if (element === null) {
+      return;
+    }
+    const root = document.documentElement;
+    let height = 0;
+    const measure = (): void => {
+      const now = element.getBoundingClientRect();
+      const before = height;
+      height = now.height;
+      root.style.setProperty(name, `${String(height)}px`);
+      const active = document.activeElement;
+      if (height <= before || active === null || element.contains(active) || active.closest("main") === null || active.closest("dialog") !== null) {
+        return;
+      }
+      const { top, bottom } = active.getBoundingClientRect();
+      const covered = top < now.bottom && bottom > now.top;
+      const coveredBefore = name === "--toolbar-height" ? top < now.top + before : bottom > now.bottom - before;
+      if (covered && !coveredBefore) {
+        active.scrollIntoView({ block: "nearest" });
+      }
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element, { box: "border-box" });
+    return () => {
+      observer.disconnect();
+      root.style.removeProperty(name);
+    };
+  }, []);
 }

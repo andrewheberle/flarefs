@@ -5,7 +5,7 @@ import { chunkStore } from "./chunkstore";
 import { DeleteDialog, MoveDialog, NewFolderDialog, RenameDialog, type Through } from "./dialogs";
 import { bringsFiles, droppedFiles } from "./drop";
 import { faultOf, reasonFor, type Fault } from "./fault";
-import { focusHeading, useFocusLost } from "./focus";
+import { focusHeading, useBarHeight, useFocusLost } from "./focus";
 import { Folder, type FolderState } from "./folder";
 import { formatSize, formatTime } from "./format";
 import { Kind, type Entry } from "./gen/flarefs/v1/flarefs_pb";
@@ -786,6 +786,8 @@ function FolderView({
   // Only what's listed counts as selected, so nothing out of sight is changed.
   const picked = entries.filter((e) => selected.has(e.id));
   const table = useRef<HTMLTableElement>(null);
+  const toolbar = useRef<HTMLDivElement>(null);
+  useBarHeight(toolbar, "--toolbar-height");
   // The rows and the selection as last shown with no dialog open. What a
   // dialog changes is gone from the listing by the time it closes.
   const lastShown = useRef<{ readonly entries: readonly Entry[]; readonly picked: readonly Entry[] }>({ entries: [], picked: [] });
@@ -843,7 +845,7 @@ function FolderView({
   // selected, empty, as a status message has to be there before its text.
   const page = (listing: JSX.Element | null, tools: { readonly buttons: JSX.Element; readonly others: JSX.Element } | null = null): JSX.Element => (
     <>
-      <div class={tools === null ? undefined : "toolbar"}>
+      <div ref={toolbar} class={tools === null ? undefined : "toolbar"}>
         {/* Off with aria-disabled while the connection is down, as a button
             that's disabled loses the focus. */}
         <div {...(tools === null ? {} : { role: "toolbar", "aria-label": "Changes", class: "buttons" })}>

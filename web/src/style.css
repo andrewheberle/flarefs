@@ -142,13 +142,17 @@ dialog button {
   margin: 0;
 }
 
+/* Kept in view over a long listing. */
 .toolbar {
+  position: sticky;
+  top: 0;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 0.5rem;
   min-height: 2.25rem;
-  margin-bottom: 0.25rem;
+  padding-bottom: 0.25rem;
+  background: var(--bg);
 }
 
 .toolbar .buttons {
@@ -373,6 +377,19 @@ dialog .folders .note {
   padding: 2rem;
 }
 
+/*
+ * What scrolls under the toolbar and the upload list comes clear of them when
+ * it gets the focus. The heights are as measured (useBarHeight). This isn't
+ * the page's scroll-padding, as that would scroll the page for the focus on
+ * the bars' own buttons too.
+ */
+main > .crumbs :is(a, h1),
+.trouble button,
+.listing :is(a, button, input) {
+  scroll-margin-top: calc(var(--toolbar-height, 0px) + 0.5rem);
+  scroll-margin-bottom: calc(var(--uploads-height, 0px) + 0.5rem);
+}
+
 /* Where files dragged over the page would go. */
 .listing.target,
 .listing tr.target {
@@ -380,11 +397,15 @@ dialog .folders .note {
   outline-offset: -2px;
 }
 
-/* Kept in view under a long listing. */
+/*
+ * Kept in view under a long listing, which has most of the window however tall
+ * the toolbar is.
+ */
 .uploads {
   position: sticky;
   bottom: 0;
-  max-height: 40dvh;
+  box-sizing: border-box;
+  max-height: min(40dvh, 45dvh - var(--toolbar-height, 0px));
   overflow: auto;
   margin-top: 1rem;
   padding: 0.75rem;
@@ -512,5 +533,19 @@ dialog .folders .note {
     color: var(--muted);
     font-size: 0.85rem;
     margin-left: 1.75rem;
+  }
+}
+
+/* Too small a window for both to stay in view: the uploads come after the listing. */
+@media (max-height: 20rem), (max-width: 20rem) {
+  .uploads {
+    position: static;
+    max-height: none;
+  }
+
+  main > .crumbs :is(a, h1),
+  .trouble button,
+  .listing :is(a, button, input) {
+    scroll-margin-bottom: 0.5rem;
   }
 }
