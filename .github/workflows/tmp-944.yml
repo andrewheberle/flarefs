@@ -1,0 +1,81 @@
+name: Trials for 944 (temporary)
+on: pull_request
+permissions: {}
+jobs:
+  trial:
+    name: trial (${{ matrix.case }}, want ${{ matrix.want }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { case: plain, want: pass, run: 'TestTmp|TestUpgrade$' }
+          - { case: device-moved, want: fail, run: 'TestUpgrade$' }
+          - { case: device-copied, want: pass, run: 'TestUpgrade$' }
+          - { case: sign-in-moved, want: fail, run: 'TestUpgrade$' }
+          - { case: work-moved, want: fail, run: 'TestUpgrade$' }
+          - { case: halfway, want: fail, run: 'TestTmp|TestUpgrade$' }
+          - { case: own-folders, want: pass, run: 'TestUpgrade$', ci: '' }
+          - { case: own-folders-ci, want: fail, run: 'TestUpgrade$' }
+          - { case: first, want: pass, run: '' }
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: server/.node-version
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: client/go.mod
+          cache-dependency-path: client/go.sum
+      - shell: pwsh
+        run: |
+          winget install --id=WinFsp.WinFsp --source=winget --exact --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
+          if (-not (Test-Path 'C:\Program Files (x86)\WinFsp\bin\winfsp-x64.dll')) { choco install winfsp -y --no-progress }
+      - run: npm ci
+        working-directory: server
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          time client/packaging/linux/get-previous-client.sh "$GITHUB_REPOSITORY" .release-please-manifest.json "$RUNNER_TEMP/previous-clients"
+          echo "FLAREFS_PREVIOUS_CLIENTS=$RUNNER_TEMP/previous-clients" >> "$GITHUB_ENV"
+      - name: Patch
+        working-directory: client
+        env:
+          CASE: ${{ matrix.case }}
+        run: |
+          move() { sed -i 's/"flarefs", "state")/"flarefs", "state2")/' internal/userdir/userdir_windows.go; }
+          case $CASE in
+          device-moved) move ;;
+          device-copied) move; sed -i 's|^\t// device.ID.s errors say|\told += `\\state`\n&|' cmd/flarefs/device.go ;;
+          sign-in-moved) sed -i 's/credentialService = "flarefs"/credentialService = "flarefs2"/' cmd/flarefs/credentials_windows.go ;;
+          work-moved) sed -i 's/cfg.cacheDir, "work", cfg.volume/cfg.cacheDir, "work2", cfg.volume/' cmd/flarefs/mount.go ;;
+          halfway) sed -i 's/^\t\tm.kill()$/&\n\t\tt.Fatal("stopped halfway")/' internal/integration/upgrade_test.go ;;
+          first) mv internal/integration/upgrade_test.go internal/integration/aaa_upgrade_test.go ;;
+          own-folders*) mkdir -p "$LOCALAPPDATA/flarefs/work/dev" "$APPDATA/flarefs"; echo mine > "$LOCALAPPDATA/flarefs/work/dev/mine"; echo '{}' > "$APPDATA/flarefs/config.json" ;;
+          esac
+          git diff --stat; git diff
+      - name: Run
+        working-directory: client
+        env:
+          CASE: ${{ matrix.case }}
+          WANT: ${{ matrix.want }}
+          RUN: ${{ matrix.run }}
+        run: |
+          case $CASE in own-folders) export CI= ;; esac
+          skip=
+          [ "$CASE" = first ] && skip='TestShareModes|TestRenameAndDelete|TestPlainDelete'
+          got=pass
+          go test -tags integration -count=1 -v -timeout 25m -run "$RUN" -skip "$skip" ./internal/integration/ || got=fail
+          echo "RESULT $CASE want $WANT got $got"
+          case $CASE in own-folders*) grep -x mine "$LOCALAPPDATA/flarefs/work/dev/mine"; grep -x '{}' "$APPDATA/flarefs/config.json"; ls "$LOCALAPPDATA" | grep -i flarefs ;; esac
+          [ "$got" = "$WANT" ]
