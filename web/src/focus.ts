@@ -35,18 +35,18 @@ export function useFocusLost(within: string, lost: (had: HTMLElement) => void): 
   });
 }
 
-/** Whether all of `element` is in the window, with neither bar over any of it. */
+/** Whether all of `element` is in the window, with neither bar over any of it, nor any of it scrolled out of the bar it's in. */
 function inSight(element: Element, bars: readonly (Element | null)[]): boolean {
   const { top, bottom } = element.getBoundingClientRect();
   return (
     top >= 0 &&
     bottom <= innerHeight &&
     bars.every((bar) => {
-      if (bar === null || bar.contains(element)) {
+      if (bar === null) {
         return true;
       }
-      const over = bar.getBoundingClientRect();
-      return bottom <= over.top || top >= over.bottom;
+      const at = bar.getBoundingClientRect();
+      return bar.contains(element) ? top >= at.top && bottom <= at.bottom : bottom <= at.top || top >= at.bottom;
     })
   );
 }
@@ -108,12 +108,13 @@ export function useFocusClear(page: RefObject<HTMLElement | null>): void {
     const observer = new ResizeObserver(onResize);
     observer.observe(element);
     addEventListener("resize", onResize);
-    addEventListener("scroll", onMove, { passive: true });
+    // Capturing, to hear of the upload list's own scrolling too.
+    addEventListener("scroll", onMove, { capture: true, passive: true });
     element.addEventListener("focusin", onMove);
     return () => {
       observer.disconnect();
       removeEventListener("resize", onResize);
-      removeEventListener("scroll", onMove);
+      removeEventListener("scroll", onMove, { capture: true });
       element.removeEventListener("focusin", onMove);
       root.style.removeProperty("--toolbar-height");
       root.style.removeProperty("--uploads-height");

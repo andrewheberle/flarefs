@@ -224,3 +224,21 @@ test("the upload list doesn't cover the toolbar's own buttons in a short window,
     expect(await focused(page)).toMatchObject({ hiddenBy: null });
   }
 });
+
+test("an upload's button that the user scrolled out of sight stays there when the window changes size", async ({ context, page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await openLong(context, page, "Scrolled list");
+  await uploadTaken(page);
+  await uploads(page).getByRole("button", { name: "Cancel" }).first().focus();
+  expect(await focused(page)).toMatchObject({ hiddenBy: null });
+  await uploads(page).hover();
+  await page.mouse.wheel(0, 2000);
+  await expect.poll(() => focused(page)).toMatchObject({ hiddenBy: ".uploads" });
+  const position = (): Promise<number> => uploads(page).evaluate((list) => list.scrollTop);
+  const before = await position();
+  expect(before).toBeGreaterThan(0);
+  await page.setViewportSize({ width: 1200, height: 800 });
+  // Past the frame in which the page hears of its new size.
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  expect(await position()).toBe(before);
+});
