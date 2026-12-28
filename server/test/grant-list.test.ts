@@ -46,8 +46,11 @@ interface KvCall {
   readonly args: string;
 }
 
-/** The tests' environment, whose KV records its calls, and answers a list with `list` if that's given. */
-function recordingEnv(list?: (options: KVNamespaceListOptions) => Promise<unknown>): { readonly environment: Env; readonly calls: KvCall[] } {
+/**
+ * The tests' environment, whose KV records its calls, answers a list with
+ * `list` if that's given, and fails to get a key that starts with `failing`.
+ */
+function recordingEnv(list?: (options: KVNamespaceListOptions) => Promise<unknown>, failing?: string): { readonly environment: Env; readonly calls: KvCall[] } {
   const calls: KvCall[] = [];
   const kv = new Proxy(env.OAUTH_KV, {
     get(target, property) {
@@ -57,6 +60,9 @@ function recordingEnv(list?: (options: KVNamespaceListOptions) => Promise<unknow
       }
       return (...args: unknown[]): unknown => {
         calls.push({ method: String(property), args: JSON.stringify(args) });
+        if (property === "get" && failing !== undefined && String(args[0]).startsWith(failing)) {
+          return Promise.reject(new Error(`KV can't get ${String(args[0])}`));
+        }
         return property === "list" && list !== undefined ? Reflect.apply(list, undefined, args) : Reflect.apply(value, target, args);
       };
     },
@@ -350,6 +356,20 @@ describe("what each Grant's client is", () => {
     await signInMcp(provider, { email }, client);
     await env.OAUTH_KV.delete(`client:${client.clientId}`);
     expect(await grantsOf(email)).toMatchObject([{ kind: "mcp", client: client.clientId, clientName: null, redirectHost: "agent.example" }]);
+  });
+
+  // As when the reads of someone with hundreds of clients pass what KV allows one request.
+  it("still lists the Grants if KV can't give their clients' names, and logs no email", async () => {
+    const email = newEmail();
+    await signInMcp(provider, { email });
+    await signInMcp(provider, { email });
+    const { environment } = recordingEnv(undefined, "client:");
+    const logs = logged();
+    expect(await grantsOf(email, environment)).toMatchObject([
+      { kind: "mcp", clientName: null },
+      { kind: "mcp", clientName: null },
+    ]);
+    expect(logs()).toBe('[{"message":"couldn\'t read MCP clients\' names","failed":2}]');
   });
 
   it("gives the web address of a client identified by one, fetching nothing and writing nothing", async () => {

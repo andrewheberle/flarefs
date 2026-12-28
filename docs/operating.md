@@ -77,7 +77,7 @@ About that list:
 Listing by `principal` or `device` also says what each **Grant**'s client is:
 
 - **`kind`** is `cli` for `flarefs login`, `web` for the web app, or `mcp` for an MCP client. The server decides it, whatever the client calls itself.
-- **`clientName`** is the name an MCP client registered. The client chose it and nothing checks it, so don't go by it alone. It's `null` if the client gave none or its registration has gone.
+- **`clientName`** is the name an MCP client registered. The client chose it and nothing checks it, so don't go by it alone. It's `null` if the client gave none or its registration has gone or couldn't be read.
 - **`clientUrl`** is the web address of an MCP client that's identified by one, which has no `clientName` here. Only whoever controls that site can use it.
 - **`redirectHost`** is the host that an MCP client's sign-in was sent back to. `localhost` or `127.0.0.1` is a program on the user's own machine.
 

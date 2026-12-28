@@ -1030,8 +1030,8 @@ export interface GrantStore {
   /**
    * The names that the MCP clients of `grants` registered, by client ID,
    * made safe to show. A client chooses its name, and can choose any. One
-   * that gave none, whose record has gone, or that's identified by a web
-   * address isn't in it.
+   * that gave none, whose record has gone or can't be read, or that's
+   * identified by a web address isn't in it.
    */
   clientNames(grants: readonly GrantView[]): Promise<ReadonlyMap<string, string>>;
   /** Revokes one Grant. */
@@ -1076,14 +1076,23 @@ export function grantStore(env: Env, config: OAuthConfig): GrantStore {
       // Looking up a client identified by a web address would fetch from its site, and write to KV.
       const registered = new Set(grants.filter((g) => g.kind === "mcp" && g.clientUrl === null).map((g) => g.client));
       const names = new Map<string, string>();
+      let failed = 0;
       await Promise.all(
         [...registered].map(async (id) => {
-          const name = cleanClientName((await oauth.lookupClient(id))?.clientName ?? "");
-          if (name !== null) {
-            names.set(id, name);
+          try {
+            const name = cleanClientName((await oauth.lookupClient(id))?.clientName ?? "");
+            if (name !== null) {
+              names.set(id, name);
+            }
+          } catch {
+            // As past the 1,000 KV calls one request may make. The Grants matter more than their clients' names.
+            failed++;
           }
         }),
       );
+      if (failed > 0) {
+        console.warn({ message: "couldn't read MCP clients' names", failed });
+      }
       return names;
     },
     revoke: (grant) => revokeGrant(env, oauth, grant.id, userIdOf(grant.principal)),
