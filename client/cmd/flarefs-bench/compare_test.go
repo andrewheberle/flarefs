@@ -162,8 +162,8 @@ func testHistory() *history {
 
 func results(platform string, save, look, read float64, extra ...*scenario.Result) *scenario.Results {
 	res := &scenario.Results{Platform: platform, Scenarios: []*scenario.Result{
-		{Scenario: "save", Cache: "warm", Runs: 9, Actions: []scenario.ActionResult{{Name: "save", MedianMS: save}, {Name: "look", MedianMS: look}}},
-		{Scenario: "read", Cache: "cold", Runs: 3, Actions: []scenario.ActionResult{{Name: "read", MedianMS: read}}},
+		{Scenario: "save", Cache: "warm", Runs: 9, Actions: []scenario.ActionResult{timed("save", save, save), timed("look", look, look)}},
+		{Scenario: "read", Cache: "cold", Runs: 3, Actions: []scenario.ActionResult{timed("read", read, read)}},
 	}}
 	res.Scenarios = append(res.Scenarios, extra...)
 	return res
@@ -175,7 +175,7 @@ func withCPU(res *scenario.Results, cpu string) *scenario.Results {
 }
 
 func TestCompare(t *testing.T) {
-	gone := &scenario.Result{Scenario: "gone", Cache: "warm", Runs: 9, Actions: []scenario.ActionResult{{Name: "gone", MedianMS: 50}}}
+	gone := &scenario.Result{Scenario: "gone", Cache: "warm", Runs: 9, Actions: []scenario.ActionResult{timed("gone", 50, 50)}}
 	tests := []struct {
 		name    string
 		results map[string]*scenario.Results
@@ -236,6 +236,41 @@ func TestCompareLeavesOutItsCommit(t *testing.T) {
 	}
 }
 
+// An action is judged on its fastest run: slow runs beside it change
+// nothing, and the tables show them.
+func TestCompareJudgesTheFastestRun(t *testing.T) {
+	tests := []struct {
+		name string
+		save scenario.ActionResult
+		want verdict
+		// cells are the table's fastest, median and slowest.
+		cells string
+	}{
+		{"one of three much slower", timed("save", 106, 105, 900, 106), same, "| 105.0 | 106.0 | 900.0 |"},
+		{"all but one much slower", timed("save", 800, 800, 105, 900), same, "| 105.0 | 800.0 | 900.0 |"},
+		{"every run slower", timed("save", 125, 125, 120, 130), slower, "| 120.0 | 125.0 | 130.0 |"},
+		{"two runs, one slower", timed("save", 105, 300, 105), same, "| 105.0 | 105.0 | 300.0 |"},
+		{"two runs, both slower", timed("save", 120, 300, 120), slower, "| 120.0 | 120.0 | 300.0 |"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			res := &scenario.Results{Platform: "linux", Scenarios: []*scenario.Result{
+				{Scenario: "save", Cache: "warm", Runs: 3, Actions: []scenario.ActionResult{tt.save}},
+			}}
+			rep := compare(testHistory(), map[string]*scenario.Results{"linux": res}, testScenarios, ci, "")
+			if got := rep.rows[0].Verdict; got != tt.want {
+				t.Errorf("verdict = %d, want %d", got, tt.want)
+			}
+			if s := rep.summary(); !strings.Contains(s, tt.cells) {
+				t.Errorf("summary = %s\nwant it to contain %q", s, tt.cells)
+			}
+			if flagged := rep.comment() != ""; flagged != (tt.want == slower) {
+				t.Errorf("comment = %q", rep.comment())
+			}
+		})
+	}
+}
+
 func TestChangedOrder(t *testing.T) {
 	rep := &report{rows: []row{
 		{Platform: "linux", Action: "a", Now: 120, Last: 100, Verdict: slower},
@@ -264,7 +299,7 @@ func TestChangedOrder(t *testing.T) {
 // TestReportMarkdown checks the summary and the comment against
 // testdata/compare. go test -run TestReportMarkdown -update rewrites them.
 func TestReportMarkdown(t *testing.T) {
-	gone := &scenario.Result{Scenario: "gone", Cache: "warm", Runs: 9, Actions: []scenario.ActionResult{{Name: "gone", MedianMS: 50}}}
+	gone := &scenario.Result{Scenario: "gone", Cache: "warm", Runs: 9, Actions: []scenario.ActionResult{timed("gone", 50, 50)}}
 	tests := []struct {
 		name    string
 		results map[string]*scenario.Results
@@ -337,14 +372,14 @@ func TestRunCompare(t *testing.T) {
   "repoUrl": "https://github.com/x/y",
   "entries": {
     "scenarios-linux": [
-      {"commit": {"id": "aaaaaaa1"}, "date": 1, "tool": "customSmallerIsBetter", "benches": [{"name": "list-folder/list", "unit": "ms", "value": 164}]}
+      {"commit": {"id": "aaaaaaa1"}, "date": 1, "tool": "customSmallerIsBetter", "benches": [{"name": "list-folder/list", "unit": "ms", "value": 164, "range": "p90 +3.2", "extra": "9 runs, warm cache"}]}
     ]
   }
 }`
 	data := writeHistory(t, js)
 	list := func(v float64) *scenario.Results {
 		return &scenario.Results{Platform: "linux", Scenarios: []*scenario.Result{
-			{Scenario: "list-folder", Cache: "warm", Runs: 9, Actions: []scenario.ActionResult{{Name: "list", MedianMS: v}}},
+			{Scenario: "list-folder", Cache: "warm", Runs: 9, Actions: []scenario.ActionResult{timed("list", v, v)}},
 		}}
 	}
 	out := t.TempDir()
@@ -357,7 +392,7 @@ func TestRunCompare(t *testing.T) {
 	b, _ := os.ReadFile(summary)
 	c, _ := os.ReadFile(comment)
 	// One run on main, so it's judged by its ratio: 220/164 is past 120%.
-	for _, want := range []string{"### Slower", "| `list-folder/list` (Linux) | 164.0 | 164.0 (1 run) | 220.0 | 1.34 |", "**No Windows scenario results:**", "<details>"} {
+	for _, want := range []string{"### Slower", "| `list-folder/list` (Linux) | 164.0 | 164.0 (1 run) | 220.0 | 220.0 | 220.0 | 1.34 |", "**No Windows scenario results:**", "<details>"} {
 		if !strings.Contains(string(b), want) {
 			t.Errorf("summary = %s\nwant it to contain %q", b, want)
 		}

@@ -1,4 +1,6 @@
 import { expect, test, type BrowserContext, type Locator, type Page } from "@playwright/test";
+import { dropAt, droppable, stayDown, troubleReading } from "./connection";
+import { expectHeadingFocused, pressOn, tabTo } from "./keyboard";
 import { Writer, writerKey } from "./writer";
 
 /** The native hostname, where the writer uploads chunks with a service account's key. */
@@ -86,12 +88,18 @@ test("creates, renames, moves and deletes", async ({ context, page }) => {
   await expect(page.locator("tbody tr")).toHaveText(["This folder is empty."]);
 });
 
-/** Replies to the page's Session, held back between {@link hold} and {@link release}, as on a slow connection. */
-async function slowReplies(page: Page): Promise<{ readonly hold: () => void; readonly release: () => Promise<void> }> {
+/** Replies to the page's Session, held back between {@link hold} and {@link release}, as on a slow connection, or lost as it drops. */
+async function slowReplies(page: Page): Promise<{ readonly hold: () => void; readonly release: () => Promise<void>; readonly drop: () => Promise<void> }> {
   let held = false;
+  let close = (): Promise<void> => Promise.reject(new Error("there's no connection to drop"));
   const late: (() => void)[] = [];
   await page.routeWebSocket(/\/session$/, (ws) => {
-    ws.connectToServer().onMessage((message) => {
+    const server = ws.connectToServer();
+    close = async () => {
+      await server.close({ code: 3001 });
+      await ws.close({ code: 3001 });
+    };
+    server.onMessage((message) => {
       if (held) {
         late.push(() => {
           ws.send(message);
@@ -112,6 +120,13 @@ async function slowReplies(page: Page): Promise<{ readonly hold: () => void; rea
       for (const send of late.splice(0)) {
         send();
       }
+    },
+    /** Waits for a reply to have been held back, and drops the connection without it. */
+    drop: async () => {
+      await expect.poll(() => late.length).toBeGreaterThan(0);
+      held = false;
+      late.length = 0;
+      await close();
     },
   };
 }
@@ -252,4 +267,522 @@ test("a phone can select and change items", async ({ context, page }) => {
   await toolbar(page, "Move").click();
   await expect(page.getByRole("dialog").getByRole("button", { name: "Move here" })).toBeInViewport();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
+/** Matches the notice in the page or in a dialog that the connection is down. */
+const DOWN = "The connection dropped. Reconnecting…";
+
+test("a dropped connection keeps the selection, and the name typed in an open dialog", async ({ context, page }) => {
+  const drop = await droppable(page);
+  const writer = await start(context, page);
+  await writer.mkdir(["Kept"]);
+  await writer.writeFile(["Kept", "draft.txt"], "draft");
+  await page.goto("/v/dev/Kept/");
+  await select(page, "draft.txt");
+  await toolbar(page, "Rename").click();
+  const dialog = page.getByRole("dialog");
+  const name = dialog.getByLabel("Name");
+  await name.fill("final.txt");
+  const reconnect = await stayDown(page);
+  await drop();
+  await expect(dialog.getByText(DOWN)).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Rename" })).toBeDisabled();
+  await expect(name).toBeFocused();
+  // Neither Enter nor the button starts it, now or later.
+  await page.keyboard.press("Enter");
+  await dialog.getByRole("button", { name: "Rename" }).click({ force: true });
+  await name.focus();
+  await page.keyboard.press("End");
+  await page.keyboard.type("!");
+  await reconnect();
+  await expect(dialog.getByText(DOWN)).toHaveCount(0);
+  await expect(name).toHaveValue("final.txt!");
+  await expect(name).toBeFocused();
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
+  expect((await writer.list(["Kept"])).map((e) => e.name)).toEqual(["draft.txt"]);
+  await page.keyboard.press("Backspace");
+  await page.keyboard.press("Enter");
+  await expect(dialog).toHaveCount(0);
+  await expect(link(page, "final.txt")).toBeVisible();
+  await expect(page.getByRole("checkbox", { name: "Select final.txt" })).toBeChecked();
+});
+
+test("a dropped connection keeps the focus on a dialog's main button, and where a move had got to", async ({ context, page }) => {
+  const drop = await droppable(page);
+  const writer = await start(context, page);
+  await writer.mkdir(["Halfway"]);
+  await writer.mkdir(["Halfway", "Target"]);
+  await writer.writeFile(["Halfway", "a.txt"], "a");
+  await page.goto("/v/dev/Halfway/");
+  await select(page, "a.txt");
+  await toolbar(page, "Move").click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Target" }).click();
+  await expect(dialog.getByText("No folders in here.")).toBeVisible();
+  const move = dialog.getByRole("button", { name: "Move here" });
+  await move.focus();
+  const reconnect = await stayDown(page);
+  await drop();
+  await expect(move).toBeDisabled();
+  await page.keyboard.press("Enter");
+  await expect(move).toBeFocused();
+  await reconnect();
+  await expect(move).toBeEnabled();
+  await expect(move).toBeFocused();
+  expect((await writer.list(["Halfway"])).map((e) => e.name).sort()).toEqual(["Target", "a.txt"]);
+  await page.keyboard.press("Enter");
+  await expect(dialog).toHaveCount(0);
+  expect((await writer.list(["Halfway", "Target"])).map((e) => e.name)).toEqual(["a.txt"]);
+});
+
+test("no change can be started while the connection is down", async ({ context, page }) => {
+  const drop = await droppable(page);
+  const writer = await start(context, page);
+  await writer.mkdir(["Still"]);
+  await writer.mkdir(["Still", "Inner"]);
+  await writer.writeFile(["Still", "a.txt"], "a");
+  await page.goto("/v/dev/Still/");
+  await expect(link(page, "a.txt")).toBeVisible();
+  const reconnect = await stayDown(page);
+  await drop();
+  await expect(page.getByText(DOWN)).toBeVisible();
+  const dialog = page.getByRole("dialog");
+  let choosing = false;
+  page.on("filechooser", () => {
+    choosing = true;
+  });
+  const refused = async (...names: string[]): Promise<void> => {
+    for (const name of names) {
+      const button = toolbar(page, name);
+      await expect(button, name).toBeDisabled();
+      await button.click({ force: true });
+      await button.focus();
+      await page.keyboard.press("Enter");
+      await page.keyboard.press("Space");
+      await expect(dialog, name).toHaveCount(0);
+    }
+  };
+  await refused("New folder", "Upload");
+  await select(page, "a.txt");
+  await refused("Rename", "Move", "Delete");
+  for (const onto of [page.locator("thead"), link(page, "Inner")]) {
+    const files = await page.evaluateHandle(() => {
+      const data = new DataTransfer();
+      data.items.add(new File(["x"], "dropped.txt"));
+      return data;
+    });
+    await onto.dispatchEvent("dragover", { dataTransfer: files });
+    await onto.dispatchEvent("drop", { dataTransfer: files });
+  }
+  await reconnect();
+  await expect(toolbar(page, "Rename")).toBeEnabled();
+  await expect(page.getByRole("region", { name: "Uploads" })).toHaveCount(0);
+  await expect(dialog).toHaveCount(0);
+  expect(choosing).toBe(false);
+  expect((await writer.list(["Still"])).map((e) => e.name).sort()).toEqual(["Inner", "a.txt"]);
+  expect(await writer.list(["Still", "Inner"])).toEqual([]);
+});
+
+test("a deletion cut off as it checks what's inside checks again, and one cut off as it deletes says so", async ({ context, page }) => {
+  const replies = await slowReplies(page);
+  const writer = await start(context, page);
+  await writer.mkdir(["Going"]);
+  await writer.mkdir(["Going", "Full"]);
+  await writer.mkdir(["Going", "Full", "Inside"]);
+  await page.goto("/v/dev/Going/");
+  await select(page, "Full");
+  replies.hold();
+  await toolbar(page, "Delete").click();
+  const dialog = page.getByRole("dialog");
+  await replies.drop();
+  await expect(dialog).toContainText("Checking what's inside…");
+  await expect(dialog).toContainText("This also deletes 1 item inside.");
+  const confirm = dialog.getByRole("button", { name: "Delete" });
+  await expect(confirm).toBeEnabled();
+  replies.hold();
+  await confirm.click();
+  await replies.drop();
+  await expect(dialog).toContainText("may not have been deleted");
+  await expect(dialog.getByRole("alert")).toContainText('"Inside" may not have been deleted, as the connection dropped.');
+  await expect(page.getByText(DOWN)).toHaveCount(0);
+  await expect(dialog.getByRole("alert")).toBeVisible();
+  // The Volume had only been asked to open the folder inside.
+  expect((await writer.list(["Going", "Full"])).map((e) => e.name)).toEqual(["Inside"]);
+});
+
+test("Move here waits for the folder to move to to be read again once the connection is back", async ({ context, page }) => {
+  const trouble = await troubleReading(page, "Target", "held");
+  const writer = await start(context, page);
+  await writer.mkdir(["Reread"]);
+  await writer.mkdir(["Reread", "Target"]);
+  await writer.writeFile(["Reread", "a.txt"], "a");
+  await page.goto("/v/dev/Reread/");
+  await select(page, "a.txt");
+  await toolbar(page, "Move").click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Target" }).click();
+  const move = dialog.getByRole("button", { name: "Move here" });
+  await expect(move).toBeEnabled();
+  await trouble.drop();
+  await expect(page.getByText(DOWN)).not.toHaveCount(0);
+  await expect(page.getByText(DOWN)).toHaveCount(0);
+  await expect(move).toBeDisabled();
+  await trouble.release();
+  await expect(move).toBeEnabled();
+});
+
+test("an open dialog can't change a folder that couldn't be read again", async ({ context, page }) => {
+  const trouble = await troubleReading(page, "Unread", "refused");
+  const writer = await start(context, page);
+  await writer.mkdir(["Unread"]);
+  await page.goto("/v/dev/Unread/");
+  await toolbar(page, "New folder").click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Name").fill("Mine");
+  await trouble.drop();
+  await expect(dialog.getByText("This folder couldn't be listed, so nothing can be changed in it now.")).toBeVisible();
+  await expect(dialog.getByText(DOWN)).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "Create" })).toBeDisabled();
+  await page.keyboard.press("Enter");
+  await expect(dialog.getByLabel("Name")).toHaveValue("Mine");
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
+  expect(await writer.list(["Unread"])).toEqual([]);
+});
+
+test("files chosen while the connection is down aren't uploaded, now or later, and the page says so", async ({ context, page }) => {
+  const drop = await droppable(page);
+  const writer = await start(context, page);
+  await writer.mkdir(["Late"]);
+  await page.goto("/v/dev/Late/");
+  const opened = page.waitForEvent("filechooser");
+  await toolbar(page, "Upload").click();
+  const chooser = await opened;
+  const reconnect = await stayDown(page);
+  await drop();
+  await expect(page.getByText(DOWN)).toBeVisible();
+  await chooser.setFiles({ name: "late.txt", mimeType: "text/plain", buffer: Buffer.from("late") });
+  await expect(page.getByRole("alert")).toHaveText("Those files weren't uploaded, as the connection dropped. Choose them again once it's back.");
+  await reconnect();
+  await expect(toolbar(page, "Upload")).toBeEnabled();
+  await expect(page.getByRole("region", { name: "Uploads" })).toHaveCount(0);
+  expect(await writer.list(["Late"])).toEqual([]);
+
+  // Chosen once it's back, they're taken, though the connection dropped
+  // while they were being chosen.
+  const openedAgain = page.waitForEvent("filechooser");
+  await toolbar(page, "Upload").click();
+  const second = await openedAgain;
+  await drop();
+  await expect(page.getByText(DOWN)).toBeVisible();
+  await expect(page.getByText(DOWN)).toHaveCount(0);
+  await second.setFiles({ name: "late.txt", mimeType: "text/plain", buffer: Buffer.from("late") });
+  await expect(link(page, "late.txt")).toBeVisible();
+});
+
+for (const when of ["before", "after"] as const) {
+  test(`a rename cut off ${when} the Volume makes it may not have been made, and isn't repeated`, async ({ context, page }) => {
+    const reconnect = await dropAt(page, "rename", when);
+    const writer = await start(context, page);
+    const folder = `Cut off ${when}`;
+    await writer.mkdir([folder]);
+    await writer.writeFile([folder, "old.txt"], "x");
+    await page.goto(`/v/dev/${folder}/`);
+    await select(page, "old.txt");
+    await toolbar(page, "Rename").click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByLabel("Name").fill("new.txt");
+    await page.keyboard.press("Enter");
+    const alert = dialog.getByRole("alert");
+    await expect(alert).toHaveText('"old.txt" may not have been renamed, as the connection dropped.');
+    await reconnect();
+    await expect(dialog.getByText(DOWN)).toHaveCount(0);
+    await expect(alert).toBeVisible();
+    await expect(dialog.getByLabel("Name")).toHaveValue("new.txt");
+    const now = when === "before" ? "old.txt" : "new.txt";
+    expect((await writer.list([folder])).map((e) => e.name)).toEqual([now]);
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(link(page, now)).toBeVisible();
+    await expect(page.locator("tbody tr")).toHaveCount(1);
+  });
+}
+
+/** Signs the browser in as bob, in another tab. */
+async function bobSignsIn(context: BrowserContext): Promise<void> {
+  await fetch(`${PROVIDER}/as?email=${encodeURIComponent("bob@example.com")}`);
+  const other = await context.newPage();
+  await other.goto("/login?next=/");
+  await expect(other.getByText("bob@example.com")).toBeVisible();
+}
+
+for (const when of ["before", "while"] as const) {
+  test(`someone else who signs in ${when} the page reconnects finds nothing of the first person's`, async ({ context, page }) => {
+    const drop = await droppable(page);
+    const writer = await start(context, page);
+    const folder = `Handover ${when}`;
+    await writer.mkdir([folder]);
+    await writer.writeFile([folder, "a.txt"], "a");
+    await page.goto(`/v/dev/${folder}/`);
+    await select(page, "a.txt");
+    await toolbar(page, "Rename").click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByLabel("Name").fill("private.txt");
+    if (when === "before") {
+      const reconnect = await stayDown(page);
+      await drop();
+      await expect(dialog.getByText(DOWN)).toBeVisible();
+      await bobSignsIn(context);
+      await reconnect();
+    } else {
+      // The check before the new Session still finds alice, and bob has
+      // signed in by the time the page opens it.
+      await page.route(
+        /\/api\/volumes$/,
+        async (route) => {
+          const response = await route.fetch();
+          expect(await response.json()).toMatchObject({ email: "alice@example.com" });
+          await bobSignsIn(context);
+          await route.fulfill({ response });
+        },
+        { times: 1 },
+      );
+      await drop();
+    }
+    await expect(dialog).toHaveCount(0);
+    await expect(toolbar(page, "New folder")).toBeEnabled();
+    await expect(page.getByRole("checkbox", { name: "Select a.txt" })).not.toBeChecked();
+    // What had the focus went with the first person's page.
+    await expect(page.locator("h1")).toBeFocused();
+  });
+}
+
+const box = (page: Page, name: string): Locator => page.getByRole("checkbox", { name: `Select ${name}`, exact: true });
+
+/** Counts the file choosers `page` opens. */
+function fileChoosers(page: Page): () => number {
+  let opened = 0;
+  page.on("filechooser", () => {
+    opened++;
+  });
+  return () => opened;
+}
+
+test("stepping through folders in the Move dialog puts the focus on the name of the one shown", async ({ context, page }) => {
+  const writer = await start(context, page);
+  await writer.mkdir(["Steps"]);
+  await writer.mkdir(["Steps", "One"]);
+  await writer.mkdir(["Steps", "One", "Two"]);
+  await writer.writeFile(["Steps", "a.txt"], "a");
+  await page.goto("/v/dev/Steps/");
+  await pressOn(page, box(page, "a.txt"), "Space");
+  await pressOn(page, toolbar(page, "Move"), "Enter", "Shift+Tab");
+  const dialog = page.getByRole("dialog");
+  const crumbs = dialog.getByRole("navigation", { name: "Move to" });
+  const shown = crumbs.locator("[aria-current]");
+  const step = async (button: Locator, name: string, key: "Tab" | "Shift+Tab" = "Tab"): Promise<void> => {
+    await pressOn(page, button, "Enter", key);
+    await expect(shown).toHaveText(name);
+    await expect(shown).toBeFocused();
+  };
+  await step(dialog.getByRole("button", { name: "One" }), "One");
+  await step(dialog.getByRole("button", { name: "Two" }), "Two");
+  await step(crumbs.getByRole("button", { name: "Steps" }), "Steps", "Shift+Tab");
+  await step(crumbs.getByRole("button", { name: "FlareFS dev" }), "FlareFS dev", "Shift+Tab");
+
+  // Someone else's change takes the focus only with the folder that had it.
+  await step(dialog.getByRole("button", { name: "Steps", exact: true }), "Steps");
+  const one = dialog.getByRole("button", { name: "One" });
+  await tabTo(page, one);
+  const { id } = await writer.mkdir(["Steps", "Before"]);
+  await expect(dialog.getByRole("button", { name: "Before" })).toBeVisible();
+  await expect(one).toBeFocused();
+  const steps = (await writer.list([])).find((e) => e.name === "Steps");
+  await writer.move(steps?.id ?? 0n, "One", id);
+  await expect(one).toHaveCount(0);
+  await expect(shown).toBeFocused();
+});
+
+test("after a delete by keyboard, the focus goes to the row that followed, the one before, then the heading", async ({ context, page }) => {
+  const choosers = fileChoosers(page);
+  const writer = await start(context, page);
+  await writer.mkdir(["Remove"]);
+  for (const name of ["a", "b", "c", "d", "e"]) {
+    await writer.writeFile(["Remove", `${name}.txt`], name);
+  }
+  await page.goto("/v/dev/Remove/");
+  const dialog = page.getByRole("dialog");
+  const remove = async (...names: string[]): Promise<void> => {
+    for (const name of names) {
+      // From wherever the focus is, which can be after the first of them.
+      await pressOn(page, box(page, name), "Space");
+    }
+    await pressOn(page, toolbar(page, "Delete"), "Enter", "Shift+Tab");
+    const confirm = dialog.getByRole("button", { name: "Delete" });
+    await expect(confirm).toBeEnabled();
+    await pressOn(page, confirm);
+    await expect(dialog).toHaveCount(0);
+    for (const name of names) {
+      await expect(link(page, name)).toHaveCount(0);
+    }
+  };
+  await remove("b.txt");
+  await expect(box(page, "c.txt")).toBeFocused();
+  // Enter straight after does nothing, and nothing is selected.
+  await page.keyboard.press("Enter");
+  await expect(box(page, "c.txt")).toBeFocused();
+  await expect(box(page, "c.txt")).not.toBeChecked();
+  // Two, with one left between them: the row after the last.
+  await tabTo(page, box(page, "a.txt"), "Shift+Tab");
+  await remove("a.txt", "d.txt");
+  await expect(box(page, "e.txt")).toBeFocused();
+  // The last: the one before.
+  await remove("e.txt");
+  await expect(box(page, "c.txt")).toBeFocused();
+  // The only one: the heading.
+  await remove("c.txt");
+  await expect(page.locator("tbody tr")).toHaveText(["This folder is empty."]);
+  await expectHeadingFocused(page, "Remove");
+  await page.keyboard.press("Enter");
+  // The file chooser would open by the time another change shows.
+  await writer.mkdir(["Remove", "Later"]);
+  await expect(link(page, "Later")).toBeVisible();
+  expect(choosers()).toBe(0);
+});
+
+test("after a move out of the folder, the focus goes to the row that followed", async ({ context, page }) => {
+  const writer = await start(context, page);
+  await writer.mkdir(["Outbox"]);
+  await writer.mkdir(["Outbox", "Target"]);
+  await writer.writeFile(["Outbox", "a.txt"], "a");
+  await writer.writeFile(["Outbox", "b.txt"], "b");
+  await page.goto("/v/dev/Outbox/");
+  await pressOn(page, box(page, "a.txt"), "Space");
+  await pressOn(page, toolbar(page, "Move"), "Enter", "Shift+Tab");
+  const dialog = page.getByRole("dialog");
+  await pressOn(page, dialog.getByRole("button", { name: "Target" }));
+  const move = dialog.getByRole("button", { name: "Move here" });
+  await expect(move).toBeEnabled();
+  await pressOn(page, move);
+  await expect(dialog).toHaveCount(0);
+  await expect(link(page, "a.txt")).toHaveCount(0);
+  await expect(box(page, "b.txt")).toBeFocused();
+});
+
+test("someone else's change moves the focus only when the row that had it has gone", async ({ context, page }) => {
+  const choosers = fileChoosers(page);
+  const writer = await start(context, page);
+  const folder = await writer.mkdir(["Shared"]);
+  for (const name of ["b", "c", "d"]) {
+    await writer.writeFile(["Shared", `${name}.txt`], name);
+  }
+  await page.goto("/v/dev/Shared/");
+  await tabTo(page, link(page, "c.txt"));
+
+  // Rows come, go and change places around it, and it's renamed itself.
+  await writer.writeFile(["Shared", "a.txt"], "a");
+  await expect(link(page, "a.txt")).toBeVisible();
+  await expect(link(page, "c.txt")).toBeFocused();
+  await writer.unlink(folder.id, "b.txt");
+  await expect(link(page, "b.txt")).toHaveCount(0);
+  await expect(link(page, "c.txt")).toBeFocused();
+  await writer.rename(folder.id, "c.txt", "z.txt");
+  await expect(page.locator("tbody tr").last()).toContainText("z.txt");
+  await expect(link(page, "z.txt")).toBeFocused();
+  await writer.rename(folder.id, "z.txt", "A.txt.first");
+  await expect(link(page, "A.txt.first")).toBeFocused();
+  await writer.rename(folder.id, "A.txt.first", "c.txt");
+  await expect(link(page, "c.txt")).toBeFocused();
+
+  await writer.unlink(folder.id, "c.txt");
+  await expect(box(page, "d.txt")).toBeFocused();
+  await writer.unlink(folder.id, "d.txt");
+  await expect(box(page, "a.txt")).toBeFocused();
+
+  // The selected row's buttons go with it, and aren't replaced under the focus.
+  await page.keyboard.press("Space");
+  await tabTo(page, toolbar(page, "Delete"), "Shift+Tab");
+  await writer.writeFile(["Shared", "b.txt"], "b");
+  await expect(link(page, "b.txt")).toBeVisible();
+  await expect(toolbar(page, "Delete")).toBeFocused();
+  await writer.unlink(folder.id, "a.txt");
+  await expect(link(page, "a.txt")).toHaveCount(0);
+  await expect(box(page, "b.txt")).toBeFocused();
+  await writer.unlink(folder.id, "b.txt");
+  await expectHeadingFocused(page, "Shared");
+
+  // The same while a dialog is open, once it's closed.
+  await writer.writeFile(["Shared", "a.txt"], "a");
+  await writer.writeFile(["Shared", "b.txt"], "b");
+  await pressOn(page, box(page, "a.txt"), "Space");
+  await pressOn(page, toolbar(page, "Rename"), "Enter", "Shift+Tab");
+  const name = page.getByRole("dialog").getByLabel("Name");
+  await expect(name).toBeFocused();
+  await writer.unlink(folder.id, "a.txt");
+  await expect(link(page, "a.txt")).toHaveCount(0);
+  await expect(name).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(box(page, "b.txt")).toBeFocused();
+
+  // And when the folder itself goes.
+  const root = (await writer.list([])).find((e) => e.name === "Shared");
+  await writer.unlink(folder.id, "b.txt");
+  await expectHeadingFocused(page, "Shared");
+  await tabTo(page, toolbar(page, "Upload"));
+  await writer.rename(root?.parent ?? 0n, "Shared", "Unshared");
+  await expect(page.getByRole("alert")).toHaveText(/moved or deleted/);
+  await expectHeadingFocused(page, "Shared");
+  expect(choosers()).toBe(0);
+});
+
+test("a row that changes places keeps the focus, in view, in a browser that can't move elements without losing it", async ({ context, page }) => {
+  await page.addInitScript(() => {
+    Reflect.deleteProperty(Element.prototype, "moveBefore");
+  });
+  const writer = await start(context, page);
+  const folder = await writer.mkdir(["Places"]);
+  for (const name of ["a", "b", "c"]) {
+    await writer.writeFile(["Places", `${name}.txt`], name);
+  }
+  // Too small to show the first row and the last at once.
+  await page.setViewportSize({ width: 1280, height: 200 });
+  await page.goto("/v/dev/Places/");
+  expect(await page.evaluate(() => "moveBefore" in Element.prototype)).toBe(false);
+  await tabTo(page, link(page, "a.txt"));
+  await writer.rename(folder.id, "a.txt", "z.txt");
+  await expect(page.locator("tbody tr").last()).toContainText("z.txt");
+  await expect(link(page, "z.txt")).toBeFocused();
+  await expect(link(page, "z.txt")).toBeInViewport({ ratio: 1 });
+  await writer.rename(folder.id, "z.txt", "0.txt");
+  await expect(page.locator("tbody tr").first()).toContainText("0.txt");
+  await expect(link(page, "0.txt")).toBeFocused();
+  await expect(link(page, "0.txt")).toBeInViewport({ ratio: 1 });
+});
+
+test("after a delete, the focus goes to the row that follows now, if someone else added it meanwhile", async ({ context, page }) => {
+  const writer = await start(context, page);
+  await writer.mkdir(["Meanwhile"]);
+  await writer.writeFile(["Meanwhile", "a.txt"], "a");
+  await page.goto("/v/dev/Meanwhile/");
+  const dialog = page.getByRole("dialog");
+  // The only row, then one with another after it.
+  for (const [gone, added] of [
+    ["a.txt", "z.txt"],
+    ["z.txt", "b.txt"],
+    ["b.txt", "c.txt"],
+  ] as const) {
+    if (gone === "b.txt") {
+      await writer.writeFile(["Meanwhile", "d.txt"], "d");
+      await expect(link(page, "d.txt")).toBeVisible();
+    }
+    await tabTo(page, toolbar(page, "Upload"));
+    await pressOn(page, box(page, gone), "Space");
+    await pressOn(page, toolbar(page, "Delete"), "Enter", "Shift+Tab");
+    const confirm = dialog.getByRole("button", { name: "Delete" });
+    await expect(confirm).toBeEnabled();
+    await writer.writeFile(["Meanwhile", added], "new");
+    await expect(page.locator("tbody")).toContainText(added);
+    await pressOn(page, confirm);
+    await expect(dialog).toHaveCount(0);
+    await expect(box(page, added)).toBeFocused();
+  }
 });

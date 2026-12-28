@@ -703,7 +703,7 @@ func TestGrowthIsTheCurrentCopys(t *testing.T) {
 		}},
 		{"a save", func(t *testing.T, s *server, fsys *FS, older *handle) {
 			newer(t, s, fsys)
-			fsys.savedCopy(3, 500, older.copy)
+			fsys.savedCopy(3, 2, 500, older.copy)
 		}},
 		{"a conflicted save", func(t *testing.T, s *server, fsys *FS, older *handle) {
 			mustWrite(t, older, "mine", 0)

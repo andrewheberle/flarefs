@@ -1,6 +1,15 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["github>andrewheberle/renovate-config#v1.2.0", "customManagers:githubActionsVersions"],
+  "customManagers": [
+    {
+      "description": "The BuildKit image that release.yml and client.yml's snapshot build the container image with, its version and digest together",
+      "customType": "regex",
+      "managerFilePatterns": ["/^\\.github/workflows/[^/]+\\.ya?ml$/"],
+      "matchStrings": ["BUILDKIT_IMAGE: (?<depName>[^\\s:@]+):(?<currentValue>[^\\s@]+)@(?<currentDigest>sha256:[a-f0-9]{64})"],
+      "datasourceTemplate": "docker"
+    }
+  ],
   "packageRules": [
     {
       "description": "client/go.mod pins a commit on the go-winfsp fork's flarefs branch, moved by hand when the fork is resynced (ADR 0019). Renovate would move it to the fork's default branch, which is upstream without the client's changes",

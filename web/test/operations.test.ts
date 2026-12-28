@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { Folder } from "../src/folder";
 import { Code, Kind, type Entry } from "../src/gen/flarefs/v1/flarefs_pb";
-import { changeProblem, createProblem, itemsIn, moveItems, planDelete, runDelete, type Item } from "../src/operations";
-import { Disconnected, Refused } from "../src/session";
+import { changeProblem, createProblem, failuresTitle, itemsIn, moveItems, planDelete, runDelete, type Item } from "../src/operations";
+import { Disconnected, NotRenewed, Refused } from "../src/session";
 import { FakeSession, entry } from "./fake";
 
 const HIDDEN = 0x2;
@@ -93,6 +93,48 @@ describe("moveItems, once stopped", () => {
   });
 });
 
+describe("a change the connection drops during", () => {
+  const dropped = new Disconnected("the Session's connection ended");
+  const [a] = pick(tree(), ["Docs"], 2n, "a.txt");
+
+  it("may not have been made", () => {
+    expect(createProblem("New", dropped)).toBe('"New" may not have been created, as the connection dropped.');
+    expect(a === undefined ? "" : changeProblem("renamed", a.entry, dropped, "c.txt")).toBe('"a.txt" may not have been renamed, as the connection dropped.');
+  });
+
+  it("wasn't made if the sign-in couldn't be renewed before it", () => {
+    expect(createProblem("New", new NotRenewed("the server answered 503"))).toBe('"New" can\'t be created: the server answered 503.');
+  });
+
+  it("is reported for each item left, and none is tried again", async () => {
+    const session = tree();
+    const items = pick(session, ["Docs"], 2n, "a.txt", "b.txt");
+    session.hold();
+    const moved = moveItems(session, items, ["Other"], never);
+    session.drop();
+    const failures = await moved;
+    expect(failures.map((f) => f.unsure)).toEqual([true, true]);
+    expect(failures.map((f) => f.message)).toEqual([
+      '"a.txt" may not have been moved, as the connection dropped.',
+      '"b.txt" may not have been moved, as the connection dropped.',
+    ]);
+    expect(session.paths).toEqual(expect.arrayContaining(["Docs/a.txt", "Docs/b.txt"]));
+  });
+});
+
+describe("failuresTitle", () => {
+  const refused = { path: ["a.txt"], message: "", unsure: false };
+  const unsure = { path: ["b.txt"], message: "", unsure: true };
+
+  it.each([
+    { name: "only refusals", failures: [refused], want: "1 item not moved" },
+    { name: "only changes the connection dropped during", failures: [unsure, unsure], want: "2 items may not have been moved" },
+    { name: "both", failures: [refused, unsure, unsure], want: "1 item not moved, and 2 more may not have been" },
+  ])("counts $name", ({ failures, want }) => {
+    expect(failuresTitle("moved", failures)).toBe(want);
+  });
+});
+
 describe("planDelete", () => {
   it("counts what's inside the folders picked, at any depth, and what's hidden", async () => {
     const session = tree();
@@ -142,7 +184,7 @@ describe("runDelete", () => {
     const session = tree();
     session.locked.add(8n);
     const failures = await runDelete(session, await planDelete(session, pick(session, [], 1n, "Docs"), never), never);
-    expect(failures).toEqual([{ path: ["Docs", "Inner", "deep.txt"], message: 'Locked: "deep.txt" can\'t be deleted, as it\'s open elsewhere.' }]);
+    expect(failures).toEqual([{ path: ["Docs", "Inner", "deep.txt"], message: 'Locked: "deep.txt" can\'t be deleted, as it\'s open elsewhere.', unsure: false }]);
     expect(session.paths).toEqual(["Docs", "Docs/Inner", "Docs/Inner/deep.txt", "Other", "Other/b.txt", "readme.txt"]);
     // The folders weren't asked for, as they can't go.
     expect(session.calls).not.toContain("delete Docs/Inner");

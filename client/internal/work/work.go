@@ -1690,6 +1690,7 @@ func (c *Copy) Commit(ctx context.Context, obs Observer, commit func(content io.
 			obs.ObserveChunking(ctx, took)
 		}
 	}()
+	c.cutPastEnd()
 	snap, err := c.snapshot(ctx, false, nil)
 	if err != nil || snap == nil {
 		return err
@@ -1903,6 +1904,24 @@ func (c *Copy) cut(ctx context.Context, s *snapshot) (pieces []Piece, err error)
 	return pieces, nil
 }
 
+// cutPastEnd tries to cut off what a failed change left past the content's
+// end, before a Commit: if the client stops before it hears the Commit was
+// saved, a restart would take that for content, and find the file differs.
+// The Commit doesn't need it gone, so it goes on if the cut fails.
+func (c *Copy) cutPastEnd() {
+	c.mu.RLock()
+	uncut := c.content != nil && c.content.uncut
+	c.mu.RUnlock()
+	if !uncut {
+		return // without waiting for reads under way, as a write lock does
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.content != nil {
+		_ = c.content.cutPastEnd()
+	}
+}
+
 // snapshot copies dirty content to a file of its own, and returns it with
 // the State and counts it was taken at. It returns nil if there's nothing
 // to commit. Writes wait for the copy, but reads go on. The snapshot is
@@ -2045,7 +2064,8 @@ func (c *Copy) copySparse(ctx context.Context, f *os.File, s *snapshot, regions 
 	return nil
 }
 
-// copyAll copies all of the content to f. c.mu is held for reading.
+// copyAll copies all of the content to f, without anything a failed change
+// left past its end. c.mu is held for reading.
 func (c *Copy) copyAll(f *os.File, k *keys, s *snapshot) error {
 	// Copying file to file lets Linux use copy_file_range, which is from
 	// the file's offset. Every other read and write gives its own offset,
@@ -2053,7 +2073,7 @@ func (c *Copy) copyAll(f *os.File, k *keys, s *snapshot) error {
 	if _, err := c.content.f.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
-	if _, err := io.Copy(f, c.content.f); err != nil {
+	if _, err := io.Copy(f, io.LimitReader(c.content.f, storedSize(s.size))); err != nil {
 		return err
 	}
 	content, err := openSealed(f, k)

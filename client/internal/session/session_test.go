@@ -568,7 +568,7 @@ func TestOpenFailsAtOnceWhenRefused(t *testing.T) {
 			if s != nil {
 				_ = s.Close()
 			}
-			if !permanent(err) {
+			if !Permanent(err) {
 				t.Errorf("Open: err = %v, want a permanent failure", err)
 			}
 			if dials != 1 {
@@ -997,6 +997,173 @@ func TestRejectedReconnectEndsSession(t *testing.T) {
 		t.Fatalf("err = %v, want ErrRejected", err)
 	}
 }
+
+// TestOnEnd checks that Config.OnEnd is told why, once, when the server's
+// refusal ends a Session, before the calls that were waiting fail, and isn't
+// for a Close or a failure that may pass.
+func TestOnEnd(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		// fail has every connection after the first fail.
+		fail  func(f *fakeServer)
+		ended func(error) bool
+	}{
+		{"rejected", func(f *fakeServer) { f.setDialErr(fmt.Errorf("%w: 404 Not Found", ErrRejected)) }, func(err error) bool { return errors.Is(err, ErrRejected) }},
+		{"the protocol isn't supported", func(f *fakeServer) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			f.helloCode = flarefsv1.Code_CODE_UNSUPPORTED_PROTOCOL
+		}, func(err error) bool {
+			var r *RefusalError
+			return errors.As(err, &r) && r.Code == flarefsv1.Code_CODE_UNSUPPORTED_PROTOCOL
+		}},
+		{"no cache key", func(f *fakeServer) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			f.sendsCacheKey = false
+		}, func(err error) bool { return errors.Is(err, ErrNoCacheKey) }},
+		{"unreachable", func(f *fakeServer) { f.setDialErr(errors.New("unreachable")) }, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFakeServer()
+			f.sendsCacheKey = true
+			cfg := testConfig(f)
+			cfg.DeviceID = "0123456789abcdef0123456789abcdef"
+			cfg.ReconnectTimeout = 50 * time.Millisecond
+			if tt.ended != nil {
+				cfg.ReconnectTimeout = 10 * time.Second
+			}
+			var mu sync.Mutex
+			var ends []error
+			told := func() []error {
+				mu.Lock()
+				defer mu.Unlock()
+				return slices.Clone(ends)
+			}
+			opened := make(chan *Session, 1)
+			cfg.OnEnd = func(err error) {
+				// What a waiting call fails by.
+				s := <-opened
+				s.mu.Lock()
+				over, up := s.err, s.up
+				s.mu.Unlock()
+				select {
+				case <-up:
+					t.Error("OnEnd was called after the calls waiting were let go")
+				default:
+				}
+				if over != nil {
+					t.Errorf("OnEnd was called once calls fail with %v", over)
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				ends = append(ends, err)
+			}
+			s := open(t, cfg)
+			opened <- s
+			tt.fail(f)
+			nextConn(t, f).drop()
+			_, err := s.Call(t.Context(), lookup("x"))
+			if err == nil {
+				t.Error("the call succeeded")
+			}
+			got := told()
+			_ = s.Close()
+			if tt.ended == nil {
+				if got = told(); len(got) != 0 {
+					t.Errorf("OnEnd was given %v, want no call", got)
+				}
+				return
+			}
+			if len(got) != 1 || !tt.ended(got[0]) || !tt.ended(err) || !Permanent(got[0]) {
+				t.Errorf("OnEnd was given %v by the time the call failed with %v; want the refusal, once", got, err)
+			}
+		})
+	}
+}
+
+// TestOnOpenComesBeforeAReconnect checks that a Session whose connection drops
+// as it's opened connects again only once OnOpen has returned.
+func TestOnOpenComesBeforeAReconnect(t *testing.T) {
+	f := newFakeServer()
+	cfg := testConfig(f)
+	reconnected := make(chan struct{})
+	cfg.OnReconnect = func(bool) { close(reconnected) }
+	var given *Session
+	cfg.OnOpen = func(s *Session) {
+		given = s
+		nextConn(t, f).drop()
+		select {
+		case <-reconnected:
+			t.Error("OnReconnect was called before OnOpen returned")
+		case <-time.After(50 * time.Millisecond): // only a wrong order ends it sooner
+		}
+	}
+	if s := open(t, cfg); s != given {
+		t.Error("OnOpen was given another Session than Open returned")
+	}
+	select {
+	case <-reconnected:
+	case <-time.After(10 * time.Second):
+		t.Error("no reconnect 10 s after OnOpen returned")
+	}
+}
+
+// TestOpenResumes checks that Open resumes the Session Config.Resume describes,
+// with the Handles still held, once the server that refused its reconnect
+// lets it in.
+func TestOpenResumes(t *testing.T) {
+	f := newFakeServer()
+	f.resumes = true
+	cfg := testConfig(f)
+	cfg.Handles = func() []uint64 { return []uint64{4, 7} }
+	ended := make(chan struct{})
+	cfg.OnEnd = func(error) { close(ended) }
+	old := open(t, cfg)
+	f.setDialErr(ErrRejected)
+	nextConn(t, f).drop()
+	<-ended
+	_ = old.Close()
+	f.setDialErr(nil)
+
+	was := old.Info()
+	cfg.Resume = &was
+	s := open(t, cfg)
+	if info := s.Info(); !info.Resumed || info.SessionID != was.SessionID {
+		t.Errorf("Info = %+v, want Session %s resumed", info, was.SessionID)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if got := f.hellos[len(f.hellos)-1].GetResume().GetHandles(); !slices.Equal(got, []uint64{4, 7}) {
+		t.Errorf("the Hello listed Handles %v, want 4 and 7", got)
+	}
+}
+
+// TestOpenSingleTry checks that Open with Config.SingleTry makes one try,
+// even if the failure may pass.
+func TestOpenSingleTry(t *testing.T) {
+	f := newFakeServer()
+	tries := 0
+	cfg := testConfig(f)
+	cfg.Dialer = dialFunc(func(ctx context.Context) (Transport, error) {
+		tries++
+		if tries == 1 {
+			return nil, errors.New("503 Service Unavailable")
+		}
+		return f.Dial(ctx)
+	})
+	cfg.SingleTry = true
+	if s, err := Open(t.Context(), cfg); err == nil || Permanent(err) || tries != 1 {
+		if s != nil {
+			_ = s.Close()
+		}
+		t.Errorf("Open = %v after %d tries, want an error that may pass after one", err, tries)
+	}
+}
+
+type dialFunc func(context.Context) (Transport, error)
+
+func (d dialFunc) Dial(ctx context.Context) (Transport, error) { return d(ctx) }
 
 func TestCacheKey(t *testing.T) {
 	const device = "0123456789abcdef0123456789abcdef"

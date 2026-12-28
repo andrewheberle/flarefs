@@ -131,7 +131,7 @@ func (f *FS) Open(ctx context.Context, req vfs.OpenRequest) (vfs.Entry, vfs.Hand
 		f.work.Leave(e.ID, e.Generation-1)
 		c, _ := f.work.AcquireAt(e.ID, e.Generation-1)
 		c.Overwritten(e.Generation)
-		f.dropped(e.ID)
+		f.saved(e.ID, e.Generation, 0, f.growthOf(e.ID))
 		// This Session's own change: its other opens of the file go on.
 		f.advanced(e.ID, e.Generation, true, c)
 		f.work.Release(c)
@@ -310,7 +310,7 @@ func (h *handle) Overwrite(ctx context.Context, supersede bool, attributes uint3
 	h.mu.Unlock()
 	h.fs.work.Release(old)
 	c.Overwritten(e.Generation)
-	h.fs.dropped(h.id)
+	h.fs.saved(h.id, e.Generation, 0, h.fs.growthOf(h.id))
 
 	h.fs.advanced(h.id, e.Generation, true, c)
 	h.mu.Lock()
@@ -404,7 +404,7 @@ func (h *handle) openToSave(ctx context.Context) error {
 		h.fs.releaseQuietly(ctx, r.GetHandle())
 		err = fmt.Errorf("another file has its name: %w", fs.ErrNotExist)
 	}
-	if err != nil && code(err) == flarefsv1.Code_CODE_UNSPECIFIED && !errors.Is(err, fs.ErrNotExist) {
+	if err != nil && !refusedOpen(err) {
 		return fmt.Errorf("opening file %d again to save writes made after its close: %w", h.id, err)
 	}
 	h.mu.Lock()

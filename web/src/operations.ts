@@ -1,6 +1,6 @@
 import { Code, Kind, type Entry } from "./gen/flarefs/v1/flarefs_pb";
 import { isHidden } from "./hidden";
-import { Refused, type VolumeSession } from "./session";
+import { Disconnected, NotRenewed, Refused, type VolumeSession } from "./session";
 
 /**
  * How many calls a deletion keeps in flight. The **Volume**'s object answers
@@ -22,6 +22,19 @@ export interface Failure {
   readonly path: readonly string[];
   /** Why, in a sentence for the user. */
   readonly message: string;
+  /** Whether it may have been changed after all, as the connection dropped before the **Volume** answered. */
+  readonly unsure: boolean;
+}
+
+/** Says how many items weren't changed, and how many may not have been. */
+export function failuresTitle(action: Action, failures: readonly Failure[]): string {
+  const items = (n: number): string => `${String(n)} item${n === 1 ? "" : "s"}`;
+  const unsure = failures.filter((f) => f.unsure).length;
+  const refused = failures.length - unsure;
+  if (unsure === 0) {
+    return `${items(refused)} not ${action}`;
+  }
+  return refused === 0 ? `${items(unsure)} may not have been ${action}` : `${items(refused)} not ${action}, and ${String(unsure)} more may not have been`;
 }
 
 /** The items a user picked in folder `path`. */
@@ -29,8 +42,16 @@ export function itemsIn(path: readonly string[], entries: readonly Entry[]): Ite
   return entries.map((entry) => ({ path: [...path, entry.name], entry }));
 }
 
+/** Whether the connection dropped before the **Volume** answered a call, which it may have carried out. */
+function unanswered(err: unknown): boolean {
+  return err instanceof Disconnected && !(err instanceof NotRenewed);
+}
+
 /** Says why creating folder `name` failed. */
 export function createProblem(name: string, err: unknown): string {
+  if (unanswered(err)) {
+    return `"${name}" may not have been created, as the connection dropped.`;
+  }
   const known: Partial<Record<Code, string>> = {
     [Code.EXISTS]: `"${name}" already exists here.`,
     [Code.DELETE_PENDING]: `"${name}" can't be created, as something of that name, or this folder, is being deleted.`,
@@ -46,6 +67,9 @@ export function createProblem(name: string, err: unknown): string {
  * @param target - The name it would have had, for a rename or a move.
  */
 export function changeProblem(action: Action, entry: Entry, err: unknown, target = entry.name): string {
+  if (unanswered(err)) {
+    return `"${entry.name}" may not have been ${action}, as the connection dropped.`;
+  }
   const what = `"${entry.name}" can't be ${action}`;
   const known: Partial<Record<Code, string>> = {
     [Code.SHARING_VIOLATION]: `Locked: ${what}, as it's open elsewhere.`,
@@ -80,7 +104,7 @@ export async function moveItems(session: VolumeSession, items: readonly Item[], 
     try {
       await session.rename(path, entry, [...to, entry.name]);
     } catch (err) {
-      failures.push({ path, message: changeProblem("moved", entry, err) });
+      failures.push({ path, message: changeProblem("moved", entry, err), unsure: unanswered(err) });
     }
   }
   return failures;
@@ -166,7 +190,7 @@ export async function runDelete(
         // that folder's own failure says once for everything in it.
         const covered = code === Code.DELETE_PENDING || (code === Code.PATH_NOT_FOUND && path.length > depth);
         if (!covered) {
-          failures.push({ path, message: changeProblem("deleted", entry, err) });
+          failures.push({ path, message: changeProblem("deleted", entry, err), unsure: unanswered(err) });
           // One no longer there doesn't keep its folder.
           if (code !== Code.NOT_FOUND) {
             kept.add(entry.parent);

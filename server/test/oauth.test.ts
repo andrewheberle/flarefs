@@ -335,7 +335,7 @@ describe("signing in from an MCP client", () => {
     const html = await page.text();
     expect(html).toContain("Agent &#60;script&#62;");
     expect(html).not.toContain("<script>");
-    expect(html).toContain("<title>FlareFS</title>");
+    expect(html).toContain('alt="FlareFS"');
     expect(html).toContain("agent.example");
     const csp = page.headers.get("Content-Security-Policy") ?? "";
     expect(csp).toContain("default-src 'none'");

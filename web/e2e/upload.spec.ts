@@ -1,8 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { fromBinary } from "@bufbuild/protobuf";
 import { expect, test, type BrowserContext, type Locator, type Page } from "@playwright/test";
-import { ClientMessageSchema, ServerMessageSchema } from "../src/gen/flarefs/v1/flarefs_pb";
+import { dropAt, droppable } from "./connection";
 import { Writer, writerKey } from "./writer";
 
 /** The native hostname, where the writer uploads chunks with a service account's key. */
@@ -165,20 +164,6 @@ async function holdChunks(page: Page): Promise<{ readonly held: () => number; re
   return { held: () => held, release: () => page.unroute(/\/chunks\//) };
 }
 
-/** Puts the page's Session through the test, and returns what drops its connection, as a network failure would. */
-async function droppable(page: Page): Promise<() => Promise<void>> {
-  let drop = (): Promise<void> => Promise.reject(new Error("there's no connection to drop"));
-  await page.routeWebSocket(/\/session$/, (ws) => {
-    const server = ws.connectToServer();
-    drop = async () => {
-      // Anything but 1000, as a connection that fails has.
-      await server.close({ code: 3001 });
-      await ws.close({ code: 3001 });
-    };
-  });
-  return () => drop();
-}
-
 test("an upload cut off by a dropped connection leaves the file as it was, and tried again isn't Locked by itself", async ({ context, page }) => {
   const drop = await droppable(page);
   const writer = await start(context, page);
@@ -200,43 +185,6 @@ test("an upload cut off by a dropped connection leaves the file as it was, and t
   await expect(upload(page, "video.bin")).toContainText("Uploaded");
   expect((await download(page, "video.bin")).equals(content)).toBe(true);
 });
-
-/**
- * Drops the connection of the page's Session once, at its first `call`:
- * before the server hears of it, or once it has answered, before the page
- * does. The page then can't reconnect until the returned function is called.
- */
-async function dropAt(page: Page, call: "createFile" | "commit", when: "before" | "after"): Promise<() => Promise<void>> {
-  let dropped = false;
-  await page.routeWebSocket(/\/session$/, (ws) => {
-    const server = ws.connectToServer();
-    let open = true;
-    const drop = async (): Promise<void> => {
-      dropped = true;
-      open = false;
-      await page.route(/\/api\/volumes$/, (route) => route.abort());
-      // Anything but 1000, as a connection that fails has.
-      await server.close({ code: 3001 });
-      await ws.close({ code: 3001 });
-    };
-    ws.onMessage((message) => {
-      if (!dropped && when === "before" && typeof message !== "string" && fromBinary(ClientMessageSchema, message).call.case === call) {
-        void drop();
-      } else if (open) {
-        server.send(message);
-      }
-    });
-    server.onMessage((message) => {
-      const { kind } = typeof message === "string" ? { kind: { case: undefined } } : fromBinary(ServerMessageSchema, message);
-      if (!dropped && when === "after" && kind.case === "reply" && kind.value.result.case === call) {
-        void drop();
-      } else if (open) {
-        ws.send(message);
-      }
-    });
-  });
-  return () => page.unroute(/\/api\/volumes$/);
-}
 
 test("a new file cut off before the Volume hears of it isn't there, not even empty, until it's tried again", async ({ context, page }) => {
   const reconnect = await dropAt(page, "createFile", "before");
@@ -325,11 +273,14 @@ test("Back asks before it leaves a Volume whose uploads are under way", async ({
   await expect(upload(page, "big.bin")).toContainText("Uploading");
   expect(asked).toEqual([]);
 
+  // Staying leaves the focus where it was.
+  await link(page, "Back").focus();
   await page.evaluate(() => {
     history.back();
   });
   await expect.poll(() => asked.length).toBe(1);
   await expect(page).toHaveURL("/v/dev/");
+  await expect(link(page, "Back")).toBeFocused();
   await expect(upload(page, "big.bin")).toContainText("Uploading");
   // The history is as it was, forwards too.
   await page.evaluate(() => {

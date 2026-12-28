@@ -7,6 +7,9 @@
   --hover: #f2f2f7;
   --link: #0a66c2;
   --danger: #c0271d;
+  --warn-bg: #fff4d6;
+  --warn-ink: #4a3500;
+  --warn-edge: #ffc233;
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   font-size: 15px;
   line-height: 1.4;
@@ -23,6 +26,8 @@
     --hover: #2c2c2e;
     --link: #64a8f0;
     --danger: #ff7a70;
+    --warn-bg: #3a2f12;
+    --warn-ink: #ffe3a1;
   }
 }
 
@@ -107,6 +112,11 @@ dialog button {
   font-weight: 600;
 }
 
+.crumbs h1 {
+  font-size: inherit;
+  margin: 0;
+}
+
 .toolbar {
   display: flex;
   align-items: center;
@@ -132,7 +142,8 @@ dialog button.danger {
   color: var(--danger);
 }
 
-.toolbar button:disabled,
+.toolbar button[aria-disabled="true"],
+dialog button[aria-disabled="true"],
 dialog button:disabled {
   opacity: 0.5;
   cursor: default;
@@ -230,6 +241,15 @@ dialog .folders .note {
   padding: 0.6rem 0.75rem;
 }
 
+.notice {
+  margin: 0 0 1rem;
+  padding: 0.7rem 0.9rem;
+  color: var(--warn-ink);
+  background: var(--warn-bg);
+  border-left: 4px solid var(--warn-edge);
+  border-radius: 6px;
+}
+
 .show-hidden {
   display: flex;
   align-items: center;
@@ -281,6 +301,11 @@ dialog .folders .note {
 
 .listing .name {
   word-break: break-word;
+}
+
+/* Dimmed while the connection is down, but still to be read and used. */
+.listing.stale a {
+  color: var(--muted);
 }
 
 .listing .icon {

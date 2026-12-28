@@ -55,9 +55,10 @@ type Options struct {
 	// each connection.
 	AcceptsDeltas func() bool
 	// CheckSignIn, if set, is called at each call while the mount is Signed
-	// out (Volume.SignOut), to look for a new sign-in and call
-	// Volume.SignIn. With wait set it returns once it has the answer, or
-	// ctx ends; otherwise at once.
+	// out (Volume.SignOut) or has No access (Volume.LoseAccess), to look for a
+	// new sign-in or ask the server again, and call Volume.SignIn if that lets
+	// the mount in. With wait set it returns once it has the answer, or ctx
+	// ends; otherwise at once.
 	CheckSignIn func(ctx context.Context, wait bool)
 	// IncarnationFile is where a Volume remembers its Incarnation across
 	// restarts (ADR 0027), or empty to remember it only while it runs.
@@ -450,13 +451,15 @@ func (f *FS) Truncate(ctx context.Context, id uint64, size int64) error {
 
 // Apply hands a push to both caches, and fails this Session's opens for
 // writing of a file whose content another Session has changed since they
-// were opened (#434). Pushes carry only other Sessions' changes. It
-// doesn't block.
+// were opened (#434). It counts the space this machine holds for the files
+// again from their new sizes (resized). Pushes carry only other Sessions'
+// changes. It doesn't block.
 func (f *FS) Apply(changes []*flarefsv1.Change) {
 	f.noteVersions(changes)
 	held := f.heldBefore(changes)
 	f.extents.Apply(changes)
 	f.Cache.Apply(changes)
+	f.resized(changes)
 	f.prefetchOpen(changes, held)
 	for _, c := range changes {
 		if c.GetKind() != flarefsv1.ChangeKind_CHANGE_KIND_CONTENT || c.GetEntry() == nil {
@@ -484,11 +487,13 @@ func (f *FS) Apply(changes []*flarefsv1.Change) {
 // Session was disconnected (ADR 0048). Unlike Apply, it fails no open for
 // writing: a change may be this Session's own, whose reply was lost. A
 // Handle a resume kept can't have had another writer (ADR 0043), and
-// registering one again finds whether it did. It doesn't block.
+// registering one again finds whether it did. Like Apply, it counts the space
+// held here again. It doesn't block.
 func (f *FS) CatchUp(changes []*flarefsv1.Change) {
 	f.noteVersions(changes)
 	f.extents.Apply(changes)
 	f.Cache.Apply(changes)
+	f.resized(changes)
 }
 
 // noteVersions has the opens of the files whose content changes are about to

@@ -8,8 +8,13 @@ name: Release
 # so every asset is added before publishing; a failed run can be re-run to
 # finish it. The Worker is deployed by hand from the tag (server/README.md).
 #
+# It checks what it's given: first that the tag is on a release pull
+# request's commit, and before publishing that the draft's files are the ones
+# this run built. .github/scripts has the checks, which client.yml tests.
+#
 # GoReleaser also pushes the container image to ghcr.io, with the version's
-# tag only, and "latest" moves to it after publishing (ADR 0045).
+# tag only, and "latest" moves to it after publishing (ADR 0045), unless a
+# newer release is out.
 #
 # Also after publishing, the apt job puts the release's .deb packages in the
 # apt repository at https://packages.hebs.net.au/flarefs, an R2 bucket, and
@@ -45,18 +50,36 @@ env:
   # The same version as client.yml, which tests publish-apt.sh with it.
   # renovate: datasource=rubygems depName=deb-s3
   DEB_S3_VERSION: 26.1.0
+  # The same image as client.yml's snapshot. Renovate updates both.
+  BUILDKIT_IMAGE: moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
 
 jobs:
+  # Before any job that can sign or write, so a tag on another commit stops
+  # here.
+  check:
+    name: check the commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      # With every branch, for main.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The tag is on a release's commit
+        run: .github/scripts/check-release-commit.sh "$GITHUB_SHA" origin/main
+
   goreleaser:
     name: goreleaser
+    needs: check
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: release
     permissions:
       contents: write
       id-token: write
-      attestations: write
-      artifact-metadata: write
       packages: write
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -70,15 +93,15 @@ jobs:
           go-version-file: client/go.mod
           # No cache, as this job writes releases and signs.
           cache: false
+          # It uses the job's token by default, which can write releases,
+          # only to raise a rate limit.
+          token: ""
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
       # GoReleaser builds the container image with buildx, and pushes it.
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          driver-opts: image=${{ env.BUILDKIT_IMAGE }}
       # jsign signs on Linux (ADR 0033). It runs on the runner's Java, and
       # its jar is checked against the digest of its GitHub release.
       - name: Download jsign
@@ -93,11 +116,22 @@ jobs:
           client-id: ${{ secrets.ENTRA_CLIENT_ID }}
           tenant-id: ${{ secrets.ENTRA_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      # As an output, so that only the step that signs is given it.
       - name: Get a token for Artifact Signing
+        id: signing
         run: |
           token="$(az account get-access-token --resource https://codesigning.azure.net --query accessToken --output tsv)"
           echo "::add-mask::$token"
-          echo "SIGNING_TOKEN=$token" >> "$GITHUB_ENV"
+          echo "token=$token" >> "$GITHUB_OUTPUT"
+          # The later steps have no use for the sign-in.
+          az logout
+      # Docker keeps this token, which can also write releases, so it signs in
+      # only for GoReleaser's step.
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       # FLAREFS_SIGN makes the build hook sign each Windows exe before it's
       # archived (client/packaging/windows/sign.sh).
       - name: Release with GoReleaser
@@ -110,15 +144,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           FLAREFS_SIGN: "1"
-      # checksums.txt lists every archive, package and SBOM.
-      - name: Attest the assets
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          subject-checksums: client/dist/checksums.txt
-      - name: Attest the container image
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          subject-checksums: client/dist/digests.txt
+          SIGNING_TOKEN: ${{ steps.signing.outputs.token }}
+      - name: Sign out of ghcr.io
+        run: docker logout ghcr.io
       - name: Work out the MSI's version
         id: version
         env:
@@ -127,15 +155,41 @@ jobs:
           version="${TAG#v}"
           version="${version%%[-+]*}"
           echo "version=$version" >> "$GITHUB_OUTPUT"
-      - name: Upload the signed amd64 exe and checksums.txt
+      - name: Upload the signed amd64 exe, checksums.txt and the image's digest
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-files
           path: |
             client/dist/flarefs_windows_amd64_v1/flarefs.exe
             client/dist/checksums.txt
+            client/dist/digests.txt
           if-no-files-found: error
           retention-days: 1
+
+  # A job of its own, so that it doesn't hold a token that can write releases.
+  attest:
+    name: attest
+    needs: goreleaser
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: release
+      # checksums.txt lists every archive, package and SBOM.
+      - name: Attest the assets
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: release/checksums.txt
+      - name: Attest the container image
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: release/digests.txt
 
   # Builds the MSI from the signed exe, in the container client.yml's msi
   # job uses, so the release's wixl is the one CI tested.
@@ -205,14 +259,19 @@ jobs:
           client-id: ${{ secrets.ENTRA_CLIENT_ID }}
           tenant-id: ${{ secrets.ENTRA_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      # As an output, so that only the step that signs is given it.
       - name: Get a token for Artifact Signing
+        id: signing
         run: |
           token="$(az account get-access-token --resource https://codesigning.azure.net --query accessToken --output tsv)"
           echo "::add-mask::$token"
-          echo "SIGNING_TOKEN=$token" >> "$GITHUB_ENV"
+          echo "token=$token" >> "$GITHUB_OUTPUT"
+          # The later steps have no use for the sign-in.
+          az logout
       - name: Sign the MSI
         env:
           FLAREFS_SIGN: "1"
+          SIGNING_TOKEN: ${{ steps.signing.outputs.token }}
         run: |
           for msi in "$RUNNER_TEMP"/msi/*.msi; do
             client/packaging/windows/sign.sh windows "$msi"
@@ -247,13 +306,16 @@ jobs:
   # pre-release while the major version is 0.
   publish:
     name: publish
-    needs: [goreleaser, attest-msi]
+    needs: [goreleaser, attest, attest-msi]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: write
       id-token: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-files
@@ -280,6 +342,16 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           gh release upload "$TAG" msi/*.msi release/checksums.txt release/checksums.txt.sigstore.json --clobber
+      # A published release's files can't be changed, so this is the last
+      # chance to see one that this run didn't build.
+      - name: Download the draft's files
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: gh release download "$TAG" --dir draft
+      - name: The draft has only the files this run built
+        run: .github/scripts/check-release-files.sh draft release
       - name: Publish the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -289,28 +361,59 @@ jobs:
           if [[ "$TAG" == v0.* ]]; then
             gh release edit "$TAG" --draft=false --prerelease
           else
-            gh release edit "$TAG" --draft=false --prerelease=false --latest
+            published="$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[] | select(.draft | not) | .tag_name')"
+            newest="$(.github/scripts/is-newest-release.sh "$TAG" <<< "$published")"
+            gh release edit "$TAG" --draft=false --prerelease=false --latest="$newest"
           fi
 
   # Moves the container image's "latest" tag to the published release (ADR
   # 0045). It's a job of its own so that it can be re-run by itself, as a
-  # published release takes no more assets.
+  # published release takes no more assets. A run for an older release leaves
+  # "latest" where it is.
   latest:
     name: latest image
     needs: publish
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      contents: read
       packages: write
+    # For every tag, so that an older release's run can't look before a newer
+    # one is published and move "latest" after it. They queue, as apt's do.
+    concurrency:
+      group: latest-image
+      cancel-in-progress: false
+      queue: max
     steps:
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Look for a newer release
+        id: newest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          published="$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[] | select(.draft | not) | .tag_name')"
+          newest="$(.github/scripts/is-newest-release.sh "$TAG" <<< "$published")"
+          echo "newest=$newest" >> "$GITHUB_OUTPUT"
+          if [ "$newest" = false ]; then
+            echo "::notice::A newer release than $TAG is out, so \"latest\" stays where it is"
+          fi
+      - if: steps.newest.outputs.newest == 'true'
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=${{ env.BUILDKIT_IMAGE }}
+      - if: steps.newest.outputs.newest == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       # The same digest, so the signature and the attestation hold for it.
       - name: Tag the image as latest
+        if: steps.newest.outputs.newest == 'true'
         env:
           IMAGE: ghcr.io/andrewheberle/flarefs
           TAG: ${{ github.ref_name }}

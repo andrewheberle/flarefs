@@ -36,7 +36,7 @@ func openTestSession(t *testing.T, machine string) *session.Session {
 	}
 	tokens := fixedToken(cred.AccessToken)
 	s, err := session.Open(t.Context(), session.Config{
-		Dialer:           session.WebSocketDialer{Server: server, Volume: volume, Tokens: tokens},
+		Dialer:           &session.WebSocketDialer{Server: server, Volume: volume, Tokens: tokens},
 		Machine:          machine,
 		DeviceID:         id,
 		ReconnectTimeout: 10 * time.Second,

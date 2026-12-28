@@ -1,4 +1,6 @@
-import { expect, request, test, type Page } from "@playwright/test";
+import { expect, request, test, type Locator, type Page } from "@playwright/test";
+import { droppable, stayDown } from "./connection";
+import { expectHeadingFocused, pressOn } from "./keyboard";
 import { Writer, writerKey } from "./writer";
 
 /** The native hostname, where the writer uploads chunks with a service account's key. */
@@ -219,4 +221,250 @@ test("a Volume off the web can't be opened", async ({ page }) => {
   await signIn(page);
   await page.goto("/v/hidden/");
   await expect(page.getByRole("alert")).toHaveText(/isn't on the web for you/);
+});
+
+test("a dropped connection keeps the listing and the selection, and brings both up to date once it's back", async ({ context, page }) => {
+  const drop = await droppable(page);
+  await signIn(page);
+  const writerPage = await context.newPage();
+  await writerPage.goto("/");
+  const writer = await Writer.open(writerPage, "dev", NATIVE, await writerKey(NATIVE));
+  const folder = await writer.mkdir(["Blip"]);
+  await writer.mkdir(["Blip", "Inner"]);
+  for (const name of ["a.txt", "b.txt", "c.txt"]) {
+    await writer.writeFile(["Blip", name], name);
+  }
+  const rows = page.locator("tbody tr");
+  const box = (name: string): Locator => page.getByRole("checkbox", { name: `Select ${name}`, exact: true });
+  const notice = page.getByText("You can't make changes until it's back, and this list may be out of date.");
+  await page.goto("/v/dev/Blip/");
+  await box("a.txt").check();
+  await box("b.txt").check();
+  const reconnect = await stayDown(page);
+  await drop();
+  await expect(notice).toBeVisible();
+  await expect(rows).toHaveCount(4);
+  await expect(page.getByText("2 selected")).toBeVisible();
+
+  // Selecting, sorting and downloading still work.
+  await box("c.txt").check();
+  await expect(page.getByText("3 selected")).toBeVisible();
+  await page.getByRole("button", { name: /Name/ }).click();
+  await expect(rows.nth(0)).toContainText("Inner");
+  await expect(rows.nth(1)).toContainText("c.txt");
+  const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("link", { name: "Download c.txt" }).click()]);
+  expect(await download.failure()).toBeNull();
+
+  await writer.unlink(folder.id, "a.txt");
+  await writer.writeFile(["Blip", "d.txt"], "d");
+  await expect(rows).toHaveCount(4);
+  await reconnect();
+  await expect(page.getByRole("link", { name: "d.txt", exact: true })).toBeVisible();
+  await expect(notice).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "a.txt", exact: true })).toHaveCount(0);
+  await expect(page.getByText("2 selected")).toBeVisible();
+  await expect(box("b.txt")).toBeChecked();
+  await expect(box("c.txt")).toBeChecked();
+  await expect(box("d.txt")).not.toBeChecked();
+
+  // A folder opened while it's down is listed once it's back.
+  const again = await stayDown(page);
+  await drop();
+  await expect(notice).toBeVisible();
+  await page.getByRole("link", { name: "Inner" }).click();
+  await expect(page).toHaveURL("/v/dev/Blip/Inner/");
+  await expect(rows).toHaveCount(0);
+  await expect(page.getByText("The connection dropped. Reconnecting…")).toBeVisible();
+  await again();
+  await expect(rows).toHaveText(["This folder is empty."]);
+});
+
+test("an item moved away while the connection was down isn't selected if it comes back", async ({ context, page }) => {
+  const drop = await droppable(page);
+  await signIn(page);
+  const writerPage = await context.newPage();
+  await writerPage.goto("/");
+  const writer = await Writer.open(writerPage, "dev", NATIVE, await writerKey(NATIVE));
+  const folder = await writer.mkdir(["Returns"]);
+  const away = await writer.mkdir(["Away"]);
+  await writer.writeFile(["Returns", "a.txt"], "a");
+  await writer.writeFile(["Returns", "b.txt"], "b");
+  await page.goto("/v/dev/Returns/");
+  await page.getByRole("checkbox", { name: "Select a.txt" }).check();
+  await page.getByRole("checkbox", { name: "Select b.txt" }).check();
+  const reconnect = await stayDown(page);
+  await drop();
+  await expect(page.getByText("Reconnecting…")).toBeVisible();
+  await writer.move(folder.id, "a.txt", away.id);
+  await reconnect();
+  await expect(page.getByText("1 selected")).toBeVisible();
+  await writer.move(away.id, "a.txt", folder.id);
+  await expect(page.getByRole("checkbox", { name: "Select a.txt" })).not.toBeChecked();
+  await expect(page.getByRole("checkbox", { name: "Select b.txt" })).toBeChecked();
+});
+
+test("the Volume's ID never shows in place of its label", async ({ page }) => {
+  const drop = await droppable(page);
+  await signIn(page);
+  const crumbs = page.getByRole("navigation", { name: "Folders" });
+  let answer = (): void => undefined;
+  const asked = new Promise<void>((resolve) => {
+    answer = resolve;
+  });
+  await page.route(
+    /\/api\/volumes$/,
+    async (route) => {
+      await asked;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  await page.goto("/v/dev/");
+  await expect(page.getByText("Connecting…")).toBeVisible();
+  await expect(crumbs).toHaveText(/^Volumes\s*›\s*Volume$/);
+  await expect(page).toHaveTitle("FlareFS");
+  answer();
+  await expect(crumbs).toHaveText(/Volumes\s*›\s*FlareFS dev/);
+  await expect(page).toHaveTitle("FlareFS dev · FlareFS");
+  await expect(page.getByRole("toolbar")).toBeVisible();
+  const reconnect = await stayDown(page);
+  await drop();
+  await expect(page.getByText("Reconnecting…")).toBeVisible();
+  await expect(crumbs).toHaveText(/Volumes\s*›\s*FlareFS dev/);
+  await expect(page).toHaveTitle("FlareFS dev · FlareFS");
+  await reconnect();
+  await expect(page.getByText("Reconnecting…")).toHaveCount(0);
+
+  // One the user can't open has no label to show.
+  await page.goto("/v/hidden/");
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(crumbs).toHaveText(/^Volumes\s*›\s*Volume$/);
+  await expect(page).toHaveTitle("FlareFS");
+});
+
+test("moving to another page by keyboard puts the focus on its heading, and the first load leaves it alone", async ({ context, page }) => {
+  await signIn(page);
+  const writerPage = await context.newPage();
+  await writerPage.goto("/");
+  const writer = await Writer.open(writerPage, "dev", NATIVE, await writerKey(NATIVE));
+  await writer.mkdir(["Keys"]);
+  await writer.mkdir(["Keys", "Inner"]);
+  const heading = page.locator("h1");
+  await page.goto("/");
+  await expect(page.getByRole("link", { name: "FlareFS dev" })).toBeVisible();
+  await expect(heading).toHaveText("Your Volumes");
+  await expect(page.locator("body")).toBeFocused();
+
+  // By a link: a Volume, a folder, one in it, and one above.
+  await pressOn(page, page.getByRole("link", { name: "FlareFS dev" }));
+  await expectHeadingFocused(page, "FlareFS dev");
+  await pressOn(page, page.getByRole("link", { name: "Keys", exact: true }));
+  await expectHeadingFocused(page, "Keys");
+  await pressOn(page, page.getByRole("link", { name: "Inner", exact: true }));
+  await expectHeadingFocused(page, "Inner");
+  await page.keyboard.press("Shift+Tab");
+  await expect(page.getByRole("link", { name: "Keys", exact: true })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expectHeadingFocused(page, "Keys");
+
+  // A heading isn't a Tab stop: Tab goes on from it, and Shift+Tab passes over it.
+  const newFolder = page.getByRole("button", { name: "New folder" });
+  await expect(newFolder).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(newFolder).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(page.getByRole("link", { name: "FlareFS dev" })).toBeFocused();
+
+  // By Back and Forward, as far as the start page. Headless Chromium has none
+  // of the browser's own shortcuts for them.
+  await page.goBack();
+  await expectHeadingFocused(page, "Inner");
+  await page.goBack();
+  await expectHeadingFocused(page, "Keys");
+  await page.goBack();
+  await expectHeadingFocused(page, "FlareFS dev");
+  await page.goBack();
+  await expectHeadingFocused(page, "Your Volumes");
+  await page.goForward();
+  await expectHeadingFocused(page, "FlareFS dev");
+
+  // A folder loaded afresh leaves the focus alone too.
+  await page.goto("/v/dev/Keys/");
+  await expect(page.getByRole("link", { name: "Inner", exact: true })).toBeVisible();
+  await expect(heading).toHaveText("Keys");
+  await expect(page.locator("body")).toBeFocused();
+});
+
+test("going back with a dialog open closes it, and puts the focus on the heading", async ({ context, page }) => {
+  await signIn(page);
+  const writerPage = await context.newPage();
+  await writerPage.goto("/");
+  const writer = await Writer.open(writerPage, "dev", NATIVE, await writerKey(NATIVE));
+  await writer.mkdir(["Leaving"]);
+  await page.goto("/v/dev/");
+  await pressOn(page, page.getByRole("link", { name: "Leaving", exact: true }));
+  await expectHeadingFocused(page, "Leaving");
+  await pressOn(page, page.getByRole("button", { name: "New folder" }));
+  await expect(page.getByRole("dialog").getByLabel("Name")).toBeFocused();
+  await page.goBack();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Leaving", exact: true })).toBeVisible();
+  await expectHeadingFocused(page, "FlareFS dev");
+});
+
+test("every page has one level-one heading, while it loads and when it can't", async ({ page }) => {
+  await signIn(page);
+  const heading = page.locator("h1");
+  let answer = (): void => undefined;
+  const asked = new Promise<void>((resolve) => {
+    answer = resolve;
+  });
+  await page.route(/\/api\/volumes$/, async (route) => {
+    await asked;
+    await route.abort();
+  });
+  await page.goto("/");
+  await expect(page.getByText("Loading…")).toBeVisible();
+  await expect(heading).toHaveText("Your Volumes");
+  answer();
+  await expect(page.getByRole("alert")).toContainText("Couldn't load your Volumes");
+  await expect(heading).toHaveText("Your Volumes");
+  // A Volume whose label isn't known yet.
+  await page.goto("/v/dev/");
+  await expect(page.getByText("Reconnecting…")).toBeVisible();
+  await expect(heading).toHaveText("Volume");
+  await page.unroute(/\/api\/volumes$/);
+  await expect(heading).toHaveText("FlareFS dev");
+
+  const others = [
+    ["/v/hidden/", "Volume"],
+    ["/v/dev/Nowhere/", "Nowhere"],
+    ["/nothing/here", "There's nothing here"],
+  ] as const;
+  for (const [path, name] of others) {
+    await page.goto(path);
+    await expect(heading, path).toHaveText(name);
+  }
+});
+
+test("the last folder's listing goes as soon as another is opened, before a key can reach it", async ({ context, page }) => {
+  await signIn(page);
+  const writerPage = await context.newPage();
+  await writerPage.goto("/");
+  const writer = await Writer.open(writerPage, "dev", NATIVE, await writerKey(NATIVE));
+  await writer.mkdir(["Gone"]);
+  await writer.mkdir(["Gone", "Next"]);
+  await page.goto("/v/dev/Gone/");
+  const left = await page.getByRole("link", { name: "Next", exact: true }).evaluate(async (next: HTMLElement) => {
+    next.click();
+    // The next task, which is as soon as the browser could handle a key.
+    await new Promise((resolve) => {
+      const { port1, port2 } = new MessageChannel();
+      port1.onmessage = resolve;
+      port2.postMessage(null);
+    });
+    return { heading: document.querySelector("h1")?.textContent, toolbars: document.querySelectorAll(".toolbar").length };
+  });
+  expect(left).toEqual({ heading: "Next", toolbars: 0 });
+  await expect(page.locator("tbody tr")).toHaveText(["This folder is empty."]);
 });

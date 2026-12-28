@@ -67,7 +67,7 @@ type Volume struct {
 	// recovering is held while leftovers are saved, so that no two saves
 	// are of the same ones.
 	recovering sync.Mutex
-	// signIn is whether the mount is Signed out.
+	// signIn is whether the mount is shut out: Signed out, or with No access.
 	signIn signIn
 	// ctx ends the recoveries running in the background, at Close, and wg
 	// waits for them.
@@ -587,7 +587,7 @@ func (v *Volume) Lookup(ctx context.Context, parent uint64, name string) (vfs.En
 }
 
 // GetInfo implements vfs.FileSystem. The root's is answered even while the
-// mount is Signed out.
+// mount is shut out.
 func (v *Volume) GetInfo(ctx context.Context, id uint64) (vfs.Entry, error) {
 	if id == vfs.RootID {
 		return v.rootInfo(ctx, func() (vfs.Entry, error) { return v.getInfo(ctx, id) })
@@ -723,7 +723,7 @@ func (v *Volume) Truncate(ctx context.Context, id uint64, size int64) error {
 	if err != nil {
 		return err
 	}
-	if err = e.failed(e.fs.Truncate(ctx, id, size)); errors.Is(err, vfs.ErrSignedOut) {
+	if err = e.failed(e.fs.Truncate(ctx, id, size)); vfs.IsShutOut(err) {
 		if c := e.fs.work.Current(id); c != nil && !c.Abandoned() && c.State().Dirty {
 			v.keepUnsaved(ctx, e.era, id, c)
 		}
@@ -732,7 +732,7 @@ func (v *Volume) Truncate(ctx context.Context, id uint64, size int64) error {
 }
 
 // Resolve implements vfs.Classic. The root is found even while the mount is
-// Signed out.
+// shut out.
 func (v *Volume) Resolve(ctx context.Context, path []string) (vfs.Entry, error) {
 	if len(path) == 0 {
 		return v.rootInfo(ctx, func() (vfs.Entry, error) { return v.resolve(ctx, path) })
@@ -750,18 +750,18 @@ func (v *Volume) resolve(ctx context.Context, path []string) (vfs.Entry, error) 
 }
 
 // Open implements vfs.Classic. The root can be opened even while the mount
-// is Signed out.
+// is shut out.
 func (v *Volume) Open(ctx context.Context, req vfs.OpenRequest) (vfs.Entry, vfs.Handle, error) {
 	if len(req.Path) > 0 {
 		return v.open(ctx, req)
 	}
-	if en, h, ok, err := v.openSignedOutRoot(ctx, req); ok {
+	if en, h, ok, err := v.openShutOutRoot(ctx, req); ok {
 		return en, h, err
 	}
 	en, h, err := v.open(ctx, req)
-	if errors.Is(err, vfs.ErrSignedOut) {
-		// The sign-in ended meanwhile.
-		if en, h, ok, err := v.openSignedOutRoot(ctx, req); ok {
+	if vfs.IsShutOut(err) {
+		// It was shut out meanwhile.
+		if en, h, ok, err := v.openShutOutRoot(ctx, req); ok {
 			return en, h, err
 		}
 	}
@@ -781,7 +781,7 @@ func (v *Volume) open(ctx context.Context, req vfs.OpenRequest) (vfs.Entry, vfs.
 }
 
 // opened is an open file or folder of one era, which fails once it's over,
-// and while the mount is Signed out.
+// and while the mount is shut out.
 type opened struct {
 	v *Volume
 	e *era
@@ -819,7 +819,7 @@ func (o *opened) over() error {
 }
 
 // begin starts a call through the open, or refuses it if its era is over or
-// the mount is Signed out.
+// the mount is shut out.
 func (o *opened) begin(ctx context.Context) (op, error) {
 	call, err := o.v.begin(ctx, o.e)
 	if err != nil {
@@ -885,12 +885,12 @@ func (o *openedReader) ReadAt(ctx context.Context, p []byte, off int64) (int, er
 
 // WriteAt implements vfs.File. A write that succeeds as the Volume is
 // rolled back is in the Working copy that's recovered. One refused as the
-// mount is Signed out is logged as the handle does, if it comes through a
+// mount is shut out is logged as the handle does, if it comes through a
 // view that has outlived the file's close.
 func (o *opened) WriteAt(ctx context.Context, p []byte, off int64) (int, error) {
 	call, err := o.begin(ctx)
 	if err != nil {
-		if h, ok := o.f.(*handle); ok && errors.Is(err, vfs.ErrSignedOut) && h.late() {
+		if h, ok := o.f.(*handle); ok && vfs.IsShutOut(err) && h.late() {
 			h.logLateWrite(ctx, err)
 		}
 		return 0, err
@@ -910,8 +910,8 @@ func (o *opened) Truncate(ctx context.Context, size int64) error {
 
 // Flush implements vfs.File. After a Rollback it fails if the file has
 // changes it didn't commit, as they're going to a Recovered copy. While the
-// mount is Signed out it fails if the file has changes to commit, which are
-// committed once it's signed in again.
+// mount is shut out it fails if the file has changes to commit, which are
+// committed once it's let in again.
 func (o *opened) Flush(ctx context.Context) error {
 	h, ok := o.f.(*handle)
 	call := o.v.newOp(o.e)
@@ -926,7 +926,7 @@ func (o *opened) Flush(ctx context.Context) error {
 		err = o.f.Flush(ctx)
 	}
 	if !o.e.call.ended() {
-		if err = call.signedOut(err); ok {
+		if err = call.cutShort(err); ok {
 			err = o.v.saveFailed(ctx, o.e, h, err)
 		}
 		return err
@@ -992,7 +992,7 @@ func (o *openedHandle) Overwrite(ctx context.Context, supersede bool, attributes
 func (o *openedHandle) Keep() { o.h.Keep() }
 
 // Cleanup implements vfs.Handle. After a Rollback, deleting through the
-// open fails, and otherwise it's as Flush. While the mount is Signed out it
+// open fails, and otherwise it's as Flush. While the mount is shut out it
 // fails if the file has changes to commit, as Flush does. The server released
 // the Handle as the Session ended, and removed a file it held Delete pending.
 func (o *openedHandle) Cleanup(ctx context.Context, del bool) error {
@@ -1006,7 +1006,7 @@ func (o *openedHandle) Cleanup(ctx context.Context, del bool) error {
 		}
 	}
 	if !o.e.call.ended() {
-		err := call.signedOut(o.h.Cleanup(ctx, del))
+		err := call.cutShort(o.h.Cleanup(ctx, del))
 		if err == nil || !o.e.call.ended() {
 			if ok {
 				err = o.v.saveFailed(ctx, o.e, h, err)

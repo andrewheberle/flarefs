@@ -12,7 +12,7 @@ import { send } from "./web";
 const ORIGIN = "https://flarefs.test";
 
 // KV outlives each test, so each issues accounts of its own, which these Volumes name.
-const ACCOUNTS = ["revoking", "unlisted", "revoking-reissued", "unseen", "replaced", "ci", "client-one", "device", "expiring", "revoke-one", "revoke-all", "renewed", "mcp-only", "backup-only", "ci-cache", "sized", "device-tool", "renewing", "renewing-other"];
+const ACCOUNTS = ["revoking", "unlisted", "revoking-reissued", "unseen", "replaced", "ci", "client-one", "device", "expiring", "revoke-one", "revoke-all", "renewed", "mcp-only", "backup-only", "ci-cache", "sized", "device-tool", "renewing", "renewing-other", "revoke-used"];
 
 /**
  * The tests' Volumes: one that names the accounts, one for everyone who
@@ -511,6 +511,16 @@ describe("revoking a service account", () => {
     expect((await helloOver(kept, second.account.device, 2n)).result).toMatchObject({ case: "error", value: { code: Code.SESSION_EXISTS } });
     expect((await list()).find((a) => a.name === "revoke-one")?.keys.map((k) => k.id)).toEqual([second.key.id]);
     kept.close();
+  });
+
+  it("refuses a revoked key that was in use for chunks within a minute or so (docs/operating.md)", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+    const { key } = await issue("revoke-used");
+    // The check of this request is what's trusted. Opening a Session would check the key afresh.
+    expect((await chunk(key.key)).status).toBe(404);
+    expect((await admin(`/revoke-used/keys/${key.id}`, "DELETE")).status).toBe(200);
+    vi.setSystemTime(Date.now() + 61_000);
+    expect((await chunk(key.key)).status).toBe(401);
   });
 
   it("revokes a whole account, closing every Session its keys opened, and refusing them", async () => {

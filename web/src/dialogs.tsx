@@ -1,11 +1,15 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { ComponentChildren, JSX } from "preact";
+import { useFocusLost } from "./focus";
 import { Folder, type FolderState } from "./folder";
 import { Kind, type Entry } from "./gen/flarefs/v1/flarefs_pb";
 import { isHidden } from "./hidden";
-import { changeProblem, createProblem, moveItems, planDelete, runDelete, type DeletePlan, type Failure, type Item } from "./operations";
+import { changeProblem, createProblem, failuresTitle, moveItems, planDelete, runDelete, type DeletePlan, type Failure, type Item } from "./operations";
 import type { VolumeSession } from "./session";
 import { sortEntries } from "./sort";
+
+/** The **Session** a dialog makes its change through, or `why` it can't be made now. */
+export type Through = { readonly session: VolumeSession } | { readonly session: null; readonly why: string };
 
 /** How many names or failures a dialog lists before it only counts the rest. */
 const LISTED = 10;
@@ -30,7 +34,8 @@ function useClosedSignal(): AbortSignal {
 
 /**
  * A modal dialog, open for as long as it's rendered. Escape closes it.
- * However it closes, focus goes back to what had it before.
+ * However it closes, focus goes back to what had it before, if that's still
+ * there.
  */
 function Dialog({
   title,
@@ -71,21 +76,72 @@ function Dialog({
   );
 }
 
+/**
+ * What a dialog can do: **Cancel**, and the button that makes its change, last.
+ * While `off` that button does nothing, but keeps the focus, which a disabled
+ * one loses. While there's no Session to change anything `through`, they say why.
+ */
+function Choices({
+  cancel,
+  onCancel,
+  through,
+  off,
+  children: label,
+  danger = false,
+  onAct,
+}: {
+  readonly cancel: string;
+  readonly onCancel: () => void;
+  readonly through: Through;
+  /** Whether it's off for a reason of the dialog's own. */
+  readonly off: boolean;
+  readonly children: string;
+  readonly danger?: boolean;
+  /** Makes the change. Without it the button submits the form it's in, which checks for itself. */
+  readonly onAct?: () => void;
+}): JSX.Element {
+  return (
+    <>
+      {through.session === null ? <p role="status">{through.why}</p> : null}
+      <div class="choices">
+        <button type="button" onClick={onCancel}>
+          {cancel}
+        </button>
+        <button
+          type={onAct === undefined ? "submit" : "button"}
+          class={danger ? "danger" : undefined}
+          aria-disabled={through.session === null || off}
+          onClick={() => {
+            if (through.session !== null && !off) {
+              onAct?.();
+            }
+          }}
+        >
+          {label}
+        </button>
+      </div>
+    </>
+  );
+}
+
 /** A dialog that asks for a name, and stays open with the reason if it's refused. */
 function NameDialog({
+  through,
   title,
   initial,
   submitLabel,
   submit,
   onClose,
 }: {
+  readonly through: Through;
   readonly title: string;
   readonly initial: string;
   readonly submitLabel: string;
   /** Uses the name, and returns why it couldn't, or `null` once it's done. */
-  readonly submit: (name: string) => Promise<string | null>;
+  readonly submit: (session: VolumeSession, name: string) => Promise<string | null>;
   readonly onClose: () => void;
 }): JSX.Element {
+  const { session } = through;
   const input = useRef<HTMLInputElement>(null);
   const [name, setName] = useState(initial);
   const [busy, setBusy] = useState(false);
@@ -105,12 +161,12 @@ function NameDialog({
       <form
         onSubmit={(event) => {
           event.preventDefault();
-          if (busy || wanted === "") {
+          if (session === null || busy || wanted === "") {
             return;
           }
           setBusy(true);
           setProblem(null);
-          void submit(wanted).then((why) => {
+          void submit(session, wanted).then((why) => {
             if (closed.aborted) {
               return;
             }
@@ -137,14 +193,9 @@ function NameDialog({
           />
         </label>
         {problem === null ? null : <p role="alert">{problem}</p>}
-        <div class="choices">
-          <button type="button" onClick={onClose}>
-            Cancel
-          </button>
-          <button type="submit" disabled={busy || wanted === ""}>
-            {submitLabel}
-          </button>
-        </div>
+        <Choices cancel="Cancel" onCancel={onClose} through={through} off={busy || wanted === ""}>
+          {submitLabel}
+        </Choices>
       </form>
     </Dialog>
   );
@@ -152,20 +203,21 @@ function NameDialog({
 
 /** Asks for a new folder's name, and creates it in the folder `path`. */
 export function NewFolderDialog({
-  session,
+  through,
   path,
   onClose,
 }: {
-  readonly session: VolumeSession;
+  readonly through: Through;
   readonly path: readonly string[];
   readonly onClose: () => void;
 }): JSX.Element {
   return (
     <NameDialog
+      through={through}
       title="New folder"
       initial=""
       submitLabel="Create"
-      submit={(name) =>
+      submit={(session, name) =>
         session.createFolder([...path, name]).then(
           () => null,
           (err: unknown) => createProblem(name, err),
@@ -178,21 +230,22 @@ export function NewFolderDialog({
 
 /** Asks for a new name for `item`, and renames it. */
 export function RenameDialog({
-  session,
+  through,
   item,
   onClose,
 }: {
-  readonly session: VolumeSession;
+  readonly through: Through;
   readonly item: Item;
   readonly onClose: () => void;
 }): JSX.Element {
   const { path, entry } = item;
   return (
     <NameDialog
+      through={through}
       title={`Rename "${entry.name}"`}
       initial={entry.name}
       submitLabel="Rename"
-      submit={async (name) => {
+      submit={async (session, name) => {
         if (name === entry.name) {
           return null;
         }
@@ -208,19 +261,21 @@ export function RenameDialog({
   );
 }
 
+const UNREAD = { state: { status: "loading" }, readOn: null } as const;
+
 /**
  * Asks which folder to move `items` to, from the folder `from` that holds
  * them, and moves them. Closing it stops the move before the next item.
  */
 export function MoveDialog({
-  session,
+  through,
   label,
   from,
   items,
   showHidden,
   onClose,
 }: {
-  readonly session: VolumeSession;
+  readonly through: Through;
   /** The Volume's label, for its top folder. */
   readonly label: string;
   readonly from: readonly string[];
@@ -228,19 +283,42 @@ export function MoveDialog({
   readonly showHidden: boolean;
   readonly onClose: () => void;
 }): JSX.Element {
+  const { session } = through;
   const [to, setTo] = useState(from);
-  const [state, setState] = useState<FolderState>({ status: "loading" });
+  // The folder shown, and the Session it was read on.
+  const [{ state, readOn }, setListing] = useState<{ readonly state: FolderState; readonly readOn: VolumeSession | null }>(UNREAD);
   const [busy, setBusy] = useState(false);
   const [failures, setFailures] = useState<readonly Failure[] | null>(null);
   const closed = useClosedSignal();
   useEffect(() => {
-    const folder = new Folder(session, to, setState);
-    setState(folder.current);
+    if (session === null) {
+      return;
+    }
+    const folder = new Folder(session, to, (state) => {
+      setListing({ state, readOn: session });
+    });
     void folder.start();
     return () => {
       folder.stop();
     };
   }, [session, to]);
+  // The name of the folder shown, which takes the focus when what had it goes:
+  // on stepping into another, or as someone else removes one from the list.
+  const here = useRef<HTMLSpanElement>(null);
+  const stepped = useRef(to);
+  useLayoutEffect(() => {
+    if (stepped.current !== to) {
+      stepped.current = to;
+      here.current?.focus();
+    }
+  }, [to]);
+  useFocusLost(".folders", () => {
+    here.current?.focus();
+  });
+  const go = (path: readonly string[]): void => {
+    setTo(path);
+    setListing(UNREAD);
+  };
   const folders = useMemo(() => {
     // A folder can't move inside itself.
     const moving = new Set(items.map((item) => item.entry.id));
@@ -249,17 +327,17 @@ export function MoveDialog({
   }, [state, items, showHidden]);
 
   if (failures !== null) {
-    return <FailuresDialog title={`${count(failures.length, "item")} not moved`} failures={failures} onClose={onClose} />;
+    return <FailuresDialog title={failuresTitle("moved", failures)} failures={failures} onClose={onClose} />;
   }
-  const crumb = (name: string, path: readonly string[], here: boolean): JSX.Element =>
-    here ? (
-      <span aria-current="true">{name}</span>
+  const crumb = (name: string, path: readonly string[], shown: boolean): JSX.Element =>
+    shown ? (
+      <span ref={here} tabIndex={-1} aria-current="true">{name}</span>
     ) : (
       <button
         type="button"
         disabled={busy}
         onClick={() => {
-          setTo(path);
+          go(path);
         }}
       >
         {name}
@@ -283,7 +361,7 @@ export function MoveDialog({
               type="button"
               disabled={busy}
               onClick={() => {
-                setTo([...to, e.name]);
+                go([...to, e.name]);
               }}
             >
               <span aria-hidden="true">📁 </span>
@@ -293,30 +371,30 @@ export function MoveDialog({
         ))}
         {folders.length === 0 ? <li class="note">{pickerNote(state)}</li> : null}
       </ul>
-      <div class="choices">
-        <button type="button" onClick={onClose}>
-          {busy ? "Stop" : "Cancel"}
-        </button>
-        <button
-          type="button"
-          disabled={busy || state.status !== "ready" || to.join("/") === from.join("/")}
-          onClick={() => {
-            setBusy(true);
-            void moveItems(session, items, to, closed).then((left) => {
-              if (closed.aborted) {
-                return;
-              }
-              if (left.length === 0) {
-                onClose();
-              } else {
-                setFailures(left);
-              }
-            });
-          }}
-        >
-          {busy ? "Moving…" : "Move here"}
-        </button>
-      </div>
+      <Choices
+        cancel={busy ? "Stop" : "Cancel"}
+        onCancel={onClose}
+        through={through}
+        off={busy || state.status !== "ready" || readOn !== session || to.join("/") === from.join("/")}
+        onAct={() => {
+          if (session === null) {
+            return;
+          }
+          setBusy(true);
+          void moveItems(session, items, to, closed).then((left) => {
+            if (closed.aborted) {
+              return;
+            }
+            if (left.length === 0) {
+              onClose();
+            } else {
+              setFailures(left);
+            }
+          });
+        }}
+      >
+        {busy ? "Moving…" : "Move here"}
+      </Choices>
     </Dialog>
   );
 }
@@ -353,32 +431,42 @@ type DeleteStep =
  * deletion before the next item.
  */
 export function DeleteDialog({
-  session,
+  through,
   items,
   onClose,
 }: {
-  readonly session: VolumeSession;
+  readonly through: Through;
   readonly items: readonly Item[];
   readonly onClose: () => void;
 }): JSX.Element {
+  const { session } = through;
   const [state, setState] = useState<DeleteStep>({ step: "checking" });
   const closed = useClosedSignal();
+  const planned = state.step !== "checking";
   useEffect(() => {
+    if (session === null || planned) {
+      return;
+    }
     planDelete(session, items, closed).then(
       (plan) => {
         setState({ step: "asking", plan });
       },
       (err: unknown) => {
+        // The next Session checks again.
+        if (session.ended) {
+          return;
+        }
         setState({ step: "uncheckable", error: err instanceof Error ? err.message : String(err) });
       },
     );
-    // Once: the dialog is opened afresh for each deletion.
-  }, []);
+    // Once it has a plan, it keeps it: the dialog is opened afresh for each
+    // deletion.
+  }, [session]);
 
   if (state.step === "failed") {
-    return <FailuresDialog title={`${count(state.failures.length, "item")} not deleted`} failures={state.failures} onClose={onClose} />;
+    return <FailuresDialog title={failuresTitle("deleted", state.failures)} failures={state.failures} onClose={onClose} />;
   }
-  const confirm = (plan: DeletePlan): void => {
+  const confirm = (session: VolumeSession, plan: DeletePlan): void => {
     setState({ step: "deleting", plan, done: 0 });
     void runDelete(session, plan, closed, (done) => {
       setState({ step: "deleting", plan, done });
@@ -397,23 +485,20 @@ export function DeleteDialog({
     <Dialog title={`Delete ${named(items)}?`} onClose={onClose}>
       {items.length === 1 ? null : <Some items={items.map((item) => item.entry.name)} />}
       <DeleteDetails state={state} />
-      <div class="choices">
-        <button type="button" onClick={onClose}>
-          {state.step === "deleting" ? "Stop" : "Cancel"}
-        </button>
-        <button
-          type="button"
-          class="danger"
-          disabled={state.step !== "asking"}
-          onClick={() => {
-            if (state.step === "asking") {
-              confirm(state.plan);
-            }
-          }}
-        >
-          Delete
-        </button>
-      </div>
+      <Choices
+        cancel={state.step === "deleting" ? "Stop" : "Cancel"}
+        onCancel={onClose}
+        through={through}
+        off={state.step !== "asking"}
+        danger
+        onAct={() => {
+          if (session !== null && state.step === "asking") {
+            confirm(session, state.plan);
+          }
+        }}
+      >
+        Delete
+      </Choices>
     </Dialog>
   );
 }

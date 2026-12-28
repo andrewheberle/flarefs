@@ -6,7 +6,7 @@
 - **The base is `cgr.dev/chainguard/static`, pinned by digest.** The client is one static binary (`CGO_ENABLED=0`), so it needs CA certificates and nothing else. Renovate updates the digest weekly as a `fix(deps)` commit, through the shared preset `github>andrewheberle/renovate-config`, and automerges it once the required checks pass. So a base update ships in the next release, as a Go toolchain update does (ADR 0008).
 - **It runs as user 65532,** and never needs root. It writes only to the folder it's given, so it works with a read-only root filesystem.
 - **It runs one command and exits.** The host schedules it, so a run's exit status reaches whatever raises the alert. There's no option to stay up and repeat.
-- **`latest` moves only once the release is published.** GoReleaser pushes just the version's tag, such as `v0.8.0`, early in the release workflow. The MSI is built and signed after that (ADR 0033), and a failure there would leave `latest` on a version that was never released. So a job after the publish moves it, to the same digest. It moves for 0.x releases too, though they're pre-releases on GitHub.
+- **`latest` moves only once the release is published.** GoReleaser pushes just the version's tag, such as `v0.8.0`, early in the release workflow. The MSI is built and signed after that (ADR 0033), and a failure there would leave `latest` on a version that was never released. So a job after the publish moves it, to the same digest. It moves for 0.x releases too, though they're pre-releases on GitHub. A run for a release that isn't the newest leaves it where it is.
 - **It's signed like the other assets:** an SBOM, a keyless cosign signature on the digest, and a build provenance attestation.
 
 ## Considered options

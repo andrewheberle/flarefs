@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"text/tabwriter"
 	"time"
 
@@ -139,26 +140,60 @@ func (c *historyCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, ar
 	}
 	// The person asking knows the file's name, so refusals may quote it.
 	tracing.SetNames(true)
-	ctx, stop := context.WithCancelCause(ctx)
+	ctx, stop := withRollback(ctx)
 	defer stop(nil)
 	s, err := openSession(ctx, stop, cfg.server, cfg.volume, cfg.creds, c.env)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = s.Close() }()
-	return rolledBack(ctx, runHistory(ctx, s, cfg, c.env.stdout))
+	err = rolledBack(ctx, runHistory(ctx, s, cfg, c.env.stdout))
+	if errors.Is(err, errRolledBack) && (cfg.restore != nil || cfg.deleted != nil && cfg.deleted.restore != 0) {
+		return errHistoryRolledBack
+	}
+	return err
 }
 
 // errRolledBack ends a command whose Volume was rolled back while it ran.
 var errRolledBack = errors.New("the Volume was rolled back while this ran, so what it found may be out of date: run it again")
 
+// errHistoryRolledBack ends a restore from history whose Volume was rolled back
+// while it ran. Unlike errRolledBack it doesn't say to run it again, as the ID
+// it was given may now be another file's.
+var errHistoryRolledBack = errors.New("the Volume was rolled back while this ran, so the restore may have been undone, and the IDs in an earlier listing may now be other files': list the history again, and check what to restore")
+
 // rolledBack returns errRolledBack in place of err, if err came of
 // openSession stopping ctx for a Rollback.
 func rolledBack(ctx context.Context, err error) error {
-	if err != nil && errors.Is(context.Cause(ctx), errRolledBack) {
+	if err != nil && isRolledBack(ctx) {
 		return errRolledBack
 	}
 	return err
+}
+
+// rollbackKey is the context key of whether withRollback's stop was called for
+// a Rollback, an *atomic.Bool.
+type rollbackKey struct{}
+
+// withRollback is context.WithCancelCause for a command whose clean-up calls
+// outlast its context. A context keeps only its first cause, so if Ctrl-C had
+// ended it, a Rollback noticed during those calls would be lost: isRolledBack
+// reports that one too.
+func withRollback(parent context.Context) (context.Context, context.CancelCauseFunc) {
+	noticed := new(atomic.Bool)
+	ctx, cancel := context.WithCancelCause(context.WithValue(parent, rollbackKey{}, noticed))
+	return ctx, func(cause error) {
+		if errors.Is(cause, errRolledBack) {
+			noticed.Store(true)
+		}
+		cancel(cause)
+	}
+}
+
+// isRolledBack reports whether openSession has stopped ctx for a Rollback.
+func isRolledBack(ctx context.Context) bool {
+	noticed, ok := ctx.Value(rollbackKey{}).(*atomic.Bool)
+	return ok && noticed.Load() || errors.Is(context.Cause(ctx), errRolledBack)
 }
 
 // openSession opens a Session on the Volume at server with creds, for a
@@ -328,7 +363,7 @@ func runHistory(ctx context.Context, c caller, cfg historyConfig, out io.Writer)
 	if err := restoreInto(ctx, c, target, disposition, file.GetId(), ref); err != nil {
 		return err
 	}
-	return printRestored(out, cfg.json, restoredLine{Generation: ref.String(), Path: strings.Join(target, "/")})
+	return printRestored(ctx, out, cfg.json, restoredLine{Generation: ref.String(), Path: strings.Join(target, "/")})
 }
 
 // lookUpFile returns the file at path from the Volume's root.
@@ -523,7 +558,7 @@ func runDeleted(ctx context.Context, c caller, cfg historyConfig, out io.Writer)
 		return errors.Join(err, folderErr)
 	}
 	// The file is back, whatever became of its folder's time.
-	return errors.Join(printRestored(out, cfg.json, restoredLine{ID: found.GetId(), Kind: kindFile, Generation: ref.String(), Path: strings.Join(target, "/")}), folderErr)
+	return errors.Join(printRestored(ctx, out, cfg.json, restoredLine{ID: found.GetId(), Kind: kindFile, Generation: ref.String(), Path: strings.Join(target, "/")}), folderErr)
 }
 
 // restoreFolder makes the deleted folder f again at the path it had, with any
@@ -540,7 +575,7 @@ func restoreFolder(ctx context.Context, c caller, f *flarefsv1.DeletedFile, cfg 
 		}
 		return fmt.Errorf("restoring the folder %s: %w", target, err)
 	}
-	return printRestored(out, cfg.json, restoredLine{ID: f.GetId(), Kind: kindFolder, Path: target})
+	return printRestored(ctx, out, cfg.json, restoredLine{ID: f.GetId(), Kind: kindFolder, Path: target})
 }
 
 // setWritten gives folder its written time again.
@@ -821,7 +856,13 @@ func printGenerationsJSON(out io.Writer, file *flarefsv1.Entry, current *flarefs
 }
 
 // printRestored prints the result of a restore, as a JSON line or a message.
-func printRestored(out io.Writer, asJSON bool, line restoredLine) error {
+// If openSession has stopped ctx for a Rollback, which may have undone the
+// restore, it prints nothing and returns errRolledBack. The calls that tidy up
+// after a restore outlast ctx, so they can succeed after one.
+func printRestored(ctx context.Context, out io.Writer, asJSON bool, line restoredLine) error {
+	if isRolledBack(ctx) {
+		return errRolledBack
+	}
 	var err error
 	switch {
 	case asJSON:

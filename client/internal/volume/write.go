@@ -160,6 +160,7 @@ func (f *FS) acquire(id, gen uint64) (c *work.Copy, behind bool) {
 		f.work.Release(c)
 		c, behind = f.work.AcquireAt(id, gen)
 	}
+	f.resettle(id)
 	return c, behind
 }
 
@@ -586,6 +587,7 @@ func (h *handle) leaveIfMovedOn(ctx context.Context) {
 		return
 	}
 	h.fs.work.LeaveCopy(h.copy, gen)
+	h.fs.resettle(h.id)
 }
 
 // older reports whether the Working copy is an older version's.
@@ -599,17 +601,13 @@ func (h *handle) reserve(ctx context.Context, size int64) (done func(), err erro
 	if h.older() {
 		return func() {}, nil
 	}
-	return h.fs.reserve(ctx, h.id, size, h.fs.growthOf(h.id), h.committedSize)
+	return h.fs.reserve(ctx, h.id, size, h.fs.growthOf(h.id), h.committed)
 }
 
-// committedSize is the file's size as the server has it, which its
+// committed is the file's entry as the server has it, whose size its
 // Working copy's growth is counted from (ADR 0037).
-func (h *handle) committedSize(ctx context.Context) (uint64, error) {
-	e, err := h.fs.Cache.GetInfo(ctx, h.id)
-	if err != nil {
-		return 0, err
-	}
-	return e.Size, nil
+func (h *handle) committed(ctx context.Context) (vfs.Entry, error) {
+	return h.fs.Cache.GetInfo(ctx, h.id)
 }
 
 // Truncate implements vfs.File. Truncating to zero starts the Working copy
@@ -632,7 +630,7 @@ func (h *handle) Truncate(ctx context.Context, size int64) error {
 		return err
 	}
 	if emptied {
-		if n, err := h.committedSize(ctx); err == nil && n > 0 {
+		if e, err := h.committed(ctx); err == nil && e.Size > 0 {
 			h.copy.Touch()
 		}
 	}
@@ -979,7 +977,7 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 	// be current once its changes are saved elsewhere.
 	counted := f.work.Current(id) == c
 	committed := int64(-1)
-	var gen uint64
+	var gen uint64 // the Generation the Commit made
 	err = c.Commit(ctx, f.obs, func(content io.ReaderAt, size int64, pieces []work.Piece, st work.State) (uint64, error) {
 		// The Generation this snapshot is based on, which a conflict is
 		// refused on top of.
@@ -1006,8 +1004,8 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 		if err == nil && !lost {
 			// Settled as soon as the server has it, so the Usage push
 			// that follows counts it once (ADR 0037).
-			committed = size
-			f.savedCopy(id, uint64(size), c)
+			committed, gen = size, e.Generation
+			f.savedCopy(id, gen, uint64(size), c)
 		}
 		if lost || code(err) == flarefsv1.Code_CODE_STALE_GENERATION {
 			path, err := f.Path(ctx, id)
@@ -1049,8 +1047,7 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 		if err != nil {
 			return 0, err
 		}
-		gen = e.Generation
-		return e.Generation, nil
+		return gen, nil
 	})
 	if errors.Is(err, errConflicted) {
 		// The refusal says the file has a newer Generation: drop what's
@@ -1061,6 +1058,8 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 		// copy: count them against the file's size as it now is.
 		if counted {
 			f.keptAfterConflict(ctx, id, f.growthOf(id))
+		} else {
+			f.resettle(id)
 		}
 		return base, errConflicted
 	}
@@ -1068,7 +1067,7 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 		// Settled again now the Working copy says whether anything
 		// written during the Commit is still unsaved, even if saving its
 		// state failed.
-		f.savedCopy(id, uint64(committed), c)
+		f.savedCopy(id, gen, uint64(committed), c)
 	}
 	if err != nil && c.Abandoned() {
 		// This machine deleted the file during the Commit, so however it
@@ -1310,7 +1309,7 @@ func (f *FS) settleDoubts(ctx context.Context, id, gen uint64, c *work.Copy) (bo
 	defer f.extents.Closed(id)
 	f.log.InfoContext(ctx, "a save whose reply was lost had landed: carrying on from it", slog.Uint64("id", id), slog.Uint64("generation", got))
 	// Counted once, now the server's Used space has it.
-	f.savedCopy(id, uint64(d.Size), c)
+	f.savedCopy(id, got, uint64(d.Size), c)
 	f.advanced(id, got, false, c)
 	// Times held since its snapshot, with nothing written since, which no
 	// Commit will carry now, as a Commit's are (FS.commit).

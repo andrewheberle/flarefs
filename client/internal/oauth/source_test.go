@@ -416,21 +416,23 @@ func TestSourceCheckStored(t *testing.T) {
 		t.Errorf("OnRefused called %d times, want once", calls)
 	}
 
-	// End is for a sign-in turned away by something else than a renewal.
-	why := errors.New("no such Volume")
-	s.End(why)
-	if _, err := s.Token(ctx); !errors.Is(err, ErrRefused) || !errors.Is(err, why) {
-		t.Errorf("Token after End = %v, want ErrRefused for the reason given", err)
+	// A sign-in that hasn't been refused gives way to another only when
+	// TakeUpStored looks.
+	if ok, err := s.TakeUpStored(ctx); ok || err != nil {
+		t.Errorf("TakeUpStored with nothing new stored = %t, %v; want false", ok, err)
 	}
-	if ok, _ := s.CheckStored(ctx); ok {
-		t.Error("CheckStored after End = true, want false until another sign-in is stored")
-	}
-
-	// A second refusal is told of too.
 	signIn("refresh-newer", 0)
 	if ok, err := s.CheckStored(ctx); !ok || err != nil {
 		t.Fatalf("CheckStored = %t, %v; want true", ok, err)
 	}
+	if got, err := s.Token(ctx); got != "access-of-refresh-new" || err != nil {
+		t.Errorf("Token = %q, %v; want the sign-in it had", got, err)
+	}
+	if ok, err := s.TakeUpStored(ctx); !ok || err != nil {
+		t.Fatalf("TakeUpStored with another sign-in stored = %t, %v; want true", ok, err)
+	}
+
+	// A second refusal is told of too.
 	f.FailRefreshes("invalid_grant")
 	if _, err := s.Token(ctx); !errors.Is(err, ErrRefused) || calls != 2 {
 		t.Errorf("Token = %v with OnRefused called %d times, want ErrRefused and twice", err, calls)
