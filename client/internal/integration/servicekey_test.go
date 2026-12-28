@@ -293,6 +293,39 @@ func TestInterruptWhileInUse(t *testing.T) {
 	}
 }
 
+// TestInterruptedMountDetached checks that a stopped mount whose folder is
+// detached from it, with a file still open, leaves the next mount there alone.
+func TestInterruptedMountDetached(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("an unmount on Windows doesn't wait for open files")
+	}
+	m := startMount(t, "")
+	f, err := os.Create(m.path(fmt.Sprintf("detached-%d.txt", time.Now().UnixNano())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	if err := m.cmd.Process.Signal(os.Interrupt); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 10*time.Second, "the failed unmount being logged", func() bool {
+		return strings.Contains(m.logText(), "can't unmount while files are in use")
+	})
+	m.clear()
+	next := mountOn(t, env.proxy.addr(), "", m.dir, m.point, m.extra, nil, nil)
+	// Long enough for the first to have tried again.
+	select {
+	case <-next.done:
+		t.Errorf("the first mount unmounted the next one:\n%s", next.logText())
+	case <-time.After(5 * time.Second):
+	}
+	_ = f.Close()
+	exitsWith(t, m, 0)
+	if _, err := os.ReadDir(next.dir); err != nil {
+		t.Errorf("the next mount = %v once the first has ended", err)
+	}
+}
+
 // exitsWith waits for m to end by itself, and checks its exit status.
 func exitsWith(t *testing.T, m *mount, status int) {
 	t.Helper()
