@@ -243,6 +243,26 @@ describe("the download route", () => {
     expect(response.headers.get("Content-Disposition")?.split(";")[0]).toBe(kind);
   });
 
+  const SANDBOX = "sandbox; frame-ancestors 'none'";
+  const MEDIA = "sandbox allow-same-origin; frame-ancestors 'none'";
+
+  it.each([
+    ...["mp3", "m4a", "aac", "oga", "ogg", "opus", "wav", "flac", "weba"].map((ext) => ({ ext, policy: MEDIA })),
+    ...["mp4", "m4v", "mov", "webm", "ogv"].map((ext) => ({ ext, policy: MEDIA })),
+    ...["pdf", "png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "txt", "log"].map((ext) => ({ ext, policy: SANDBOX })),
+    ...["html", "svg", "docx", "mkv"].map((ext) => ({ ext, policy: SANDBOX })),
+  ])("sends a .$ext file with the policy $policy", async ({ ext, policy }) => {
+    const file = await write(client, `policy-${crypto.randomUUID()}.${ext}`, [5]);
+    const whole = await web(fileUrl(file.id));
+    const range = await web(fileUrl(file.id), { headers: { Range: "bytes=0-1" } });
+    await Promise.all([whole.arrayBuffer(), range.arrayBuffer()]);
+    expect([whole.status, range.status]).toEqual([200, 206]);
+    for (const response of [whole, range]) {
+      expect(response.headers.get("Content-Security-Policy")).toBe(policy);
+      expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    }
+  });
+
   it("sends a file without an extension as an attachment", async () => {
     const file = await write(client, `Makefile-${crypto.randomUUID()}`, [5]);
     const response = await web(fileUrl(file.id));
