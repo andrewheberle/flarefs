@@ -161,8 +161,8 @@ describe("the largest message a client can send", () => {
     const rest = { ...file, size: BigInt(MAX_EXTENTS * chunk.length), awaitChunks: true, uploading: new Array<Uint8Array>(MAX_EXTENTS).fill(sha256) };
     const whole = await client.call({ case: "commit", value: { ...rest, extents: new Array<MessageInitShape<typeof ExtentSchema>>(MAX_EXTENTS).fill(extent) } });
     expect(codeOf(whole)).toBe("ok");
-    // The delta that takes the most bytes: a splice for each extent.
-    const splices = Array.from({ length: MAX_EXTENTS }, (_, at) => ({ at, remove: 1, insert: [extent] }));
+    // In as few splices as it can be. In more, the client sends the whole list once they'd be as large.
+    const splices = [{ at: 0, remove: MAX_EXTENTS, insert: new Array<MessageInitShape<typeof ExtentSchema>>(MAX_EXTENTS).fill(extent) }];
     const delta = await client.call({ case: "commit", value: { ...rest, baseGeneration: 1n, delta: { splices, extents: MAX_EXTENTS } } });
     expect(codeOf(delta)).toBe("ok");
     client.close();
@@ -205,7 +205,7 @@ describe("a message over its limit is refused, without being decoded", () => {
 
   it("from a Viewer", async () => {
     const client = await mount(VIEWER);
-    expect(codeOf(await client.sendRaw(tooLong, ID))).toBe(Code.INVALID_ARGUMENT);
+    expect(codeOf(await client.sendRaw(tooLong, ID))).toBe(Code.INVALID_NAME);
     const commit = message(COMMIT, field(10, new Uint8Array(32), 4000));
     expect(codeOf(await client.sendRaw(undecodable(commit), ID))).toBe(Code.ACCESS_DENIED);
     client.close();
@@ -213,8 +213,8 @@ describe("a message over its limit is refused, without being decoded", () => {
 
   it("from an Editor", async () => {
     const client = await mount(EDITOR);
-    expect(codeOf(await client.sendRaw(tooLong, ID))).toBe(Code.INVALID_ARGUMENT);
-    const large = message(MISSING_CHUNKS, field(1, new Uint8Array(byteLimit("missingChunks", true))));
+    expect(codeOf(await client.sendRaw(tooLong, ID))).toBe(Code.INVALID_NAME);
+    const large = message(COMMIT, field(10, new Uint8Array(byteLimit("commit", true))));
     expect(codeOf(await client.sendRaw(undecodable(large), ID))).toBe(Code.INVALID_ARGUMENT);
     const tiny = message(COMMIT, field(5, NOTHING, MAX_EXTENTS + 1));
     expect((await client.sendRaw(undecodable(tiny), ID)).result.value).toMatchObject({ code: Code.INVALID_ARGUMENT, detail: "a file has at most 400000 extents" });

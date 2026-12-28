@@ -1810,15 +1810,16 @@ export class VolumeObject extends DurableObject<Env> {
     }
     const role = attachment.session === null ? null : this.roleNow(attachment);
     const bytes = new Uint8Array(message);
-    let call: ClientMessage | Oversized;
+    let read: ReadMessage;
     try {
-      call = oversized(bytes, role === "editor" && !expired(attachment)) ?? decodeClientMessage(bytes);
+      read = readMessage(bytes, role === "editor" && !expired(attachment));
     } catch (err) {
       return refusal(0n, Code.BAD_MESSAGE, `undecodable message: ${String(err)}`);
     }
-    if (!("$typeName" in call)) {
-      return refuseOversized(ws, call, attachment, role);
+    if (read.kind === "oversized") {
+      return refuseOversized(ws, read.over, attachment, role);
     }
+    const { call } = read;
     const c = call.call;
     if (c.case !== undefined) {
       annotate({ call: c.case });
@@ -2698,6 +2699,20 @@ interface HelloResume {
  */
 export function decodeClientMessage(bytes: Uint8Array): ClientMessage {
   return fromBinary(ClientMessageSchema, bytes, { readUnknownFields: false });
+}
+
+/** A client's message as {@link readMessage} reads it. */
+type ReadMessage = { readonly kind: "decoded"; readonly call: ClientMessage } | { readonly kind: "oversized"; readonly over: Oversized };
+
+/**
+ * Decodes a {@link ClientMessage} if it's within the limits for its sender,
+ * as {@link oversized} says.
+ *
+ * @throws Error if `bytes` isn't a ClientMessage.
+ */
+function readMessage(bytes: Uint8Array, editing: boolean): ReadMessage {
+  const over = oversized(bytes, editing);
+  return over === null ? { kind: "decoded", call: decodeClientMessage(bytes) } : { kind: "oversized", over };
 }
 
 /**

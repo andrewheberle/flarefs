@@ -60,8 +60,6 @@ const lengthField = (length: number): number => 1 + varintBytes(length) + length
 const HANDLE_BYTES = 10;
 const HASH_BYTES = lengthField(32);
 const EXTENT_BYTES = lengthField(HASH_BYTES + varintField(MAX_CHUNK_LENGTH));
-/** A splice that inserts one extent: more extents in fewer splices take less. */
-const SPLICE_BYTES = lengthField(2 * varintField(MAX_EXTENTS) + EXTENT_BYTES);
 
 /** The most bytes a Hello's fields other than its Handles take, with room to spare. */
 const HELLO_OTHER_BYTES = 4 * 1024;
@@ -76,9 +74,13 @@ export const SMALL_CALL_BYTES = 128 * 1024;
 /** The most bytes a Hello takes, whoever sends it. */
 export const HELLO_BYTES = MAX_RESUME_HANDLES * HANDLE_BYTES + HELLO_OTHER_BYTES;
 
-/** The most bytes each call with a long list takes, from an Editor. The rest take {@link SMALL_CALL_BYTES}. */
+/**
+ * The most bytes each call with a long list takes, from an Editor. The rest
+ * take {@link SMALL_CALL_BYTES}. A Commit's delta takes no more than its whole
+ * list would, or the client sends the list.
+ */
 const LONG_CALL_BYTES: Partial<Record<CallCase, number>> = {
-  commit: MAX_EXTENTS * (Math.max(EXTENT_BYTES, SPLICE_BYTES) + HASH_BYTES) + SMALL_CALL_BYTES,
+  commit: MAX_EXTENTS * (EXTENT_BYTES + HASH_BYTES) + SMALL_CALL_BYTES,
   createFile: MAX_EXTENTS * EXTENT_BYTES + SMALL_CALL_BYTES,
   missingChunks: MAX_EXTENTS * HASH_BYTES + SMALL_CALL_BYTES,
 };
@@ -101,12 +103,15 @@ interface ListLimit {
   readonly detail: string;
 }
 
-const list = (max: number, code: Code, detail: string): ListLimit => ({ max, code, detail });
+const listLimit = (max: number, code: Code, detail: string): ListLimit => ({ max, code, detail });
 
-const FILE_EXTENTS = list(MAX_EXTENTS, Code.INVALID_ARGUMENT, `a file has at most ${String(MAX_EXTENTS)} extents`);
+const FILE_EXTENTS = listLimit(MAX_EXTENTS, Code.INVALID_ARGUMENT, `a file has at most ${String(MAX_EXTENTS)} extents`);
 
 /** Each name in a path has a character and a separator at least. */
-const PATH = list(Math.ceil(MAX_PATH_LENGTH / 2), Code.INVALID_NAME, `a path can't be longer than ${String(MAX_PATH_LENGTH)} characters`);
+const PATH = listLimit(Math.ceil(MAX_PATH_LENGTH / 2), Code.INVALID_NAME, `a path can't be longer than ${String(MAX_PATH_LENGTH)} characters`);
+
+/** The calls that are little but names, so one that's too long has names that are. */
+const NAMES_ONLY: ReadonlySet<CallCase> = new Set(["lookup", "open", "rename", "posixRename", "unlink", "listDeleted", "restoreFolder"]);
 
 /**
  * The limit of every list a client's message can hold. One that isn't here
@@ -114,13 +119,13 @@ const PATH = list(Math.ceil(MAX_PATH_LENGTH / 2), Code.INVALID_NAME, `a path can
  * limit.
  */
 const LISTS: ReadonlyMap<DescField, ListLimit> = new Map([
-  [ResumeSchema.field.handles, list(MAX_RESUME_HANDLES, Code.INVALID_ARGUMENT, `a resume lists at most ${String(MAX_RESUME_HANDLES)} Handles`)],
+  [ResumeSchema.field.handles, listLimit(MAX_RESUME_HANDLES, Code.INVALID_ARGUMENT, `a resume lists at most ${String(MAX_RESUME_HANDLES)} Handles`)],
   [CommitSchema.field.extents, FILE_EXTENTS],
-  [CommitSchema.field.uploading, list(MAX_EXTENTS, Code.INVALID_ARGUMENT, `a Commit lists at most ${String(MAX_EXTENTS)} chunks uploading`)],
-  [DeltaSchema.field.splices, list(MAX_EXTENTS, Code.INVALID_ARGUMENT, `a delta has at most ${String(MAX_EXTENTS)} splices`)],
-  [SpliceSchema.field.insert, list(MAX_EXTENTS, Code.INVALID_ARGUMENT, `a delta inserts at most ${String(MAX_EXTENTS)} extents`)],
+  [CommitSchema.field.uploading, listLimit(MAX_EXTENTS, Code.INVALID_ARGUMENT, `a Commit lists at most ${String(MAX_EXTENTS)} chunks uploading`)],
+  [DeltaSchema.field.splices, listLimit(MAX_EXTENTS, Code.INVALID_ARGUMENT, `a delta has at most ${String(MAX_EXTENTS)} splices`)],
+  [SpliceSchema.field.insert, listLimit(MAX_EXTENTS, Code.INVALID_ARGUMENT, `a delta inserts at most ${String(MAX_EXTENTS)} extents`)],
   [CreateFileSchema.field.extents, FILE_EXTENTS],
-  [MissingChunksSchema.field.hashes, list(MAX_EXTENTS, Code.INVALID_ARGUMENT, `ask about at most ${String(MAX_EXTENTS)} hashes at once`)],
+  [MissingChunksSchema.field.hashes, listLimit(MAX_EXTENTS, Code.INVALID_ARGUMENT, `ask about at most ${String(MAX_EXTENTS)} hashes at once`)],
   [LookupSchema.field.path, PATH],
   [OpenSchema.field.path, PATH],
   [CreateFileSchema.field.path, PATH],
@@ -159,7 +164,8 @@ function wireOf(field: DescField): WireType {
   if (field.message !== undefined) {
     return WireType.LengthDelimited;
   }
-  switch (field.scalar) {
+  const { scalar } = field;
+  switch (scalar) {
     case ScalarType.STRING:
     case ScalarType.BYTES:
       return WireType.LengthDelimited;
@@ -180,6 +186,8 @@ function wireOf(field: DescField): WireType {
     case ScalarType.UINT64:
     case undefined: // An enum.
       return WireType.Varint;
+    default:
+      return scalar satisfies never;
   }
 }
 
@@ -232,21 +240,20 @@ export function oversized(bytes: Uint8Array, editing: boolean): Oversized | null
     }
     const call = CALLS.get(number);
     const start = walker.pos;
-    const over = (call === undefined ? null : tooLong(bytes.length, call, editing)) ?? walker.field(CLIENT_MESSAGE[number], number, wire, bytes.length);
+    const over = (call === undefined ? null : lengthRefusal(bytes.length, call, editing)) ?? walker.field(CLIENT_MESSAGE[number], number, wire, bytes.length);
     if (call !== undefined && over !== null) {
-      walker.pos = start;
-      return { id: id ?? walker.idAfterCall(), call, code: over.code, detail: over.detail };
+      return { id: id ?? walker.idAfterCall(start), call, code: over.code, detail: over.detail };
     }
   }
   return null;
 }
 
 /** Why a message of `length` bytes can't give a `call`, or `null` if it can. */
-function tooLong(length: number, call: CallCase, editing: boolean): Pick<Oversized, "code" | "detail"> | null {
+function lengthRefusal(length: number, call: CallCase, editing: boolean): Pick<Oversized, "code" | "detail"> | null {
   const limit = byteLimit(call, editing);
   return length <= limit
     ? null
-    : { code: Code.INVALID_ARGUMENT, detail: `the message is ${String(length)} bytes, and can be at most ${String(limit)} with this call` };
+    : { code: NAMES_ONLY.has(call) ? Code.INVALID_NAME : Code.INVALID_ARGUMENT, detail: `the message is ${String(length)} bytes, and can be at most ${String(limit)} with this call` };
 }
 
 /**
@@ -267,7 +274,7 @@ class Walker {
     return this.reader.pos;
   }
 
-  set pos(pos: number) {
+  private set pos(pos: number) {
     this.reader.pos = pos;
   }
 
@@ -282,9 +289,10 @@ class Walker {
     return BigInt(this.reader.uint64());
   }
 
-  /** The message's ID, if it's among the few fields after the call whose content comes next. */
-  idAfterCall(): bigint | null {
+  /** The message's ID, if it's among the few fields after the call whose content is at `start`. */
+  idAfterCall(start: number): bigint | null {
     const { length } = this.bytes;
+    this.pos = start;
     this.pos = this.contentEnd(length);
     for (let fields = 0; fields < ID_WITHIN && this.pos < length; fields++) {
       const tag = this.tag();
