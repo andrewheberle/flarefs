@@ -242,3 +242,44 @@ test("an upload's button that the user scrolled out of sight stays there when th
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   expect(await position()).toBe(before);
 });
+
+test("a row that the user scrolls out of sight just as the upload list grows stays there", async ({ context, page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await openLong(context, page, "At once");
+  await uploadTaken(page, 1);
+  await box(page, 5).focus();
+  expect(await focused(page)).toMatchObject({ hiddenBy: null });
+  // Both before the page next paints, so that it hears of the scrolling first.
+  const position = await page.evaluate(async () => {
+    const list = document.querySelector<HTMLElement>(".uploads");
+    if (list !== null) {
+      list.style.paddingBottom = "60px";
+    }
+    scrollTo(0, 600);
+    const position = scrollY;
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    return position;
+  });
+  expect(position).toBeGreaterThan(400);
+  expect(await page.evaluate(() => scrollY)).toBe(position);
+  expect(await focused(page)).toMatchObject({ hiddenBy: "the window's edge" });
+});
+
+test("a toolbar that grows over the row just under it as that's ticked scrolls the row clear", async ({ context, page }) => {
+  await page.setViewportSize({ width: 412, height: 915 });
+  await openLong(context, page, "Just under");
+  const toolbar = page.locator(".toolbar");
+  await box(page, 12).evaluate((input) => {
+    input.scrollIntoView({ block: "start" });
+    if (input instanceof HTMLElement) {
+      input.focus();
+    }
+  });
+  expect(await page.evaluate(() => scrollY)).toBeGreaterThan(0);
+  expect(await focused(page)).toMatchObject({ hiddenBy: null });
+  const short = (await toolbar.boundingBox())?.height ?? NaN;
+  await page.keyboard.press("Space");
+  await expect(box(page, 12)).toBeChecked();
+  expect((await toolbar.boundingBox())?.height).toBeGreaterThan(short);
+  await expect.poll(() => focused(page)).toMatchObject({ hiddenBy: null });
+});

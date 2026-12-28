@@ -67,8 +67,9 @@ export function useFocusClear(page: RefObject<HTMLElement | null>): void {
     }
     const root = document.documentElement;
     let heights = "";
-    // What had the focus when last looked at, if it was in sight.
-    let seen: Element | null = null;
+    // What had the focus when last looked at, and where it was in the window,
+    // if it was in sight.
+    let seen: { readonly element: Element; readonly top: number } | null = null;
     const look = (resized: boolean): void => {
       const toolbar = element.querySelector(".toolbar");
       const uploads = element.querySelector(".uploads");
@@ -77,10 +78,8 @@ export function useFocusClear(page: RefObject<HTMLElement | null>): void {
         bar !== null && getComputedStyle(bar).position === "sticky" ? `${String(bar.getBoundingClientRect().height)}px` : "0px",
       );
       const now = `${String(top)} ${String(foot)}`;
-      // The browser can scroll by itself to make up for a bar's new height,
-      // and say so before the observer does.
-      const changed = resized || now !== heights;
-      if (now !== heights) {
+      const changed = now !== heights;
+      if (changed) {
         heights = now;
         root.style.setProperty("--toolbar-height", top ?? null);
         root.style.setProperty("--uploads-height", foot ?? null);
@@ -92,10 +91,16 @@ export function useFocusClear(page: RefObject<HTMLElement | null>): void {
         return;
       }
       const bars = [toolbar, uploads];
-      if (changed && active === seen && !inSight(active, bars)) {
-        active.scrollIntoView({ block: "nearest" });
+      if (active === seen?.element && !inSight(active, bars)) {
+        // A browser can scroll by itself to make up for a bar's new height, and
+        // may say so before the observer does. That leaves what has the focus
+        // where it was in the window, and the user's scrolling moves it.
+        const kept = Math.abs(active.getBoundingClientRect().top - seen.top) < 1;
+        if (resized || (changed && kept)) {
+          active.scrollIntoView({ block: "nearest" });
+        }
       }
-      seen = inSight(active, bars) ? active : null;
+      seen = inSight(active, bars) ? { element: active, top: active.getBoundingClientRect().top } : null;
     };
     const onResize = (): void => {
       look(true);
