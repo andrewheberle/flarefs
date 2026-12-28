@@ -830,7 +830,9 @@ func (h *handle) Close() error {
 	h.fs.dropHandle(h)
 	if h.copy != nil {
 		h.fs.work.Release(h.copy)
-		if h.copy.Abandoned() {
+		// Not one that's only Abandoned: its deletion may have been called off,
+		// and the file have newer changes, which still count.
+		if h.copy.Gone() {
 			h.fs.dropped(h.id)
 		}
 		if h.reopen.GetPosix() {
