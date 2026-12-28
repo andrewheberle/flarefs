@@ -1,0 +1,30 @@
+# Server calls and chunk transfers in one run of each action, by platform
+# and Session, as the scenario suite counts them. Counters not listed are
+# zero. Update it with the suite, rather than by hand (scenarios/README.md).
+# action platform session counter count
+first linux a download 1
+first linux a get_extents 1
+first linux a read_dir 3
+first windows a download 1
+first windows a get_extents 1
+first windows a read_dir 3
+next linux a download 1
+next linux a get_extents 1
+next windows a download 1
+next windows a get_extents 1
+save linux a changes 2
+save linux b commit 1
+save linux b open 1
+save linux b read_dir 3
+save linux b release 1
+save linux b upload 1
+save windows a changes 2
+save windows b commit 1
+save windows b open 1
+save windows b read_dir 2
+save windows b release 1
+save windows b upload 1
+new linux a download 1
+new linux a get_extents 1
+new windows a download 1
+new windows a get_extents 1
