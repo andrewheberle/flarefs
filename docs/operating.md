@@ -148,7 +148,7 @@ curl -X POST -H "$ADMIN" "https://$API_HOST/v1/admin/service-accounts" \
 curl -H "$ADMIN" "https://$API_HOST/v1/admin/service-accounts"
 ```
 
-To renew a key before it expires, issue the account a second key, which has the same name and **Device**, and swap it in wherever the old one is kept. A running mount keeps the key it started with, so restart each one that uses the key, such as with `systemctl restart flarefs-service@<volume ID>`, and check that it mounts with the new key. Only then revoke the old one, which ends any mount still using it, with status 77, which the example unit doesn't restart. An account holds at most two live keys, so a third is refused until one is revoked or expires.
+To renew a key before it expires, issue the account a second key, which has the same name and **Device**, and swap it in wherever the old one is kept. A running mount keeps the key it started with, so restart each one that uses the key, such as with `systemctl restart flarefs-service@<volume ID>`, and check that it mounts with the new key. Only then revoke the old one, which ends any mount still using it, with status 77, which the example unit doesn't restart. Such a mount refuses every call as soon as the server refuses its key, reads of what it has cached included. On Linux it unmounts and exits only once its files are closed. Changes it hadn't saved stay on that machine, for the next mount there with a working key of the same account. An account holds at most two live keys, so a third is refused until one is revoked or expires.
 
 ```sh
 # Issue another key on the account
