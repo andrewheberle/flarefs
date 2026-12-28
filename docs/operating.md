@@ -63,7 +63,7 @@ curl -X DELETE -H "$ADMIN" "https://$API_HOST/v1/admin/grants?device=<device ID>
 If you know only part of someone's email, search the list of everyone for it:
 
 ```sh
-curl -s -H "$ADMIN" "https://$API_HOST/v1/admin/grants/principals" | tr '{' '\n' | grep -iF tim
+curl -s -H "$ADMIN" "https://$API_HOST/v1/admin/grants/principals" | grep -oiE '"principal":"[^"]*tim[^"]*","grants":[0-9]+'
 ```
 
 About that list:
@@ -74,10 +74,10 @@ About that list:
 
 Listing by `principal` or `device` also says what each **Grant**'s client is:
 
-- **`kind`** is `cli` for `flarefs login`, `web` for the web app, or `mcp` for an agent. The server decides it, whatever the client calls itself.
-- **`clientName`** is the name an agent registered. The agent chose it and nothing checks it, so don't go by it alone. It's `null` if the agent gave none or its registration has gone.
-- **`clientUrl`** is the web address of an agent that's identified by one, which has no `clientName` here. Only whoever controls that site can use it.
-- **`redirectHost`** is the host that an agent's sign-in was sent back to. `localhost` or `127.0.0.1` is a program on the user's own machine.
+- **`kind`** is `cli` for `flarefs login`, `web` for the web app, or `mcp` for an MCP client. The server decides it, whatever the client calls itself.
+- **`clientName`** is the name an MCP client registered. The client chose it and nothing checks it, so don't go by it alone. It's `null` if the client gave none or its registration has gone.
+- **`clientUrl`** is the web address of an MCP client that's identified by one, which has no `clientName` here. Only whoever controls that site can use it.
+- **`redirectHost`** is the host that an MCP client's sign-in was sent back to. `localhost` or `127.0.0.1` is a program on the user's own machine.
 
 Every **Volume** refuses new **Sessions** with a revoked **Grant** from then on, even while KV, which is only eventually consistent, still shows its tokens. Uploads with it are refused at once too. Downloads can go on for a while:
 
