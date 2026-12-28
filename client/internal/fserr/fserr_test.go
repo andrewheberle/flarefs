@@ -58,6 +58,7 @@ func TestOf(t *testing.T) {
 		{"a file from before the Volume was rolled back", fmt.Errorf("x: %w", vfs.ErrRolledBack), Status{syscall.ESTALE, StatusFileInvalid}},
 		{"signed out", fmt.Errorf("x: %w", vfs.ErrSignedOut), Status{syscall.EACCES, StatusAccessDenied}},
 		{"no access", fmt.Errorf("x: %w: %w", vfs.ErrNoAccess, session.ErrRejected), Status{syscall.EACCES, StatusAccessDenied}},
+		{"a refused service key", fmt.Errorf("x: %w", vfs.ErrKeyRefused), Status{syscall.EACCES, StatusAccessDenied}},
 		{"opening a file as a folder", fmt.Errorf("x: %w", vfs.ErrNotFolder), Status{syscall.ENOTDIR, StatusNotADirectory}},
 		{"a folder on the path not in the cache", fmt.Errorf("x: %w: %w", vfs.ErrPathNotFound, fs.ErrNotExist),
 			Status{syscall.ENOENT, StatusObjectPathNotFound}},

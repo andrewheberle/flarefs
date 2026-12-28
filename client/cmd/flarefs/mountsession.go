@@ -31,7 +31,8 @@ var askInterval = time.Minute
 // that finds another sign-in for the server in the credential store, or that
 // has the server let a mount with No access in again, opens a new Session,
 // and the mount goes on as after a reconnect. A look comes from a file system
-// call (check), or from checkSignIn.
+// call (check), or from checkSignIn. A refused service key shuts the mount out
+// for good, until it's unmounted.
 type mountSession struct {
 	server *url.URL
 	log    *slog.Logger
@@ -55,6 +56,9 @@ type mountSession struct {
 	wg   sync.WaitGroup
 
 	mu sync.Mutex
+	// closing is set once close has begun, which can be long after ctx has
+	// ended, as files in use can hold up the unmount.
+	closing bool
 	// checked is when the credential store was last looked at, or the
 	// sign-in ended.
 	checked time.Time
@@ -154,18 +158,34 @@ func (m *mountSession) use(s *session.Session, signOuts uint64) (letIn bool, err
 }
 
 // refused is for the sign-in's OnRefused: the mount is Signed out from here
-// on. It doesn't wait for the Session to close, as the call that found out
-// is still using it.
+// on.
 func (m *mountSession) refused(err error) {
 	m.mu.Lock()
 	m.checked, m.signInOver = time.Now(), true
 	m.fsys.SignOut()
 	m.mu.Unlock()
 	m.log.Error("signed out: the mount stays, and refuses every call until you sign in again", slog.Any("err", signInAgain(m.server, err)))
+	m.closeSession()
+}
+
+// keyRefused is for the service key's OnRefused: the mount refuses every call
+// from here on, and never asks the server again. It's to be unmounted next,
+// which files in use can hold up.
+func (m *mountSession) keyRefused() {
+	m.fsys.RefuseKey()
+	m.closeSession()
+}
+
+// closeSession closes the Session, if there is one, once its credential is
+// refused. It doesn't wait for that, as the call that found out is still using
+// it. It does so even while unmounting, which files in use can hold up.
+func (m *mountSession) closeSession() {
 	if s := m.caller.s.Load(); s != nil {
 		m.mu.Lock()
 		defer m.mu.Unlock()
-		m.goLocked(func() { _ = s.Close() })
+		if !m.closing { // or close does it
+			m.wg.Go(func() { _ = s.Close() })
+		}
 	}
 }
 
@@ -194,7 +214,7 @@ func (m *mountSession) loseAccess(err error) {
 }
 
 // goLocked runs f in the background, and reports whether it does: not once
-// close has begun. m.mu is held.
+// the mount is stopping. m.mu is held.
 func (m *mountSession) goLocked(f func()) bool {
 	if m.ctx.Err() != nil {
 		return false
@@ -367,6 +387,7 @@ func (m *mountSession) askDue() bool {
 func (m *mountSession) close() *session.Session {
 	// Under mu, so nothing starts in the background once it's waited for.
 	m.mu.Lock()
+	m.closing = true
 	m.stop()
 	m.mu.Unlock()
 	m.wg.Wait()
