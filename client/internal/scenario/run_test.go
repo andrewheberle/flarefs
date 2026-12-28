@@ -184,6 +184,9 @@ func TestRunCountsRows(t *testing.T) {
 			if !reflect.DeepEqual(a.Counts[Volume], tt.want) || a.Varied[Volume] != tt.varied || r.RowsCounted() != (tt.want != nil) {
 				t.Errorf("rows %v (varied %v, counted %v), want %v (varied %v)", a.Counts[Volume], a.Varied, r.RowsCounted(), tt.want, tt.varied)
 			}
+			if got := len(r.Varied()) > 0; got != tt.varied {
+				t.Errorf("varied actions %v, want some: %v", r.Varied(), tt.varied)
+			}
 			if len(a.TimesMS) != r.Runs {
 				t.Errorf("%d times of %d measured runs: the times still use run 1", len(a.TimesMS), r.Runs)
 			}

@@ -222,6 +222,36 @@ func TestBudgetWritesTheResultsPlatform(t *testing.T) {
 	}
 }
 
+func TestBudgetRefusesWhatIsNotItsResults(t *testing.T) {
+	write := func(text string) string {
+		path := filepath.Join(t.TempDir(), "results.json")
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"no file", nil, "one results file, not 0"},
+		{"a file that isn't there", []string{filepath.Join(t.TempDir(), "none.json")}, "reading the results"},
+		{"not JSON", []string{write("results")}, "reading the results"},
+		{"an unknown scenario", []string{write(`{"target": "integration harness", "scenarios": [{"scenario": "gone"}]}`)}, "a scenario this version doesn't: gone"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			err := run(t.Context(), append([]string{"budget", "-dir", dir}, tt.args...), io.Discard, io.Discard)
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("budget = %v, want an error containing %q", err, tt.want)
+			}
+			isEmpty(t, dir)
+		})
+	}
+}
+
 func TestBudgetRefuses(t *testing.T) {
 	tests := []struct {
 		name, target string
