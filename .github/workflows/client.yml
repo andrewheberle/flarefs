@@ -450,7 +450,7 @@ jobs:
         working-directory: server
         run: npm ci
       - name: Scenarios
-        # The suite takes just under go test's default timeout of 10 minutes.
+        # A slow run could reach go test's default timeout of 10 minutes.
         working-directory: client
         env:
           FLAREFS_BENCH_RESULTS: ${{ runner.temp }}/scenarios-linux.json

@@ -24,10 +24,10 @@ poll=${WAIT_POLL:-60}
 looks=${WAIT_LOOKS:-120}
 start=${WAIT_START:-5}
 
-again="then re-run this check"
+again="then re-run the failed jobs of this check's own run"
 
 if ! base=$(gh api "repos/$repo/compare/main...$head" --jq '.merge_base_commit.sha // empty') || [ -z "$base" ]; then
-	echo "GitHub didn't say which commit of main this is based on: re-run this check"
+	echo "GitHub didn't say which commit of main this is based on: re-run the failed jobs of this check's own run"
 	exit 1
 fi
 commit="https://github.com/$repo/commit/$base"
@@ -54,7 +54,7 @@ while :; do
 			set -- $run
 			if [ $# -eq 0 ]; then
 				if [ "$look" -ge "$start" ]; then
-					failed="$failed main has no $name run on $commit: run it there, $again."
+					failed="$failed main has no $name run on $commit, so there's none to re-run: this pull request needs a newer commit of main under it."
 				else
 					waiting="$waiting $name (not started)"
 				fi
@@ -77,7 +77,7 @@ while :; do
 		exit 0
 	fi
 	if [ "$look" -ge "$looks" ]; then
-		echo "Gave up waiting for main's runs on $commit:$waiting. Once they pass, re-run this check."
+		echo "Gave up waiting for main's runs on $commit:$waiting. Once they pass, re-run the failed jobs of this check's own run."
 		exit 1
 	fi
 	echo "Waiting for$waiting"

@@ -187,7 +187,7 @@ class WaitForMain(unittest.TestCase):
                     passed, said, _ = self.wait(runs)
                     self.assertFalse(passed)
                     self.assertIn(conclusion, said)
-                    self.assertIn(f"re-run https://github.com/o/r/actions/runs/{workflow}1, then re-run this check", said)
+                    self.assertIn(f"re-run https://github.com/o/r/actions/runs/{workflow}1, then re-run the failed jobs", said)
 
     def test_says_every_failure(self):
         _, said, _ = self.wait([run("client", conclusion="failure"), run("server", conclusion="cancelled"), run("web")])
@@ -217,7 +217,7 @@ class WaitForMain(unittest.TestCase):
         self.assertFalse(passed)
         self.assertIn("Gave up", said)
         self.assertIn("runs/client1", said)
-        self.assertIn("re-run this check", said)
+        self.assertIn("re-run the failed jobs", said)
         self.assertEqual(looks, 5)
 
     def test_run_that_starts_late(self):

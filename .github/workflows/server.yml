@@ -72,6 +72,13 @@ jobs:
       - name: Build
         run: npm run build
 
+      # client.yml runs all of CI's scripts' tests. These two also read web/
+      # and the workflows that it's skipped for, so they run here too: one
+      # finds a file under docs/ that code has begun to read.
+      - name: What can be skipped still matches the code
+        working-directory: .
+        run: python3 .github/scripts/test_ci_scripts.py -v -k test_docs_that_code_reads -k test_workflows_that_checks_call
+
       - name: Generated code matches proto/
         run: |
           npm run generate
