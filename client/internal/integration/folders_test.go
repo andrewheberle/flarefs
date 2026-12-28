@@ -13,11 +13,13 @@ import (
 )
 
 // foldersAtStart is which of clientFolders were there before the tests, and so
-// may hold someone's own cache and unsaved changes. isolateState sets it.
+// may hold someone's own cache and unsaved changes. It's nil until isolateState
+// has looked.
 var foldersAtStart []string
 
-// present returns those of dirs that exist.
+// present returns those of dirs that exist, and never nil without an error.
 func present(dirs []string) (found []string, err error) {
+	found = []string{}
 	for _, dir := range dirs {
 		switch _, err := os.Lstat(dir); {
 		case err == nil:
@@ -33,9 +35,12 @@ func present(dirs []string) (found []string, err error) {
 // none of them, and puts them back when it ends, however it ends. atStart are
 // those that were there before the tests, which are someone's own: with any,
 // it touches nothing and skips the test, or fails it in CI, where a skip
-// wouldn't be seen.
+// wouldn't be seen. It fails if nobody looked.
 func borrowFolders(t *testing.T, dirs, atStart []string) {
 	t.Helper()
+	if len(dirs) > 0 && atStart == nil {
+		t.Fatal("nobody looked for FlareFS folders before the tests, so these may be someone's own")
+	}
 	if len(atStart) > 0 {
 		why := "this account already has FlareFS folders, which the test would have to empty: " + strings.Join(atStart, ", ")
 		if os.Getenv("CI") != "" {
@@ -54,13 +59,13 @@ func borrowFolders(t *testing.T, dirs, atStart []string) {
 			t.Fatal(err)
 		}
 		kept := filepath.Join(aside, filepath.Base(dir))
-		if err := os.Rename(dir, kept); err != nil {
+		if err := retry(func() error { return os.Rename(dir, kept) }); err != nil {
 			_ = os.Remove(aside)
 			t.Fatal(err)
 		}
 		t.Cleanup(func() {
-			if err := os.Rename(kept, dir); err != nil {
-				t.Errorf("putting %s back: %v", dir, err)
+			if err := retry(func() error { return os.Rename(kept, dir) }); err != nil {
+				t.Errorf("putting %s back from %s: %v", dir, kept, err)
 				return
 			}
 			_ = os.Remove(aside)
@@ -70,19 +75,22 @@ func borrowFolders(t *testing.T, dirs, atStart []string) {
 	t.Cleanup(func() { removeFolders(t, dirs) })
 }
 
-// removeFolders removes dirs, which borrowFolders has set aside. It tries for
-// a while, as Windows may not let go of a file at once.
+// removeFolders removes dirs, which borrowFolders has set aside.
 func removeFolders(t *testing.T, dirs []string) {
 	t.Helper()
 	for _, dir := range dirs {
-		var err error
-		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(100 * time.Millisecond) {
-			if err = os.RemoveAll(dir); err == nil || time.Now().After(deadline) {
-				break
-			}
-		}
-		if err != nil {
+		if err := retry(func() error { return os.RemoveAll(dir) }); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+// retry calls f until it succeeds, for up to 10 s, as Windows may not let go
+// of a file at once, and returns its last error.
+func retry(f func() error) error {
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		if err := f(); err == nil || time.Now().After(deadline) {
+			return err
 		}
 	}
 }
@@ -166,7 +174,7 @@ func TestUpgradeFolders(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			dirs := folders(t)
 			t.Run("borrows", func(t *testing.T) {
-				borrowFolders(t, dirs, nil)
+				borrowFolders(t, dirs, []string{})
 				for range 2 {
 					removeFolders(t, dirs)
 					if found, err := present(dirs); err != nil || len(found) != 0 {

@@ -1,7 +1,8 @@
 //go:build linux
 
 // Package linux holds the scripts that build, check and publish the Linux
-// packages. It has no Go code, only tests of those scripts.
+// packages, and the one that gets earlier releases' clients, on Linux and on
+// Windows. It has no Go code, only tests of those scripts.
 package linux
 
 import (

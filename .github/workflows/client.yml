@@ -591,7 +591,7 @@ jobs:
       - name: Install the server
         working-directory: server
         run: npm ci
-      # For TestUpgrade, as on Linux, which runs in this job alone (#944).
+      # For TestUpgrade, as on Linux. Only the mounts job runs it here (#944).
       - name: Download the last two releases' clients
         if: matrix.tests == 'mounts'
         env:
