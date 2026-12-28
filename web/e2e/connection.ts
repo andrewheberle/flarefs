@@ -25,13 +25,13 @@ export async function droppable(page: Page, opened?: () => void): Promise<() => 
  * Drops the connection of the page's Session once, at its first `call`:
  * before the server hears of it, or once it has answered, before the page
  * does. The page then can't reconnect until the returned function is called.
- * Calls `made` for each such `call` the page makes, on any connection.
+ * Calls `sent` for each such `call` the page sends, on any connection.
  */
 export async function dropAt(
   page: Page,
   call: "createFile" | "commit" | "rename",
   when: "before" | "after",
-  made?: () => void,
+  sent?: () => void,
 ): Promise<() => Promise<void>> {
   let dropped = false;
   await page.routeWebSocket(/\/session$/, (ws) => {
@@ -48,7 +48,7 @@ export async function dropAt(
     ws.onMessage((message) => {
       const wanted = typeof message !== "string" && fromBinary(ClientMessageSchema, message).call.case === call;
       if (wanted) {
-        made?.();
+        sent?.();
       }
       if (!dropped && when === "before" && wanted) {
         void drop();

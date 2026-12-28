@@ -264,11 +264,12 @@ export function RenameDialog({
       submitLabel="Rename"
       submit={async (session, name) => {
         const folder = path.slice(0, -1);
-        // Under any other name, someone else has renamed it.
-        const now = listed.find((e) => e.id === entry.id && unsure.current.has(e.name)) ?? entry;
-        if (name === now.name) {
+        const here = listed.find((e) => e.id === entry.id);
+        if (here?.name === name) {
           return null;
         }
+        // Under a name that wasn't asked for, someone else has renamed it.
+        const now = here !== undefined && unsure.current.has(here.name) ? here : entry;
         try {
           await session.rename([...folder, now.name], now, [...folder, name]);
           return null;

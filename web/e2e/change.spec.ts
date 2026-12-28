@@ -494,17 +494,17 @@ async function cutOffRename(page: Page, reconnect: () => Promise<void>, from: st
   await expect(dialog.getByRole("button", { name: "Rename" })).toBeEnabled();
 }
 
-for (const { again, kind, when, to, retaken, renames } of [
-  { again: "with the same name", kind: "file", when: "after", to: "new.txt", retaken: false, renames: 1 },
-  { again: "with another name", kind: "file", when: "after", to: "third.txt", retaken: false, renames: 2 },
-  { again: "with the old name", kind: "file", when: "after", to: "old.txt", retaken: false, renames: 2 },
-  { again: "with the same name, once a new item has the old one", kind: "file", when: "after", to: "new.txt", retaken: true, renames: 1 },
-  { again: "with another name", kind: "folder", when: "after", to: "third.txt", retaken: false, renames: 2 },
-  { again: "with the same name", kind: "file", when: "before", to: "new.txt", retaken: false, renames: 2 },
+for (const { again, kind, when, to, retaken, calls } of [
+  { again: "with the same name", kind: "file", when: "after", to: "new.txt", retaken: false, calls: 1 },
+  { again: "with another name", kind: "file", when: "after", to: "third.txt", retaken: false, calls: 2 },
+  { again: "with the old name", kind: "file", when: "after", to: "old.txt", retaken: false, calls: 2 },
+  { again: "with the same name, once a new item has the old one", kind: "file", when: "after", to: "new.txt", retaken: true, calls: 1 },
+  { again: "with another name", kind: "folder", when: "after", to: "third.txt", retaken: false, calls: 2 },
+  { again: "with the same name", kind: "file", when: "before", to: "new.txt", retaken: false, calls: 2 },
 ] as const) {
   test(`a ${kind}'s rename cut off ${when} the Volume makes it can be tried again ${again}`, async ({ context, page }) => {
-    let made = 0;
-    const reconnect = await dropAt(page, "rename", when, () => made++);
+    let sent = 0;
+    const reconnect = await dropAt(page, "rename", when, () => sent++);
     const writer = await start(context, page);
     const folder = `Again ${kind} ${when} ${again}`;
     await writer.mkdir([folder]);
@@ -522,7 +522,7 @@ for (const { again, kind, when, to, retaken, renames } of [
     await expect(link(page, to)).toBeVisible();
     await expect(page.locator("tbody tr")).toHaveCount(retaken ? 2 : 1);
     expect((await writer.list([folder])).find((e) => e.id === id)?.name).toBe(to);
-    expect(made).toBe(renames);
+    expect(sent).toBe(calls);
   });
 }
 
@@ -545,22 +545,26 @@ test("a rename tried again after its answer was lost names the item as it is now
   expect((await writer.list(["Refused again"])).map((e) => e.name).sort()).toEqual(["taken.txt", "third.txt"]);
 });
 
-test("a rename tried again after its answer was lost still says so if someone else has renamed the item since", async ({ context, page }) => {
-  const reconnect = await dropAt(page, "rename", "after");
-  const writer = await start(context, page);
-  const folder = await writer.mkdir(["Theirs"]);
-  await writer.writeFile(["Theirs", "old.txt"], "x");
-  await page.goto("/v/dev/Theirs/");
-  await cutOffRename(page, reconnect, "old.txt", "new.txt");
-  await writer.rename(folder.id, "new.txt", "theirs.txt");
-  await expect(link(page, "theirs.txt")).toBeVisible();
-  const dialog = page.getByRole("dialog");
-  await dialog.getByRole("button", { name: "Rename" }).click();
-  await expect(dialog.getByRole("alert")).toHaveText(
-    '"old.txt" can\'t be renamed, as it\'s no longer there: someone else has moved, renamed or deleted it.',
-  );
-  expect((await writer.list(["Theirs"])).map((e) => e.name)).toEqual(["theirs.txt"]);
-});
+for (const again of ["new.txt", "old.txt"]) {
+  test(`a rename whose answer was lost, tried again as ${again}, still says so if someone else has renamed the item since`, async ({ context, page }) => {
+    const reconnect = await dropAt(page, "rename", "after");
+    const writer = await start(context, page);
+    const name = `Theirs ${again}`;
+    const folder = await writer.mkdir([name]);
+    await writer.writeFile([name, "old.txt"], "x");
+    await page.goto(`/v/dev/${encodeURIComponent(name)}/`);
+    await cutOffRename(page, reconnect, "old.txt", "new.txt");
+    await writer.rename(folder.id, "new.txt", "theirs.txt");
+    await expect(link(page, "theirs.txt")).toBeVisible();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByLabel("Name").fill(again);
+    await dialog.getByRole("button", { name: "Rename" }).click();
+    await expect(dialog.getByRole("alert")).toHaveText(
+      '"old.txt" can\'t be renamed, as it\'s no longer there: someone else has moved, renamed or deleted it.',
+    );
+    expect((await writer.list([name])).map((e) => e.name)).toEqual(["theirs.txt"]);
+  });
+}
 
 /** Signs the browser in as bob, in another tab. */
 async function bobSignsIn(context: BrowserContext): Promise<void> {
