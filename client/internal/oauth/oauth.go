@@ -15,13 +15,16 @@ import (
 	"fmt"
 	"io"
 	"mime"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
+	"github.com/andrewheberle/flarefs/client/internal/printable"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
 )
 
@@ -54,8 +57,24 @@ type Server struct {
 }
 
 // Discover asks the FlareFS server at server which OAuth server it signs in
-// through, and reads that server's metadata (RFC 8414).
+// through, and reads that server's metadata (RFC 8414). The Worker is its own
+// OAuth server (ADR 0034), so the issuer and every endpoint must be on
+// server's origin: a server can't send a sign-in anywhere else.
 func Discover(ctx context.Context, client *http.Client, server *url.URL) (Server, error) {
+	return discover(ctx, client, server, func(raw string) error { return checkSameOrigin(server, raw) })
+}
+
+// RevocationEndpoint asks the FlareFS server at server where [Revoke] sends a
+// sign-in stored for it. Unlike with [Discover], that can be on another origin,
+// so that a sign-in from before Discover refused those can still be revoked.
+// It gives the server nothing more: it could name itself, and be sent the same.
+func RevocationEndpoint(ctx context.Context, client *http.Client, server *url.URL) (string, error) {
+	srv, err := discover(ctx, client, server, checkEndpoint)
+	return srv.RevocationEndpoint, err
+}
+
+// discover is Discover with check deciding which addresses the server may name.
+func discover(ctx context.Context, client *http.Client, server *url.URL, check func(string) error) (Server, error) {
 	u := *server
 	u.Path = loginPath
 	var login struct {
@@ -69,7 +88,7 @@ func Discover(ctx context.Context, client *http.Client, server *url.URL) (Server
 	if login.ClientID == "" || login.Resource == "" {
 		return Server{}, fmt.Errorf("%s gave no client ID or resource to sign in with", server)
 	}
-	if err := checkEndpoint(login.Issuer); err != nil {
+	if err := check(login.Issuer); err != nil {
 		return Server{}, fmt.Errorf("the issuer %s names: %w", server, err)
 	}
 	var meta struct {
@@ -94,7 +113,7 @@ func Discover(ctx context.Context, client *http.Client, server *url.URL) (Server
 		"token":         meta.TokenEndpoint,
 		"revocation":    meta.RevocationEndpoint,
 	} {
-		if err := checkEndpoint(endpoint); err != nil {
+		if err := check(endpoint); err != nil {
 			return Server{}, fmt.Errorf("the OAuth server's %s endpoint: %w", name, err)
 		}
 	}
@@ -111,18 +130,98 @@ func Discover(ctx context.Context, client *http.Client, server *url.URL) (Server
 // checkEndpoint accepts an https URL, or http on a loopback address, as the
 // server accepts for its own origin.
 func checkEndpoint(raw string) error {
+	_, err := parseEndpoint(raw)
+	return err
+}
+
+// parseEndpoint returns the URL raw is, if checkEndpoint accepts it.
+func parseEndpoint(raw string) (*url.URL, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" || u.User != nil || u.Fragment != "" {
-		return fmt.Errorf("%q isn't an absolute URL", raw)
+		return nil, fmt.Errorf("%q isn't an absolute URL", raw)
 	}
 	switch {
 	case u.Scheme == "https":
-		return nil
+		return u, nil
 	case u.Scheme == "http" && isLoopback(u.Hostname()):
-		return nil
+		return u, nil
 	default:
-		return fmt.Errorf("%q must be https, or http on a loopback address", raw)
+		return nil, fmt.Errorf("%q must be https, or http on a loopback address", raw)
 	}
+}
+
+// checkSameOrigin is checkEndpoint for a URL that also has to be on server's
+// origin.
+func checkSameOrigin(server *url.URL, raw string) error {
+	u, err := parseEndpoint(raw)
+	if err != nil {
+		return err
+	}
+	if !sameOrigin(server, u) {
+		return fmt.Errorf("%q isn't on %s, the server to sign in to", raw, server)
+	}
+	return nil
+}
+
+// sameOrigin reports whether u is on the origin of server, as the user wrote
+// it. The names of this machine count as one, as a local server is told of
+// only one of them.
+func sameOrigin(server, u *url.URL) bool {
+	named, ok := asciiHost(server.Hostname())
+	if !ok || server.Scheme != u.Scheme || portOf(server) != portOf(u) {
+		return false
+	}
+	// A server gives its name in ASCII. Only what the user wrote is encoded, as
+	// the browser and net/http could each make another name of the rest.
+	given := u.Hostname()
+	if !isASCII(given) {
+		return false
+	}
+	given = plainHost(given)
+	return named == given || isLoopback(named) && isLoopback(given)
+}
+
+// portOf returns u's port without zeros before it, or its scheme's if it names
+// none.
+func portOf(u *url.URL) string {
+	if port := u.Port(); port != "" {
+		return strings.TrimLeft(port, "0")
+	}
+	if u.Scheme == "https" {
+		return "443"
+	}
+	return "80"
+}
+
+// plainHost returns host in lower case, without a final dot.
+func plainHost(host string) string { return strings.TrimSuffix(strings.ToLower(host), ".") }
+
+func isASCII(s string) bool {
+	return !strings.ContainsFunc(s, func(r rune) bool { return r > unicode.MaxASCII })
+}
+
+// asciiHost returns the host name the user wrote as its server knows it: as
+// plainHost does, and encoded (xn--...) if it isn't ASCII. It reports false for
+// one that can't be.
+func asciiHost(host string) (string, bool) {
+	if !isASCII(host) {
+		// Only the transport's own encoding is sure to name the host it asks,
+		// and it only shows it to what connects.
+		var dialled string
+		t := &http.Transport{DialContext: func(_ context.Context, _, address string) (net.Conn, error) {
+			dialled = address
+			return nil, errors.New("only the address is wanted")
+		}}
+		r := &http.Request{Method: http.MethodGet, URL: &url.URL{Scheme: "http", Host: host}, Header: http.Header{}}
+		if resp, err := t.RoundTrip(r); err == nil {
+			_ = resp.Body.Close()
+		}
+		var err error
+		if host, _, err = net.SplitHostPort(dialled); err != nil || !isASCII(host) {
+			return "", false
+		}
+	}
+	return plainHost(host), true
 }
 
 // isLoopback reports whether host is localhost or a loopback IP address,
@@ -190,9 +289,9 @@ type Error struct {
 
 func (e *Error) Error() string {
 	if e.Description == "" {
-		return fmt.Sprintf("the OAuth server answered %s", e.Code)
+		return fmt.Sprintf("the OAuth server answered %s", printable.Line(e.Code))
 	}
-	return fmt.Sprintf("the OAuth server answered %s: %s", e.Code, e.Description)
+	return fmt.Sprintf("the OAuth server answered %s: %s", printable.Line(e.Code), printable.Line(e.Description))
 }
 
 // tokens is the token endpoint's answer (RFC 6749 §5.1).

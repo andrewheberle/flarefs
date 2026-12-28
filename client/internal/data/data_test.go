@@ -346,6 +346,36 @@ func TestExtentCacheAsksForWhatChanged(t *testing.T) {
 	}
 }
 
+// TestExtentCacheCountSizesNoMemory checks that how many extents a server says
+// a change makes isn't enough to take memory for them.
+func TestExtentCacheCountSizesNoMemory(t *testing.T) {
+	const id = 7
+	list := &flarefsv1.GetExtentsResult{Generation: 1, Size: 1, Extents: []*flarefsv1.Extent{{Sha256: make([]byte, 32), Length: 1}}}
+	f := &fakeCaller{
+		results: map[uint64]*flarefsv1.GetExtentsResult{id: list},
+		// 200 MB of extents, in a message of a few bytes.
+		deltas: map[uint64]*flarefsv1.GetExtentsResult{id: {Generation: 2, Size: 1, Delta: &flarefsv1.Delta{Extents: 4 << 20}}},
+	}
+	x := NewExtentCache(f, nil)
+	if _, err := x.Get(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	x.Apply([]*flarefsv1.Change{{Id: id, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}})
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	c, err := x.Get(t.Context(), id)
+	runtime.ReadMemStats(&after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Extents) != 1 || !slices.Equal(f.since, []uint64{0, 1, 0}) {
+		t.Errorf("got %d extents after calls since %v, want the whole list asked for again", len(c.Extents), f.since)
+	}
+	if took := after.TotalAlloc - before.TotalAlloc; took > 1<<20 {
+		t.Errorf("it took %d bytes", took)
+	}
+}
+
 // TestExtentCacheOpened checks what becomes of the extents that come with a
 // file's Open (#512): they save the call for them, whole or as what changed
 // since those held, unless they're changes to something else.

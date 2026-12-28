@@ -226,11 +226,11 @@ func revoke(ctx context.Context, server *url.URL, cred oauth.Credential) error {
 	if !encryptedOrLocal(server) {
 		return errors.New("revoking it would send it unencrypted over http://")
 	}
-	srv, err := oauth.Discover(ctx, nil, server)
+	endpoint, err := oauth.RevocationEndpoint(ctx, nil, server)
 	if err != nil {
 		return err
 	}
-	return oauth.Revoke(ctx, nil, srv.RevocationEndpoint, cred)
+	return oauth.Revoke(ctx, nil, endpoint, cred)
 }
 
 // readContext returns what read returns, or ctx's error once it's
