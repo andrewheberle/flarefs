@@ -128,8 +128,9 @@ import {
 import { usedSpace, withinSize } from "./usage";
 import type { PageSweep } from "./pages";
 import { SERVICE_PREFIX, authenticateServiceKey, isServiceKey, revocationKeysOf } from "../service";
-import { annotate } from "../tracing";
-import { needs } from "./roles";
+import { annotate, type CallCase } from "../tracing";
+import { oversized, type Oversized } from "./limits";
+import { NEEDS, needs } from "./roles";
 import { DELETE, READ, WRITE, effectiveAccess, toBits } from "./share";
 import {
   MAX_LOST_PUSHED,
@@ -214,11 +215,7 @@ export const ROLLBACK_RESTART_MS = 10_000;
 /** How many bytes a resume secret has (ADR 0040). */
 export const RESUME_SECRET_BYTES = 32;
 
-/**
- * The most Handles a resume may list: far more than a client holds, and
- * about as many as a WebSocket message's 1 MiB carries.
- */
-export const MAX_RESUME_HANDLES = 100_000;
+export { MAX_RESUME_HANDLES } from "./limits";
 
 /** Headers the Worker sets on the upgrade request it forwards. Clients can't set them. */
 export const PRINCIPAL_HEADER = "X-FlareFS-Principal";
@@ -258,6 +255,13 @@ export const EXPIRED_CLOSE = 4401;
  * the reconnect lets the Worker's lists decide.
  */
 export const RECONNECT_CLOSE = 1012;
+
+/**
+ * The close code for a message over its limit whose ID can't be read, so no
+ * Reply could say which call it refuses: "message too big". FlareFS's own
+ * clients write the ID first, so never get it.
+ */
+export const TOO_BIG_CLOSE = 1009;
 
 /**
  * The most changes a Renew pushes to catch its Session up (ADR 0041). Past
@@ -1799,43 +1803,43 @@ export class VolumeObject extends DurableObject<Env> {
     if (typeof message === "string") {
       return refusal(0n, Code.BAD_MESSAGE, "messages must be binary");
     }
-    let call: ClientMessage;
-    try {
-      call = decodeClientMessage(new Uint8Array(message));
-    } catch (err) {
-      return refusal(0n, Code.BAD_MESSAGE, `undecodable message: ${String(err)}`);
-    }
     const attachment = readAttachment(ws);
     if (attachment === null) {
       // Only fetch() accepts WebSockets, and it always attaches one.
       throw new Error("a WebSocket without an attachment");
     }
+    const role = attachment.session === null ? null : this.roleNow(attachment);
+    const bytes = new Uint8Array(message);
+    let call: ClientMessage | Oversized;
+    try {
+      call = oversized(bytes, role === "editor" && !expired(attachment)) ?? decodeClientMessage(bytes);
+    } catch (err) {
+      return refusal(0n, Code.BAD_MESSAGE, `undecodable message: ${String(err)}`);
+    }
+    if (!("$typeName" in call)) {
+      return refuseOversized(ws, call, attachment, role);
+    }
     const c = call.call;
     if (c.case !== undefined) {
       annotate({ call: c.case });
     }
-    if (c.case === "hello") {
-      return this.hello(ws, call.id, c.value, attachment);
-    }
     if (c.case === undefined) {
       return refusal(call.id, Code.BAD_MESSAGE, "the message carries no call");
     }
+    // Before a Commit is held, or anything is changed or logged (ADR 0053).
+    const barred = barredCall(c.case, needs(c), attachment, role);
+    if (barred !== null) {
+      return refusal(call.id, barred.code, barred.message);
+    }
+    if (c.case === "hello") {
+      return this.hello(ws, call.id, c.value, attachment);
+    }
     if (attachment.session === null) {
-      return refusal(call.id, Code.NO_SESSION, "the Session's first call must be Hello");
+      // barredCall has refused every other call by now, which TypeScript can't tell.
+      return refusal(call.id, Code.NO_SESSION, NO_SESSION_DETAIL);
     }
     if (c.case === "renew") {
       return this.renew(ws, call.id, c.value.credential);
-    }
-    // Only a Session that renews gets here expired (ADR 0041). A Release is
-    // answered all the same: it only gives up the Session's own Handle, and
-    // refused, it would leave a closed file locked once the Session renews.
-    if (expired(attachment) && c.case !== "release") {
-      return refusal(call.id, Code.SIGN_IN_EXPIRED, SIGN_IN_EXPIRED_DETAIL);
-    }
-    // Before a Commit is held, or anything is changed or logged (ADR 0053).
-    const role = this.roleNow(attachment);
-    if (role !== "editor" && needs(c) === "editor") {
-      return refusal(call.id, Code.ACCESS_DENIED, editorOnly(role));
     }
     const { id } = call;
     const { session } = attachment;
@@ -2213,9 +2217,6 @@ export class VolumeObject extends DurableObject<Env> {
       return refusal(id, Code.INVALID_ARGUMENT, "the device ID must be 32 lowercase hex characters");
     }
     const { resume } = hello;
-    if (resume !== undefined && resume.handles.length > MAX_RESUME_HANDLES) {
-      return refusal(id, Code.INVALID_ARGUMENT, `a resume lists at most ${String(MAX_RESUME_HANDLES)} Handles`);
-    }
     return (async (): Promise<void> => {
       // Storage that has just gone back has an old Incarnation, and lacks
       // the sign-ins revoked since.
@@ -2780,8 +2781,53 @@ function toRoleMessage(role: Role | null): RoleMessage {
   }
 }
 
+/** The detail of a call refused with CODE_NO_SESSION. */
+const NO_SESSION_DETAIL = "the Session's first call must be Hello";
+
 /** The detail of a call refused with CODE_SIGN_IN_EXPIRED. */
 const SIGN_IN_EXPIRED_DETAIL = "the sign-in's token has expired: renew it, then send the call again";
+
+/**
+ * Why a `call` that needs the role `need` is refused whatever it asks for,
+ * from a WebSocket with `attachment` whose Principal's role is `role`, or
+ * `null` if it isn't.
+ */
+function barredCall(call: CallCase, need: Role, attachment: Attachment, role: Role | null): Refusal | null {
+  if (call === "hello") {
+    return attachment.session === null ? null : new Refusal(Code.SESSION_EXISTS, "this WebSocket already has a Session");
+  }
+  if (attachment.session === null) {
+    return new Refusal(Code.NO_SESSION, NO_SESSION_DETAIL);
+  }
+  if (call === "renew") {
+    return null;
+  }
+  // Only a Session that renews gets here expired (ADR 0041). A Release is
+  // answered all the same: it only gives up the Session's own Handle, and
+  // refused, it would leave a closed file locked once the Session renews.
+  if (expired(attachment) && call !== "release") {
+    return new Refusal(Code.SIGN_IN_EXPIRED, SIGN_IN_EXPIRED_DETAIL);
+  }
+  return role !== "editor" && need === "editor" ? new Refusal(Code.ACCESS_DENIED, editorOnly(role)) : null;
+}
+
+/**
+ * Refuses a message over its limit, which wasn't decoded: as its call is
+ * refused from this sender whatever its size, or else for its size. If its ID
+ * can't be read, it closes the WebSocket instead, with
+ * {@link TOO_BIG_CLOSE}.
+ */
+function refuseOversized(ws: WebSocket, { id, call, code, detail }: Oversized, attachment: Attachment, role: Role | null): Reply | Promise<void> {
+  annotate({ call });
+  if (id === null) {
+    ws.close(TOO_BIG_CLOSE, detail);
+    return Promise.resolve();
+  }
+  // What an Open or a GetExtents needs depends on what it asks for, which
+  // hasn't been read, so its size is what it's refused for.
+  const barred = barredCall(call, NEEDS[call] === "editor" ? "editor" : "viewer", attachment, role);
+  return refusal(id, barred?.code ?? code, barred?.message ?? detail);
+}
 
 /**
  * Why a Renew with `principal` can't renew a Session with `attachment`
