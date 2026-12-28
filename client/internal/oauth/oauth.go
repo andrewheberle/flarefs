@@ -9,6 +9,8 @@
 package oauth
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -54,7 +56,9 @@ type Server struct {
 }
 
 // Discover asks the FlareFS server at server which OAuth server it signs in
-// through, and reads that server's metadata (RFC 8414).
+// through, and reads that server's metadata (RFC 8414). The Worker is its own
+// OAuth server (ADR 0034), so the issuer and every endpoint must be on
+// server's origin: a server can't send a sign-in anywhere else.
 func Discover(ctx context.Context, client *http.Client, server *url.URL) (Server, error) {
 	u := *server
 	u.Path = loginPath
@@ -69,7 +73,7 @@ func Discover(ctx context.Context, client *http.Client, server *url.URL) (Server
 	if login.ClientID == "" || login.Resource == "" {
 		return Server{}, fmt.Errorf("%s gave no client ID or resource to sign in with", server)
 	}
-	if err := checkEndpoint(login.Issuer); err != nil {
+	if err := checkOn(server, login.Issuer); err != nil {
 		return Server{}, fmt.Errorf("the issuer %s names: %w", server, err)
 	}
 	var meta struct {
@@ -94,7 +98,7 @@ func Discover(ctx context.Context, client *http.Client, server *url.URL) (Server
 		"token":         meta.TokenEndpoint,
 		"revocation":    meta.RevocationEndpoint,
 	} {
-		if err := checkEndpoint(endpoint); err != nil {
+		if err := checkOn(server, endpoint); err != nil {
 			return Server{}, fmt.Errorf("the OAuth server's %s endpoint: %w", name, err)
 		}
 	}
@@ -123,6 +127,60 @@ func checkEndpoint(raw string) error {
 	default:
 		return fmt.Errorf("%q must be https, or http on a loopback address", raw)
 	}
+}
+
+// checkOn is checkEndpoint for a URL that also has to be on server's origin.
+func checkOn(server *url.URL, raw string) error {
+	if err := checkEndpoint(raw); err != nil {
+		return err
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("parsing it: %w", err)
+	}
+	if !sameOrigin(server, u) {
+		return fmt.Errorf("%q isn't on %s, the server to sign in to", raw, server)
+	}
+	return nil
+}
+
+// sameOrigin reports whether u is on the origin of server, as the user wrote
+// it. The names of this machine count as one, as a local server is told of
+// only one of them.
+func sameOrigin(server, u *url.URL) bool {
+	if server.Scheme != u.Scheme || portOf(server) != portOf(u) {
+		return false
+	}
+	named, given := asciiHost(server), strings.ToLower(u.Hostname())
+	return named == given || isLoopback(named) && isLoopback(given)
+}
+
+// portOf returns u's port, or its scheme's if it names none.
+func portOf(u *url.URL) string {
+	if port := u.Port(); port != "" {
+		return port
+	}
+	if u.Scheme == "https" {
+		return "443"
+	}
+	return "80"
+}
+
+// asciiHost returns the host name in u as the server knows it: in lower case,
+// without a final dot, and as a request for u names it if it isn't ASCII
+// (xn--...).
+func asciiHost(u *url.URL) string {
+	host := u.Hostname()
+	if strings.ContainsFunc(host, func(r rune) bool { return r > '~' }) {
+		// net/http encodes the name, and only shows it in what it sends.
+		var sent bytes.Buffer
+		if (&http.Request{Method: http.MethodGet, URL: &url.URL{Scheme: u.Scheme, Host: host}}).Write(&sent) == nil {
+			if r, err := http.ReadRequest(bufio.NewReader(&sent)); err == nil {
+				host = r.Host
+			}
+		}
+	}
+	return strings.TrimSuffix(strings.ToLower(host), ".")
 }
 
 // isLoopback reports whether host is localhost or a loopback IP address,

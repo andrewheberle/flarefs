@@ -52,7 +52,13 @@ func newContent(r *flarefsv1.GetExtentsResult) (Content, error) {
 // asked for changes since.
 func (c Content) changed(r *flarefsv1.GetExtentsResult) (Content, error) {
 	d := r.GetDelta()
-	out := Content{Generation: r.GetGeneration(), Extents: make([]Extent, 0, d.GetExtents())}
+	// The count is the server's word, so what's held and what the message
+	// carries bound it: the splices can't make more than both.
+	most := len(c.Extents)
+	for _, sp := range d.GetSplices() {
+		most += len(sp.GetInsert())
+	}
+	out := Content{Generation: r.GetGeneration(), Extents: make([]Extent, 0, min(int(d.GetExtents()), most))}
 	pos := 0
 	keep := func(to int) {
 		for _, e := range c.Extents[pos:to] {

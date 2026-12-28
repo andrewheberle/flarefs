@@ -376,6 +376,71 @@ func TestFirstRun(t *testing.T) {
 	}
 }
 
+// TestExportWithoutEnd checks that a run stops, and leaves no snapshot, if the
+// server's export goes on without giving anything, or for longer than any
+// Volume's would, whether it's a full export or one of what changed.
+func TestExportWithoutEnd(t *testing.T) {
+	const most = 300
+	tests := []struct {
+		name string
+		// records is how many a page has.
+		records func(page int) int
+		want    string
+		pages   int
+	}{
+		{"nothing on any page", func(int) int { return 0 }, "no records", maxEmptyPages},
+		{"a record on every page", func(int) int { return 1 }, "300 pages", most},
+		{"a record now and then", func(page int) int {
+			if page%maxEmptyPages == 0 {
+				return 1
+			}
+			return 0
+		}, "300 pages", most},
+	}
+	for _, tt := range tests {
+		for _, full := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, full %t", tt.name, full), func(t *testing.T) {
+				f := newFixture(t)
+				f.server.save("a", 1, "one")
+				use := f.cfg.client
+				f.cfg.client = func(c *client) {
+					use(c)
+					c.maxPages = most
+				}
+				before := 0
+				if !full {
+					f.mustRun()
+					before = 1
+				}
+				pages := 0
+				f.server.setAnswer(func(w http.ResponseWriter, _ *http.Request, _ int) bool {
+					pages++
+					p := &flarefsv1.ExportPage{
+						Key: &flarefsv1.WrappedKey{Id: "volume-key", Wrapped: []byte("wrapped by master1"), MasterId: "master1"},
+						// A cursor is sealed, so each is new even if it's to the same place.
+						Progress: &flarefsv1.ExportPage_Cursor{Cursor: fmt.Sprintf("cursor %d", pages)},
+					}
+					for range tt.records(pages) {
+						p.Records = append(p.Records, &flarefsv1.ExportRecord{Key: keyOf("file a"), Sealed: []byte("sealed file a"), Root: true})
+					}
+					b, _ := proto.Marshal(p)
+					_, _ = w.Write(b)
+					return true
+				})
+				if err := f.run(); err == nil || !strings.Contains(err.Error(), tt.want) {
+					t.Errorf("the run ended with %v, want an error saying %q", err, tt.want)
+				}
+				if pages != tt.pages {
+					t.Errorf("it read %d pages, want %d", pages, tt.pages)
+				}
+				if got := len(f.manifests()); got != before {
+					t.Errorf("there are %d snapshots, want %d", got, before)
+				}
+			})
+		}
+	}
+}
+
 func TestIncrementalRuns(t *testing.T) {
 	f := newFixture(t)
 	f.server.save("a", 1, "one", "two")

@@ -110,6 +110,93 @@ func TestDiscoverRefuses(t *testing.T) {
 	}
 }
 
+// sites is a transport that answers for made-up servers: discovery that names
+// issuer and the endpoints given, whichever host is asked.
+type sites struct {
+	issuer                           string
+	authorization, token, revocation string
+	asked                            []string
+}
+
+func (s *sites) RoundTrip(r *http.Request) (*http.Response, error) {
+	s.asked = append(s.asked, r.URL.String())
+	w := httptest.NewRecorder()
+	if r.URL.Path == "/v1/login" {
+		writeJSON(w, http.StatusOK, map[string]string{"issuer": s.issuer, "client_id": "cli", "resource": s.issuer + "/v1"})
+	} else {
+		writeJSON(w, http.StatusOK, map[string]any{"issuer": s.issuer, "authorization_endpoint": s.authorization, "token_endpoint": s.token,
+			"revocation_endpoint": s.revocation, "code_challenge_methods_supported": []string{"S256"}})
+	}
+	return w.Result(), nil
+}
+
+// TestDiscoverKeepsToTheServer checks that a sign-in goes only to the server
+// the user named, however they wrote its address.
+func TestDiscoverKeepsToTheServer(t *testing.T) {
+	const real = "https://flarefs.example.com"
+	tests := []struct {
+		name   string
+		server string
+		// origin is where the server says it is.
+		origin string
+		// set changes what it says.
+		set  func(*sites)
+		want string
+	}{
+		{name: "the server's own", server: real, origin: real},
+		{name: "in capitals", server: "https://FlareFS.Example.COM", origin: real},
+		{name: "with the usual port", server: real + ":443", origin: real},
+		{name: "with a port of its own", server: real + ":8443", origin: real + ":8443"},
+		{name: "with a final dot", server: real + ".", origin: real},
+		{name: "in another alphabet", server: "https://B\u00fccher.example", origin: "https://xn--bcher-kva.example"},
+		{name: "another name for this machine", server: "http://localhost:8787", origin: "http://127.0.0.1:8787"},
+		{name: "this machine over IPv6", server: "http://[::1]:8787", origin: "http://127.0.0.1:8787"},
+		{name: "another port of this machine", server: "http://localhost:8787", origin: "http://127.0.0.1:9999", want: "the issuer"},
+		{name: "another issuer", server: real, origin: "https://other.example", want: "the issuer"},
+		{name: "another port", server: real, origin: real + ":8443", want: "the issuer"},
+		{name: "this machine, for a server elsewhere", server: real, origin: "http://127.0.0.1:8787", want: "the issuer"},
+		{name: "a name that only starts the same", server: real, origin: real + ".evil.example", want: "the issuer"},
+		{name: "an authorization endpoint elsewhere", server: real, origin: real,
+			set: func(s *sites) { s.authorization = "https://other.example/authorize" }, want: "authorization endpoint"},
+		{name: "a token endpoint elsewhere", server: real, origin: real,
+			set: func(s *sites) { s.token = "https://other.example/token" }, want: "token endpoint"},
+		{name: "a revocation endpoint elsewhere", server: real, origin: real,
+			set: func(s *sites) { s.revocation = "https://other.example/token" }, want: "revocation endpoint"},
+		{name: "a token endpoint on this machine", server: real, origin: real,
+			set: func(s *sites) { s.token = "http://127.0.0.1:1234/token" }, want: "token endpoint"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			u, err := url.Parse(tt.server)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := &sites{issuer: tt.origin, authorization: tt.origin + "/authorize", token: tt.origin + "/oauth/token", revocation: tt.origin + "/oauth/token"}
+			if tt.set != nil {
+				tt.set(s)
+			}
+			got, err := Discover(t.Context(), &http.Client{Transport: s}, u)
+			if tt.want == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got.TokenEndpoint != tt.origin+"/oauth/token" {
+					t.Errorf("the token endpoint is %q", got.TokenEndpoint)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("Discover = %v, want an error saying %q", err, tt.want)
+			}
+			for _, asked := range s.asked {
+				if !strings.HasPrefix(asked, tt.server+"/") {
+					t.Errorf("it asked %s", asked)
+				}
+			}
+		})
+	}
+}
+
 // landing is where a browser on another machine ends.
 func landing(t *testing.T, address string) string {
 	t.Helper()
