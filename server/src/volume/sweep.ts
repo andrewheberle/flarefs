@@ -1,5 +1,5 @@
 import { SEAL_OVERHEAD, toHex, type ChunkCipher } from "./cipher";
-import { ChunkState, LOCKED, chunkKey, hexToBytes, markLost, sealedChunkKey } from "./chunks";
+import { ChunkState, LOCKED, chunkKey, markLost, sealedChunkKey } from "./chunks";
 import { SLICE_PREFIXES, GRACE_NS, MARGIN_NS, Phase, type Report } from "./gc";
 import { NAMES_LEFT_KEPT_NS, expireBatch, expireFolders, expireNamesLeft, type ExpiryLimits } from "./history";
 import { PageSweep, type PageLimits } from "./pages";
@@ -672,6 +672,16 @@ class Names {
     return this.find(name) >= 0;
   }
 
+  /**
+   * Reports whether `name`, which it holds with its size, is a plaintext
+   * chunk's SHA-256 rather than a keyed name: if so it starts as its
+   * chunk's does, which a keyed name does only once in 4 billion.
+   */
+  isPlaintext(name: string): boolean {
+    const i = this.find(name);
+    return this.highs[i] === this.hashes[i];
+  }
+
   /** How many names whose object should be in R2 the listing didn't find. */
   missing(): number {
     let n = 0;
@@ -914,8 +924,8 @@ export class Listing {
         if (matched === false) {
           this.mismatched++;
           // One in plaintext is named by its SHA-256, which would confirm a known file.
-          const plain = storage.sql.exec("SELECT 1 FROM chunks WHERE hash = ?", hexToBytes(name).buffer).toArray().length > 0;
-          console.error({ message: "garbage collection listing", volume: store.volume, object: plain ? "in plaintext" : name, size: object.size, problem: "wrong size" });
+          const shown = this.names.isPlaintext(name) ? "in plaintext" : name;
+          console.error({ message: "garbage collection listing", volume: store.volume, object: shown, size: object.size, problem: "wrong size" });
         } else if (matched === null) {
           if (!store.held && BigInt(object.uploaded.getTime()) * NS_PER_MS < oldest) {
             orphans.push(name);

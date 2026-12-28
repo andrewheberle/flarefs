@@ -214,7 +214,7 @@ export function markLost(sql: SqlStorage, hash: string | ArrayBuffer, now: bigin
 }
 
 /** Decodes lowercase hex, which {@link isChunkHash} has already checked. */
-export function hexToBytes(hex: string): Uint8Array<ArrayBuffer> {
+function hexToBytes(hex: string): Uint8Array<ArrayBuffer> {
   const bytes = new Uint8Array(hex.length / 2);
   for (let i = 0; i < bytes.length; i++) {
     bytes[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);

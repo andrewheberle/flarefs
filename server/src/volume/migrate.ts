@@ -131,7 +131,7 @@ interface Candidate {
 /** What became of one chunk a batch tried to migrate. */
 type Outcome =
   | { readonly kind: "sealed"; readonly hash: ArrayBuffer; readonly len: number; readonly created: boolean }
-  | { readonly kind: "failed"; readonly name: string; readonly error: string };
+  | { readonly kind: "failed"; readonly name: string | null; readonly error: string };
 
 /** Where a batch reads and puts chunks: the bucket, the Volume's cipher and its ID. */
 export interface MigrationStore {
@@ -258,8 +258,9 @@ export async function migrateBatch(
 async function seal(store: MigrationStore, candidate: Candidate): Promise<Outcome> {
   const { hash, len } = candidate;
   const hex = toHex(hash);
-  const name = await store.cipher.name(hex);
+  let name: string | null = null;
   try {
+    name = await store.cipher.name(hex);
     const plain = await store.bucket.get(chunkKey(store.volume, hex));
     if (plain === null) {
       return { kind: "failed", name, error: "its plaintext object is missing" };

@@ -1193,8 +1193,9 @@ func (s *Store) download(ctx context.Context, k *sealer, name [32]byte, e Extent
 	return nil, nil
 }
 
-// write seals a chunk into the file named name, and returns the file's size. On a full disk it makes room and tries again. It
-// logs a warning if it fails, though not every time.
+// write seals a chunk into the file named name, and returns the file's
+// size. On a full disk it makes room and tries again. It logs a warning if
+// it fails, though not every time.
 func (s *Store) write(ctx context.Context, k *sealer, name [32]byte, b []byte) (int64, error) {
 	sealed := k.seal(name, b)
 	for try := 1; ; try++ {

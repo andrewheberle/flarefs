@@ -793,7 +793,11 @@ function requireKept(sql: SqlStorage, ino: number, generation: number): void {
   requireChunks(sql, lostAmong(readHeldChunks(sql, ino, generation), lost));
 }
 
-/** Refuses extents naming a chunk the Volume lacks, has condemned or is deleting, or giving it the wrong length. The refusal counts them, as clients log it, and a hash would confirm a known file. */
+/**
+ * Refuses extents naming a chunk the Volume lacks, has condemned or is
+ * deleting, or giving it the wrong length. The refusal only counts them, as
+ * clients log it, and a hash would confirm a known file.
+ */
 function requireChunks(sql: SqlStorage, extents: readonly Extent[]): void {
   const lacking = new Set<string>();
   const wrongLength = new Set<string>();

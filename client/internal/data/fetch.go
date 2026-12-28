@@ -327,12 +327,13 @@ func (f HTTPFetcher) try(ctx context.Context, method string, hash [32]byte, body
 		}
 	}()
 
-	u := *f.Server
-	u.Path = "/v1/volumes/" + url.PathEscape(f.Volume) + "/chunks/" + hex.EncodeToString(hash[:])
-	req, err := http.NewRequestWithContext(ctx, method, u.String(), nil)
+	// The path comes after, as an error here names the URL, and with it the
+	// chunk's hash.
+	req, err := http.NewRequestWithContext(ctx, method, f.Server.String(), nil)
 	if err != nil {
-		return answer{}, fmt.Errorf("building the request: %w", withoutURL(err))
+		return answer{}, fmt.Errorf("building the request: %w", err)
 	}
+	req.URL.Path = "/v1/volumes/" + url.PathEscape(f.Volume) + "/chunks/" + hex.EncodeToString(hash[:])
 	if len(body) > 0 {
 		// The transport reads more of the body once it has sent what it
 		// read before.
@@ -381,15 +382,13 @@ func (f HTTPFetcher) try(ctx context.Context, method string, hash [32]byte, body
 // send makes the request with conns and reads the answer, calling progress
 // as it sends and receives. See try, which may stop waiting for it.
 func send(req *http.Request, conns *http.Transport, progress func()) (answer, error) {
-	client := &http.Client{
-		Transport: conns,
-		// The server never redirects these, and following one could take the
-		// credentials, which net/http copies, off https or to another host.
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	resp, err := client.Do(req)
+	// Not through an http.Client, whose errors name the URL, and with it the
+	// chunk's hash, and which follows redirects. The server never redirects
+	// these, and following one could take the credentials off https or to
+	// another host.
+	resp, err := conns.RoundTrip(req)
 	if err != nil {
-		return answer{}, withoutURL(err)
+		return answer{}, err //nolint:wrapcheck // do says what failed.
 	}
 	defer func() { _ = resp.Body.Close() }()
 	progress()
@@ -415,16 +414,6 @@ func send(req *http.Request, conns *http.Transport, progress func()) (answer, er
 		return answer{}, fmt.Errorf("reading the answer: %w", err)
 	}
 	return a, nil
-}
-
-// withoutURL returns what went wrong from an error of net/http or net/url,
-// which names the request's URL, and with it the chunk's hash.
-func withoutURL(err error) error {
-	var withURL *url.Error
-	if errors.As(err, &withURL) {
-		return withURL.Err
-	}
-	return err
 }
 
 // maxProgressRead is the most a progressReader reads at once. Over HTTP/2 the
