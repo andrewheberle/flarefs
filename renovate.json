@@ -1,6 +1,7 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["github>andrewheberle/renovate-config#v1.2.0", "customManagers:githubActionsVersions"],
+  "minimumReleaseAge": "3 days",
   "customManagers": [
     {
       "description": "The BuildKit image that release.yml and client.yml's snapshot build the container image with, its version and digest together",
@@ -11,6 +12,42 @@
     }
   ],
   "packageRules": [
+    {
+      "description": "Only the Go toolchain's patches and the container's base image merge by themselves, as the rules below say (ADRs 0008 and 0045). This turns off what the shared preset lets merge, so that only this file decides",
+      "matchPackageNames": ["*"],
+      "automerge": false
+    },
+    {
+      "description": "Go's patches carry security fixes that reach users only through a release, so they don't wait, and merge by themselves (ADR 0008)",
+      "matchManagers": ["gomod"],
+      "matchDepTypes": ["toolchain"],
+      "matchPackageNames": ["go"],
+      "matchUpdateTypes": ["patch"],
+      "minimumReleaseAge": null,
+      "automerge": true
+    },
+    {
+      "description": "The digest of an image tag such as latest has no release time, so a minimum age would hold it back for good. An action's digest has one, from its tag, so it waits like the rest",
+      "matchDatasources": ["docker"],
+      "matchUpdateTypes": ["digest"],
+      "minimumReleaseAge": null
+    },
+    {
+      "description": "The container's base image merges by itself (ADR 0045). The shared preset has its commit type and its schedule",
+      "matchManagers": ["dockerfile"],
+      "matchDepTypes": ["final"],
+      "matchUpdateTypes": ["digest"],
+      "automerge": true
+    },
+    {
+      "description": "npm's development tools come as one pull request each Monday (UTC). The MCP and buf packages stay out of it, as they move with their runtime halves",
+      "matchManagers": ["npm"],
+      "matchDepTypes": ["devDependencies"],
+      "matchPackageNames": ["!@modelcontextprotocol/**", "!@bufbuild/**"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "npm development tools",
+      "schedule": ["* 0-5 * * 1"]
+    },
     {
       "description": "client/go.mod pins a commit on the go-winfsp fork's flarefs branch, moved by hand when the fork is resynced (ADR 0019). Renovate would move it to the fork's default branch, which is upstream without the client's changes",
       "matchPackageNames": ["github.com/andrewheberle/go-winfsp"],
