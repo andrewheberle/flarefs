@@ -81,7 +81,7 @@ flarefs mount <volume ID> <mountpoint>
 flarefs mount <server-url> <volume ID> <mountpoint>    # a server other than the default
 ```
 
-On **Linux**, the mountpoint is a folder. The mount runs until Ctrl-C or `fusermount -u <mountpoint>`. Ctrl-C can't unmount while files on the **Volume** are in use, or it's a program's current folder: the mount then goes on as before, tries again every 2 s, and ends once nothing uses it.
+On **Linux**, the mountpoint is a folder. The mount runs until Ctrl-C or `fusermount -u <mountpoint>`. Ctrl-C can't unmount while files on the **Volume** are in use, or it's a program's current folder: the mount then stays, tries again every 2 s, and ends once nothing uses it.
 
 To keep a **Volume** mounted as a systemd user service, use the `flarefs@` user unit, which the `.deb` and `.rpm` install ([client/contrib/systemd](../client/contrib/systemd/flarefs@.service) has its source and install steps): `systemctl --user enable --now flarefs@<volume ID>`. It runs one instance per **Volume**, mounted on `~/FlareFS/<volume ID>`, with the server and sign-in from `flarefs login` and other options from the config file. Change it with `systemctl --user edit`, not by editing the file. An upgrade doesn't restart a running instance: run `systemctl --user daemon-reload`, then restart it.
 
