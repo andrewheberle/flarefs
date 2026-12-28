@@ -1,0 +1,223 @@
+//go:build linux
+
+// Package linux holds the scripts that build, check and publish the Linux
+// packages. It has no Go code, only tests of those scripts.
+package linux
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// fakeGH answers as gh does, from files in $FAKE: releases.json, in pages as
+// gh api --paginate prints them, and each release's assets under its tag. The
+// list fails while $FAKE/list.failures holds a line, and takes one off each
+// time, and so does a download with <tag>.failures.
+const fakeGH = `#!/bin/sh
+failures=$FAKE/list.failures
+[ "$1" = api ] || failures=$FAKE/$3.failures
+if [ -s "$failures" ]; then
+	sed -i 1d "$failures"
+	echo "HTTP 502" >&2
+	exit 1
+fi
+case "$1 $2" in
+"api --paginate") cat "$FAKE/releases.json" ;;
+"release download")
+	tag=$3
+	while [ "$1" != --dir ]; do shift; done
+	cp "$FAKE/$tag"/* "$2"
+	;;
+*) echo "unexpected: gh $*" >&2; exit 2 ;;
+esac
+`
+
+// published is a release as GitHub's API lists it.
+func published(tag string) string {
+	return fmt.Sprintf(`{"tag_name":%q,"draft":false,"prerelease":true}`, tag)
+}
+
+func draft(tag string) string {
+	return fmt.Sprintf(`{"tag_name":%q,"draft":true,"prerelease":true}`, tag)
+}
+
+// fakeGitHub serves releases, in pages, each with a client that holds its own
+// tag, and returns its folder.
+func fakeGitHub(t *testing.T, pages ...[]string) string {
+	t.Helper()
+	if _, err := exec.LookPath("jq"); err != nil && os.Getenv("CI") == "" {
+		t.Skip("jq isn't installed")
+	}
+	fake := t.TempDir()
+	write(t, filepath.Join(fake, "bin", "gh"), []byte(fakeGH))
+	var list strings.Builder
+	for _, page := range pages {
+		list.WriteString("[" + strings.Join(page, ",") + "]")
+	}
+	write(t, filepath.Join(fake, "releases.json"), []byte(list.String()))
+	return fake
+}
+
+// addClient gives the release tag its client's archive and checksums.txt.
+func addClient(t *testing.T, fake, tag string) (archive string) {
+	t.Helper()
+	var b bytes.Buffer
+	gz := gzip.NewWriter(&b)
+	tw := tar.NewWriter(gz)
+	if err := tw.WriteHeader(&tar.Header{Name: "flarefs", Mode: 0o755, Size: int64(len(tag))}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write([]byte(tag)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	name := fmt.Sprintf("flarefs_%s_linux_%s.tar.gz", strings.TrimPrefix(tag, "v"), runtime.GOARCH)
+	archive = filepath.Join(fake, tag, name)
+	write(t, archive, b.Bytes())
+	write(t, filepath.Join(fake, tag, "checksums.txt"), fmt.Appendf(nil, "%x  %s\n%064d  %s.sbom.json\n", sha256.Sum256(b.Bytes()), name, 0, name))
+	return archive
+}
+
+func write(t *testing.T, path string, b []byte) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, b, 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// getPrevious runs the script for a checkout whose manifest has version, and
+// returns the tags of the clients it left, oldest first, and what it printed.
+func getPrevious(t *testing.T, fake, version string) (tags []string, output string, err error) {
+	t.Helper()
+	manifest := filepath.Join(fake, "manifest.json")
+	write(t, manifest, fmt.Appendf(nil, `{".": %q}`, version))
+	out := filepath.Join(t.TempDir(), "clients")
+	cmd := exec.Command("./get-previous-client.sh", "owner/repo", manifest, out)
+	cmd.Env = append(os.Environ(), "FAKE="+fake, "PATH="+filepath.Join(fake, "bin")+":"+os.Getenv("PATH"), "RETRY_WAIT=0")
+	b, err := cmd.CombinedOutput()
+	found, globErr := filepath.Glob(filepath.Join(out, "*", "flarefs"))
+	if globErr != nil {
+		t.Fatal(globErr)
+	}
+	for _, path := range found {
+		tag := filepath.Base(filepath.Dir(path))
+		if content, err := os.ReadFile(path); err != nil || string(content) != tag {
+			t.Errorf("the client in %s is %q, %v", tag, content, err)
+		}
+		tags = append(tags, tag)
+	}
+	return tags, string(b), err
+}
+
+// TestPreviousClientChoice checks which releases' clients the upgrade test
+// gets: the two newest published ones that aren't newer than the checkout's.
+func TestPreviousClientChoice(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		manifest string
+		pages    [][]string
+		want     []string
+		notice   bool
+	}{
+		{"the last two", "0.11.0", [][]string{{published("v0.11.0"), published("v0.10.0"), published("v0.9.0")}}, []string{"v0.10.0", "v0.11.0"}, false},
+		{"by version, not by date or as text", "0.11.0", [][]string{{published("v0.9.1"), published("v0.10.0"), published("v0.11.0"), published("v0.9.0")}}, []string{"v0.10.0", "v0.11.0"}, false},
+		{"across pages", "0.11.0", [][]string{{published("v0.9.0")}, {published("v0.11.0")}, {published("v0.10.0")}}, []string{"v0.10.0", "v0.11.0"}, false},
+		{"a draft", "0.11.0", [][]string{{draft("v0.11.0"), published("v0.10.0"), published("v0.9.0")}}, []string{"v0.10.0", "v0.9.0"}, false},
+		{"a suffix", "0.11.0", [][]string{{published("v0.11.0-rc.1"), published("v0.10.0"), published("v0.10.0+x"), published("nightly"), published("v0.9.0")}}, []string{"v0.10.0", "v0.9.0"}, false},
+		{"newer than the manifest", "0.10.0", [][]string{{published("v1.0.0"), published("v0.11.0"), published("v0.10.0"), published("v0.9.0")}}, []string{"v0.10.0", "v0.9.0"}, false},
+		{"the manifest's isn't published yet", "0.11.1", [][]string{{published("v0.11.0"), published("v0.10.0")}}, []string{"v0.10.0", "v0.11.0"}, false},
+		{"only one release", "0.1.0", [][]string{{published("v0.1.0")}}, []string{"v0.1.0"}, true},
+		{"none", "0.1.0", [][]string{{}}, nil, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fake := fakeGitHub(t, test.pages...)
+			// Only what's wanted can be downloaded.
+			for _, tag := range test.want {
+				addClient(t, fake, tag)
+			}
+			got, output, err := getPrevious(t, fake, test.manifest)
+			if err != nil {
+				t.Fatalf("%v:\n%s", err, output)
+			}
+			if !slices.Equal(got, test.want) {
+				t.Errorf("got the clients of %q, want %q:\n%s", got, test.want, output)
+			}
+			if strings.Contains(output, "::notice::") != test.notice {
+				t.Errorf("a notice of a missing release: want %v:\n%s", test.notice, output)
+			}
+		})
+	}
+}
+
+// TestPreviousClientDownload checks that a download is tried again, and that
+// one that keeps failing, or isn't what the release's checksums.txt says,
+// fails.
+func TestPreviousClientDownload(t *testing.T) {
+	setUp := func(t *testing.T) (fake, archive string) {
+		t.Helper()
+		fake = fakeGitHub(t, []string{published("v0.11.0"), published("v0.10.0")})
+		addClient(t, fake, "v0.10.0")
+		return fake, addClient(t, fake, "v0.11.0")
+	}
+	for _, what := range []string{"list", "v0.11.0"} {
+		t.Run(what+" fails twice", func(t *testing.T) {
+			fake, _ := setUp(t)
+			write(t, filepath.Join(fake, what+".failures"), []byte("1\n2\n"))
+			if got, output, err := getPrevious(t, fake, "0.11.0"); err != nil || len(got) != 2 {
+				t.Errorf("got %q, %v:\n%s", got, err, output)
+			}
+		})
+	}
+	for _, test := range []struct {
+		name    string
+		breakIt func(t *testing.T, fake, archive string)
+	}{
+		{"the list keeps failing", func(t *testing.T, fake, _ string) {
+			write(t, filepath.Join(fake, "list.failures"), []byte("1\n2\n3\n"))
+		}},
+		{"one download keeps failing", func(t *testing.T, fake, _ string) {
+			write(t, filepath.Join(fake, "v0.11.0.failures"), []byte("1\n2\n3\n"))
+		}},
+		{"one release has no client", func(t *testing.T, _, archive string) {
+			if err := os.Remove(archive); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"changed", func(t *testing.T, fake, archive string) {
+			b, err := os.ReadFile(addClient(t, fake, "v9.9.9"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			write(t, archive, b)
+		}},
+		{"not in checksums.txt", func(t *testing.T, _, archive string) {
+			write(t, filepath.Join(filepath.Dir(archive), "checksums.txt"), nil)
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fake, archive := setUp(t)
+			test.breakIt(t, fake, archive)
+			if _, output, err := getPrevious(t, fake, "0.11.0"); err == nil {
+				t.Errorf("it passed:\n%s", output)
+			}
+		})
+	}
+}

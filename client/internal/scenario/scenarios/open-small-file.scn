@@ -1,0 +1,35 @@
+# Opening small files that aren't on the machine yet, as a program does with
+# a document (#884): the first file in a folder, the next one beside it, and
+# one that another Session has just saved. The save is an action of its own,
+# as the restart that empties the caches comes after the setup.
+#
+# These are plain calls, one after another, not the calls that Explorer
+# makes to open a file on Windows (#735).
+sessions 2
+cache cold
+repeat 3
+
+setup
+mkdir docs ok
+seed docs/first.docx 30720 ok
+seed docs/next.docx 61440 ok
+
+action first
+open h docs/first.docx open r rwd file ok
+read h 0 30720 ok
+close h ok
+
+action next
+open h docs/next.docx open r rwd file ok
+read h 0 61440 ok
+close h ok
+
+action save
+@b open h docs/new.docx create rw - file ok
+@b write h 0 30720 ok
+@b close h ok
+
+action new
+open h docs/new.docx open r rwd file ok
+read h 0 30720 ok
+close h ok

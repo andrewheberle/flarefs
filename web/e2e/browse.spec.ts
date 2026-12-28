@@ -164,6 +164,74 @@ test("a phone shows the date and size under the name", async ({ context, page })
   await expect(page.getByRole("button", { name: "Size" })).toBeVisible();
 });
 
+/** An email of 60 characters with nowhere to break. */
+const LONG_EMAIL = `${"w".repeat(48)}@example.com`;
+
+for (const width of [320, 390, 700, 1280]) {
+  test(`a long email leaves Sign out beside the start page's heading, ${String(width)} px wide`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await signIn(page, LONG_EMAIL);
+    const heading = page.getByRole("heading", { name: "Your Volumes" });
+    const signOut = page.getByRole("button", { name: "Sign out" });
+    const expectBeside = async (): Promise<void> => {
+      await expect(signOut).toBeInViewport({ ratio: 1 });
+      const headingBox = await heading.boundingBox();
+      const buttonBox = await signOut.boundingBox();
+      if (headingBox === null || buttonBox === null) {
+        throw new Error("the heading or Sign out isn't shown");
+      }
+      expect(buttonBox.x).toBeGreaterThanOrEqual(headingBox.x + headingBox.width);
+      // On its line: the button's middle is within the heading's height.
+      expect(buttonBox.y + buttonBox.height / 2).toBeGreaterThan(headingBox.y);
+      expect(buttonBox.y + buttonBox.height / 2).toBeLessThan(headingBox.y + headingBox.height);
+      // No wider than the window, so nothing scrolls sideways.
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    };
+    await expect(page.getByRole("link", { name: "FlareFS dev" })).toBeVisible();
+    await expectBeside();
+
+    // With no Volumes, the page gives the email a second time.
+    await page.route(/\/api\/volumes$/, (route) => route.fulfill({ json: { email: LONG_EMAIL, volumes: [] } }));
+    await page.goto("/");
+    await expect(page.getByText("No Volumes are on the web for")).toBeVisible();
+    await expectBeside();
+  });
+}
+
+/** The contrast of two opaque colours, as the browser computed them, rounded down to two decimal places. */
+function contrast(a: string, b: string): number {
+  const luminance = (colour: string): number => {
+    const [r = 0, g = 0, blue = 0] = (colour.match(/[\d.]+/g) ?? []).map((v) => {
+      const c = Number(v) / 255;
+      return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * blue;
+  };
+  const [dark = 0, light = 0] = [luminance(a), luminance(b)].sort((x, y) => x - y);
+  return Math.floor(((light + 0.05) / (dark + 0.05)) * 100) / 100;
+}
+
+for (const colorScheme of ["light", "dark"] as const) {
+  test(`a text field has an edge that can be seen, in a ${colorScheme} browser`, async ({ page }, info) => {
+    await page.emulateMedia({ colorScheme });
+    await signIn(page);
+    await page.goto("/v/dev/");
+    await page.getByRole("button", { name: "New folder" }).click();
+    const dialog = page.getByRole("dialog");
+    const field = dialog.getByLabel("Name");
+    await expect(field).toHaveCSS("border-style", "solid");
+    await expect(field).toHaveCSS("border-width", "1px");
+    const edge = await field.evaluate((e) => getComputedStyle(e).borderTopColor);
+    // With what's inside it, and with the dialog around it.
+    const ratios = [];
+    for (const part of [field, dialog]) {
+      ratios.push(contrast(edge, await part.evaluate((e) => getComputedStyle(e).backgroundColor)));
+    }
+    info.annotations.push({ type: "contrast", description: ratios.join(", ") });
+    expect(Math.min(...ratios)).toBeGreaterThanOrEqual(3);
+  });
+}
+
 test("hidden files are left out until the user asks for them", async ({ context, page }) => {
   await signIn(page);
   const writerPage = await context.newPage();

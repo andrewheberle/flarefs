@@ -67,7 +67,8 @@ type Volume struct {
 	// recovering is held while leftovers are saved, so that no two saves
 	// are of the same ones.
 	recovering sync.Mutex
-	// signIn is whether the mount is shut out: Signed out, or with No access.
+	// signIn is whether the mount is shut out: Signed out, with No access, or
+	// with its service key refused.
 	signIn signIn
 	// ctx ends the recoveries running in the background, at Close, and wg
 	// waits for them.
@@ -494,6 +495,11 @@ func (v *Volume) SetInvalidator(inv vfs.Invalidator) {
 	v.inval = inv
 	v.signIn.mu.Lock()
 	v.signIn.dropper, _ = inv.(vfs.ContentDropper)
+	if v.signIn.dropper != nil && v.ShutOut() {
+		// Shut out since the kernel's mount came up, which may have cached
+		// content by then, with no one to tell.
+		v.signIn.dropper.DropContent()
+	}
 	v.signIn.mu.Unlock()
 	v.tell(v.cur.Load())
 }

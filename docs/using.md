@@ -81,7 +81,7 @@ flarefs mount <volume ID> <mountpoint>
 flarefs mount <server-url> <volume ID> <mountpoint>    # a server other than the default
 ```
 
-On **Linux**, the mountpoint is a folder. The mount runs until Ctrl-C or `fusermount -u <mountpoint>`. Ctrl-C can't unmount while files on the **Volume** are in use.
+On **Linux**, the mountpoint is a folder. The mount runs until Ctrl-C or `fusermount -u <mountpoint>`. Ctrl-C can't unmount while files on the **Volume** are in use, or it's a program's current folder: the mount then stays, tries again every 2 s, and ends once nothing uses it.
 
 To keep a **Volume** mounted as a systemd user service, use the `flarefs@` user unit, which the `.deb` and `.rpm` install ([client/contrib/systemd](../client/contrib/systemd/flarefs@.service) has its source and install steps): `systemctl --user enable --now flarefs@<volume ID>`. It runs one instance per **Volume**, mounted on `~/FlareFS/<volume ID>`, with the server and sign-in from `flarefs login` and other options from the config file. Change it with `systemctl --user edit`, not by editing the file. An upgrade doesn't restart a running instance: run `systemctl --user daemon-reload`, then restart it.
 
@@ -100,7 +100,12 @@ A job with no person to sign in, such as a CI run or a script, mounts with a **S
 - Give the key in the `FLAREFS_SERVICE_KEY` environment variable, or in a file with `--service-key-file`. Never give it as an option's value on the command line, where other users can see it. `flarefs login` doesn't store keys.
 - `mount`, `history`, `holders` and `restore --to-volume` all take it, before a sign-in `flarefs login` stored.
 - Its cache goes in `flarefs/service/<device ID>` under the user cache folder, apart from a person's, unless `--cache-dir` on the command line names another. A `cache-dir` in the config file, which is a person's, doesn't apply.
-- When the server refuses the key, because it was revoked or has expired, or the account lacks the `client` scope, the command exits with status 77 and says to ask for a new key. A running mount unmounts within seconds of its key being revoked, unless files on it are in use on Linux: then it keeps running until they're closed and `fusermount3 -u` unmounts it, and only then exits.
+- When the server refuses the key, because it was revoked or has expired, or the account lacks the `client` scope, the command exits with status 77 and says to ask for a new key.
+- A running mount whose key is revoked learns of it within seconds, or once it can reach the server again. From then on:
+  - Everything on it is refused with access denied, files already open included. On Linux, reading a file that was already open can say "Input/output error" instead. Only the drive or mountpoint itself still shows, with its size and free space.
+  - It unmounts and exits with status 77. On Linux it can't unmount while files on it are in use, or it's a program's current folder, so it stays, refusing everything, until nothing uses it, and then ends by itself.
+  - Changes it couldn't save stay on the machine. The next mount with a working key of the same account, and the same `--cache-dir`, saves them as **Recovered copies**.
+  - Changes a program made to a file it has mapped in memory can be lost if it hadn't flushed them, and it may not be told.
 - A key just issued can be refused for a minute or so in other parts of Cloudflare's network, until they see it. A mount that starts in that time exits with status 77: start it again a minute later.
 
 In a CI job, with the key in the CI system's secrets:

@@ -359,7 +359,8 @@ function indexOf(sql: SqlStorage, ino: number, generation: number): IndexEntry[]
 function readPage(sql: SqlStorage, hash: Uint8Array<ArrayBuffer>): Page {
   const stored = sql.exec("SELECT extents FROM pages WHERE hash = ?", hash.slice().buffer).toArray()[0];
   if (stored === undefined) {
-    throw new Error(`extent page ${hash.toHex()} is named, but isn't stored`);
+    // Without its hash, which stays out of logs, as a chunk's does.
+    throw new Error("an extent page is named, but isn't stored");
   }
   return pageOf(stored.extents);
 }

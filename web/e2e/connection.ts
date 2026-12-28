@@ -2,10 +2,15 @@ import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { expect, type Page } from "@playwright/test";
 import { ClientMessageSchema, Code, ServerMessageSchema } from "../src/gen/flarefs/v1/flarefs_pb";
 
-/** Puts the page's Session through the test, and returns what drops its connection, as a network failure would. */
-export async function droppable(page: Page): Promise<() => Promise<void>> {
+/**
+ * Puts the page's Session through the test, and returns what drops its
+ * connection, as a network failure would. Calls `opened` for each Session the
+ * page opens.
+ */
+export async function droppable(page: Page, opened?: () => void): Promise<() => Promise<void>> {
   let drop = (): Promise<void> => Promise.reject(new Error("there's no connection to drop"));
   await page.routeWebSocket(/\/session$/, (ws) => {
+    opened?.();
     const server = ws.connectToServer();
     drop = async () => {
       // Anything but 1000, as a connection that fails has.

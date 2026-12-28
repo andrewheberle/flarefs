@@ -122,7 +122,9 @@ type HTTPFetcher struct {
 	backoff time.Duration
 }
 
-// Fetch implements Fetcher. It doesn't check the hash: Store does.
+// Fetch implements Fetcher. It doesn't check the hash: Store does. Its
+// errors, and Upload's, never hold the hash: they reach logs and traces,
+// where it would confirm a known file.
 func (f HTTPFetcher) Fetch(ctx context.Context, hash [32]byte) (b []byte, err error) {
 	ctx, span := tracing.Start(ctx, "chunk GET")
 	defer tracing.End(span, &err)
@@ -139,13 +141,11 @@ func (f HTTPFetcher) Fetch(ctx context.Context, hash [32]byte) (b []byte, err er
 	case a.code == http.StatusOK:
 		return a.body, nil
 	case a.code == http.StatusNotFound:
-		return nil, fmt.Errorf("%x: %w", hash, ErrNoChunk)
+		return nil, fmt.Errorf("fetching a chunk: %w", ErrNoChunk)
 	case a.corrupt:
-		// No hash: the error may reach a log, and a hash would confirm a
-		// known file.
 		return nil, fmt.Errorf("fetching a chunk: %w", ErrCorruptChunk)
 	default:
-		return nil, fmt.Errorf("fetching chunk %x: %s", hash, a.status)
+		return nil, fmt.Errorf("fetching a chunk: %s", a.status)
 	}
 }
 
@@ -165,14 +165,15 @@ func (f HTTPFetcher) Upload(ctx context.Context, hash [32]byte, chunk []byte) (e
 		span.SetAttributes(attribute.Int("http.response.status_code", a.code))
 	}
 	if a.code != http.StatusOK && a.code != http.StatusCreated {
-		return fmt.Errorf("uploading chunk %x: %s", hash, a.status)
+		return fmt.Errorf("uploading a chunk: %s", a.status)
 	}
 	return nil
 }
 
 // answer is a response that was read whole.
 type answer struct {
-	code   int
+	code int
+	// status is the code with its standard name, for error text.
 	status string
 	// corrupt says the server marked the chunk as one that failed its
 	// integrity check.
@@ -275,11 +276,6 @@ func (f HTTPFetcher) logRetry(ctx context.Context, method string, cause error) {
 	if f.Logger == nil {
 		return
 	}
-	// net/http's error names the URL, which holds the chunk's hash.
-	var withURL *url.Error
-	if errors.As(cause, &withURL) {
-		cause = withURL.Err
-	}
 	f.Logger.DebugContext(ctx, RetryMessage, slog.String("direction", direction(method)), logattr.Local("cause", cause))
 }
 
@@ -332,12 +328,13 @@ func (f HTTPFetcher) try(ctx context.Context, method string, hash [32]byte, body
 		}
 	}()
 
-	u := *f.Server
-	u.Path = "/v1/volumes/" + url.PathEscape(f.Volume) + "/chunks/" + hex.EncodeToString(hash[:])
-	req, err := http.NewRequestWithContext(ctx, method, u.String(), nil)
+	// The path comes after, as an error here names the URL, and with it the
+	// chunk's hash.
+	req, err := http.NewRequestWithContext(ctx, method, f.Server.String(), nil)
 	if err != nil {
 		return answer{}, fmt.Errorf("building the request: %w", err)
 	}
+	req.URL.Path = "/v1/volumes/" + url.PathEscape(f.Volume) + "/chunks/" + hex.EncodeToString(hash[:])
 	if len(body) > 0 {
 		// The transport reads more of the body once it has sent what it
 		// read before.
@@ -386,13 +383,11 @@ func (f HTTPFetcher) try(ctx context.Context, method string, hash [32]byte, body
 // send makes the request with conns and reads the answer, calling progress
 // as it sends and receives. See try, which may stop waiting for it.
 func send(req *http.Request, conns *http.Transport, progress func()) (answer, error) {
-	client := &http.Client{
-		Transport: conns,
-		// The server never redirects these, and following one could take the
-		// credentials, which net/http copies, off https or to another host.
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	resp, err := client.Do(req)
+	// Not through an http.Client, whose errors name the URL, and with it the
+	// chunk's hash, and which follows redirects. The server never redirects
+	// these, and following one could take the credentials off https or to
+	// another host.
+	resp, err := conns.RoundTrip(req)
 	if err != nil {
 		return answer{}, err //nolint:wrapcheck // do says what failed.
 	}
@@ -401,7 +396,7 @@ func send(req *http.Request, conns *http.Transport, progress func()) (answer, er
 	if span := trace.SpanFromContext(req.Context()); span.IsRecording() {
 		setRay(span, resp.Header.Get("CF-Ray"))
 	}
-	a := answer{code: resp.StatusCode, status: resp.Status}
+	a := answer{code: resp.StatusCode, status: statusText(resp.StatusCode)}
 	a.corrupt = a.code == http.StatusInternalServerError && resp.Header.Get(chunkStatusHeader) == "corrupt"
 	received := progressReader{resp.Body, progress}
 	if req.Method == http.MethodGet && a.code == http.StatusOK {
@@ -420,6 +415,17 @@ func send(req *http.Request, conns *http.Transport, progress func()) (answer, er
 		return answer{}, fmt.Errorf("reading the answer: %w", err)
 	}
 	return a, nil
+}
+
+// statusText returns a status code with its standard name. The response's
+// own text comes from the server or a proxy, which could quote the URL, and
+// with it the chunk's hash.
+func statusText(code int) string {
+	name := http.StatusText(code)
+	if name == "" {
+		return fmt.Sprintf("status %d", code)
+	}
+	return fmt.Sprintf("%d %s", code, name)
 }
 
 // maxProgressRead is the most a progressReader reads at once. Over HTTP/2 the
