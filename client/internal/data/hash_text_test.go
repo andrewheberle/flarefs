@@ -77,6 +77,13 @@ func TestFailuresNameNoChunk(t *testing.T) {
 			defer cancel()
 			return read(ctx, f, s)
 		}, context.DeadlineExceeded.Error(), false},
+		{"a wait for other transfers that the unmount ends", drop, func(ctx context.Context, f HTTPFetcher, s *Store) error {
+			for range MaxTransfers {
+				s.slots <- struct{}{}
+			}
+			time.AfterFunc(20*time.Millisecond, s.end)
+			return read(ctx, f, s)
+		}, "waiting to fetch a chunk", false},
 		{"a cached chunk that can't be read", drop, func(ctx context.Context, f HTTPFetcher, s *Store) error {
 			if err := s.Put(e.Hash, b); err != nil {
 				return err
