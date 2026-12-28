@@ -57,7 +57,7 @@ describe("reading an image's size", () => {
     { name: "progressive", bytes: [0xff, 0xd8, ...segment(0xc2, FRAME)] },
     // A thumbnail in the camera's details has a frame header of its own.
     { name: "with a thumbnail first", bytes: [0xff, 0xd8, ...segment(0xe1, [0xff, 0xd8, ...segment(0xc0, [8, 0, 1, 0, 1, 1, 1, 0x11, 0])]), ...segment(0xc0, FRAME)] },
-    { name: "with a table, fill and stray bytes first", bytes: [0xff, 0xd8, ...segment(0xc4, [0, 1, 2]), 0x00, 0x12, 0xff, 0xff, ...segment(0xc0, FRAME)] },
+    { name: "with a table, fill and stray bytes first", bytes: [0xff, 0xd8, ...segment(0xc4, [0, 1, 2]), 0x00, 0x12, 0xff, 0x00, 0xff, 0xff, ...segment(0xc0, FRAME)] },
   ])("reads a JPEG $name", ({ bytes }) => {
     expect(imageSize(new Uint8Array(bytes), "image/jpeg")).toEqual({ width: 300, height: 200 });
   });
@@ -66,9 +66,32 @@ describe("reading an image's size", () => {
     { name: "that ends before its frame header", bytes: [0xff, 0xd8, ...segment(0xe0, [1, 2, 3])] },
     { name: "whose pixels come before its frame header", bytes: [0xff, 0xd8, ...segment(0xda, [0]), ...segment(0xc0, FRAME)] },
     { name: "whose frame header has the wrong length", bytes: [0xff, 0xd8, ...segment(0xc0, [...FRAME, 0])] },
+    { name: "with a segment too short to be one", bytes: [0xff, 0xd8, 0xff, 0xe0, 0, 1, ...segment(0xc0, FRAME)] },
     { name: "of no height", bytes: [0xff, 0xd8, ...segment(0xc0, [8, 0, 0, ...FRAME.slice(3)])] },
   ])("refuses a JPEG $name", ({ bytes }) => {
     expect(imageSize(new Uint8Array(bytes), "image/jpeg")).toBeNull();
+  });
+
+  /** `head`, a file's first bytes in base64, with `value` at `at`. */
+  function changed(head: string, at: number, value: number): Uint8Array {
+    const bytes = Uint8Array.fromBase64(head);
+    bytes[at] = value;
+    return bytes;
+  }
+
+  const PNG = "iVBORw0KGgoAAAANSUhEUgAAASwAAADIAQMAAABoEU4WAAAAA1BMVEX/AAAZ4gk3";
+  const LOSSY = "UklGRt4AAABXRUJQVlA4INIAAACwEACdASosAcgAP5nM42s5Mi6pICgDIDMJaW7h";
+  const LOSSLESS = "UklGRiQAAABXRUJQVlA4TBcAAAAvK8ExAAcQ/Y/+BwAU6f9/iuh/6v/XAAA=";
+
+  it.each([
+    { name: "a PNG whose first chunk isn't its header", type: "image/png", bytes: changed(PNG, 12, 0x4a) },
+    { name: "a PNG of an unknown colour type", type: "image/png", bytes: changed(PNG, 25, 1) },
+    { name: "a PNG of a depth its colour type can't have", type: "image/png", bytes: changed(PNG, 24, 3) },
+    { name: "a lossy WebP without its start code", type: "image/webp", bytes: changed(LOSSY, 23, 0) },
+    { name: "a lossless WebP without its signature", type: "image/webp", bytes: changed(LOSSLESS, 20, 0) },
+    { name: "a WebP of an unknown first chunk", type: "image/webp", bytes: changed(LOSSY, 15, 0x58 + 1) },
+  ] as const)("refuses $name", ({ type, bytes }) => {
+    expect(imageSize(bytes, type)).toBeNull();
   });
 
   /** A GIF's screen of 10 by 400, without a palette. */

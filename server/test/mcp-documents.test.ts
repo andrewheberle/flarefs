@@ -776,6 +776,13 @@ describe("telling documents apart", () => {
     { name: "a main type after a comment that never ends", xml: `<Types><!-- <Override ContentType="${WORD}"/></Types>`, want: archive },
     { name: "a main type in a file with a document type", xml: `<!DOCTYPE Types><Types><Override ContentType="${WORD}"/></Types>`, want: archive },
     { name: "a tag that isn't XML", xml: `<Types><Override ContentType="${WORD}"/><Override ContentType=x/></Types>`, want: archive },
+    { name: "an element that never ends", xml: `<Types><Override ContentType="${WORD}"/>`, want: archive },
+    { name: "an end tag of another element", xml: `<Types><Override ContentType="${WORD}"/></Type>`, want: archive },
+    { name: "a reference to a character XML doesn't allow", xml: `<Types><Override ContentType="&#11;${WORD}"/></Types>`, want: archive },
+    { name: "a reference past the last character", xml: `<Types><Override ContentType="${WORD}"/><Override ContentType="&#1114112;"/></Types>`, want: archive },
+    { name: "an entity XML doesn't define", xml: `<Types><Override ContentType="${WORD}"/><Override ContentType="&x;"/></Types>`, want: archive },
+    { name: "a reference with a capital X", xml: `<Types><Override ContentType="${WORD.replace("+", "&#X2B;")}"/></Types>`, want: archive },
+    { name: "a main type with references", xml: `<Types><Override ContentType="${WORD.replace("+", "&#x2B;").replace("d", "&#100;")}"/><Default ContentType="a&amp;b"/></Types>`, want: word },
     { name: "one main type twice", xml: `<Types><Default Extension="xml" ContentType="${WORD}"/><Override PartName="/a.xml" ContentType="${WORD}"/></Types>`, want: word },
     {
       name: "one main type, with a prefix, a declaration, spaces and an end tag",

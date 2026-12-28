@@ -241,7 +241,7 @@ async function identifyPackage(
 /** A start tag, up to the end of its name. */
 const START_TAG = /<([^\s<>/=!?"']+)/y;
 /** An end tag, whole. */
-const END_TAG = /<\/[^<>]*>/y;
+const END_TAG = /<\/([^\s<>]+)\s*>/y;
 /** An attribute, with its value in either kind of quote. */
 const ATTRIBUTE = /\s+([^\s<>/="']+)\s*=\s*(?:"([^"<]*)"|'([^'<]*)')/y;
 /** The end of a start tag, or of an empty element's. */
@@ -264,6 +264,8 @@ function matchAt(pattern: RegExp, text: string, at: number): RegExpExecArray | n
  */
 function contentTypes(xml: string): ReadonlySet<string> | null {
   const types = new Set<string>();
+  // The names of the elements that haven't ended yet.
+  const open: string[] = [];
   let at = xml.indexOf("<");
   while (at >= 0) {
     const skipped = SKIPPED.find((s) => xml.startsWith(s.start, at));
@@ -277,6 +279,9 @@ function contentTypes(xml: string): ReadonlySet<string> | null {
     }
     const endTag = matchAt(END_TAG, xml, at);
     if (endTag !== null) {
+      if (open.pop() !== endTag[1]) {
+        return null;
+      }
       at = xml.indexOf("<", at + endTag[0].length);
       continue;
     }
@@ -286,20 +291,28 @@ function contentTypes(xml: string): ReadonlySet<string> | null {
     }
     at += tag[0].length;
     // Without its namespace's prefix, if it has one.
-    const name = tag[1]?.split(":").at(-1);
+    const fullName = tag[1] ?? "";
+    const name = fullName.split(":").at(-1);
     for (let attribute = matchAt(ATTRIBUTE, xml, at); attribute !== null; attribute = matchAt(ATTRIBUTE, xml, at)) {
       at += attribute[0].length;
       if (attribute[1] === "ContentType" && (name === "Default" || name === "Override")) {
-        types.add(unescapeXml(attribute[2] ?? attribute[3] ?? "").trim().toLowerCase());
+        const type = unescapeXml(attribute[2] ?? attribute[3] ?? "");
+        if (type === null) {
+          return null;
+        }
+        types.add(type.trim().toLowerCase());
       }
     }
     const close = matchAt(TAG_CLOSE, xml, at);
     if (close === null) {
       return null;
     }
+    if (!close[0].endsWith("/>")) {
+      open.push(fullName);
+    }
     at = xml.indexOf("<", at + close[0].length);
   }
-  return types;
+  return open.length === 0 ? types : null;
 }
 
 /** The parts of XML that hold no elements, by how each starts and ends. */
@@ -317,13 +330,25 @@ const XML_ENTITIES: ReadonlyMap<string, string> = new Map([
   ["apos", "'"],
 ]);
 
-/** Text of XML with its character references and the five entities XML defines replaced by what they stand for. */
-function unescapeXml(text: string): string {
-  return text.replace(/&(?:#x([0-9a-f]+)|#([0-9]+)|([a-z]{2,4}));/gi, (whole, hex?: string, decimal?: string, name?: string) => {
-    if (name !== undefined) {
-      return XML_ENTITIES.get(name) ?? whole;
-    }
+/** The characters XML allows, which a reference must name one of. */
+const XML_CHARACTER = /^[\t\n\r\u{20}-\u{d7ff}\u{e000}-\u{fffd}\u{10000}-\u{10ffff}]$/u;
+
+/**
+ * Replaces the character references and the five entities XML defines in
+ * `text` by what they stand for.
+ *
+ * @returns the text, or `null` if an `&` in it starts neither.
+ */
+function unescapeXml(text: string): string | null {
+  const invalid: string[] = [];
+  const plain = text.replace(/&(?:#x([0-9a-fA-F]+);|#([0-9]+);|([a-z]+);)?/g, (whole, hex?: string, decimal?: string, name?: string) => {
     const point = hex !== undefined ? Number.parseInt(hex, 16) : Number(decimal);
-    return point <= 0x10ffff ? String.fromCodePoint(point) : whole;
+    const character = name !== undefined ? XML_ENTITIES.get(name) : point <= 0x10ffff ? String.fromCodePoint(point) : undefined;
+    if (character === undefined || !XML_CHARACTER.test(character)) {
+      invalid.push(whole);
+      return "";
+    }
+    return character;
   });
+  return invalid.length === 0 ? plain : null;
 }
