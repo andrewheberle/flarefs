@@ -21,11 +21,14 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/andrewheberle/flarefs/client/internal/printable"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
+	"golang.org/x/text/unicode/norm"
 )
 
 // loginPath is where a FlareFS server says which OAuth server and client ID
@@ -153,39 +156,59 @@ func checkSameOrigin(server *url.URL, raw string) error {
 // it. The names of this machine count as one, as a local server is told of
 // only one of them.
 func sameOrigin(server, u *url.URL) bool {
-	if server.Scheme != u.Scheme || portOf(server) != portOf(u) {
+	named, ok := asciiHost(server.Hostname())
+	if !ok || server.Scheme != u.Scheme || portOf(server) != portOf(u) {
 		return false
 	}
-	named, given := asciiHost(server), strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	// A server gives its name in ASCII. Only what the user wrote is encoded, as
+	// the browser and net/http could each make another name of the rest.
+	given := u.Hostname()
+	if !isASCII(given) {
+		return false
+	}
+	given = plainHost(given)
 	return named == given || isLoopback(named) && isLoopback(given)
 }
 
 // portOf returns u's port, or its scheme's if it names none.
-func portOf(u *url.URL) string {
-	if port := u.Port(); port != "" {
+func portOf(u *url.URL) int {
+	// url.Parse allows only digits.
+	if port, err := strconv.Atoi(u.Port()); err == nil {
 		return port
 	}
 	if u.Scheme == "https" {
-		return "443"
+		return 443
 	}
-	return "80"
+	return 80
 }
 
-// asciiHost returns the host name in u as the server knows it: in lower case,
-// without a final dot, and as a request for u names it if it isn't ASCII
-// (xn--...).
-func asciiHost(u *url.URL) string {
-	host := u.Hostname()
-	if strings.ContainsFunc(host, func(r rune) bool { return r > '~' }) {
-		// net/http encodes the name, and only shows it in what it sends.
+// plainHost returns host in lower case, without a final dot.
+func plainHost(host string) string { return strings.TrimSuffix(strings.ToLower(host), ".") }
+
+func isASCII(s string) bool {
+	return !strings.ContainsFunc(s, func(r rune) bool { return r > unicode.MaxASCII })
+}
+
+// asciiHost returns the host name the user wrote as its server knows it: as
+// plainHost does, and encoded (xn--...) if it isn't ASCII. It reports false for
+// one that can't be.
+func asciiHost(host string) (string, bool) {
+	if !isASCII(host) {
+		// Lower case as names have it. strings.ToLower would make this one
+		// letter a plain i, which is another name.
+		host = norm.NFKC.String(strings.ToLower(strings.ReplaceAll(host, "\u0130", "i\u0307")))
+		// net/http has the encoding, and only shows it in what it sends.
 		var sent bytes.Buffer
-		if (&http.Request{Method: http.MethodGet, URL: &url.URL{Scheme: u.Scheme, Host: host}}).Write(&sent) == nil {
-			if r, err := http.ReadRequest(bufio.NewReader(&sent)); err == nil {
-				host = r.Host
-			}
+		if err := (&http.Request{Method: http.MethodGet, URL: &url.URL{Scheme: "https", Host: host}}).Write(&sent); err != nil {
+			return "", false
 		}
+		r, err := http.ReadRequest(bufio.NewReader(&sent))
+		if err != nil {
+			return "", false
+		}
+		host = r.Host
 	}
-	return strings.TrimSuffix(strings.ToLower(host), ".")
+	return plainHost(host), true
 }
 
 // isLoopback reports whether host is localhost or a loopback IP address,

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -73,6 +74,16 @@ func TestOutsideTextIsMadePrintable(t *testing.T) {
 			o.each([]string{nasty}, backup.Entry{}, backup.Created, &session.RefusalError{Code: flarefsv1.Code_CODE_EXISTS, Detail: nasty})
 			return o.flush()
 		}, 2, 1},
+		{"a file whose name a restore couldn't use", func(out io.Writer) error {
+			o := newRestoreOutput(restoreConfig{}, io.Discard, out)
+			o.each([]string{nasty}, backup.Entry{}, backup.Created, fmt.Errorf("this machine can't have it: %w", &fs.PathError{Op: "lstat", Path: nasty, Err: errors.New("too long")}))
+			return o.flush()
+		}, 2, 1},
+		{"a file of a Backup that can't be read", func(out io.Writer) error {
+			err := fmt.Errorf("deleting it: %w", &os.LinkError{Op: "rename", Old: nasty, New: "/tmp/" + nasty, Err: errors.New("no")})
+			printError(out, errors.Join(err, fmt.Errorf("reading it: %w", &fs.PathError{Op: "open", Path: "snapshots/" + nasty, Err: errors.New("no")})))
+			return nil
+		}, 3, 2},
 		{"backup verify", func(out io.Writer) error {
 			return errors.Join(printProblem(out, backup.Problem{Snapshot: nasty, Text: nasty}), printVerified(out, nasty, backupVerifyConfig{}, backup.Verified{}))
 		}, 3, 2},

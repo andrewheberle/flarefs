@@ -50,7 +50,7 @@ func main() {
 // printError prints the error a command ended with, which may quote the server,
 // a Backup or a bucket.
 func printError(w io.Writer, err error) {
-	_, _ = fmt.Fprintf(w, "flarefs: %s\n", printable.Lines(err.Error()))
+	_, _ = fmt.Fprintf(w, "flarefs: %s\n", printable.Error(err))
 }
 
 // environment is what the commands take from the process, so tests can

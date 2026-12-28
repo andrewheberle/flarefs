@@ -150,6 +150,10 @@ func TestDiscoverKeepsToTheServer(t *testing.T) {
 		{name: "with a final dot", server: real + ".", origin: real},
 		{name: "with a final dot at both", server: real + ".", origin: real + "."},
 		{name: "in another alphabet", server: "https://B\u00fccher.example", origin: "https://xn--bcher-kva.example"},
+		{name: "in another alphabet, in capitals", server: "https://B\u00dcCHER.example", origin: "https://xn--bcher-kva.example"},
+		{name: "a port with a zero before it", server: "http://127.0.0.1:08787", origin: "http://127.0.0.1:8787"},
+		{name: "an issuer that only looks the same in lower case", server: "https://i.example", origin: "https://\u0130.example", want: "the issuer"},
+		{name: "a name that only looks the same in lower case", server: "https://\u0130.example", origin: "https://i.example", want: "the issuer"},
 		{name: "another name for this machine", server: "http://localhost:8787", origin: "http://127.0.0.1:8787"},
 		{name: "this machine over IPv6", server: "http://[::1]:8787", origin: "http://127.0.0.1:8787"},
 		{name: "another port of this machine", server: "http://localhost:8787", origin: "http://127.0.0.1:9999", want: "the issuer"},
@@ -190,7 +194,7 @@ func TestDiscoverKeepsToTheServer(t *testing.T) {
 				t.Errorf("Discover = %v, want an error saying %q", err, tt.want)
 			}
 			for _, asked := range s.asked {
-				if !strings.HasPrefix(asked, tt.server+"/") {
+				if !strings.HasPrefix(asked, u.String()+"/") {
 					t.Errorf("it asked %s", asked)
 				}
 			}
