@@ -310,8 +310,12 @@ cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 sha256sum --ignore-missing -c checksums.txt
 
-gh attestation verify <file> --repo andrewheberle/flarefs
+gh attestation verify <file> --repo andrewheberle/flarefs \
+  --signer-workflow andrewheberle/flarefs/.github/workflows/release.yml \
+  --source-ref refs/tags/v<version>
 ```
+
+The cosign and GitHub CLI commands both name the release workflow and the version's tag, so a file that another workflow or another version's release made fails the check. `checksums.txt` itself is signed but not attested, so check it with cosign.
 
 The container image is signed and attested by its digest:
 
@@ -319,8 +323,12 @@ The container image is signed and attested by its digest:
 cosign verify ghcr.io/andrewheberle/flarefs:v<version> \
   --certificate-identity "https://github.com/andrewheberle/flarefs/.github/workflows/release.yml@refs/tags/v<version>" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
-gh attestation verify oci://ghcr.io/andrewheberle/flarefs:v<version> --repo andrewheberle/flarefs
+gh attestation verify oci://ghcr.io/andrewheberle/flarefs:v<version> --repo andrewheberle/flarefs \
+  --signer-workflow andrewheberle/flarefs/.github/workflows/release.yml \
+  --source-ref refs/tags/v<version>
 ```
+
+Both print the digest they checked: cosign as `docker-manifest-digest`, and `gh`, in a terminal, on its first line. To run the image you checked, pin that digest, as [docs/operating.md](docs/operating.md#scheduling-backups) shows.
 
 Each archive has an SBOM beside it, as `<archive>.sbom.json`. To report a vulnerability, see [SECURITY.md](SECURITY.md).
 

@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { ComponentChildren, JSX } from "preact";
+import { reasonFor } from "./fault";
 import { useFocusLost } from "./focus";
 import { Folder, type FolderState } from "./folder";
 import { Kind, type Entry } from "./gen/flarefs/v1/flarefs_pb";
@@ -416,7 +417,7 @@ function pickerNote(state: FolderState): string {
     case "missing":
       return "This folder has been moved or deleted.";
     case "failed":
-      return `Couldn't list this folder: ${state.error}`;
+      return `This folder couldn't be listed. ${reasonFor(state.fault, "listing a folder")}.`;
     default: {
       const unhandled: never = state;
       throw new Error(`unhandled state ${JSON.stringify(unhandled)}`);

@@ -2,13 +2,16 @@ name: Client
 
 # Formats, vets, lints, tests and builds client/ on Linux and Windows,
 # checks that client/internal/gen matches proto/, makes a GoReleaser
-# snapshot of the release, and tests the scripts that release.yml checks a
-# release with (.github/scripts). It runs on every pull request, so
+# snapshot of the release, and tests CI's own scripts (.github/scripts),
+# which release.yml checks a release with and changes.yml picks the checks
+# with. It runs on every pull request, so
 # client-ok can be a required check: ADR 0008 needs one before the toolchain
 # line in client/go.mod lands.
 #
-# A pull request that changes only docs and skills skips every job but
-# client-ok, which passes on the skips (changes.yml).
+# A pull request that changes nothing these jobs check, such as only docs,
+# skips every job but client-ok, which passes on the skips (changes.yml). The
+# release's own pull request skips them too, and client-ok passes only if
+# main's own checks on the commit it's based on did.
 on:
   pull_request:
   push:
@@ -44,13 +47,18 @@ jobs:
   changes:
     name: changes
     uses: ./.github/workflows/changes.yml
+    with:
+      wait-for-main: true
     permissions:
+      # For the job that waits for main's checks.
+      actions: read
+      contents: read
       pull-requests: read
 
   lint:
     name: lint (${{ matrix.os }})
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.client == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -91,7 +99,7 @@ jobs:
   test:
     name: test (${{ matrix.os }})
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.client == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -122,7 +130,7 @@ jobs:
   build:
     name: build
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.client == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -155,7 +163,7 @@ jobs:
   goreleaser:
     name: goreleaser snapshot
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.client == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -171,8 +179,9 @@ jobs:
         with:
           go-version-file: client/go.mod
           cache-dependency-path: client/go.sum
-      # release.yml checks a release's commit and files with these.
-      - name: The release's checks
+      # release.yml checks a release's commit and files with these, and
+      # changes.yml decides which checks run.
+      - name: CI's scripts
         run: python3 -m unittest discover -v .github/scripts
       - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
       # GoReleaser builds the container image with buildx.
@@ -329,7 +338,7 @@ jobs:
   generated:
     name: generated code
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.client == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -363,13 +372,10 @@ jobs:
   integration:
     name: integration
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.client == 'true'
     # Mounts a Volume from wrangler dev through a fault-injecting proxy
     # (client/internal/integration). integration-windows runs the tests on
-    # Windows: those that build on both systems, and Windows' own. This
-    # job then runs the scenario suite (client/internal/scenario), which
-    # fails if an action's server calls differ from its budget, and uploads
-    # the results.
+    # Windows: those that build on both systems, and Windows' own.
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
@@ -409,8 +415,42 @@ jobs:
       - name: Integration tests
         working-directory: client
         run: go test -tags integration -count=1 -v ./internal/integration/
+
+  scenarios:
+    name: scenarios
+    needs: changes
+    if: needs.changes.outputs.client == 'true'
+    # Runs the scenario suite (client/internal/scenario) against mounts from
+    # wrangler dev, which fails if an action's server calls differ from its
+    # budget, and uploads the results. It's a job of its own, beside the
+    # integration tests, so that neither waits for the other (#885).
+    # integration-windows runs it on Windows.
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: server/.node-version
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: client/go.mod
+          cache-dependency-path: client/go.sum
+      - name: Install FUSE
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fuse3
+      - name: Install the server
+        working-directory: server
+        run: npm ci
       - name: Scenarios
-        # The suite takes just under go test's default timeout of 10 minutes.
+        # A slow run could reach go test's default timeout of 10 minutes.
         working-directory: client
         env:
           FLAREFS_BENCH_RESULTS: ${{ runner.temp }}/scenarios-linux.json
@@ -426,7 +466,7 @@ jobs:
   integration-windows:
     name: integration (windows, ${{ matrix.tests }})
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.client == 'true'
     # Mounts a Volume from wrangler dev with WinFsp (client/internal/
     # integration), in three parallel jobs: every test that builds on
     # Windows with only the integration tag, but those the mounts job skips
@@ -565,13 +605,13 @@ jobs:
 
   scenarios-compare:
     name: scenarios (compare)
-    needs: [changes, integration, integration-windows]
+    needs: [changes, integration, scenarios, integration-windows]
     # Judges a pull request's scenario times against main's last 10 runs,
     # at the top of the job summary (#390, #576), and uploads the comment
     # for scenarios-comment to post. It reports and doesn't gate: client-ok
     # doesn't need it, and the counts' budgets already fail a check. It
     # builds the pull request's code, so it can only read.
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.code == 'true' }}
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.client == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -646,7 +686,7 @@ jobs:
 
   scenarios-record:
     name: scenarios (record)
-    needs: [changes, integration, integration-windows]
+    needs: [changes, integration, scenarios, integration-windows]
     # Records main's scenario times on bench-data, which Workers Builds
     # deploys as the dashboard at https://flarefs-bench.hebswebdesign.workers.dev/
     # (#390), and judges them against main's 10 runs before, in the job
@@ -680,7 +720,7 @@ jobs:
   posix:
     name: posix
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.client == 'true'
     # Runs stress-ng and pjdfstest against a mount from wrangler dev
     # (TestStressNG and TestPjdfstest, the posix tag), for the races and
     # POSIX errors the integration tests' single calls miss. It reports and
@@ -808,7 +848,7 @@ jobs:
   posix-windows:
     name: posix (windows)
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.client == 'true'
     # Runs WinFsp's winfsp-tests against a mount from wrangler dev
     # (TestWinfspTests, the posix tag), in --external mode, as the posix job
     # runs stress-ng and pjdfstest on Linux. It reports and doesn't gate:
@@ -933,20 +973,30 @@ jobs:
       - msi-test
       - generated
       - integration
+      - scenarios
       - integration-windows
     runs-on: ubuntu-latest
     permissions: {}
     steps:
-      - name: Every client job passed, or the pull request changes only docs and skills
+      - name: Every client job passed, or the pull request needs none of them
         env:
           CHANGES: ${{ needs.changes.result }}
-          CODE: ${{ needs.changes.outputs.code }}
+          RELEASE: ${{ needs.changes.outputs.release }}
+          MAIN: ${{ needs.changes.outputs.main }}
+          RUN: ${{ needs.changes.outputs.client }}
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
           echo "Results: $RESULTS"
-          [ "$CHANGES" = success ] || exit 1
-          if [ "$CODE" = false ]; then
-            echo "Only docs and skills changed: the client checks were skipped."
+          if [ "$CHANGES" != success ]; then
+            [ -z "$MAIN" ] || echo "::error title=main's checks::$MAIN"
+            exit 1
+          fi
+          if [ "$RELEASE" = true ] && [ -z "$MAIN" ]; then
+            echo "Only the release's files changed, but nothing waited for main's checks."
+            exit 1
+          fi
+          if [ "$RUN" = false ]; then
+            echo "The client checks were skipped: ${MAIN:-nothing they check changed.}"
             exit 0
           fi
           for result in $RESULTS; do

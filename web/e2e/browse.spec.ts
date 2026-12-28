@@ -1,7 +1,8 @@
-import { expect, request, test, type Locator, type Page } from "@playwright/test";
+import { expect, request, test, type Locator, type Page, type Route } from "@playwright/test";
 import { announcements } from "./announced";
-import { droppable, slowReplies, stayDown, troubleReading } from "./connection";
+import { droppable, slowReplies, stayDown, troubleListing, troubleReading } from "./connection";
 import { expectHeadingFocused, pressOn } from "./keyboard";
+import { Code } from "../src/gen/flarefs/v1/flarefs_pb";
 import { Writer, writerKey } from "./writer";
 
 /** The native hostname, where the writer uploads chunks with a service account's key. */
@@ -428,7 +429,7 @@ test("every page has one level-one heading, while it loads and when it can't", a
   await expect(page.getByText("Loading…")).toBeVisible();
   await expect(heading).toHaveText("Your Volumes");
   answer();
-  await expect(page.getByRole("alert")).toContainText("Couldn't load your Volumes");
+  await expect(page.getByRole("alert")).toContainText("Your Volumes couldn't be loaded");
   await expect(heading).toHaveText("Your Volumes");
   // A Volume whose label isn't known yet.
   await page.goto("/v/dev/");
@@ -626,7 +627,7 @@ test("the number selected is said again when a folder that couldn't be read come
   await page.getByRole("checkbox", { name: "Select Inner" }).check();
   await expect(status(page, "1 selected")).toBeVisible();
   await trouble.drop();
-  await expect(page.getByRole("alert")).toContainText("Couldn't list this folder");
+  await expect(page.getByRole("alert")).toContainText("This folder couldn't be listed");
   await expect(status(page, "1 selected")).toHaveCount(0);
   const before = (await announced()).length;
   await trouble.drop();
@@ -673,4 +674,127 @@ test("the number selected is a status message, said once when everything is sele
   const toolbar = await page.getByRole("toolbar").boundingBox();
   expect(await newFolder.boundingBox()).toEqual(before);
   expect(before?.x).toBe(toolbar?.x);
+});
+
+/** The ways a request to the Worker fails, and what the page then says of it. */
+const FAILURES: readonly { readonly name: string; readonly fail: (route: Route) => Promise<void>; readonly reason: string }[] = [
+  { name: "a 500", fail: (route) => route.fulfill({ status: 500, body: "secret detail" }), reason: "Error 500" },
+  { name: "no answer", fail: (route) => route.abort(), reason: "No answer" },
+];
+
+/** Notes on the page that it's this load of it, and returns what says whether it still is. */
+async function sameLoad(page: Page): Promise<() => Promise<boolean>> {
+  await page.evaluate(() => Reflect.set(window, "sameLoad", true));
+  return () => page.evaluate(() => Reflect.get(window, "sameLoad") === true);
+}
+
+for (const { name, fail, reason } of FAILURES) {
+  test(`after ${name}, the start page says so in plain words, and Try again loads the Volumes`, async ({ page }) => {
+    const announced = await announcements(page);
+    await signIn(page);
+    await page.route(/\/api\/volumes$/, fail, { times: 2 });
+    await page.goto("/");
+    const message = "Your Volumes couldn't be loaded. Try again in a minute.";
+    await expect(page.getByRole("alert")).toHaveText(message);
+    await expect(page.locator("main")).toHaveText(`Your Volumes${message}Try again${reason}, loading the Volumes`);
+    const stillHere = await sameLoad(page);
+
+    // Failing again says it again, and leaves the focus on the button.
+    const again = page.getByRole("button", { name: "Try again" });
+    await pressOn(page, again);
+    await expect.poll(announced).toEqual([message, message]);
+    await expect(again).toBeFocused();
+
+    // It says that it's loading meanwhile, and asks only once however often it's pressed.
+    const answer = await slowVolumes(page);
+    let asked = 0;
+    page.on("request", (request) => {
+      asked += request.url().endsWith("/api/volumes") ? 1 : 0;
+    });
+    await page.keyboard.press("Enter");
+    await expect(page.getByText("Loading…")).toBeVisible();
+    await expect(page.getByRole("alert")).toHaveCount(0);
+    await expect(page.getByText(reason)).toHaveCount(0);
+    await expect(again).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(status(page, "Loading…")).toBeVisible();
+    answer();
+    await expect(page.getByRole("link", { name: "FlareFS dev" })).toBeVisible();
+    await expect(again).toHaveCount(0);
+    await expectHeadingFocused(page, "Your Volumes");
+    expect(asked).toBe(1);
+    expect(await announced()).toEqual([message, message, "Loading…"]);
+    expect(await stillHere()).toBe(true);
+  });
+
+  test(`after ${name}, a folder says so in plain words, and Try again lists it`, async ({ context, page }) => {
+    const announced = await announcements(page);
+    // A listing goes over the Session, and asks the Worker only to renew the
+    // sign-in, which these make it do.
+    const release = await troubleListing(page, "Fails", [Code.SIGN_IN_EXPIRED, Code.SIGN_IN_EXPIRED, "held"]);
+    await page.route(/\/session\/renew$/, fail, { times: 2 });
+    await signIn(page);
+    const writerPage = await context.newPage();
+    await writerPage.goto("/");
+    const writer = await Writer.open(writerPage, "dev", NATIVE, await writerKey(NATIVE));
+    await writer.mkdir([`Try ${reason}`]);
+    await writer.mkdir([`Try ${reason}`, "Fails"]);
+    await writer.mkdir([`Try ${reason}`, "Fails", "Inner"]);
+    await page.goto(`/v/dev/Try ${reason}/Fails/`);
+    const message = "This folder couldn't be listed. Try again in a minute.";
+    await expect(page.getByRole("alert")).toHaveText(message);
+    await expect(page.locator(".trouble")).toHaveText(`${message}Try again${reason}, listing a folder`);
+    const stillHere = await sameLoad(page);
+
+    const again = page.getByRole("button", { name: "Try again" });
+    await pressOn(page, again);
+    await expect.poll(announced).toEqual([message, message]);
+    await expect(again).toBeFocused();
+
+    await page.keyboard.press("Enter");
+    await expect(page.getByText("Loading…")).toBeVisible();
+    await expect(page.getByRole("alert")).toHaveCount(0);
+    await expect(again).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(status(page, "Loading…")).toBeVisible();
+    await release();
+    await expect(page.getByRole("link", { name: "Inner", exact: true })).toBeVisible();
+    await expect(again).toHaveCount(0);
+    await expectHeadingFocused(page, "Fails");
+    expect(await announced()).toEqual([message, message, "Loading…"]);
+    expect(await stillHere()).toBe(true);
+  });
+
+  test(`after ${name}, a Volume that can't be opened says so in plain words, and opens by itself`, async ({ page }) => {
+    await signIn(page);
+    await page.route(/\/api\/volumes$/, fail, { times: 1 });
+    await page.goto("/v/dev/");
+    await expect(status(page, "Reconnecting…")).toHaveText("This Volume couldn't be opened. Reconnecting…");
+    await expect(page.getByText(`${reason}, connecting to a Volume`, { exact: true })).toBeVisible();
+    await expect(page.getByRole("toolbar")).toBeVisible();
+    await expect(page.getByText("connecting to a Volume")).toHaveCount(0);
+  });
+}
+
+test("a folder that couldn't be listed can't be tried again while the connection is down, and is once it's back", async ({ context, page }) => {
+  const trouble = await troubleReading(page, "Recovers too", "refused");
+  await signIn(page);
+  const writerPage = await context.newPage();
+  await writerPage.goto("/");
+  const writer = await Writer.open(writerPage, "dev", NATIVE, await writerKey(NATIVE));
+  await writer.mkdir(["Recovers too"]);
+  await page.goto("/v/dev/Recovers too/");
+  await expect(page.getByRole("toolbar")).toBeVisible();
+  await trouble.drop();
+  await expect(page.locator(".trouble")).toContainText("Refused (ACCESS_DENIED), listing a folder");
+  await expect(page.getByText("refused by the test")).toHaveCount(0);
+  const again = page.getByRole("button", { name: "Try again" });
+  const reconnect = await stayDown(page);
+  await trouble.drop();
+  await expect(again).toHaveAttribute("aria-disabled", "true");
+  await pressOn(page, again);
+  await expect(page.getByRole("alert")).toHaveText("This folder couldn't be listed. Try again in a minute.");
+  await reconnect();
+  await expect(page.locator("tbody tr")).toHaveText(["This folder is empty."]);
+  await expectHeadingFocused(page, "Recovers too");
 });
