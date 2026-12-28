@@ -126,7 +126,7 @@ func TestRunSeriesNamesMissingScenarios(t *testing.T) {
 		t.Fatal(err)
 	}
 	// sharing-violation runs on Windows only, so Linux doesn't miss it.
-	if s := stderr.String(); !strings.Contains(s, "scenarios that run on linux: create-rename-delete,") || strings.Contains(s, "sharing-violation") {
+	if s := stderr.String(); !strings.Contains(s, "scenarios that run on linux: ") || !strings.Contains(s, " create-rename-delete,") || strings.Contains(s, "sharing-violation") {
 		t.Errorf("stderr = %q", s)
 	}
 }

@@ -7,3 +7,8 @@ copy-in linux a missing_chunks 3
 copy-in linux a open 3
 copy-in linux a release 3
 copy-in linux a upload 177
+copy-in windows a commit 3
+copy-in windows a missing_chunks 3
+copy-in windows a open 3
+copy-in windows a release 3
+copy-in windows a upload 177
