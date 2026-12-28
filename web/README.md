@@ -12,7 +12,7 @@ The two chunkers are kept in step by `../client/internal/work/testdata/chunks.js
 
 ## Run it locally
 
-Needs Node 26 (`.node-version`), and `npm ci` in `../server` as well as here. The end-to-end tests are the quickest way to see it work:
+Needs Node 26 (`.node-version`), with npm 11.16 or later, which Node 26.3 and later come with, and `npm ci` in `../server` as well as here. The end-to-end tests are the quickest way to see it work:
 
 ```sh
 npm ci
