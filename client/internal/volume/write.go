@@ -1558,7 +1558,7 @@ func (f *FS) missingOf(ctx context.Context, pieces []work.Piece) ([]work.Piece, 
 		}
 		p, ok := byHash[h]
 		if !ok {
-			return nil, fmt.Errorf("the server listed chunk %x, which wasn't asked about", h)
+			return nil, errors.New("the server listed a missing chunk that wasn't asked about")
 		}
 		out = append(out, p)
 	}

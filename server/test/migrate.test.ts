@@ -294,7 +294,12 @@ describe("chunk migration", () => {
     expect(await rowOf(stub, altered.hash)).toEqual({ encrypted: 0, migrated: null });
     expect(await openSealed(stub, name, altered.hash)).toBeNull();
     expect(await openSealed(stub, name, good.hash)).toEqual(good.bytes);
-    expect(error).toHaveBeenCalledWith(expect.objectContaining({ message: "chunk migration", chunk: missing.hash }));
+    // Each by its keyed name, as its SHA-256 would confirm a known file.
+    const cipher = await chunkCipher(await stub.chunkKey());
+    for (const { hash } of [missing, altered]) {
+      expect(error).toHaveBeenCalledWith(expect.objectContaining({ message: "chunk migration", chunk: await cipher.name(hash) }));
+      expect(JSON.stringify([error.mock.calls, log.mock.calls])).not.toContain(hash);
+    }
     expect(log).toHaveBeenLastCalledWith(expect.objectContaining({ migrated: 1, failed: 2, remaining: 2 }));
   });
 

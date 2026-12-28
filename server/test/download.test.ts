@@ -280,13 +280,18 @@ describe("the download route", () => {
   });
 
   it("cuts a download short when a chunk is missing, and tells the Volume it's lost", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const file = await write(client, `broken-${crypto.randomUUID()}.bin`, [10, 10]);
     const missing = file.hashes[1] ?? "";
     await env.CHUNKS.delete(await sealedKeyOf(missing));
     const response = await web(fileUrl(file.id));
     expect(response.status).toBe(200);
     await expect(response.arrayBuffer()).rejects.toThrow();
+    // Without the hash, which would confirm a known file.
+    await vi.waitFor(() => {
+      expect(error).toHaveBeenCalledWith({ message: "streaming a download", volume: "dev", error: "chunk 2 of 2 is missing" });
+    });
+    expect(JSON.stringify(error.mock.calls)).not.toContain(missing);
     // Reported after the response, so it's awaited here (ADR 0030).
     const lost = (hash: string): Promise<boolean> =>
       runInDurableObject(env.VOLUMES.get(env.VOLUMES.idFromName("dev")), (_, state) =>

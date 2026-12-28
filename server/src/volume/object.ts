@@ -1766,13 +1766,12 @@ export class VolumeObject extends DurableObject<Env> {
   /** Refuses a held Commit whose chunks haven't all arrived in time. */
   private expire(held: HeldCommit): void {
     this.unhold(held);
-    const [hash = ""] = held.waiting;
     sendReply(
       held.ws,
       refusal(
         held.id,
         Code.MISSING_CHUNK,
-        `the Volume has no chunk ${hash} after holding the Commit ${String(this.holdMs / 1000)} s for it`,
+        `the Volume lacks ${String(held.waiting.size)} of the chunks after holding the Commit ${String(this.holdMs / 1000)} s for them`,
       ),
     );
     held.settle(Code.MISSING_CHUNK);

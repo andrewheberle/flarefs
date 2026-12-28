@@ -122,7 +122,9 @@ type HTTPFetcher struct {
 	backoff time.Duration
 }
 
-// Fetch implements Fetcher. It doesn't check the hash: Store does.
+// Fetch implements Fetcher. It doesn't check the hash: Store does. Its
+// errors, and Upload's, never hold the hash: they reach logs and traces,
+// where it would confirm a known file.
 func (f HTTPFetcher) Fetch(ctx context.Context, hash [32]byte) (b []byte, err error) {
 	ctx, span := tracing.Start(ctx, "chunk GET")
 	defer tracing.End(span, &err)
@@ -139,13 +141,11 @@ func (f HTTPFetcher) Fetch(ctx context.Context, hash [32]byte) (b []byte, err er
 	case a.code == http.StatusOK:
 		return a.body, nil
 	case a.code == http.StatusNotFound:
-		return nil, fmt.Errorf("%x: %w", hash, ErrNoChunk)
+		return nil, fmt.Errorf("fetching a chunk: %w", ErrNoChunk)
 	case a.corrupt:
-		// No hash: the error may reach a log, and a hash would confirm a
-		// known file.
 		return nil, fmt.Errorf("fetching a chunk: %w", ErrCorruptChunk)
 	default:
-		return nil, fmt.Errorf("fetching chunk %x: %s", hash, a.status)
+		return nil, fmt.Errorf("fetching a chunk: %s", a.status)
 	}
 }
 
@@ -165,7 +165,7 @@ func (f HTTPFetcher) Upload(ctx context.Context, hash [32]byte, chunk []byte) (e
 		span.SetAttributes(attribute.Int("http.response.status_code", a.code))
 	}
 	if a.code != http.StatusOK && a.code != http.StatusCreated {
-		return fmt.Errorf("uploading chunk %x: %s", hash, a.status)
+		return fmt.Errorf("uploading a chunk: %s", a.status)
 	}
 	return nil
 }
@@ -275,11 +275,6 @@ func (f HTTPFetcher) logRetry(ctx context.Context, method string, cause error) {
 	if f.Logger == nil {
 		return
 	}
-	// net/http's error names the URL, which holds the chunk's hash.
-	var withURL *url.Error
-	if errors.As(cause, &withURL) {
-		cause = withURL.Err
-	}
 	f.Logger.DebugContext(ctx, RetryMessage, slog.String("direction", direction(method)), logattr.Local("cause", cause))
 }
 
@@ -336,7 +331,7 @@ func (f HTTPFetcher) try(ctx context.Context, method string, hash [32]byte, body
 	u.Path = "/v1/volumes/" + url.PathEscape(f.Volume) + "/chunks/" + hex.EncodeToString(hash[:])
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), nil)
 	if err != nil {
-		return answer{}, fmt.Errorf("building the request: %w", err)
+		return answer{}, fmt.Errorf("building the request: %w", withoutURL(err))
 	}
 	if len(body) > 0 {
 		// The transport reads more of the body once it has sent what it
@@ -394,7 +389,7 @@ func send(req *http.Request, conns *http.Transport, progress func()) (answer, er
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return answer{}, err //nolint:wrapcheck // do says what failed.
+		return answer{}, withoutURL(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	progress()
@@ -420,6 +415,16 @@ func send(req *http.Request, conns *http.Transport, progress func()) (answer, er
 		return answer{}, fmt.Errorf("reading the answer: %w", err)
 	}
 	return a, nil
+}
+
+// withoutURL returns what went wrong from an error of net/http or net/url,
+// which names the request's URL, and with it the chunk's hash.
+func withoutURL(err error) error {
+	var withURL *url.Error
+	if errors.As(err, &withURL) {
+		return withURL.Err
+	}
+	return err
 }
 
 // maxProgressRead is the most a progressReader reads at once. Over HTTP/2 the

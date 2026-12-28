@@ -1,5 +1,5 @@
 import { SEAL_OVERHEAD, toHex, type ChunkCipher } from "./cipher";
-import { ChunkState, LOCKED, chunkKey, markLost, sealedChunkKey } from "./chunks";
+import { ChunkState, LOCKED, chunkKey, hexToBytes, markLost, sealedChunkKey } from "./chunks";
 import { SLICE_PREFIXES, GRACE_NS, MARGIN_NS, Phase, type Report } from "./gc";
 import { NAMES_LEFT_KEPT_NS, expireBatch, expireFolders, expireNamesLeft, type ExpiryLimits } from "./history";
 import { PageSweep, type PageLimits } from "./pages";
@@ -492,12 +492,13 @@ async function deleteOrphans(
           await store.bucket.delete(sealedChunkKey(store.volume, name));
           outcomes.set(name, "deleted");
         } catch (err) {
-          const error = err instanceof Error ? err.message : String(err);
-          if (LOCKED.test(error)) {
+          if (LOCKED.test(err instanceof Error ? err.message : String(err))) {
             outcomes.set(name, "locked");
             return;
           }
-          console.error({ message: "garbage collection delete", volume: store.volume, object: name, error });
+          // Without its name: that's a chunk's SHA-256 if it's in plaintext,
+          // which would confirm a known file, and nothing here says so.
+          logDeleteError(store, 1, err);
           outcomes.set(name, "failed");
         }
       }),
@@ -912,7 +913,9 @@ export class Listing {
         const matched = this.names.see(name, object.size);
         if (matched === false) {
           this.mismatched++;
-          console.error({ message: "garbage collection listing", volume: store.volume, object: name, size: object.size, problem: "wrong size" });
+          // One in plaintext is named by its SHA-256, which would confirm a known file.
+          const plain = storage.sql.exec("SELECT 1 FROM chunks WHERE hash = ?", hexToBytes(name).buffer).toArray().length > 0;
+          console.error({ message: "garbage collection listing", volume: store.volume, object: plain ? "in plaintext" : name, size: object.size, problem: "wrong size" });
         } else if (matched === null) {
           if (!store.held && BigInt(object.uploaded.getTime()) * NS_PER_MS < oldest) {
             orphans.push(name);

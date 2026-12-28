@@ -236,19 +236,20 @@ describe("commit", () => {
     expect(plain(result.after.extents)).toEqual(plain(result.before.extents));
   });
 
-  it("names the first few missing chunks in its refusal, each once", async () => {
+  it("says in its refusal how many chunks are missing or of the wrong length, each once, without their hashes", async () => {
     const detail = await inVolume((sql) => {
       const file = writable(sql, ["f"]);
       const missing = chunks(sql, 7, { recorded: false });
+      const wrong = chunks(sql, 6, { salt: 9 }).map((e) => ({ ...e, length: e.length + 1 }));
       try {
-        commit(sql, commitOf(file, [...missing, ...missing]), NOW);
+        commit(sql, commitOf(file, [...missing, ...missing, ...wrong, ...wrong]), NOW);
       } catch (err) {
         return err instanceof Refusal ? err.message : String(err);
       }
       return "committed";
     });
     expect(detail).toBe(
-      [0, 1, 2, 3, 4].map((n) => `the Volume has no chunk ${toHex(hashOf(n))}`).join("; ") + "; and 2 more",
+      "the Volume lacks 7 of the chunks, and the length given is wrong for 6 of the chunks",
     );
   });
 
