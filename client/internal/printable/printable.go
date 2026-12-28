@@ -21,7 +21,8 @@ func Line(s string) string {
 }
 
 // Lines is Line for text that may have line breaks and tabs of its own, as an
-// error made of several has.
+// error made of several has. Text from outside has to go through Line before it
+// joins such text, or it could still add a line.
 func Lines(s string) string {
 	return replace(s, func(r rune) bool { return r != '\n' && r != '\t' && unprintable(r) })
 }

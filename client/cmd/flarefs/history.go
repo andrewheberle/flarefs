@@ -565,18 +565,18 @@ func runDeleted(ctx context.Context, c caller, cfg historyConfig, out io.Writer)
 // restoreFolder makes the deleted folder f again at the path it had, with any
 // missing above it, and none of what was in it.
 func restoreFolder(ctx context.Context, c caller, f *flarefsv1.DeletedFile, cfg historyConfig, out io.Writer) error {
-	target := strings.Join(f.GetPath(), "/")
+	target := shownPath(f.GetPath())
 	if cfg.beside {
-		return fmt.Errorf("%d is a deleted folder, %s, and --beside is only for files: nothing that was in a folder comes back with it, so beside its path it would only be a new empty folder", f.GetId(), shownPath(f.GetPath()))
+		return fmt.Errorf("%d is a deleted folder, %s, and --beside is only for files: nothing that was in a folder comes back with it, so beside its path it would only be a new empty folder", f.GetId(), target)
 	}
 	if _, err := c.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_RestoreFolder{RestoreFolder: &flarefsv1.RestoreFolder{Id: f.GetId()}}}); err != nil {
 		var refusal *session.RefusalError
 		if errors.As(err, &refusal) && refusal.Code == flarefsv1.Code_CODE_EXISTS {
-			return fmt.Errorf("%s exists, so the deleted folder can't be restored there: %w", shownPath(f.GetPath()), err)
+			return fmt.Errorf("%s exists, so the deleted folder can't be restored there: %w", target, err)
 		}
-		return fmt.Errorf("restoring the folder %s: %w", shownPath(f.GetPath()), err)
+		return fmt.Errorf("restoring the folder %s: %w", target, err)
 	}
-	return printRestored(ctx, out, cfg.json, restoredLine{ID: f.GetId(), Kind: kindFolder, Path: target})
+	return printRestored(ctx, out, cfg.json, restoredLine{ID: f.GetId(), Kind: kindFolder, Path: strings.Join(f.GetPath(), "/")})
 }
 
 // setWritten gives folder its written time again.

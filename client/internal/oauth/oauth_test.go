@@ -148,6 +148,7 @@ func TestDiscoverKeepsToTheServer(t *testing.T) {
 		{name: "with the usual port", server: real + ":443", origin: real},
 		{name: "with a port of its own", server: real + ":8443", origin: real + ":8443"},
 		{name: "with a final dot", server: real + ".", origin: real},
+		{name: "with a final dot at both", server: real + ".", origin: real + "."},
 		{name: "in another alphabet", server: "https://B\u00fccher.example", origin: "https://xn--bcher-kva.example"},
 		{name: "another name for this machine", server: "http://localhost:8787", origin: "http://127.0.0.1:8787"},
 		{name: "this machine over IPv6", server: "http://[::1]:8787", origin: "http://127.0.0.1:8787"},

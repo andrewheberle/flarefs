@@ -74,7 +74,7 @@ func Discover(ctx context.Context, client *http.Client, server *url.URL) (Server
 	if login.ClientID == "" || login.Resource == "" {
 		return Server{}, fmt.Errorf("%s gave no client ID or resource to sign in with", server)
 	}
-	if err := checkOn(server, login.Issuer); err != nil {
+	if err := checkSameOrigin(server, login.Issuer); err != nil {
 		return Server{}, fmt.Errorf("the issuer %s names: %w", server, err)
 	}
 	var meta struct {
@@ -99,7 +99,7 @@ func Discover(ctx context.Context, client *http.Client, server *url.URL) (Server
 		"token":         meta.TokenEndpoint,
 		"revocation":    meta.RevocationEndpoint,
 	} {
-		if err := checkOn(server, endpoint); err != nil {
+		if err := checkSameOrigin(server, endpoint); err != nil {
 			return Server{}, fmt.Errorf("the OAuth server's %s endpoint: %w", name, err)
 		}
 	}
@@ -116,28 +116,32 @@ func Discover(ctx context.Context, client *http.Client, server *url.URL) (Server
 // checkEndpoint accepts an https URL, or http on a loopback address, as the
 // server accepts for its own origin.
 func checkEndpoint(raw string) error {
+	_, err := parseEndpoint(raw)
+	return err
+}
+
+// parseEndpoint returns the URL raw is, if checkEndpoint accepts it.
+func parseEndpoint(raw string) (*url.URL, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" || u.User != nil || u.Fragment != "" {
-		return fmt.Errorf("%q isn't an absolute URL", raw)
+		return nil, fmt.Errorf("%q isn't an absolute URL", raw)
 	}
 	switch {
 	case u.Scheme == "https":
-		return nil
+		return u, nil
 	case u.Scheme == "http" && isLoopback(u.Hostname()):
-		return nil
+		return u, nil
 	default:
-		return fmt.Errorf("%q must be https, or http on a loopback address", raw)
+		return nil, fmt.Errorf("%q must be https, or http on a loopback address", raw)
 	}
 }
 
-// checkOn is checkEndpoint for a URL that also has to be on server's origin.
-func checkOn(server *url.URL, raw string) error {
-	if err := checkEndpoint(raw); err != nil {
-		return err
-	}
-	u, err := url.Parse(raw)
+// checkSameOrigin is checkEndpoint for a URL that also has to be on server's
+// origin.
+func checkSameOrigin(server *url.URL, raw string) error {
+	u, err := parseEndpoint(raw)
 	if err != nil {
-		return fmt.Errorf("parsing it: %w", err)
+		return err
 	}
 	if !sameOrigin(server, u) {
 		return fmt.Errorf("%q isn't on %s, the server to sign in to", raw, server)
@@ -152,7 +156,7 @@ func sameOrigin(server, u *url.URL) bool {
 	if server.Scheme != u.Scheme || portOf(server) != portOf(u) {
 		return false
 	}
-	named, given := asciiHost(server), strings.ToLower(u.Hostname())
+	named, given := asciiHost(server), strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
 	return named == given || isLoopback(named) && isLoopback(given)
 }
 
