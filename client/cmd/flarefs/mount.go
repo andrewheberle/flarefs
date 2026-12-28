@@ -27,6 +27,7 @@ import (
 	"github.com/andrewheberle/flarefs/client/internal/logpush"
 	"github.com/andrewheberle/flarefs/client/internal/metrics"
 	"github.com/andrewheberle/flarefs/client/internal/oauth"
+	"github.com/andrewheberle/flarefs/client/internal/printable"
 	"github.com/andrewheberle/flarefs/client/internal/session"
 	"github.com/andrewheberle/flarefs/client/internal/telemetry"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
@@ -350,7 +351,7 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 	}
 	if cfg.trace != nil {
 		opts := *cfg.trace
-		opts.Stdout = c.env.stdout
+		opts.Stdout = printable.JSON(c.env.stdout)
 		opts.Logger = localLogger
 		opts.Resource = res
 		shutdown, err := tracing.Setup(ctx, opts)

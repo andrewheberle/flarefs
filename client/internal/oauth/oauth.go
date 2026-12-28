@@ -24,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/andrewheberle/flarefs/client/internal/printable"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
 )
 
@@ -248,9 +249,9 @@ type Error struct {
 
 func (e *Error) Error() string {
 	if e.Description == "" {
-		return fmt.Sprintf("the OAuth server answered %s", e.Code)
+		return fmt.Sprintf("the OAuth server answered %s", printable.Line(e.Code))
 	}
-	return fmt.Sprintf("the OAuth server answered %s: %s", e.Code, e.Description)
+	return fmt.Sprintf("the OAuth server answered %s: %s", printable.Line(e.Code), printable.Line(e.Description))
 }
 
 // tokens is the token endpoint's answer (RFC 6749 §5.1).
