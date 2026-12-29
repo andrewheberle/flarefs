@@ -545,26 +545,38 @@ test("a rename tried again after its answer was lost names the item as it is now
   expect((await writer.list(["Refused again"])).map((e) => e.name).sort()).toEqual(["taken.txt", "third.txt"]);
 });
 
-for (const again of ["new.txt", "old.txt"]) {
-  test(`a rename whose answer was lost, tried again as ${again}, still says so if someone else has renamed the item since`, async ({ context, page }) => {
-    const reconnect = await dropAt(page, "rename", "after");
-    const writer = await start(context, page);
-    const name = `Theirs ${again}`;
-    const folder = await writer.mkdir([name]);
-    await writer.writeFile([name, "old.txt"], "x");
-    await page.goto(`/v/dev/${encodeURIComponent(name)}/`);
-    await cutOffRename(page, reconnect, "old.txt", "new.txt");
-    await writer.rename(folder.id, "new.txt", "theirs.txt");
-    await expect(link(page, "theirs.txt")).toBeVisible();
-    const dialog = page.getByRole("dialog");
-    await dialog.getByLabel("Name").fill(again);
-    await dialog.getByRole("button", { name: "Rename" }).click();
-    await expect(dialog.getByRole("alert")).toHaveText(
-      '"old.txt" can\'t be renamed, as it\'s no longer there: someone else has moved, renamed or deleted it.',
-    );
-    expect((await writer.list([name])).map((e) => e.name)).toEqual(["theirs.txt"]);
-  });
-}
+test("a rename tried again after its answer was lost still says so if someone else has renamed the item since", async ({ context, page }) => {
+  const reconnect = await dropAt(page, "rename", "after");
+  const writer = await start(context, page);
+  const folder = await writer.mkdir(["Theirs"]);
+  await writer.writeFile(["Theirs", "old.txt"], "x");
+  await page.goto("/v/dev/Theirs/");
+  await cutOffRename(page, reconnect, "old.txt", "new.txt");
+  await writer.rename(folder.id, "new.txt", "theirs.txt");
+  await expect(link(page, "theirs.txt")).toBeVisible();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Rename" }).click();
+  await expect(dialog.getByRole("alert")).toHaveText(
+    '"old.txt" can\'t be renamed, as it\'s no longer there: someone else has moved, renamed or deleted it.',
+  );
+  expect((await writer.list(["Theirs"])).map((e) => e.name)).toEqual(["theirs.txt"]);
+});
+
+test("pressing Rename with the name unchanged leaves someone else's change of its case alone", async ({ context, page }) => {
+  const writer = await start(context, page);
+  const folder = await writer.mkdir(["Case"]);
+  await writer.writeFile(["Case", "old.txt"], "x");
+  await page.goto("/v/dev/Case/");
+  await select(page, "old.txt");
+  await toolbar(page, "Rename").click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByLabel("Name")).toHaveValue("old.txt");
+  await writer.rename(folder.id, "old.txt", "OLD.TXT");
+  await expect(link(page, "OLD.TXT")).toBeVisible();
+  await dialog.getByRole("button", { name: "Rename" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect((await writer.list(["Case"])).map((e) => e.name)).toEqual(["OLD.TXT"]);
+});
 
 /** Signs the browser in as bob, in another tab. */
 async function bobSignsIn(context: BrowserContext): Promise<void> {
