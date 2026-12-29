@@ -3,10 +3,15 @@ package backup
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"maps"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -224,4 +229,158 @@ func (b *fakeBucket) loadFrom(t *testing.T, dir string) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// ServeHTTP answers as S3 would for the prefix dev of the bucket backups.
+func (b *fakeBucket) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	name := strings.TrimPrefix(r.URL.Path, testBucketDir)
+	switch {
+	case r.Method == http.MethodPut:
+		body, err := unsigned(r)
+		if err == nil {
+			err = b.put(r.Context(), name, bytes.NewReader(body), int64(len(body)))
+		}
+		answerS3(w, err)
+	case r.Method == http.MethodDelete:
+		if err := b.delete(r.Context(), name); err != nil {
+			answerS3(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	case r.URL.Query().Has("list-type"):
+		prefix := r.URL.Query().Get("prefix")
+		files, err := b.list(r.Context(), path.Clean(strings.TrimPrefix(prefix, "dev/")))
+		if err != nil {
+			answerS3(w, err)
+			return
+		}
+		_, _ = io.WriteString(w, "<ListBucketResult>")
+		for _, f := range files {
+			if f.folder {
+				_, _ = fmt.Fprintf(w, "<CommonPrefixes><Prefix>%s%s/</Prefix></CommonPrefixes>", prefix, f.name)
+				continue
+			}
+			_, _ = fmt.Fprintf(w, "<Contents><Key>%s%s</Key><Size>%d</Size><LastModified>%s</LastModified></Contents>",
+				prefix, f.name, f.size, f.modified.UTC().Format(time.RFC3339))
+		}
+		_, _ = io.WriteString(w, "</ListBucketResult>")
+	default:
+		size, err := b.size(r.Context(), name)
+		if err != nil {
+			answerS3(w, err)
+			return
+		}
+		body, err := b.get(r.Context(), name, 0, size)
+		if err != nil {
+			answerS3(w, err)
+			return
+		}
+		content, _ := io.ReadAll(body)
+		http.ServeContent(w, r, "", time.Unix(1, 0), bytes.NewReader(content))
+	}
+}
+
+func answerS3(w http.ResponseWriter, err error) {
+	if e, ok := errors.AsType[*bucketError](err); ok {
+		s3Error(w, e.status, e.code, "no")
+	} else if err != nil {
+		s3Error(w, http.StatusBadRequest, "IncompleteBody", "no")
+	}
+}
+
+// s3Network takes connections to handler without the machine's network, so a
+// test in a synctest bubble can use the real timings.
+type s3Network struct {
+	handler http.Handler
+	// fault answers the nth request itself, counted from 1, if it returns true.
+	fault func(w http.ResponseWriter, r *http.Request, n int) bool
+	// dialFault, if set, is what connecting fails with, or nil if it doesn't.
+	dialFault func() error
+
+	conns   chan net.Conn
+	stopped chan struct{}
+
+	mu sync.Mutex
+	// requests counts those that arrived, and the connections that failed.
+	requests int
+}
+
+// open returns the store in a bucket reached through n. It stops when the test
+// ends, which has to be one in a synctest bubble.
+func (n *s3Network) open(t *testing.T, conns int, log *slog.Logger) (*bucket, Bucket) {
+	t.Helper()
+	b := Bucket{
+		Name: "backups", Prefix: "dev", Endpoint: &url.URL{Scheme: "http", Host: "s3.example.com"}, Region: "us-east-1",
+		AccessKeyID: testKeyID, SecretAccessKey: testSecret, SessionToken: testAWSToken, TempDir: t.TempDir(),
+	}
+	s, err := newBucket(b, conns, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.conns, n.stopped = make(chan net.Conn), make(chan struct{})
+	server := &http.Server{Handler: n, ErrorLog: slog.NewLogLogger(slog.DiscardHandler, slog.LevelError)} //nolint:gosec // nothing reaches it but the test.
+	go func() { _ = server.Serve(n) }()
+	t.Cleanup(func() {
+		close(n.stopped)
+		_ = server.Close()
+	})
+	s.dial = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		if n.dialFault != nil {
+			if err := n.dialFault(); err != nil {
+				n.count()
+				return nil, err
+			}
+		}
+		ours, theirs := net.Pipe()
+		select {
+		case n.conns <- theirs:
+			return ours, nil
+		case <-n.stopped:
+			return nil, net.ErrClosed
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return s, b
+}
+
+func (n *s3Network) count() int {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.requests++
+	return n.requests
+}
+
+// made returns how many requests were made.
+func (n *s3Network) made() int {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.requests
+}
+
+func (n *s3Network) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if count := n.count(); n.fault != nil && n.fault(w, r, count) {
+		return
+	}
+	n.handler.ServeHTTP(w, r)
+}
+
+// Accept, Close and Addr make n a net.Listener.
+func (n *s3Network) Accept() (net.Conn, error) {
+	select {
+	case conn := <-n.conns:
+		return conn, nil
+	case <-n.stopped:
+		return nil, net.ErrClosed
+	}
+}
+
+func (*s3Network) Close() error   { return nil }
+func (*s3Network) Addr() net.Addr { return &net.TCPAddr{} }
+
+// hang waits until the client gives a request up, which the server notices
+// once it has read the body.
+func hang(r *http.Request) {
+	_, _ = io.Copy(io.Discard, r.Body)
+	<-r.Context().Done()
 }

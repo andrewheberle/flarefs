@@ -4,24 +4,32 @@ import (
 	"bytes"
 	"context"
 	"crypto/md5" //nolint:gosec // it's what S3 checks an upload by.
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"io/fs"
 	"log/slog"
 	"maps"
+	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
-	"github.com/minio/minio-go/v7"
 )
 
 // Made up, and nothing takes them.
@@ -73,7 +81,7 @@ func (s *s3Server) count() int {
 // openS3 returns the store in b, which gives up soon.
 func openS3(t *testing.T, b Bucket) *bucket {
 	t.Helper()
-	s, err := newBucket(b, 1)
+	s, err := newBucket(b, 1, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +225,7 @@ func TestBucketGivesUpReading(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = body.Close() }()
-	if got, err := io.ReadAll(body); !errors.Is(err, errStore) || len(got) != 0 {
+	if got, err := io.ReadAll(body); !errors.Is(err, errStore) || len(got) != 0 || err.Error() != "reading a file: using the bucket: the connection was closed early" {
 		t.Errorf("read %q, %v; want the bucket's error", got, err)
 	}
 }
@@ -458,50 +466,76 @@ func TestBucketStopsTryingWithoutTheLock(t *testing.T) {
 	}
 }
 
-// TestBucketCredentialsStayOut checks that no credential gets into a log, an
-// error or a span, even if the service repeats it.
+// TestBucketCredentialsStayOut checks that nothing a service repeats of a
+// request, in any form, gets into a log, an error or a span.
 func TestBucketCredentialsStayOut(t *testing.T) {
 	var spans bytes.Buffer
 	shutdown, err := tracing.Setup(t.Context(), tracing.Options{File: "-", Stdout: &spans})
 	if err != nil {
 		t.Fatal(err)
 	}
-	const repeated = testKeyID + " " + testSecret + " " + testAWSToken
-	server, b := newS3Server(t, func(w http.ResponseWriter, r *http.Request, _ int) {
-		if r.Header.Get("X-Amz-Security-Token") != testAWSToken || !strings.Contains(r.Header.Get("Authorization"), testKeyID) {
-			t.Error("a request without the credentials")
-		}
-		w.Header().Set("X-Amz-Request-Id", repeated)
-		s3Error(w, http.StatusBadRequest, "Bad"+testSecret, repeated)
-	})
-	f := newFixture(t)
-	f.cfg.Folder, f.cfg.Bucket = "", &b
+	var said []string
 	var log strings.Builder
-	f.cfg.Logger = slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	f.cfg.Logger.Info("the bucket", slog.Any("bucket", b), slog.Any("pointer", &b))
+	repeated := strings.Join(secretForms(), " ")
+	for i, answer := range []func(w http.ResponseWriter){
+		func(w http.ResponseWriter) {
+			s3Error(w, http.StatusBadRequest, "Bad"+testSecret, html.EscapeString(repeated))
+		},
+		func(w http.ResponseWriter) { w.WriteHeader(http.StatusBadRequest); _, _ = io.WriteString(w, repeated) },
+		func(w http.ResponseWriter) {
+			w.Header().Set("X-Minio-Error-Code", repeated)
+			w.Header().Set("X-Minio-Error-Desc", repeated)
+			w.WriteHeader(http.StatusForbidden)
+		},
+		func(w http.ResponseWriter) {
+			w.Header().Set("Last-Modified", repeated)
+			_, _ = io.WriteString(w, "<html><p>"+repeated)
+		},
+	} {
+		server, b := newS3Server(t, func(w http.ResponseWriter, r *http.Request, _ int) {
+			if r.Header.Get("X-Amz-Security-Token") != testAWSToken || !strings.Contains(r.Header.Get("Authorization"), testKeyID) {
+				t.Error("a request without the credentials")
+			}
+			w.Header().Set("X-Amz-Request-Id", repeated)
+			answer(w)
+		})
+		f := newFixture(t)
+		f.cfg.Folder, f.cfg.Bucket = "", &b
+		f.cfg.Logger = slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		f.cfg.Logger.Info("the bucket", slog.Any("bucket", b), slog.Any("pointer", &b))
 
-	said := []string{fmt.Sprintf("%v %+v %#v %s %v", b, b, b, b, &b)}
-	add := func(err error) {
-		if err == nil {
-			t.Error("no error")
+		said = append(said, fmt.Sprintf("%v %+v %#v %s %v", b, b, b, b, &b))
+		add := func(err error) {
+			if err != nil {
+				said = append(said, fmt.Sprintf("%v %+v %#v", err, err, err))
+			}
 		}
-		said = append(said, fmt.Sprintf("%v %+v %#v", err, err, err))
+		const name = "chunks/ab/abc"
+		s := openS3(t, b)
+		s.log = f.cfg.Logger
+		add(s.put(t.Context(), name, strings.NewReader("a"), 1))
+		add(s.delete(t.Context(), name))
+		_, err = s.size(t.Context(), name)
+		add(err)
+		_, err = s.list(t.Context(), ".")
+		add(err)
+		_, err = s.get(t.Context(), name, 0, -1)
+		add(err)
+		// These try again for 15 seconds what isn't an error.
+		ctx, stop := context.WithTimeout(t.Context(), time.Second)
+		add(Run(ctx, f.cfg))
+		_, err = OpenBucket(ctx, b, f.cfg.Logger)
+		add(err)
+		stop()
+		if i == 0 {
+			server.Close()
+			_, err = s.get(t.Context(), name, 0, -1)
+			add(err)
+		}
 	}
-	add(Run(t.Context(), f.cfg))
-	_, err = OpenBucket(t.Context(), b, f.cfg.Logger)
-	add(err)
-	s := openS3(t, b)
-	add(s.put(t.Context(), "a", strings.NewReader("a"), 1))
-	add(s.delete(t.Context(), "a"))
-	_, err = s.size(t.Context(), "a")
-	add(err)
-	_, err = s.list(t.Context(), ".")
-	add(err)
-	server.Close()
-	ctx, stop := context.WithTimeout(t.Context(), time.Second)
-	defer stop()
-	_, err = s.get(ctx, "a", 0, -1)
-	add(err)
+	if len(said) < 4*6 {
+		t.Errorf("%d errors, want nearly every request to fail", len(said))
+	}
 
 	if err := shutdown(context.WithoutCancel(t.Context())); err != nil {
 		t.Fatal(err)
@@ -510,7 +544,7 @@ func TestBucketCredentialsStayOut(t *testing.T) {
 		t.Errorf("there are no spans of the requests:\n%s", spans.String())
 	}
 	for what, text := range map[string]string{"an error": strings.Join(said, "\n"), "the log": log.String(), "a span": spans.String()} {
-		for _, secret := range []string{testKeyID, testSecret, testAWSToken} {
+		for _, secret := range append(secretForms(), testKeyID) {
 			if strings.Contains(text, secret) {
 				t.Errorf("%s has %q:\n%s", what, secret, text)
 			}
@@ -518,11 +552,485 @@ func TestBucketCredentialsStayOut(t *testing.T) {
 	}
 }
 
-// TestBucketErrorIsMadePrintable checks that what a bucket's service answers
-// can't send a terminal control characters, or start a line of its own.
-func TestBucketErrorIsMadePrintable(t *testing.T) {
-	err := (&bucket{}).describe(minio.ErrorResponse{StatusCode: http.StatusBadRequest, Code: "Bad", Message: "no\x1b[2J\nroot"})
-	if got := err.Error(); !strings.Contains(got, "no\ufffd[2J\ufffdroot") {
-		t.Errorf("the error is %q", got)
+// secretForms are ways a service could repeat a request's credentials and the
+// file's name.
+func secretForms() []string {
+	const hard = "fake/secret+with&odd=<characters>"
+	return []string{
+		testSecret, url.QueryEscape(hard), html.EscapeString(hard), hard[:len(hard)-4], testAWSToken[4:20],
+		base64.StdEncoding.EncodeToString([]byte(testSecret)), strings.ToUpper(testSecret), "chunks/ab/abc",
+	}
+}
+
+// logOf returns a logger, and what it has logged without the times.
+func logOf() (*slog.Logger, *strings.Builder) {
+	var log strings.Builder
+	return slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
+		if a.Key == slog.TimeKey {
+			return slog.Attr{}
+		}
+		return a
+	}})), &log
+}
+
+const bucketWarning = "a request to the bucket failed: trying again"
+
+// TestBucketFailureReasons checks the whole text of the first warning, and of
+// the error at the end, for each way a request fails.
+func TestBucketFailureReasons(t *testing.T) {
+	repeated := strings.Join(secretForms(), " ")
+	answer := func(status int, body string) func(http.ResponseWriter, *http.Request) {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("X-Amz-Request-Id", repeated)
+			w.Header().Set("X-Minio-Error-Desc", repeated)
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, body)
+		}
+	}
+	fails := func(err error) func() error { return func() error { return err } }
+	for _, tt := range []struct {
+		name string
+		// answer is what every request gets, or dial what connecting does.
+		answer func(http.ResponseWriter, *http.Request)
+		dial   func() error
+		want   string
+		// left is the time in the warning. It's empty if there's none.
+		left string
+		// final is whether nothing is tried again, so there's no warning.
+		final bool
+	}{
+		{
+			name:   "an S3 error",
+			answer: answer(503, "<Error><Code>SlowDown</Code><Message>"+html.EscapeString(repeated)+"</Message></Error>"),
+			want:   "the bucket answered 503 Service Unavailable (SlowDown)", left: "10m0s",
+		},
+		{
+			name:   "an S3 error whose code isn't listed",
+			answer: answer(500, "<Error><Code>"+testSecret+"</Code></Error>"),
+			want:   "the bucket answered 500 Internal Server Error", left: "10m0s",
+		},
+		{
+			name: "a code in a header",
+			answer: func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("X-Minio-Error-Code", testAWSToken)
+				answer(502, "")(w, r)
+			},
+			want: "the bucket answered 502 Bad Gateway", left: "10m0s",
+		},
+		{
+			name: "an error that isn't S3's XML", answer: answer(503, "<html>"+repeated),
+			want: "the bucket answered 503 Service Unavailable", left: "10m0s",
+		},
+		{
+			name: "a status without a name", answer: answer(520, repeated),
+			want: "the bucket answered 520", left: "10m0s",
+		},
+		{
+			name: "a page that isn't S3's", answer: answer(200, "<html><p>"+repeated),
+			want: "using the bucket: its answer isn't one that S3 gives", left: "15s",
+		},
+		{
+			name: "an empty page", answer: answer(200, ""),
+			want: "using the bucket: its answer isn't one that S3 gives", left: "15s",
+		},
+		{
+			name: "an answer that isn't HTTP",
+			answer: func(w http.ResponseWriter, _ *http.Request) {
+				conn, _, err := http.NewResponseController(w).Hijack()
+				if err != nil {
+					return
+				}
+				_, _ = io.WriteString(conn, repeated+"\r\n\r\n")
+				_ = conn.Close()
+			},
+			want: "using the bucket: the connection failed, or its answer made no sense", left: "15s",
+		},
+		{
+			name: "an answer that's cut short",
+			answer: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Length", "1000")
+				_, _ = io.WriteString(w, "<ListBucketResult><Prefix>"+html.EscapeString(repeated))
+				_ = http.NewResponseController(w).Flush()
+				panic(http.ErrAbortHandler)
+			},
+			want: "using the bucket: the connection was closed early", left: "15s",
+		},
+		{
+			name: "a connection that's closed", answer: func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) },
+			want: "using the bucket: the connection was closed early", left: "15s",
+		},
+		{
+			name: "no answer", answer: func(_ http.ResponseWriter, r *http.Request) { hang(r) },
+			// The first try takes longer than there is.
+			want: "using the bucket: nothing arrived for 1m0s",
+		},
+		{
+			name: "a refused connection", dial: fails(&net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}),
+			want: "using the bucket: connection refused", left: "15s",
+		},
+		{
+			name: "a connection that times out", dial: fails(&net.OpError{Op: "dial", Net: "tcp", Err: os.ErrDeadlineExceeded}),
+			want: "using the bucket: connecting took too long", left: "15s",
+		},
+		{
+			name: "no such host", dial: fails(&net.DNSError{Err: repeated, Name: testSecret, IsNotFound: true}),
+			want: "using the bucket: no such host", left: "15s",
+		},
+		{
+			name: "a lookup that fails", dial: fails(&net.DNSError{Err: repeated, Name: testSecret}),
+			want: "using the bucket: looking up its address failed", left: "15s",
+		},
+		{
+			name: "an error of another kind", dial: fails(errors.New(repeated)),
+			want: "using the bucket: the connection failed, or its answer made no sense", left: "15s",
+		},
+		{
+			name: "a refusal", answer: answer(403, "<Error><Code>AccessDenied</Code><Message>no</Message></Error>"),
+			want: "the bucket answered 403 Forbidden (AccessDenied)", final: true,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				log, logged := logOf()
+				s, _ := (&s3Network{handler: http.HandlerFunc(tt.answer), dialFault: tt.dial}).open(t, 1, log)
+				_, err := s.list(t.Context(), ".")
+				if err == nil || err.Error() != "listing files: "+tt.want {
+					t.Errorf("err = %v, want it to say %q", err, tt.want)
+				}
+				first, _, _ := strings.Cut(logged.String(), "\n")
+				want := fmt.Sprintf("level=WARN msg=%q err=%q", bucketWarning, tt.want)
+				if tt.left != "" {
+					want += " for_up_to=" + tt.left
+				}
+				if tt.final {
+					want = ""
+				}
+				if first != want {
+					t.Errorf("the first warning is\n%s\nwant\n%s", first, want)
+				}
+				all := fmt.Sprintf("%v %+v %#v %s", err, err, err, logged)
+				for _, secret := range secretForms() {
+					if strings.Contains(all, secret) {
+						t.Errorf("%q is in\n%s", secret, all)
+					}
+				}
+			})
+		})
+	}
+}
+
+// TestBucketNetworkReasons checks the reason given for each other way a
+// connection fails.
+func TestBucketNetworkReasons(t *testing.T) {
+	for _, tt := range []struct {
+		fault error
+		want  string
+	}{
+		{&net.DNSError{IsTimeout: true}, "looking up its address took too long"},
+		{&net.OpError{Op: "remote error", Err: errors.New(testSecret)}, "it refused the TLS connection"},
+		{tls.RecordHeaderError{Msg: testSecret}, "what answered doesn't use TLS"},
+		{&tls.CertificateVerificationError{Err: x509.HostnameError{Certificate: &x509.Certificate{}, Host: testSecret}}, "its certificate is for another host"},
+		{&tls.CertificateVerificationError{Err: x509.CertificateInvalidError{Reason: x509.Expired}}, "its certificate has expired, or isn't valid yet"},
+		{&tls.CertificateVerificationError{Err: x509.CertificateInvalidError{Reason: x509.NotAuthorizedToSign}}, "its certificate isn't valid"},
+		{context.DeadlineExceeded, "connecting took too long"},
+		{&fs.PathError{Op: "read", Path: testSecret, Err: syscall.EIO}, "reading what to write: " + syscall.EIO.Error()},
+		{&fs.PathError{Op: "read", Path: testSecret, Err: fs.ErrClosed}, "reading what to write failed"},
+	} {
+		t.Run(tt.want, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s, _ := (&s3Network{dialFault: func() error { return tt.fault }}).open(t, 1, slog.New(slog.DiscardHandler))
+				if _, err := s.size(t.Context(), "a"); err == nil || err.Error() != "looking for a file: using the bucket: "+tt.want {
+					t.Errorf("err = %v, want it to say %q", err, tt.want)
+				}
+			})
+		})
+	}
+}
+
+// TestBucketTLSReasons checks what's said of a service whose TLS isn't right.
+func TestBucketTLSReasons(t *testing.T) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, testSecret) })
+	quiet := slog.NewLogLogger(slog.DiscardHandler, slog.LevelError)
+	untrusted, plain := httptest.NewUnstartedServer(handler), httptest.NewUnstartedServer(handler)
+	untrusted.Config.ErrorLog, plain.Config.ErrorLog = quiet, quiet
+	untrusted.StartTLS()
+	defer untrusted.Close()
+	plain.Start()
+	defer plain.Close()
+	for want, addr := range map[string]net.Addr{
+		"its certificate is from an authority that isn't trusted": untrusted.Listener.Addr(),
+		"it answered with HTTP, not HTTPS":                        plain.Listener.Addr(),
+	} {
+		s := openS3(t, Bucket{Name: "backups", Endpoint: &url.URL{Scheme: "https", Host: addr.String()}, Region: "us-east-1", AccessKeyID: testKeyID, SecretAccessKey: testSecret})
+		log, logged := logOf()
+		s.log = log
+		if _, err := s.size(t.Context(), "a"); err == nil || err.Error() != "looking for a file: using the bucket: "+want {
+			t.Errorf("err = %v, want it to say %q", err, want)
+		}
+		if !strings.Contains(logged.String(), want) {
+			t.Errorf("the log doesn't say %q:\n%s", want, logged)
+		}
+	}
+}
+
+// putFor has a number of uploads at a time go on for d, one after another.
+func putFor(t *testing.T, s store, atOnce int, d time.Duration) {
+	t.Helper()
+	start := time.Now()
+	var wg sync.WaitGroup
+	for i := range atOnce {
+		wg.Go(func() {
+			for time.Since(start) < d {
+				if err := s.put(t.Context(), fmt.Sprintf("chunks/%d", i), strings.NewReader("a"), 1); err != nil {
+					t.Error(err)
+					return
+				}
+				time.Sleep(5 * time.Second)
+			}
+		})
+	}
+	wg.Wait()
+}
+
+// failing returns a fault that lasts from the time after to the time until,
+// both counted from now.
+func failing(after, until time.Duration) func(http.ResponseWriter, *http.Request, int) bool {
+	start := time.Now()
+	return func(w http.ResponseWriter, _ *http.Request, _ int) bool {
+		since := time.Since(start)
+		if since < after || since >= until {
+			return false
+		}
+		s3Error(w, http.StatusServiceUnavailable, "SlowDown", "no")
+		return true
+	}
+}
+
+// TestBucketOutages checks how many warnings are logged as uploads fail.
+func TestBucketOutages(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		fault func() func(http.ResponseWriter, *http.Request, int) bool
+		lasts time.Duration
+		// The fewest and the most warnings.
+		least, most int
+	}{
+		{"for a moment", func() func(http.ResponseWriter, *http.Request, int) bool { return failing(time.Minute, 65*time.Second) }, 5 * time.Minute, 1, 1},
+		{"for 9 minutes", func() func(http.ResponseWriter, *http.Request, int) bool {
+			return failing(time.Minute, 10*time.Minute)
+		}, 12 * time.Minute, 2, 2},
+		{"for a minute, twice", func() func(http.ResponseWriter, *http.Request, int) bool {
+			first, second := failing(time.Minute, 2*time.Minute), failing(3*time.Minute, 4*time.Minute)
+			return func(w http.ResponseWriter, r *http.Request, n int) bool { return first(w, r, n) || second(w, r, n) }
+		}, 6 * time.Minute, 2, 2},
+		{"half of the requests", func() func(http.ResponseWriter, *http.Request, int) bool {
+			all := failing(0, forever)
+			return func(w http.ResponseWriter, r *http.Request, n int) bool { return rand.IntN(2) == 0 && all(w, r, n) }
+		}, 30 * time.Minute, 5, 15},
+	} {
+		for _, atOnce := range []int{1, 8} {
+			if tt.most > 2 && atOnce == 1 {
+				continue // Its failures pause for 30 seconds by chance.
+			}
+			t.Run(fmt.Sprintf("%s, %d at a time", tt.name, atOnce), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					log, logged := logOf()
+					s, _ := (&s3Network{handler: newFakeBucket(false), fault: tt.fault()}).open(t, atOnce, log)
+					putFor(t, s, atOnce, tt.lasts)
+					if n := strings.Count(logged.String(), bucketWarning); n < tt.least || n > tt.most {
+						t.Errorf("%d warnings, want %d to %d:\n%s", n, tt.least, tt.most, logged)
+					}
+				})
+			})
+		}
+	}
+}
+
+// TestBucketFirstAnswer checks that the bucket's first answer ends the outage
+// before it, but not one that only minio-go tries again.
+func TestBucketFirstAnswer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		log, logged := logOf()
+		statuses := []int{503, 499, 400, 200, 503}
+		s, _ := (&s3Network{handler: newFakeBucket(false), fault: func(w http.ResponseWriter, _ *http.Request, n int) bool {
+			if n > len(statuses) || statuses[n-1] == http.StatusOK {
+				return false
+			}
+			s3Error(w, statuses[n-1], "RequestTimeout", "no")
+			return true
+		}}).open(t, 1, log)
+		for want := 1; want <= 2; want++ {
+			if _, err := s.list(t.Context(), "."); err != nil {
+				t.Fatal(err)
+			}
+			if n := strings.Count(logged.String(), bucketWarning); n != want {
+				t.Errorf("%d warnings after listing %d times, want %d:\n%s", n, want, want, logged)
+			}
+		}
+	})
+}
+
+// TestBucketGivesUp checks when a bucket that never works is given up on, and
+// after how many requests: 10 by minio-go for each of ours.
+func TestBucketGivesUp(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		network     *s3Network
+		least, most time.Duration
+		requests    int
+	}{
+		{"refuses", &s3Network{dialFault: func() error { return syscall.ECONNREFUSED }}, 8 * time.Second, 16 * time.Second, 0},
+		{"answers 503", &s3Network{handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { s3Error(w, 503, "SlowDown", "no") })}, 9 * time.Minute, 10*time.Minute + 10*time.Second, 0},
+		{"never answers", &s3Network{handler: http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { hang(r) })}, 10 * time.Minute, 10*time.Minute + 10*time.Second, 10},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				s, _ := tt.network.open(t, 1, slog.New(slog.DiscardHandler))
+				_, err := s.size(t.Context(), "a")
+				if took := time.Since(start); err == nil || took < tt.least || took > tt.most {
+					t.Errorf("it gave up after %v with %v, want %v to %v", took, err, tt.least, tt.most)
+				}
+				if n := tt.network.made(); n%10 != 0 || (tt.requests > 0 && n != tt.requests) {
+					t.Errorf("%d requests, want %d, or 10 for each try", n, tt.requests)
+				}
+			})
+		})
+	}
+}
+
+// TestBucketFinalAnswersArentLogged checks that a file that isn't there, a
+// refusal and an interrupted request log nothing.
+func TestBucketFinalAnswersArentLogged(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		log, logged := logOf()
+		s, _ := (&s3Network{handler: newFakeBucket(true), fault: func(_ http.ResponseWriter, r *http.Request, _ int) bool {
+			if strings.HasSuffix(r.URL.Path, "/slow") {
+				hang(r)
+				return true
+			}
+			return false
+		}}).open(t, 1, log)
+		if _, err := s.get(t.Context(), "a", 0, -1); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("get: %v", err)
+		}
+		if _, err := s.size(t.Context(), "a"); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("size: %v", err)
+		}
+		for i, refused := range []bool{false, true} {
+			if err := s.put(t.Context(), "b", strings.NewReader(strconv.Itoa(i)), 1); errors.Is(err, errLocked) != refused {
+				t.Errorf("put: %v, want it refused: %t", err, refused)
+			}
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		if _, err := s.get(ctx, "slow", 0, -1); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("get, interrupted: %v", err)
+		}
+		if logged.Len() > 0 {
+			t.Errorf("it logged\n%s", logged)
+		}
+	})
+}
+
+// TestBucketDownloadIsCutShort checks that a download that's cut short is
+// logged, without a time, and goes on, also if the answer didn't say how long
+// it is, as from some proxies.
+func TestBucketDownloadIsCutShort(t *testing.T) {
+	const content = "0123456789"
+	for name, get := range map[string]func(w http.ResponseWriter, r *http.Request){
+		"with a length": func(w http.ResponseWriter, r *http.Request) {
+			http.ServeContent(&droppingWriter{ResponseWriter: w, left: 3}, r, "", time.Unix(1, 0), strings.NewReader(content))
+		},
+		"without a length": func(w http.ResponseWriter, r *http.Request) {
+			at := 0
+			_, _ = fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-", &at)
+			w.Header().Set("Last-Modified", "Fri, 01 Jan 2027 00:00:00 GMT")
+			_ = http.NewResponseController(w).Flush()
+			_, _ = io.WriteString(w, content[at:min(at+3, len(content))])
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				log, logged := logOf()
+				s, _ := (&s3Network{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method == http.MethodHead {
+						w.Header().Set("Content-Length", strconv.Itoa(len(content)))
+						w.Header().Set("Last-Modified", "Fri, 01 Jan 2027 00:00:00 GMT")
+						return
+					}
+					get(w, r)
+				})}).open(t, 1, log)
+				if got, err := readAll(t.Context(), s, "a", 100); err != nil || string(got) != content {
+					t.Errorf("read %q, %v", got, err)
+				}
+				if want := fmt.Sprintf("level=WARN msg=%q err=%q\n", bucketWarning, "using the bucket: the connection was closed early"); logged.String() != want {
+					t.Errorf("it logged\n%swant\n%s", logged, want)
+				}
+			})
+		})
+	}
+}
+
+// TestBucketUploadInPartsFails checks an upload in parts whose end fails with
+// a 200, which minio-go tries again itself.
+func TestBucketUploadInPartsFails(t *testing.T) {
+	ends := 0
+	_, b := newS3Server(t, func(w http.ResponseWriter, r *http.Request, _ int) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		switch {
+		case r.Method == http.MethodPost && r.URL.Query().Has("uploads"):
+			_, _ = io.WriteString(w, "<InitiateMultipartUploadResult><UploadId>one</UploadId></InitiateMultipartUploadResult>")
+		case r.Method == http.MethodPost:
+			if ends++; ends == 1 {
+				s3Error(w, http.StatusOK, "InternalError", testSecret)
+				return
+			}
+			_, _ = io.WriteString(w, `<CompleteMultipartUploadResult><Bucket>backups</Bucket><ETag>"x"</ETag></CompleteMultipartUploadResult>`)
+		default:
+			w.Header().Set("ETag", `"x"`)
+		}
+	})
+	log, logged := logOf()
+	s := openS3(t, b)
+	s.log = log
+	const size = 20 << 20
+	if err := s.put(t.Context(), "a", bytes.NewReader(make([]byte, size)), size); err != nil {
+		t.Error(err)
+	}
+	if want := fmt.Sprintf("level=WARN msg=%q err=%q\n", bucketWarning, "the bucket answered 200 OK with an error (InternalError)"); logged.String() != want {
+		t.Errorf("it logged\n%swant\n%s", logged, want)
+	}
+}
+
+// TestCommandsLogTheirBucketFailing checks that a run, and a command that
+// reads, log what the bucket they open answers.
+func TestCommandsLogTheirBucketFailing(t *testing.T) {
+	for name, open := range map[string]func(*fixture, Bucket) error{
+		"a run": func(f *fixture, b Bucket) error {
+			f.cfg.Folder, f.cfg.Bucket = "", &b
+			return f.run()
+		},
+		"reading": func(f *fixture, b Bucket) error {
+			_, err := OpenBucket(t.Context(), b, f.cfg.Logger)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, b := newS3Server(t, func(w http.ResponseWriter, _ *http.Request, n int) {
+				if n == 1 {
+					s3Error(w, http.StatusServiceUnavailable, "SlowDown", "no")
+					return
+				}
+				s3Error(w, http.StatusForbidden, "AccessDenied", "no")
+			})
+			f := newFixture(t)
+			if err := open(f, b); !errors.Is(err, errStore) {
+				t.Errorf("err = %v, want the bucket's", err)
+			}
+			if log := f.log.String(); strings.Count(log, bucketWarning) != 1 || !strings.Contains(log, `err="the bucket answered 503 Service Unavailable (SlowDown)" for_up_to=10m0s`) {
+				t.Errorf("it logged\n%s", log)
+			}
+		})
 	}
 }
