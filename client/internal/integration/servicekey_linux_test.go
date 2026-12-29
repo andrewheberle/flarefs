@@ -147,6 +147,96 @@ func TestInterruptWhileInUse(t *testing.T) {
 	}
 }
 
+// TestInterruptedMountFollowsSignIn checks that a mount stopped with Ctrl-C
+// while files on it are open still follows its sign-in, whether that ended
+// before the stop or after: it refuses every call, goes on after flarefs login,
+// saves what it couldn't, and ends once the files are closed (#975).
+func TestInterruptedMountFollowsSignIn(t *testing.T) {
+	addr, _, _ := startOwnServer(t, "interrupted-sign-in", fmt.Sprintf("FLAREFS_ACCESS_TOKEN_TTL:%d", shortTokenTTL))
+	server := "http://" + addr
+	environ, _ := ownSignIns(t, server)
+	logIn(t, environ, server)
+	mount := func(t *testing.T) *mount {
+		t.Helper()
+		dir, point, extra := newMountpoint(t)
+		return mountOn(t, addr, "", dir, point, extra, environ, nil)
+	}
+	for i, tt := range []struct {
+		name         string
+		stoppedFirst bool
+	}{
+		{"signed out before the stop", false},
+		{"signed out after the stop", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m := mount(t)
+			want := randomBytes(300 << 10)
+			read := fmt.Sprintf("read-%d.bin", i)
+			if err := writeFile(m.path(read), want); err != nil {
+				t.Fatal(err)
+			}
+			if !contentIs(m.path(read), want) {
+				t.Fatal("the file doesn't hold what was written")
+			}
+			create := func(name string) *os.File {
+				t.Helper()
+				f, err := os.Create(m.path(name))
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = f.Close() })
+				if _, err := f.Write(want); err != nil {
+					t.Fatal(err)
+				}
+				return f
+			}
+			// One stays open throughout, and one is closed while Signed out.
+			openName, closedName := fmt.Sprintf("open-%d.bin", i), fmt.Sprintf("closed-%d.bin", i)
+			open, closed := create(openName), create(closedName)
+
+			interrupt := func() {
+				t.Helper()
+				if err := m.cmd.Process.Signal(os.Interrupt); err != nil {
+					t.Fatal(err)
+				}
+				eventually(t, 10*time.Second, "the failed unmount being logged", func() bool {
+					return strings.Contains(m.logText(), "can't unmount while files are in use")
+				})
+			}
+			if tt.stoppedFirst {
+				interrupt()
+			}
+			revokeGrants(t, server)
+			if err := open.Sync(); !errors.Is(err, fs.ErrPermission) {
+				t.Errorf("saving a file once signed out = %v, want access denied", err)
+			}
+			_ = closed.Close()
+			refusesAll(t, m, read)
+			saysToSignIn(t, m)
+			if !tt.stoppedFirst {
+				interrupt()
+			}
+
+			logIn(t, environ, server)
+			resumesAfterLogin(t, m)
+			if !contentIs(m.path(read), want) {
+				t.Error("the mount doesn't read its file once signed in again")
+			}
+			if err := open.Sync(); err != nil {
+				t.Errorf("saving the file still open once signed in again: %v", err)
+			}
+			other := mount(t)
+			for _, name := range []string{openName, closedName} {
+				eventually(t, 20*time.Second, "the save of "+name, func() bool { return contentIs(other.path(name), want) })
+			}
+			if err := open.Close(); err != nil {
+				t.Errorf("closing the last open file: %v", err)
+			}
+			exitsWith(t, m, 0)
+		})
+	}
+}
+
 // TestInterruptedMountDetached checks that a stopped mount whose folder is
 // detached from it, with a file still open, leaves the next mount there alone.
 func TestInterruptedMountDetached(t *testing.T) {
