@@ -84,6 +84,7 @@ func (c *restoreCommand) toVolume(ctx context.Context, cfg restoreConfig, r *bac
 	if err != nil {
 		return err
 	}
+	target.creds.warnOpenFile(log)
 	out := newRestoreOutput(cfg, c.env.stdout, c.env.stderr)
 	out.to = printable.Line(target.String())
 	if cfg.volume.beside && len(at.Path) > 0 {

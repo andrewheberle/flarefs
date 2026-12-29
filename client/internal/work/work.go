@@ -6,7 +6,6 @@
 package work
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"crypto/rand"
@@ -250,12 +249,12 @@ const (
 
 // Leftovers lists the Working copies on disk that no Copy has open: those a
 // crash left behind. Call it before opening any, and once SetKey has given
-// the key: it fails with ErrNoKey before. A leftover from before ADR 0024,
-// in plaintext, is sealed in place first. It also counts the leftovers it
+// the key: it fails with ErrNoKey before. It also counts the leftovers it
 // can't read, which it keeps as they are: those whose State can't be read,
-// doesn't open under the key, which may come back, is empty, as a crash
-// can leave it, or is damaged, and those whose content can't be sealed or
-// was sealed under another key.
+// isn't sealed, as v0.1.0 left it, doesn't open under the key, which may
+// come back, is empty, as a crash can leave it, or is damaged, and those
+// whose content can't be read or isn't sealed. Content that's missing or
+// empty, as a crash can leave it, doesn't count as unreadable.
 func (d *Dir) Leftovers(ctx context.Context) (states []State, unreadable int, err error) {
 	k, err := d.key()
 	if err != nil {
@@ -279,12 +278,9 @@ func (d *Dir) Leftovers(ctx context.Context) (states []State, unreadable int, er
 			unreadable++
 			continue
 		}
-		plain := !bytes.HasPrefix(b, stateMagic)
-		if !plain {
-			if b, err = k.openState(id, b); err != nil {
-				unreadable++
-				continue
-			}
+		if b, err = k.openState(id, b); err != nil {
+			unreadable++
+			continue
 		}
 		var st State
 		if err := json.Unmarshal(b, &st); err != nil || st.ID != id {
@@ -300,10 +296,7 @@ func (d *Dir) Leftovers(ctx context.Context) (states []State, unreadable int, er
 			unreadable++
 			continue
 		}
-		if err := d.sealLeftover(ctx, k, st, plain); err != nil {
-			if ctx.Err() != nil {
-				return nil, 0, fmt.Errorf("sealing the Working copies: %w", ctx.Err())
-			}
+		if err := d.checkContent(k, name); err != nil {
 			unreadable++
 			continue
 		}
@@ -312,131 +305,29 @@ func (d *Dir) Leftovers(ctx context.Context) (states []State, unreadable int, er
 	return states, unreadable, nil
 }
 
-// sealLeftover seals a leftover from before ADR 0024 in place: its content,
-// then, if plainState, its State. A crash between leaves sealed content
-// with a plaintext State, so content that's sealed already is left as it
-// is, if it's sealed under k. A State sealed under k says its content is
-// too, but the content is still sealed if it's plaintext, in case a crash
-// kept the State's renaming but not the content's.
-func (d *Dir) sealLeftover(ctx context.Context, k *keys, st State, plainState bool) error {
-	check := checkKey
-	if !plainState {
-		check = nil
-	}
-	if err := d.sealContent(ctx, k, st.Name(), check); err != nil {
-		return fmt.Errorf("sealing Working copy %d: %w", st.ID, err)
-	}
-	if plainState {
-		if err := d.saveState(k, st); err != nil {
-			return fmt.Errorf("sealing Working copy %d: %w", st.ID, err)
-		}
-	}
-	return nil
-}
-
-// errOtherKey is sealed content that no block of opens under the key.
-var errOtherKey = errors.New("sealed under another key")
-
-// sealContent seals the plaintext content of the Working copy named name,
-// through a temporary file, unless there is none, or it's sealed already,
-// in which case check, if not nil, checks it's sealed under k.
-func (d *Dir) sealContent(ctx context.Context, k *keys, name string, check func(*os.File, *keys) error) error {
-	plain, err := os.Open(d.contentPath(name))
+// checkContent returns an error if the content of the leftover named name
+// can't be opened as sealed content. There may be none: a State saved before
+// a crash can outlive it.
+func (d *Dir) checkContent(k *keys, name string) error {
+	f, err := os.Open(d.contentPath(name))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	defer func() { _ = plain.Close() }()
-	if sealed, err := isSealed(plain); err != nil {
-		return err
-	} else if sealed {
-		if check == nil {
-			return nil
-		}
-		return check(plain, k)
-	}
-	ctx, span := tracing.Start(ctx, "working copy seal")
-	defer span.End()
-	tmp := d.contentPath(name) + tmpSuffix
-	f, err := os.OpenFile(tmp, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
-	if err != nil {
-		return err
-	}
-	err = func() error {
-		s, err := createSealed(f, k)
-		if err != nil {
-			return err
-		}
-		if _, err := io.Copy(&writer{s: s}, ctxReader{ctx, plain}); err != nil {
-			return err
-		}
-		return f.Sync()
-	}()
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err == nil {
-		// Windows can't replace a file that's open.
-		_ = plain.Close()
-		err = os.Rename(tmp, d.contentPath(name))
-	}
-	if err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
+	defer func() { _ = f.Close() }()
+	_, _, err = openLeft(f, k)
+	return err
 }
 
-// ctxReader reads from r until ctx is done.
-type ctxReader struct {
-	ctx context.Context
-	r   io.Reader
-}
-
-func (c ctxReader) Read(p []byte) (int, error) {
-	if err := c.ctx.Err(); err != nil {
-		return 0, err
+// openLeft is openTorn for a leftover's content. An empty file, which a
+// crash can leave before the header reaches the disk, has no content.
+func openLeft(f *os.File, k *keys) (s *sealedFile, torn bool, err error) {
+	if fi, err := f.Stat(); err == nil && fi.Mode().IsRegular() && fi.Size() == 0 {
+		return &sealedFile{f: f}, false, nil // with no blocks for a key to open
 	}
-	return c.r.Read(p)
-}
-
-// checkKey returns errOtherKey if f, sealed content, has blocks and none
-// opens under k. One is enough: a crash tears at most the blocks being
-// written, and the rest still open, as Leftover reads them.
-func checkKey(f *os.File, k *keys) error {
-	s, _, err := openTorn(f, k)
-	if err != nil {
-		return err
-	}
-	b, done := buffer(blockSize)
-	defer done()
-	blocks := (s.size + blockSize - 1) / blockSize
-	for i := range blocks {
-		err := s.readInto(context.Background(), i, b[:min(blockSize, s.size-i*blockSize)])
-		if err == nil {
-			return nil
-		}
-		if !errors.Is(err, errUnsealed) {
-			return err
-		}
-	}
-	if blocks > 0 {
-		return errOtherKey
-	}
-	return nil
-}
-
-// isSealed says whether f is sealed content: it has a sealed file's header.
-// That's so even if its blocks are torn, or sealed under another key, so
-// sealed content is never sealed again as if it were plaintext.
-func isSealed(f *os.File) (bool, error) {
-	_, err := readHeader(f)
-	if errors.Is(err, errUnsealed) {
-		return false, nil
-	}
-	return err == nil, err
+	return openTorn(f, k)
 }
 
 // Leftover is the content of a Working copy a crash left. A crash can tear
@@ -502,7 +393,7 @@ func (d *Dir) OpenLeftover(ctx context.Context, st State) (*Leftover, error) {
 	if err != nil {
 		return nil, fmt.Errorf("opening Working copy %d: %w", st.ID, err)
 	}
-	s, torn, err := openTorn(f, k)
+	s, torn, err := openLeft(f, k)
 	if err != nil {
 		_ = f.Close()
 		return nil, fmt.Errorf("opening Working copy %d: %w", st.ID, err)
