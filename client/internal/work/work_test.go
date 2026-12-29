@@ -748,6 +748,43 @@ func TestCleanCopyHoldsNoTimes(t *testing.T) {
 	}
 }
 
+// TestAttributesHeldOnlyAfterAnOverwrite checks that attributes are held for a
+// Commit only in place of an overwrite's, and that ones a Commit under way
+// was too early for can be taken once the Copy is clean.
+func TestAttributesHeldOnlyAfterAnOverwrite(t *testing.T) {
+	_, c := filledCopy(t, "content")
+	if c.HoldAttributes(1) {
+		t.Error("a clean Copy held attributes")
+	}
+	if _, err := c.WriteAt(t.Context(), []byte("new"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if c.HoldAttributes(1) {
+		t.Error("a Copy with no overwrite held attributes")
+	}
+	if err := c.Overwrite(t.Context(), 1); err != nil {
+		t.Fatal(err)
+	}
+	if a := c.TakeAttributes(); a != nil {
+		t.Errorf("took attributes %d from a dirty Copy", *a)
+	}
+	err := c.Commit(t.Context(), nil, func(_ io.ReaderAt, _ int64, _ []Piece, st State) (uint64, error) {
+		if !c.HoldAttributes(2) {
+			t.Error("the Copy didn't hold attributes set during its Commit")
+		}
+		return st.Generation + 1, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := c.TakeAttributes(); a == nil || *a != 2 {
+		t.Errorf("TakeAttributes = %v, want 2", a)
+	}
+	if a := c.TakeAttributes(); a != nil {
+		t.Errorf("took attributes %d twice", *a)
+	}
+}
+
 // TestOverwrite checks that an overwrite empties the content, holds the
 // attributes for a Commit, drops the times that were held but the creation
 // time, and refuses late writes from before it.
