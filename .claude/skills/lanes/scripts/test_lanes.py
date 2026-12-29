@@ -917,12 +917,12 @@ def from_github(issues=(), prs=(), claims=(), merged=(), here=()):
 
 class FailedReview(unittest.TestCase):
     """CodeRabbit's check can fail on a PR after its review was posted, as it did on #790."""
-    failed = {"status": "COMPLETED", "conclusion": "NEUTRAL", "title": "Review failed", "startedAt": ago(30).isoformat()}
+    failed = {"status": "COMPLETED", "conclusion": "NEUTRAL", "title": "Review failed"}
     posted = raw_review("coderabbitai", "Findings", ago(23))
     issues = [raw_issue(1, "ready-for-agent", touches=[A]), raw_issue(2, "ready-for-agent", touches=[B])]
 
     def read(self, minutes_ago=30, **ours):
-        """The plan with this PR first in the queue if it has had no review, and another behind it."""
+        """This PR's stage, the queue with another PR in it, when the slot opens, and the reviews to request."""
         run = self.failed | {"startedAt": ago(minutes_ago).isoformat()}
         prs = [raw_pr(8, "issue/1", files=[A], runs=[run], **ours), raw_pr(9, "issue/2", files=[B])]
         snap, r = from_github(self.issues, prs, claims=[1, 2], here=[1])

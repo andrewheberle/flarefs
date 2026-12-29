@@ -26,6 +26,11 @@ def thread(*notes, resolved=False):
             "comments": {"totalCount": len(notes), "nodes": list(notes)}}
 
 
+def run(status, conclusion, title, minutes_ago):
+    """CodeRabbit's check run on the head commit, as GitHub's REST API gives it."""
+    return {"status": status, "conclusion": conclusion, "output": {"title": title}, "started_at": at(minutes_ago), "app": {"slug": "coderabbitai"}}
+
+
 def read(comments=(), threads=(), runs=(), reviews=()):
     """state() against a stand-in for GitHub."""
     pr = {"state": "OPEN", "isDraft": False, "labels": {"nodes": []}, "headRefName": "issue/1", "headRefOid": "abc", "baseRefName": "main",
@@ -100,8 +105,6 @@ class Strangers(unittest.TestCase):
 
 class Status(unittest.TestCase):
     def test_a_check_run_left_behind_is_not_a_review(self):
-        def run(status, conclusion, title, minutes_ago):
-            return {"status": status, "conclusion": conclusion, "output": {"title": title}, "started_at": at(minutes_ago), "app": {"slug": "coderabbitai"}}
         left, finished = run("in_progress", None, "Review in progress", 76), run("completed", "success", "Finished", 60)
         for name, runs, want in [
             ("started again, and finished", [left, finished], "done"),
@@ -113,11 +116,8 @@ class Status(unittest.TestCase):
                 self.assertEqual(read(runs=runs)["review"], want)
 
     def test_a_failed_check_run(self):
-        def run(status, conclusion, title, minutes_ago):
-            return {"status": status, "conclusion": conclusion, "output": {"title": title}, "started_at": at(minutes_ago), "app": {"slug": "coderabbitai"}}
-
-        def review(body, minutes_ago, who=RABBIT):
-            return {"author": {"login": who, "__typename": "Bot"}, "submittedAt": at(minutes_ago), "url": "", "commit": {"oid": "abc"}, "body": body}
+        def review(body, minutes_ago):
+            return {"author": {"login": RABBIT, "__typename": "Bot"}, "submittedAt": at(minutes_ago), "url": "", "commit": {"oid": "abc"}, "body": body}
         left, posted = run("in_progress", None, "Review in progress", 76), review("Findings", 53)
         for conclusion in ("neutral", "failure"):
             failed = run("completed", conclusion, "Review failed", 60)
