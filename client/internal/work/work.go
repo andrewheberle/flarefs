@@ -265,6 +265,9 @@ func (d *Dir) Leftovers(ctx context.Context) (states []State, unreadable int, er
 		return nil, 0, fmt.Errorf("listing the Working copies: %w", err)
 	}
 	for _, e := range entries {
+		if ctx.Err() != nil {
+			return nil, 0, fmt.Errorf("listing the Working copies: %w", ctx.Err())
+		}
 		name, ok := strings.CutSuffix(e.Name(), ".json")
 		if !ok {
 			continue

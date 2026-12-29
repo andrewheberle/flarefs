@@ -601,13 +601,17 @@ func TestKeptLeftoverOutlivesItsFile(t *testing.T) {
 func TestLeftoversCancelled(t *testing.T) {
 	root := t.TempDir()
 	leaveCopy(t, root, 5, []byte(secretContent))
-	d, err := openKeyed(root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	unsealed := t.TempDir()
+	plantUnsealed(t, unsealed, State{ID: 5, Dirty: true}, secretContent)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, _, err := d.Leftovers(ctx); !errors.Is(err, context.Canceled) {
-		t.Errorf("Leftovers() error = %v, want context.Canceled", err)
+	for name, root := range map[string]string{"sealed": root, "unsealed": unsealed} {
+		d, err := openKeyed(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := d.Leftovers(ctx); !errors.Is(err, context.Canceled) {
+			t.Errorf("Leftovers() with one %s: error = %v, want context.Canceled", name, err)
+		}
 	}
 }
