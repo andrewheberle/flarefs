@@ -139,6 +139,10 @@ for (const { name, width, height } of SIZES) {
     await page.mouse.click((at?.x ?? 0) + (at?.width ?? 0) / 2, (at?.y ?? 0) + (at?.height ?? 0) / 2);
     await expect(page.getByRole("dialog")).toBeVisible();
     await page.keyboard.press("Escape");
+    // Until the app has removed it: an Enter after it closes and before the
+    // app hears of that opens nothing. By its element, as a closed dialog has
+    // no role.
+    await expect(page.locator("dialog")).toHaveCount(0);
     // The focus goes back to the button, which was in sight all along.
     await expect(button(page, "Delete")).toBeFocused();
     expect(await page.evaluate(() => scrollY)).toBe(before);
