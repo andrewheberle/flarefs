@@ -112,6 +112,27 @@ class Status(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(read(runs=runs)["review"], want)
 
+    def test_a_failed_check_run(self):
+        def run(status, conclusion, title, minutes_ago):
+            return {"status": status, "conclusion": conclusion, "output": {"title": title}, "started_at": at(minutes_ago), "app": {"slug": "coderabbitai"}}
+
+        def review(body, minutes_ago, who=RABBIT):
+            return {"author": {"login": who, "__typename": "Bot"}, "submittedAt": at(minutes_ago), "url": "", "commit": {"oid": "abc"}, "body": body}
+        left, posted = run("in_progress", None, "Review in progress", 76), review("Findings", 53)
+        for conclusion in ("neutral", "failure"):
+            failed = run("completed", conclusion, "Review failed", 60)
+            for name, runs, reviews, want in [
+                ("posted a review", [failed], [posted], "done"),
+                ("posted a review, with a run left behind", [left, failed], [posted], "done"),
+                ("posted nothing", [failed], [], "none"),
+                ("posted nothing, with a run under way before it", [left, failed], [], "in_progress"),
+                ("only a reply since", [left, failed], [review("", 53)], "in_progress"),
+                ("a review before it, and one under way", [left, failed], [review("Findings", 90)], "in_progress"),
+                ("posted a review, and one under way since", [failed, run("in_progress", None, "Review in progress", 5)], [posted], "in_progress"),
+            ]:
+                with self.subTest(name, conclusion=conclusion):
+                    self.assertEqual(read(runs=runs, reviews=reviews)["review"], want)
+
 
 if __name__ == "__main__":
     unittest.main()

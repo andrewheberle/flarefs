@@ -116,6 +116,7 @@ query($owner:String!,$repo:String!){repository(owner:$owner,name:$repo){
 # public board has 1,000 an hour for the whole repo. A finished review can be several commits back.
 fragment rabbit on PullRequest{
  comments(last:50){nodes{author{login} createdAt updatedAt body}}
+ reviews(last:50){nodes{author{login} submittedAt body}}
  commits(last:20){nodes{commit{checkSuites(first:1,filterBy:{checkName:"CodeRabbit"}){nodes{
   checkRuns(first:5,filterBy:{checkName:"CodeRabbit",checkType:ALL}){nodes{status conclusion startedAt title}}}}}}}}"""
 
@@ -156,8 +157,9 @@ def names(node):
 def rabbit(pr, now, owner):
     """CodeRabbit on one PR: its status, when it last used a review, and when it said the next is due."""
     runs = [r for c in pr["commits"]["nodes"] for s in c["commit"]["checkSuites"]["nodes"] for r in s["checkRuns"]["nodes"]]
-    # A skipped or rate limited run spends nothing.
-    real = [r for r in runs if r["status"] != "COMPLETED" or (r["conclusion"] == "SUCCESS" and "limit" not in (r["title"] or "").lower())]
+    reviews = [r for r in pr["reviews"]["nodes"] if cr.is_review(r)]
+    # A run that reviewed nothing, such as a skipped or rate limited one, spends nothing.
+    real = [r for r in runs if r["status"] != "COMPLETED" or cr.reviewed(r["conclusion"], r["title"], r["startedAt"], reviews)]
     used = max((when(r["startedAt"]) for r in real if r["startedAt"]), default=None)
     asked = max((when(c["createdAt"]) for c in pr["comments"]["nodes"] if cr.asks_for_review(c, owner)), default=None)
     due = None

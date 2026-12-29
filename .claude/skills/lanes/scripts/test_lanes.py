@@ -533,10 +533,11 @@ class Reviews(unittest.TestCase):
 
 
 class Rabbit(unittest.TestCase):
-    def read(self, runs=(), comments=()):
+    def read(self, runs=(), comments=(), reviews=()):
         suites = [{"checkRuns": {"nodes": [{"status": s, "conclusion": c, "title": t, "startedAt": at.isoformat()} for s, c, t, at in runs]}}]
         return lanes.rabbit({"commits": {"nodes": [{"commit": {"checkSuites": {"nodes": suites}}}]},
-                             "comments": {"nodes": [{"author": {"login": who}, "createdAt": at.isoformat(), "updatedAt": at.isoformat(), "body": body} for who, body, at in comments]}}, NOW, OWNER)
+                             "comments": {"nodes": [{"author": {"login": who}, "createdAt": at.isoformat(), "updatedAt": at.isoformat(), "body": body} for who, body, at in comments]},
+                             "reviews": {"nodes": [raw_review(*r) for r in reviews]}}, NOW, OWNER)
 
     def test_status(self):
         skipped = ("COMPLETED", "SKIPPED", "Review skipped: automatic reviews are disabled", ago(5))
@@ -554,6 +555,29 @@ class Rabbit(unittest.TestCase):
         self.assertEqual(self.read([skipped], [("stranger", "@coderabbitai review", ago(1))])["status"], "none", "only the owner asks")
         self.assertEqual(self.read([("COMPLETED", "SUCCESS", "Finished", ago(5))], [("stranger", "@coderabbitai review", ago(6))])["used"], ago(5),
                          "a review that ran counts, whoever started it")
+
+    def test_a_failed_run_counts_only_if_it_posted_a_review(self):
+        done, none = {"status": "done", "used": ago(30), "due": None}, {"status": "none", "used": None, "due": None}
+        for conclusion in ("NEUTRAL", "FAILURE"):
+            failed = ("COMPLETED", conclusion, "Review failed", ago(30))
+            for name, runs, reviews, want in [
+                ("a review", [failed], [("coderabbitai", "Findings", ago(23))], done),
+                ("a review, and a push since", [failed, ("COMPLETED", "SKIPPED", "Review skipped", ago(15))], [("coderabbitai", "Findings", ago(23))], done),
+                ("a review, and a run left behind", [("IN_PROGRESS", None, "Review in progress", ago(46)), failed], [("coderabbitai", "Findings", ago(23))], done),
+                ("nothing", [failed], [], none),
+                ("only a reply in a thread", [failed], [("coderabbitai", "", ago(23))], none),
+                ("only a review from before it", [failed], [("coderabbitai", "Findings", ago(50))], none),
+                ("someone else's review", [failed], [("stranger", "Findings", ago(23)), (None, "Findings", ago(23))], none),
+            ]:
+                with self.subTest(name, conclusion=conclusion):
+                    self.assertEqual(self.read(runs, reviews=reviews), want)
+
+    def test_a_skipped_or_rate_limited_run_spends_nothing(self):
+        # Even with a review posted since, which another run spent.
+        for conclusion, title in [("SKIPPED", "Review skipped: automatic reviews are disabled"), ("SUCCESS", "Review rate limited"), ("NEUTRAL", "Review rate limited")]:
+            with self.subTest(title, conclusion=conclusion):
+                got = self.read([("COMPLETED", conclusion, title, ago(30))], reviews=[("coderabbitai", "Findings", ago(23))])
+                self.assertEqual(got, {"status": "none", "used": None, "due": None})
 
     def test_limit_notice(self):
         for text, minutes in [("**Next included review available in 4 minutes.**", 4), ("review available in 1 hour", 60), ("review available in 1 hour and 5 minutes", 65)]:
@@ -844,17 +868,22 @@ def raw_issue(number, *labels, touches=(), author=OWNER, kind="User", title=None
             "comments": {"nodes": [{"author": {"login": who}, "body": text} for who, text in comments]}}
 
 
-def raw_pr(number, branch, files=(A,), author=OWNER, kind="User", fork=False, body="", closing=(), draft=False, title=None, runs=()):
+def raw_review(author, body, at):
+    """A review, which is also how GitHub gives a reply in a thread, with no body."""
+    return {"author": {"login": author} if author else None, "submittedAt": at.isoformat(), "body": body}
+
+
+def raw_pr(number, branch, files=(A,), author=OWNER, kind="User", fork=False, body="", closing=(), draft=False, title=None, runs=(), reviews=(), labels=()):
     return {"number": number, "title": title or f"pr {number}", "body": body, "isDraft": draft, "mergeable": "MERGEABLE", "baseRefName": "main",
             "headRefName": branch, "headRefOid": "abc", "isCrossRepository": fork, "author": {"login": author, "__typename": kind} if author else None,
-            "labels": {"nodes": []}, "files": {"totalCount": len(files), "nodes": [{"path": f} for f in files]},
+            "labels": {"nodes": [{"name": l} for l in labels]}, "files": {"totalCount": len(files), "nodes": [{"path": f} for f in files]},
             "closingIssuesReferences": {"nodes": [{"number": n} for n in closing]}, "reviewThreads": {"nodes": []}, "head": {"nodes": []},
-            "comments": {"nodes": []}, "commits": {"nodes": [{"commit": {"checkSuites": {"nodes": [{"checkRuns": {"nodes": list(runs)}}]}}}]}}
+            "comments": {"nodes": []}, "reviews": {"nodes": list(reviews)}, "commits": {"nodes": [{"commit": {"checkSuites": {"nodes": [{"checkRuns": {"nodes": list(runs)}}]}}}]}}
 
 
 def raw_merged(number, author=OWNER, kind="User", fork=False, title=None):
     return {"number": number, "title": title or f"pr {number}", "mergedAt": ago(5).isoformat(), "isCrossRepository": fork,
-            "author": {"login": author, "__typename": kind}, "comments": {"nodes": []}, "commits": {"nodes": []}}
+            "author": {"login": author, "__typename": kind}, "comments": {"nodes": []}, "reviews": {"nodes": []}, "commits": {"nodes": []}}
 
 
 def github(issues=(), prs=(), claims=(), merged=(), skill=None):
@@ -884,6 +913,29 @@ def from_github(issues=(), prs=(), claims=(), merged=(), here=()):
     with github(issues, prs, claims, merged):
         snap = lanes.read_github(OWNER, "flarefs", NOW)
     return snap, lanes.plan(snap, CFG, NOW, here)
+
+
+class FailedReview(unittest.TestCase):
+    """CodeRabbit's check can fail on a PR after its review was posted, as it did on #790."""
+    failed = {"status": "COMPLETED", "conclusion": "NEUTRAL", "title": "Review failed", "startedAt": ago(30).isoformat()}
+    posted = raw_review("coderabbitai", "Findings", ago(23))
+    issues = [raw_issue(1, "ready-for-agent", touches=[A]), raw_issue(2, "ready-for-agent", touches=[B])]
+
+    def read(self, minutes_ago=30, **ours):
+        """The plan with this PR first in the queue if it has had no review, and another behind it."""
+        run = self.failed | {"startedAt": ago(minutes_ago).isoformat()}
+        prs = [raw_pr(8, "issue/1", files=[A], runs=[run], **ours), raw_pr(9, "issue/2", files=[B])]
+        snap, r = from_github(self.issues, prs, claims=[1, 2], here=[1])
+        return lanes.stage(snap["prs"][0]), [q["pr"] for q in r["queue"]], r["slot"], done(r, "request-review")
+
+    def test_with_a_review_it_goes_to_the_loop_and_then_to_the_user(self):
+        in_half_an_hour = NOW + dt.timedelta(minutes=30)
+        self.assertEqual(self.read(reviews=[self.posted]), ("loop", [9], in_half_an_hour, []))
+        self.assertEqual(self.read(reviews=[self.posted], labels=[lanes.MERGE]), ("merge", [9], in_half_an_hour, []))
+        self.assertEqual(self.read(61, reviews=[self.posted], labels=[lanes.MERGE]), ("merge", [9], NOW, [9]), "the next PR gets its review")
+
+    def test_without_one_it_stays_in_the_queue(self):
+        self.assertEqual(self.read(), ("queue", [8, 9], NOW, [8]))
 
 
 class Outside(unittest.TestCase):
@@ -1355,6 +1407,10 @@ class Query(unittest.TestCase):
         self.assertIn('checkRuns(first:5,filterBy:{checkName:"CodeRabbit"', lanes.PULLS)
         # A finished review can be several commits back.
         self.assertIn("commits(last:20)", lanes.PULLS)
+
+    def test_asks_for_the_reviews_of_open_and_recent_prs(self):
+        [fragment] = re.findall(r"^fragment rabbit on PullRequest\{.*", lanes.PULLS, re.M | re.S)
+        self.assertIn("reviews(last:50){nodes{author{login} submittedAt body}}", fragment)
 
     def test_asks_for_the_skill_on_main_in_the_same_query(self):
         self.assertIn('history(first:1,path:".claude/skills/lanes")', lanes.PULLS)
