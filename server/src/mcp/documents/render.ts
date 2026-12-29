@@ -126,8 +126,10 @@ const MAX_NESTING = 32;
 /**
  * Finds the pictures in `markdown`, `![alt](src)`, empty ones (`![]()`)
  * included. The alt text can hold square brackets in pairs, or escaped, and
- * the source round ones in pairs, on one line. Where a lone `[` or `(`
- * leaves the picture's own without a pair, the first `]` or `)` ends it.
+ * the source round ones in pairs. Where a lone `[` or `(` leaves the
+ * picture's own without a pair, the first `]` or `)` ends it: a pair isn't
+ * looked for past a blank line, or, in the source, past white space that
+ * follows a `)`.
  * The text is gone through once, whatever it holds, with the brackets still
  * open kept.
  *
@@ -164,6 +166,16 @@ function pictures(markdown: string): { readonly start: number; readonly end: num
         break;
       case "\n":
         round.length = 0;
+        if (/^\r?\n/.test(markdown.slice(i + 1, i + 3))) {
+          square.length = 0;
+        }
+        break;
+      case " ":
+      case "\t":
+        // After a `)`, which may have been the source's last.
+        if (inSource < 0) {
+          round.length = 0;
+        }
         break;
       case "[": {
         const start = i > 0 && markdown.charAt(i - 1) === "!" ? i - 1 : -1;
@@ -244,7 +256,7 @@ export function hasNoText(markdown: string, format: DocumentFormat): boolean {
  * how to read on, unless it's the last, and the file's `version`, if there's
  * one to give.
  */
-export function pageEnd(end: number, total: number, version: string | null): string {
+export function pageNote(end: number, total: number, version: string | null): string {
   if (end < total) {
     return `; read on with offset ${String(end)}${version === null ? "" : ` and version ${version}`}`;
   }
@@ -275,7 +287,7 @@ export function renderDocument(text: string, format: DocumentFormat, size: numbe
   const range =
     start === 0 && end === text.length
       ? "the whole text"
-      : `characters ${String(start)} to ${String(end)} of ${String(text.length)}${end < text.length ? "" : ", the end"}${pageEnd(end, text.length, version)}`;
+      : `characters ${String(start)} to ${String(end)} of ${String(text.length)}${end < text.length ? "" : ", the end"}${pageNote(end, text.length, version)}`;
   const notes: string[] = [];
   if (hasNoText(text, format)) {
     notes.push("No text was found besides headings, metadata and pictures' descriptions: the document may be a scan, or only pictures.");

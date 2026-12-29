@@ -6,7 +6,7 @@ import { MAX_IMAGE_BYTES, MAX_TEXT_BYTES, decodeText, formatSize, sniff, type Im
 import { diffLines, hunks, splitLines } from "./diff";
 import { CONVERSION_TIMEOUT_MS, MAX_CONVERTED_CHARS, convert, type Conversion, type DocumentConverter } from "./documents/convert";
 import { DOCUMENT_TYPES, FORMATS, identify, type DocumentFormat } from "./documents/identify";
-import { MAX_DOCUMENT_CHARS, pageEnd, prepare, renderDocument } from "./documents/render";
+import { MAX_DOCUMENT_CHARS, pageNote, prepare, renderDocument } from "./documents/render";
 import { MAX_IMAGE_SIDE, imageSize } from "./image";
 import { ask, type ResultOf, type WorkerSession } from "./session";
 
@@ -943,7 +943,7 @@ async function readContent(
       const whole = window.start === 0 && window.end === size;
       const range = whole
         ? `the whole file, ${size === 1 ? "1 byte" : `${String(size)} bytes`}`
-        : `bytes ${String(window.start)} to ${String(window.end)} of ${String(size)}${pageEnd(window.end, size, version)}`;
+        : `bytes ${String(window.start)} to ${String(window.end)} of ${String(size)}${pageNote(window.end, size, version)}`;
       return content([
         { type: "text", text: window.text },
         { type: "text", text: `[FlareFS: ${range}; ${TEXT_RULE}]` },

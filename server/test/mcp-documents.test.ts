@@ -754,6 +754,19 @@ describe("tidying tables", () => {
     expect(hasNoText(`${text}\nText (with brackets) after it)`, "docx")).toBe(false);
   });
 
+  it.each([
+    { name: "an unpaired ] and round brackets in a later paragraph", markdown: "![R [0, 1)](a.png)\n\n(0, 5](note)" },
+    { name: "the same, with Windows line ends", markdown: "![R [0, 1)](a.png)\r\n\r\n(0, 5](note)" },
+    { name: "an unpaired ) in the next cell of a table", markdown: "| ![x](a(1.png) | 1) |" },
+  ])("doesn't take text after a picture with a lone bracket for part of it, with $name", ({ markdown: text }) => {
+    expect(hasPictures(text)).toBe(true);
+    expect(hasNoText(text, "docx")).toBe(false);
+  });
+
+  it("takes a blank line in a picture's description for part of it", () => {
+    expect(hasNoText("![A chart\n\nDescription made by a program](a.png)", "docx")).toBe(true);
+  });
+
   it("finds pictures in one pass, however deep their brackets are", () => {
     const many = 200_000;
     const began = Date.now();
