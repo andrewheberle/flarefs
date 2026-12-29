@@ -123,6 +123,9 @@ function row(cells: readonly string[]): string {
 /** How deep brackets are paired in a picture. Past it the outermost is taken for a lone one, so that a hostile text can't fill the memory. */
 const MAX_NESTING = 32;
 
+/** A line with nothing but spaces and tabs in it, whole. */
+const BLANK_LINE = /[ \t]*\r?\n/y;
+
 /**
  * Finds the pictures in `markdown`, `![alt](src)`, empty ones (`![]()`)
  * included. The alt text can hold square brackets in pairs, or escaped, and
@@ -166,7 +169,8 @@ function pictures(markdown: string): { readonly start: number; readonly end: num
         break;
       case "\n":
         round.length = 0;
-        if (/^\r?\n/.test(markdown.slice(i + 1, i + 3))) {
+        BLANK_LINE.lastIndex = i + 1;
+        if (BLANK_LINE.test(markdown)) {
           square.length = 0;
         }
         break;
