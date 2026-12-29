@@ -10,6 +10,11 @@
   "compatibility_date": "2026-11-29",
   "compatibility_flags": ["global_fetch_strictly_public", "nodejs_compat"],
   "rules": [{ "type": "Text", "globs": ["**/*.svg"], "fallthrough": true }],
+  // What one request may use, on Workers Paid. A web download reads all of a
+  // file's chunks in one request, and Cloudflare's defaults stop it partway
+  // from about 2.4 GiB. On the Free plan, delete this line, as Cloudflare is
+  // expected to refuse the deploy with it: large downloads don't work there.
+  "limits": { "cpu_ms": 300000, "subrequests": 1000000 },
   "durable_objects": {
     "bindings": [{ "name": "VOLUMES", "class_name": "VolumeObject" }]
   },

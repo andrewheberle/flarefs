@@ -771,7 +771,16 @@ What a deployment does before it deploys a release newer than the one it runs, o
   - **`flarefs history --deleted` lists folders too.** With `--json`, a folder has no `generation` or `size`, and each line's `kind` says which it is. Check any script that reads it.
   - **Optional:** to give people or **Service accounts** read-only access, deploy with the config as it is, then add `viewers` in another deploy at least an hour later (Editors and Viewers, above). A **Volume**'s object can run the old release for some minutes after a deploy, and would let a newly added Viewer change files.
   - **Optional:** to let agents read PDF, Word, Excel and OpenDocument text files through the MCP server, add the `ai` block ([deploying.md](deploying.md#12-optional-agents-read-documents), which says what's then sent to Workers AI).
-- **To v0.11.1:** nothing in the Worker's config has to change.
+- **To v0.11.1:** add the `limits` line below to the Worker's config.
+  - **Large files download whole from the web app.** Before you deploy, add this to `wrangler.production.jsonc`, beside `main`, as in `wrangler.production.example.jsonc`:
+
+    ```jsonc
+    "limits": { "cpu_ms": 300000, "subrequests": 1000000 },
+    ```
+
+    It raises what one request may use, and is for Workers Paid only. Without it everything else works, but a web download stops partway from about 2.4 GiB, at Cloudflare's default of 10,000 calls a request. On the Free plan leave it out, as Cloudflare is expected to refuse the deploy with it: large downloads don't work there.
+
+    A web download may fail for some minutes after the deploy, while a **Volume**'s object still runs the old release. Try it again.
   - **More names are reserved, as Windows reserves them for devices:** `COM¹`, `COM²`, `COM³`, `LPT¹`, `LPT²`, `LPT³`, `CONIN$` and `CONOUT$`, in upper or lower case, with or without an extension (ADR 0011). A file or folder that already has one can't be opened, renamed or deleted after the upgrade, and nor can anything inside such a folder. So rename it before you deploy, and ask the people who use the **Volume** not to make another. This finds them on a Linux mount, here at `~/flarefs`, with GNU `find`. Run it again just before you deploy, in case someone has:
 
     ```sh

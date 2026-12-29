@@ -8,7 +8,7 @@ Deploys are made by hand from a release tag. This repo's CI doesn't deploy the W
 
 You need:
 
-- A Cloudflare account on the **Workers Paid** plan. The Free plan's 100,000 Durable Object requests a day are enough to try FlareFS, not to run an office on it, and past them the web app answers 429.
+- A Cloudflare account on the **Workers Paid** plan. The Free plan's 100,000 Durable Object requests a day are enough to try FlareFS, not to run an office on it, and past them the web app answers 429. On Free, also delete the `limits` line from the config in step 6, as Cloudflare is expected to refuse the deploy with it. Large files can't be downloaded from the web app there: a download stops partway, at about 250 MiB or sooner.
 - R2 turned on for the account, which takes a payment method even within its free tier.
 - A zone on the same account for the server's hostname, such as `flarefs.example.com`, with no DNS record of that name yet. The web app, if you want it, takes a second hostname in a zone on the account.
 - An OpenID Connect identity provider you administer, such as Entra ID, Google or Cloudflare Access. Users sign in through it (ADR 0034).
