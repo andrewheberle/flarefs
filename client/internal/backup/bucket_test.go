@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/md5" //nolint:gosec // it's what S3 checks an upload by.
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -711,6 +713,34 @@ func TestBucketFailureReasons(t *testing.T) {
 					if strings.Contains(all, secret) {
 						t.Errorf("%q is in\n%s", secret, all)
 					}
+				}
+			})
+		})
+	}
+}
+
+// TestBucketNetworkReasons checks the reason given for each other way a
+// connection fails.
+func TestBucketNetworkReasons(t *testing.T) {
+	for _, tt := range []struct {
+		fault error
+		want  string
+	}{
+		{&net.DNSError{IsTimeout: true}, "looking up its address took too long"},
+		{&net.OpError{Op: "remote error", Err: errors.New(testSecret)}, "it refused the TLS connection"},
+		{tls.RecordHeaderError{Msg: testSecret}, "what answered doesn't use TLS"},
+		{&tls.CertificateVerificationError{Err: x509.HostnameError{Certificate: &x509.Certificate{}, Host: testSecret}}, "its certificate is for another host"},
+		{&tls.CertificateVerificationError{Err: x509.CertificateInvalidError{Reason: x509.Expired}}, "its certificate has expired, or isn't valid yet"},
+		{&tls.CertificateVerificationError{Err: x509.CertificateInvalidError{Reason: x509.NotAuthorizedToSign}}, "its certificate isn't valid"},
+		{context.DeadlineExceeded, "connecting took too long"},
+		{&fs.PathError{Op: "read", Path: testSecret, Err: syscall.EIO}, "reading what to write: " + syscall.EIO.Error()},
+		{&fs.PathError{Op: "read", Path: testSecret, Err: fs.ErrClosed}, "reading what to write failed"},
+	} {
+		t.Run(tt.want, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s, _ := (&s3Network{dialFault: func() error { return tt.fault }}).open(t, 1, slog.New(slog.DiscardHandler))
+				if _, err := s.size(t.Context(), "a"); err == nil || err.Error() != "looking for a file: using the bucket: "+tt.want {
+					t.Errorf("err = %v, want it to say %q", err, tt.want)
 				}
 			})
 		})
