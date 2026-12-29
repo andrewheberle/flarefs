@@ -8,8 +8,23 @@ import { chunkCipher } from "../src/volume/cipher";
 import { ChunkState, recordChunk, sealedChunkKey } from "../src/volume/chunks";
 import { GRACE_NS, MARGIN_NS } from "../src/volume/gc";
 import type { VolumeObject } from "../src/volume/object";
+import { readMasterKey } from "../src/volume/keys";
 import { putSettings } from "../src/volume/settings";
-import { finishRollback, finishedAs, holds, markerKey, newMarker, noteAttempt, readMarker, writeMarker, type Begun } from "../src/volume/rollback";
+import {
+  checkMarker,
+  finishRollback,
+  finishedAs,
+  holds,
+  markerKey,
+  newAttempt,
+  newMarker,
+  noteAttempt,
+  readMarker,
+  writeMarker,
+  type Begun,
+  type Marker,
+  type StoredMarker,
+} from "../src/volume/rollback";
 import { GRANT_HEADER } from "../src/volume/object";
 import worker from "../src/worker";
 import { runAlarm } from "./alarm";
@@ -547,6 +562,188 @@ describe("a Rollback", () => {
     void client.call({ case: "hello", value: { protocolVersion: 1, machine: "laptop" } });
     expect(await client.closed).toBe(1011);
   });
+
+  /** The stored marker of Volume `id`, as JSON. */
+  async function storedMarker(id: string): Promise<Record<string, unknown>> {
+    const stored = await env.CHUNKS.get(markerKey(id));
+    if (stored === null) {
+      throw new Error("the Volume has no marker");
+    }
+    return stored.json<Record<string, unknown>>();
+  }
+
+  /** Replaces the marker of Volume `id`. */
+  async function plant(id: string, marker: unknown): Promise<void> {
+    await env.CHUNKS.put(markerKey(id), JSON.stringify(marker));
+  }
+
+  /** Restarts the object of Volume `id`, which reads its marker once each time it wakes. */
+  async function restart(id: string): Promise<void> {
+    await runInDurableObject(stubOf(id), async (_, state) => {
+      await state.storage.sync();
+      state.abort("restarting");
+    }).catch(() => undefined);
+  }
+
+  /** Changes the bindings the running instance of `stub` reads, until it restarts. */
+  async function rebind(stub: Stub, bindings: Record<string, unknown>): Promise<void> {
+    await runInDurableObject(stub, (instance: VolumeObject) => {
+      Reflect.set(instance, "env", { ...env, ...bindings });
+    });
+  }
+
+  /** What a marker that's refused must leave alone. */
+  function untouchable(stub: Stub): Promise<unknown> {
+    return runInDurableObject(stub, (_, { storage: { sql } }) =>
+      ["volume_key", "device_keys", "revoked_grants", "sessions", "incarnation", "rollback"].map((table) => sql.exec(`SELECT * FROM ${table}`).toArray()),
+    );
+  }
+
+  /** Says Hello to `stub`, and returns the code its WebSocket closes with, or what the Hello was answered. */
+  async function closedHello(stub: Stub): Promise<unknown> {
+    const client = await connect({}, (request) => {
+      const headers = new Headers(request.headers);
+      setSessionHeaders(headers, { name: TEST_PRINCIPAL }, { label: "Rollback" }, false);
+      return stub.fetch(new Request(request, { headers }));
+    });
+    const answered = client.call({ case: "hello", value: { protocolVersion: 1, machine: "laptop" } });
+    return Promise.race([client.closed, answered.then((reply) => reply.result.case)]);
+  }
+
+  /** Expects the marker of Volume `id` to keep it shut, with one error an attempt that holds `why`, and nothing changed. */
+  async function expectShut(id: string, why: string): Promise<void> {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const before = await untouchable(stubOf(id));
+    for (const attempt of [1, 2]) {
+      expect(await closedHello(stubOf(id))).toBe(1011);
+      expect(error).toHaveBeenCalledTimes(attempt);
+      expect(error).toHaveBeenLastCalledWith({ message: "checking for a Rollback", volume: id, error: expect.stringContaining(why) as unknown });
+    }
+    expect(await untouchable(stubOf(id))).toEqual(before);
+    error.mockRestore();
+  }
+
+  /** A Volume whose storage went back for a Rollback that hasn't finished, with a Device's key and a revoked Grant to carry. */
+  async function unfinished(): Promise<{ id: string; deviceId: string; cacheKey: Uint8Array }> {
+    const { id } = fresh();
+    await hello(stubOf(id));
+    const then = await bookmarkNow(stubOf(id));
+    const deviceId = newDevice();
+    const { cacheKey } = (await hello(stubOf(id), { deviceId })).result;
+    await stubOf(id).closeSessions(["g1"]);
+    await leaveUnfinished(id, then);
+    return { id, deviceId, cacheKey };
+  }
+
+  it("applies no marker without a MAC, or with a wrong one, and opens no Session until it's gone", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const { id, deviceId, cacheKey } = await unfinished();
+    const { signed, ...unsigned } = await storedMarker(id);
+    await plant(id, unsigned);
+    await expectShut(id, "has no MAC");
+    await plant(id, { ...unsigned, signed: { ...(signed as object), mac: "0".repeat(64) } });
+    await expectShut(id, "MAC is wrong");
+    // The report, which wakes a Volume nobody is using, logs it too.
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await expect(runInDurableObject(stubOf(id), (instance: VolumeObject) => instance.keyStatus())).rejects.toThrow("MAC is wrong");
+    expect(error).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ volume: id, error: expect.stringContaining("MAC is wrong") as unknown }));
+
+    await plant(id, { ...unsigned, signed });
+    expect((await hello(stubOf(id), { deviceId })).result.cacheKey).toEqual(cacheKey);
+  });
+
+  it("applies no other Volume's marker", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const { id } = await unfinished();
+    const other = fresh();
+    await hello(other.stub);
+    await plant(other.id, await storedMarker(id));
+    await restart(other.id);
+    await expectShut(other.id, "MAC is wrong");
+  });
+
+  it("applies no marker of a Rollback older than the last it finished", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const { id } = fresh();
+    await hello(stubOf(id));
+    const then = await bookmarkNow(stubOf(id));
+    await fakeRecovery(stubOf(id));
+    await rollBack(id, { bookmark: then });
+    const older = await storedMarker(id);
+    await fakeRecovery(stubOf(id));
+    await rollBack(id, { bookmark: then });
+    await plant(id, older);
+    await restart(id);
+    await expectShut(id, "older Rollback");
+  });
+
+  it("applies a marker signed under the previous master key only while that key is bound", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const { id } = fresh();
+    const then = await bookmarkNow(stubOf(id));
+    const deviceId = newDevice();
+    await rebind(stubOf(id), { FLAREFS_MASTER_KEY: env.FLAREFS_MASTER_KEY_PREVIOUS });
+    const { cacheKey } = (await hello(stubOf(id), { deviceId })).result;
+    await fakeRecovery(stubOf(id));
+    const { attempt } = await stubOf(id).beginRollback({ kind: "bookmark", bookmark: then });
+    await stubOf(id).restartForRollback(attempt).catch(() => undefined);
+
+    await rebind(stubOf(id), { FLAREFS_MASTER_KEY_PREVIOUS: undefined });
+    const previous = await readMasterKey(env.FLAREFS_MASTER_KEY_PREVIOUS);
+    await expectShut(id, `master key ${previous.id}`);
+    await rebind(stubOf(id), {});
+    expect((await hello(stubOf(id), { deviceId })).result.cacheKey).toEqual(cacheKey);
+  });
+
+  it("doesn't begin without the master key, and changes nothing", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { id } = fresh();
+    const { client, result } = await hello(stubOf(id));
+    const then = await bookmarkNow(stubOf(id));
+    await fakeRecovery(stubOf(id));
+    await rebind(stubOf(id), { FLAREFS_MASTER_KEY: undefined });
+    const before = await untouchable(stubOf(id));
+    const response = await send(rollbackRequest(id, { bookmark: then }), id);
+    expect(response.status).toBe(502);
+    expect(await response.json()).toEqual({ volume: id, error: expect.stringContaining("FLAREFS_MASTER_KEY isn't bound") as unknown });
+    expect(await untouchable(stubOf(id))).toEqual(before);
+    expect(await env.CHUNKS.head(markerKey(id))).toBeNull();
+    // The Session goes on, and others open.
+    await create(client, "after.txt");
+    expect((await hello(stubOf(id))).result.incarnation).toEqual(result.incarnation);
+  });
+
+  it("opens a Volume whose last Rollback finished before markers were signed, holds its chunks, and can roll it back again", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const { id } = fresh();
+    const { result } = await hello(stubOf(id));
+    const old = crypto.randomUUID();
+    const keepUntil = BigInt(Date.now()) * 1_000_000n + GRACE_NS;
+    await plant(id, { attempt: old, keepUntil: keepUntil.toString(), carried: { volumeKey: null, deviceKeys: [], revokedGrants: [] } });
+    // A chunk condemned long ago, with a run about to delete it.
+    const hash = "cd".repeat(32);
+    await stubOf(id).chunkKey();
+    const key = await runInDurableObject(stubOf(id), async (instance: VolumeObject, { storage }) => {
+      storage.sql.exec("UPDATE rollback SET begun = 'before', finished = ?", old);
+      const cipher = await chunkCipher(await instance.chunkKey());
+      recordChunk(storage.sql, hash, 1, 1n, true);
+      storage.sql.exec("UPDATE chunks SET state = ?, condemned_ns = 1", ChunkState.CONDEMNED);
+      storage.sql.exec("UPDATE gc SET started_ns = CAST(? AS INTEGER), phase = 1", (BigInt(Date.now()) * 1_000_000n).toString());
+      return sealedChunkKey(id, await cipher.name(hash));
+    });
+    await env.CHUNKS.put(key, "x");
+    await restart(id);
+
+    expect((await hello(stubOf(id))).result.incarnation).toEqual(result.incarnation);
+    for (let i = 0; i < 10 && (await runAlarm(stubOf(id))); i++);
+    expect(await runInDurableObject(stubOf(id), (_, { storage }) => storage.sql.exec("SELECT started_ns FROM gc").one().started_ns)).toBeNull();
+    expect(await env.CHUNKS.head(key)).not.toBeNull();
+
+    const then = await bookmarkNow(stubOf(id));
+    await fakeRecovery(stubOf(id));
+    const { incarnation } = await rollBack(id, { bookmark: then });
+    expect(hex((await hello(stubOf(id))).result.incarnation)).toBe(incarnation);
+  });
 });
 
 describe("a Rollback's second step", () => {
@@ -594,20 +791,84 @@ describe("a Rollback's second step", () => {
 });
 
 describe("a Rollback's marker", () => {
-  it("is read back as written, and holds deletion for the undo's 30 days and the margin", async () => {
-    const now = 1_000_000_000_000n;
-    const row = { wrapped: "0102", created: "1766000000000000001" };
-    const marker = {
-      attempt: "a",
-      keepUntil: now + GRACE_NS + MARGIN_NS,
-      carried: {
-        volumeKey: { ...row, keyId: "k", masterId: "m" },
-        deviceKeys: [{ ...row, device: "d", volumeKeyId: "k" }],
-        revokedGrants: [{ grant: "g", until: 5 }],
-      },
-    };
-    await writeMarker(env.CHUNKS, "marker-test", marker);
-    expect(await readMarker(env.CHUNKS, "marker-test")).toEqual(marker);
+  const now = 1_000_000_000_000n;
+  const row = { wrapped: "0102", created: "1766000000000000001" };
+  const volumeKey = { ...row, keyId: "k", masterId: "m" };
+  const deviceKey = { ...row, device: "d", volumeKeyId: "k" };
+  const carried = { volumeKey, deviceKeys: [deviceKey], revokedGrants: [{ grant: "g", until: 5 }] };
+  const marker = { attempt: "1766000000000-a", keepUntil: now + GRACE_NS + MARGIN_NS, carried };
+
+  /** Checks `stored` as the marker of `volume`, on new storage whose last finished Rollback is `finished`. */
+  async function check(volume: string, stored: StoredMarker, finished: string | null = null): Promise<void> {
+    const current = await readMasterKey(env.FLAREFS_MASTER_KEY);
+    await runInDurableObject(fresh().stub, async (_, { storage: { sql } }) => {
+      sql.exec("UPDATE rollback SET finished = ?", finished);
+      await checkMarker(sql, volume, stored, () => Promise.resolve({ current, previous: () => Promise.resolve(null) }));
+    });
+  }
+
+  /** The marker of `volume`, signed, as it's read back. */
+  async function written(volume: string): Promise<StoredMarker> {
+    await writeMarker(env.CHUNKS, volume, marker, await readMasterKey(env.FLAREFS_MASTER_KEY));
+    const stored = await readMarker(env.CHUNKS, volume);
+    if (stored === null) {
+      throw new Error("the marker wasn't written");
+    }
+    return stored;
+  }
+
+  it("is read back as written, naming the master key that signed it, and passes its check", async () => {
+    const stored = await written("marker-test");
+    const { id } = await readMasterKey(env.FLAREFS_MASTER_KEY);
+    expect(stored).toEqual({ ...marker, signed: { masterId: id, mac: expect.stringMatching(/^[0-9a-f]{64}$/) as unknown } });
+    await expect(check("marker-test", stored)).resolves.toBeUndefined();
+  });
+
+  it.each<{ name: string; changed: Partial<Marker> }>([
+    { name: "name", changed: { attempt: "1766000000001-a" } },
+    { name: "date", changed: { keepUntil: marker.keepUntil + 1n } },
+    { name: "missing Volume key", changed: { carried: { ...carried, volumeKey: null } } },
+    { name: "Volume key's ID", changed: { carried: { ...carried, volumeKey: { ...volumeKey, keyId: "l" } } } },
+    { name: "Volume key's bytes", changed: { carried: { ...carried, volumeKey: { ...volumeKey, wrapped: "0103" } } } },
+    { name: "Volume key's master key", changed: { carried: { ...carried, volumeKey: { ...volumeKey, masterId: "n" } } } },
+    { name: "Volume key's time", changed: { carried: { ...carried, volumeKey: { ...volumeKey, created: "2" } } } },
+    { name: "missing Device", changed: { carried: { ...carried, deviceKeys: [] } } },
+    { name: "Device", changed: { carried: { ...carried, deviceKeys: [{ ...deviceKey, device: "e" }] } } },
+    { name: "Device's Volume key", changed: { carried: { ...carried, deviceKeys: [{ ...deviceKey, volumeKeyId: "l" }] } } },
+    { name: "Device key's bytes", changed: { carried: { ...carried, deviceKeys: [{ ...deviceKey, wrapped: "0103" }] } } },
+    { name: "Device key's time", changed: { carried: { ...carried, deviceKeys: [{ ...deviceKey, created: "2" }] } } },
+    { name: "missing Grant", changed: { carried: { ...carried, revokedGrants: [] } } },
+    { name: "Grant", changed: { carried: { ...carried, revokedGrants: [{ grant: "h", until: 5 }] } } },
+    { name: "Grant's date", changed: { carried: { ...carried, revokedGrants: [{ grant: "g", until: 4 }] } } },
+  ])("fails its check with a changed $name", async ({ changed }) => {
+    const stored = await written("marker-changed");
+    await expect(check("marker-changed", { ...stored, ...changed })).rejects.toThrow("MAC is wrong");
+  });
+
+  it("fails its check for another Volume", async () => {
+    await expect(check("marker-other", await written("marker-test"))).rejects.toThrow("MAC is wrong");
+  });
+
+  it.each([
+    { name: "none has finished", finished: null, passes: true },
+    { name: "the last to finish began before it", finished: "1765999999999-b", passes: true },
+    { name: "the last to finish has no time in its name, whatever digits that starts with", finished: "99999999-9999-4999-8999-999999999999", passes: true },
+    { name: "the last to finish began after it", finished: "1766000000001-b", passes: false },
+  ])("passes its check only if it's newer: $name", async ({ finished, passes }) => {
+    const checked = check("marker-test", await written("marker-test"), finished);
+    await (passes ? expect(checked).resolves.toBeUndefined() : expect(checked).rejects.toThrow("older Rollback"));
+  });
+
+  it("names each Rollback after the last to finish, even if the clock went back", async () => {
+    await runInDurableObject(fresh().stub, (_, { storage: { sql } }) => {
+      expect(newAttempt(sql, 1_766_000_000_000)).toMatch(/^1766000000000-/);
+      sql.exec("UPDATE rollback SET finished = '1766000000005-b'");
+      expect(newAttempt(sql, 1_766_000_000_000)).toMatch(/^1766000000006-/);
+      expect(newAttempt(sql, 1_766_000_000_009)).toMatch(/^1766000000009-/);
+    });
+  });
+
+  it("holds deletion for the undo's 30 days and the margin", async () => {
     expect(await readMarker(env.CHUNKS, "marker-none")).toBeNull();
     expect([holds(null, now), holds(marker, marker.keepUntil - 1n), holds(marker, marker.keepUntil)]).toEqual([false, true, false]);
   });
@@ -616,6 +877,7 @@ describe("a Rollback's marker", () => {
     { name: "no rows", text: '{"attempt": "a", "keepUntil": "1"}' },
     { name: "a key that isn't hex", text: '{"attempt": "a", "keepUntil": "1", "carried": {"volumeKey": {"keyId": "k", "wrapped": "zz", "masterId": "m", "created": "1"}, "deviceKeys": [], "revokedGrants": []}}' },
     { name: "a malformed Device", text: '{"attempt": "a", "keepUntil": "1", "carried": {"volumeKey": null, "deviceKeys": [{}], "revokedGrants": []}}' },
+    { name: "a malformed MAC", text: '{"attempt": "a", "keepUntil": "1", "carried": {"volumeKey": null, "deviceKeys": [], "revokedGrants": []}, "signed": {"masterId": "0123456789abcdef", "mac": "00"}}' },
   ])("is refused with $name", async ({ text }) => {
     await env.CHUNKS.put(markerKey("marker-bad"), text);
     await expect(readMarker(env.CHUNKS, "marker-bad")).rejects.toThrow("malformed");

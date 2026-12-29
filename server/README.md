@@ -78,13 +78,20 @@ Point-in-time recovery exists only on a deployed Worker, so the tests fake it (`
    curl -X POST -H "$ADMIN" "$ROLLBACK" -d "{\"time\": \"$THEN\"}"
    ```
    Within a few seconds `$A` shows `kept.txt` holding `one` and `big.bin` with the hash from step 2, and no `later.txt`. `a.log` says the **Volume** was rolled back. Compare `cat "$A/clock.txt"` with `echo "$THEN"`: the clock should be up to a minute earlier, and never later. Note the difference on the PR or issue you're checking for, and if it's anything else, correct "Choosing the time" in [docs/operating.md](../docs/operating.md#rolling-a-volume-back).
+
+   Then look at the marker the **Rollback** left, from `server/`, with the test Worker's bucket:
+   ```sh
+   npx wrangler r2 object get "<bucket>/rollback/rollback-test" --pipe --remote
+   curl -X POST -H "$ADMIN" "https://$API_HOST/v1/admin/master-keys"
+   ```
+   The marker's `attempt` starts with the time the **Rollback** began, in milliseconds, and its `signed` has a `mac`, and a `masterId` that's the same as the **Volume**'s `master` in the report.
 5. Mount the second **Device** again, with step 3's `mount` command. A **Recovered copy** of `unsaved.txt` appears, with "unsaved changes" in its name, holding `only on this machine`. The client could open it only because the **Device**'s cache key is the same as before.
 6. Undo it:
    ```sh
    curl -X POST -H "$ADMIN" "$ROLLBACK" -d '{"bookmark": "<undo>"}'
    ```
-   `kept.txt` holds `two` again, `later.txt` is back, and `big.bin` is gone. The answer has another **Incarnation**.
-7. Check that the Worker's logs have one `rolled back a Volume` line for each **Rollback**. `npx wrangler tail` can miss some. Then unmount both with `fusermount3 -u`, and delete the test Worker, its bucket, its KV namespace and its master key.
+   `kept.txt` holds `two` again, `later.txt` is back, and `big.bin` is gone. The answer has another **Incarnation**, and the marker another `attempt` and `mac`.
+7. Check that the Worker's logs have one `rolled back a Volume` line for each **Rollback**, and no `checking for a Rollback` error. `npx wrangler tail` can miss some. Then unmount both with `fusermount3 -u`, and delete the test Worker, its bucket, its KV namespace and its master key.
 
 ## Scripts
 

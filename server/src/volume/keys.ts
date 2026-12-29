@@ -10,6 +10,9 @@
  * the current one, and during a rotation to the one before it too, and an
  * object that finds its key wrapped by the previous one re-wraps it with
  * the current one.
+ *
+ * The master key also signs a Rollback's marker (rollback.ts), with a key
+ * derived from it for that alone.
  */
 
 import { VOLUME_KEY_LENGTH, toHex, type VolumeKey } from "./cipher";
@@ -23,7 +26,10 @@ const WRAP_NONCE_LENGTH = 12;
 /** The message the master key's ID is the HMAC of. */
 const MASTER_ID_INFO = new TextEncoder().encode("flarefs master key id v1");
 
-/** The master key, ready to wrap and unwrap Volume keys. */
+/** HKDF's info for the key that signs a Rollback's marker. */
+const MARKER_KEY_INFO = new TextEncoder().encode("flarefs rollback marker v1");
+
+/** The master key, ready to wrap and unwrap Volume keys, and to sign Rollback markers. */
 export interface MasterKey {
   /**
    * Tells this master key from another without revealing it: the first 8
@@ -33,12 +39,15 @@ export interface MasterKey {
   readonly id: string;
   /** The key, for AES-GCM, and not extractable. */
   readonly key: CryptoKey;
+  /** The key derived from it that signs a Rollback's marker (rollback.ts), for HMAC-SHA-256, and not extractable. */
+  readonly markerKey: CryptoKey;
 }
 
 /**
  * The master keys the Worker is bound to: the current one, which wraps every
  * new or re-wrapped Volume key, and the one before it, bound only while a
- * rotation runs and read only by an object whose key it still wraps.
+ * rotation runs and read only by an object whose key it still wraps, or whose
+ * unfinished Rollback has a marker it signed.
  */
 export interface MasterKeys {
   readonly current: MasterKey;
@@ -83,7 +92,15 @@ export async function readMasterKey(binding: unknown, name = MASTER_KEY_BINDING)
   const hmac = await crypto.subtle.importKey("raw", raw, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const id = toHex(await crypto.subtle.sign("HMAC", hmac, MASTER_ID_INFO)).slice(0, 16);
   const key = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]);
-  return { id, key };
+  // No salt, as the master key is already uniformly random.
+  const markerKey = await crypto.subtle.deriveKey(
+    { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(0), info: MARKER_KEY_INFO },
+    await crypto.subtle.importKey("raw", raw, "HKDF", false, ["deriveKey"]),
+    { name: "HMAC", hash: "SHA-256", length: 256 },
+    false,
+    ["sign", "verify"],
+  );
+  return { id, key, markerKey };
 }
 
 /**
@@ -94,6 +111,28 @@ export async function readMasterKey(binding: unknown, name = MASTER_KEY_BINDING)
  */
 export async function readPreviousMasterKey(binding: unknown): Promise<MasterKey | null> {
   return binding === undefined || binding === null ? null : readMasterKey(binding, PREVIOUS_MASTER_KEY_BINDING);
+}
+
+/**
+ * The bound master key whose ID is `id`: the current one, or the previous
+ * one, which is read only if it isn't the current one. `use` says what it's
+ * needed for, for the error.
+ *
+ * @throws MasterKeyError if it's neither.
+ */
+export async function masterKeyFor(masters: MasterKeys, id: string, use: string): Promise<MasterKey> {
+  const { current } = masters;
+  if (id === current.id) {
+    return current;
+  }
+  const previous = await masters.previous();
+  if (previous?.id !== id) {
+    throw new MasterKeyError(
+      `${use} master key ${id}, but ${MASTER_KEY_BINDING} is ${current.id}` +
+        (previous === null ? ` and ${PREVIOUS_MASTER_KEY_BINDING} isn't bound` : ` and ${PREVIOUS_MASTER_KEY_BINDING} is ${previous.id}`),
+    );
+  }
+  return previous;
 }
 
 /** The Volume key's row in the object's storage. */
@@ -160,18 +199,11 @@ export async function volumeKey(sql: SqlStorage, masters: MasterKeys, now: bigin
     );
     return { key: { id, key: key.buffer }, rewrappedFrom: null };
   }
-  if (stored.master_id === current.id) {
-    return { key: await unwrap(stored, current), rewrappedFrom: null };
+  const master = await masterKeyFor(masters, stored.master_id, "the Volume's key is wrapped by");
+  const key = await unwrap(stored, master);
+  if (master === current) {
+    return { key, rewrappedFrom: null };
   }
-
-  const previous = await masters.previous();
-  if (previous?.id !== stored.master_id) {
-    throw new MasterKeyError(
-      `the Volume's key is wrapped by master key ${stored.master_id}, but ${MASTER_KEY_BINDING} is ${current.id}` +
-        (previous === null ? ` and ${PREVIOUS_MASTER_KEY_BINDING} isn't bound` : ` and ${PREVIOUS_MASTER_KEY_BINDING} is ${previous.id}`),
-    );
-  }
-  const key = await unwrap(stored, previous);
   const wrapped = await wrap(key.id, new Uint8Array(key.key), current);
   // Another call may have re-wrapped it while this one awaited, and would
   // have written the same key, so this one writes only if it's unchanged.
