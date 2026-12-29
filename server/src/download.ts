@@ -50,6 +50,22 @@ const INLINE_TYPES: ReadonlyMap<string, string> = new Map([
   ["log", TEXT],
 ]);
 
+/**
+ * The policy of a file sent as `type`, or as an attachment if it's
+ * `undefined`. It stops the file running script or posting forms if a browser
+ * ever took it for a page.
+ *
+ * A browser opens audio and video in a page of its own, which asks for the
+ * file again. Under `sandbox` alone that page has no origin, so the browser
+ * leaves the sign-in's cookies out of that request, and nothing plays.
+ */
+function policyOf(type: string | undefined): string {
+  // Never add allow-scripts beside allow-same-origin: together they would let
+  // a user's file run script with the access of whoever opens it.
+  const sandbox = type !== undefined && /^(audio|video)\//.test(type) ? "sandbox allow-same-origin" : "sandbox";
+  return `${sandbox}; frame-ancestors 'none'`;
+}
+
 /** A byte range of a file, both ends included. */
 interface ByteRange {
   readonly start: number;
@@ -61,8 +77,8 @@ interface ByteRange {
  * `/v1/volumes/<volume ID>/files/<file ID>` on the web hostname (ADR 0025):
  * its current Generation, streamed from its chunks, with `Range`, an `ETag`
  * naming the Generation, and headers that keep the browser from caching it
- * or running it. The caller has already authenticated the request and
- * checked the user may use the Volume.
+ * or running it, and other sites from embedding it. The caller has already
+ * authenticated the request and checked the user may use the Volume.
  */
 export async function serveDownload(
   request: Request,
@@ -79,19 +95,20 @@ export async function serveDownload(
     return new Response("No such file", { status: 404, headers: { "Cache-Control": "no-store" } });
   }
 
+  const type = INLINE_TYPES.get(extensionOf(file.name));
   const etag = `"${String(id)}.${String(file.generation)}"`;
   const headers = new Headers({
     ETag: etag,
     "Accept-Ranges": "bytes",
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
-    "Content-Security-Policy": "sandbox",
+    "Content-Security-Policy": policyOf(type),
+    "Cross-Origin-Resource-Policy": "same-origin",
   });
   if (matches(request.headers.get("If-None-Match"), etag)) {
     return new Response(null, { status: 304, headers });
   }
 
-  const type = INLINE_TYPES.get(extensionOf(file.name));
   headers.set("Content-Type", type ?? "application/octet-stream");
   headers.set("Content-Disposition", disposition(type === undefined ? "attachment" : "inline", file.name));
 

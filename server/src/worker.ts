@@ -60,6 +60,13 @@ const FILE_PATH = /^\/v1\/volumes\/([^/]+)\/files\/([^/]+)$/;
 /** The Volumes the signed-in user may use from the web, for the start page. */
 const VOLUMES_PATH = "/api/volumes";
 
+/**
+ * Has a browser use only HTTPS for the hostname that sent it, for a year. It
+ * leaves out `includeSubDomains`, as the zone's other hostnames aren't
+ * FlareFS's to decide for.
+ */
+const HSTS = "max-age=31536000";
+
 /** What a request's path asks for. */
 type Route =
   | { readonly kind: "session"; readonly volume: string }
@@ -101,9 +108,9 @@ export default {
         // Browsers sign in through the OAuth server, so the web hostname
         // waits for it, and native clients carry on meanwhile.
         console.error({ message: "refusing web requests: FLAREFS_WEB needs FLAREFS_OIDC, as browsers sign in through the Worker" });
-        return new Response("Server misconfigured", { status: 500 });
+        return withHsts(request, new Response("Server misconfigured", { status: 500 }));
       }
-      return serveWeb(request, env, ctx, config, oauth);
+      return withHsts(request, await serveWeb(request, env, ctx, config, oauth));
     }
     return serveNative(request, env, ctx, config);
   },
@@ -152,7 +159,9 @@ async function serveNative(request: Request, env: Env, ctx: ExecutionContext, co
   if (config.oauth !== null) {
     const answer = await serveOAuth(request, env, ctx, config.oauth);
     if (answer !== null) {
-      return answer;
+      // Browsers open its pages to sign in; the rest of this hostname is
+      // for clients that aren't browsers.
+      return withHsts(request, answer);
     }
   }
   if (new URL(request.url).pathname === MCP_PATH) {
@@ -223,6 +232,20 @@ async function serveNative(request: Request, env: Env, ctx: ExecutionContext, co
       throw new Error(`unhandled route ${JSON.stringify(unhandled)}`);
     }
   }
+}
+
+/**
+ * `response` with `Strict-Transport-Security`, copied so its headers can
+ * change, if `request` came over HTTPS. A WebSocket's is left as it is, as a
+ * browser has loaded the app before it opens one.
+ */
+function withHsts(request: Request, response: Response): Response {
+  if (response.webSocket !== null || new URL(request.url).protocol !== "https:") {
+    return response;
+  }
+  const copy = new Response(response.body, response);
+  copy.headers.set("Strict-Transport-Security", HSTS);
+  return copy;
 }
 
 /**
@@ -358,6 +381,7 @@ async function serveApp(request: Request, env: Env, url: URL): Promise<Response>
   const response = await env.ASSETS.fetch(request);
   const copy = new Response(response.body, response);
   const socket = `${url.protocol === "https:" ? "wss:" : "ws:"}//${url.host}`;
+  // web/public/_headers gives the same, for when the Worker doesn't run first.
   copy.headers.set(
     "Content-Security-Policy",
     `default-src 'self'; connect-src 'self' ${socket}; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`,
