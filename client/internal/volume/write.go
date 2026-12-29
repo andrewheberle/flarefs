@@ -1083,10 +1083,10 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 	}
 	// This Session's own Commit: its other opens of the file go on.
 	f.advanced(id, gen, false, c)
-	// Held while another Commit ran, too late for it, or attributes the
-	// Commit went without.
+	// Held while another Commit ran, too late for it, or attributes that the
+	// server may not have applied.
 	left := takeSettings(c)
-	if left.attributes == nil && set.without != nil && *set.without {
+	if left.attributes == nil && set.attributes != nil && !*set.applied {
 		left.attributes = set.attributes
 	}
 	if !left.isZero() {
@@ -1102,19 +1102,27 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 type settings struct {
 	times      work.Times
 	attributes *uint32
-	// without is set to true if a Commit is sent without the attributes, to
-	// a server that doesn't apply them: an older one, reached by a reconnect
-	// since the overwrite.
-	without *bool
+	// applied is set to true once the server's answer shows it gave the file
+	// the attributes. It may not have: a Commit can wait for a reconnect, and
+	// reach an older server than the one its overwrite was made on.
+	applied *bool
 }
 
 func settingsOf(st work.State) settings {
-	return settings{times: st.Times, attributes: st.Attributes, without: new(bool)}
+	return settings{times: st.Times, attributes: st.Attributes, applied: new(bool)}
 }
 
 // info is s as a SetInfo takes it.
 func (s settings) info() vfs.Info {
 	return vfs.Info{Attributes: s.attributes, Created: timeOf(s.times.Created), Written: timeOf(s.times.Written), Changed: timeOf(s.times.Changed)}
+}
+
+// answered notes whether e, the file as a Commit's answer has it, has the
+// attributes. The server sets archive with any Commit.
+func (s settings) answered(e vfs.Entry) {
+	if s.attributes != nil {
+		*s.applied = (e.Attributes^*s.attributes)&settableAttributes&^archive == 0
+	}
 }
 
 func (s settings) isZero() bool { return s.times.IsZero() && s.attributes == nil }
@@ -1320,6 +1328,7 @@ func (f *FS) commitOnOwn(ctx context.Context, c *work.Copy, id, handle, base uin
 		if _, err := f.setInfoCall(ctx, id, set.info()); err != nil {
 			return vfs.Entry{}, gen, err
 		}
+		*set.applied = true
 	}
 	return vfs.Entry{ID: id, Generation: gen, Size: uint64(size)}, gen, nil
 }
@@ -1436,8 +1445,6 @@ func (f *FS) commitCall(ctx context.Context, c *work.Copy, id, handle, base uint
 		}
 		if f.takesAttributes() {
 			cm.Attributes = set.attributes
-		} else if set.attributes != nil {
-			*set.without = true
 		}
 		trace.SpanFromContext(ctx).SetAttributes(attribute.Bool("flarefs.delta", delta != nil))
 		return f.callRecording(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Commit{Commit: cm}}, record)
@@ -1453,6 +1460,7 @@ func (f *FS) commitCall(ctx context.Context, c *work.Copy, id, handle, base uint
 	if err != nil {
 		if e := recorded.Load(); e != nil {
 			f.log.DebugContext(ctx, "a save's connection failed as its answer came: it landed", slog.Uint64("id", id), slog.Any("err", err))
+			set.answered(*e)
 			return *e, nil
 		}
 		return vfs.Entry{}, fmt.Errorf("committing %d: %w", id, err)
@@ -1461,7 +1469,9 @@ func (f *FS) commitCall(ctx context.Context, c *work.Copy, id, handle, base uint
 	if r == nil {
 		return vfs.Entry{}, errors.New("the server answered Commit with something else")
 	}
-	return meta.EntryOf(r), nil
+	e := meta.EntryOf(r)
+	set.answered(e)
+	return e, nil
 }
 
 // askAbove is the most a Commit uploads of chunks it hasn't seen in the

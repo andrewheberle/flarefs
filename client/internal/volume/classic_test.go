@@ -1256,9 +1256,9 @@ func TestCommitInDoubtAtCleanup(t *testing.T) {
 }
 
 // TestOverwriteWhoseOlderServerIsOutOfTouch checks that an overwrite's
-// attributes aren't taken for saved when the Commit went to an older server,
-// whose reply was lost: found to have landed by the next open, or at once
-// after a reconnect to a newer server.
+// attributes aren't taken for saved when the Commit went to an older server
+// than the overwrite was made on: with its reply lost, or reached only as the
+// Commit was sent.
 func TestOverwriteWhoseOlderServerIsOutOfTouch(t *testing.T) {
 	const hidden = 0x2
 	overwritten := func(t *testing.T) (*server, *FS, vfs.Handle) {
@@ -1287,13 +1287,26 @@ func TestOverwriteWhoseOlderServerIsOutOfTouch(t *testing.T) {
 		if err := h.Flush(t.Context()); err == nil {
 			t.Fatal("the save succeeded, though its reply was lost")
 		}
-		// As the change notification of the Commit has it.
-		e, err := fsys.Cache.GetInfo(t.Context(), 3)
-		if err != nil {
+		if ok, err := fsys.settleDoubts(t.Context(), 3, 2, h.(*handle).copy); !ok || err != nil {
+			t.Fatalf("settleDoubts = %t, %v", ok, err)
+		}
+		if err := h.Cleanup(t.Context(), false); err != nil {
 			t.Fatal(err)
 		}
-		if ok, err := fsys.settleDoubts(t.Context(), 3, 2, h.(*handle).copy); !ok || err != nil {
-			t.Fatalf("settleDoubts = %t, %v, with the file at %+v", ok, err, e)
+		check(t, s)
+	})
+	t.Run("reached while the Commit waits for a reconnect", func(t *testing.T) {
+		s, fsys, h := overwritten(t)
+		// Built for the newer server, and sent to the older one.
+		first := true
+		fsys.acceptsAttributes = func() bool {
+			if first {
+				first = false
+				s.mu.Lock()
+				s.ignoreAttributes = true
+				s.mu.Unlock()
+			}
+			return true
 		}
 		if err := h.Cleanup(t.Context(), false); err != nil {
 			t.Fatal(err)
