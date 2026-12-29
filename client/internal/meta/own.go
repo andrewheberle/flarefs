@@ -23,6 +23,34 @@ func EntryOf(e *flarefsv1.Entry) vfs.Entry { return toEntry(e) }
 // takes them. A name a push left unknown is found by listing its folder
 // again.
 func (c *Cache) Path(ctx context.Context, id uint64) ([]string, error) {
+	return c.path(id, func(folder uint64) error {
+		_, err := c.readDir(ctx, folder)
+		return err
+	})
+}
+
+// PathWith is Path, making any call it needs with call, which can fail where
+// the Cache's own calls wait for a reconnect.
+func (c *Cache) PathWith(ctx context.Context, id uint64, call func(context.Context, *flarefsv1.ClientMessage) (*flarefsv1.Reply, error)) ([]string, error) {
+	return c.path(id, func(folder uint64) error {
+		c.mu.Lock()
+		epoch := c.epoch
+		c.mu.Unlock()
+		entries, err := fetchListing(ctx, call, folder)
+		if err != nil {
+			return fmt.Errorf("listing folder %d: %w", folder, err)
+		}
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.epoch == epoch { // or it's fetched again, as in readDir
+			c.storeListing(folder, entries)
+		}
+		return nil
+	})
+}
+
+// path is Path, with list to fetch a folder's listing into the cache.
+func (c *Cache) path(id uint64, list func(folder uint64) error) ([]string, error) {
 	// Each pass fills in at least one unknown name, or fails.
 	for range 64 {
 		path, missing, err := c.pathCached(id)
@@ -32,17 +60,11 @@ func (c *Cache) Path(ctx context.Context, id uint64) ([]string, error) {
 		if missing == 0 {
 			return path, nil
 		}
-		if _, err := c.readDir(ctx, missing); err != nil {
+		if err := list(missing); err != nil {
 			return nil, err
 		}
 	}
 	return nil, fmt.Errorf("finding the path of %d: names keep changing", id)
-}
-
-// PathCached reports whether Path answers for id without a call.
-func (c *Cache) PathCached(id uint64) bool {
-	_, missing, _ := c.pathCached(id)
-	return missing == 0
 }
 
 // pathCached builds the path from the cache. If a name on it is unknown,

@@ -105,14 +105,9 @@ func (f *FS) confirmAttributes(ctx context.Context, id uint64, ask caller) {
 // is missed only if it comes between the two. Nothing in the protocol makes a
 // SetInfo depend on what it replaces, which that would take.
 func (f *FS) sendUnconfirmed(ctx context.Context, id uint64, ask caller) error {
-	// Path can list a folder, which waits for a reconnect, so it's before the
-	// lock, and ask finds out first whether the connection is up.
-	if !f.PathCached(id) {
-		if _, err := ask(ctx, lookupMessage(nil)); err != nil {
-			return fmt.Errorf("finding the path of %d: %w", id, err)
-		}
-	}
-	path, err := f.Path(ctx, id)
+	// Before the lock: it can list a folder. With ask, so that it doesn't wait
+	// for a reconnect if that mustn't.
+	path, err := f.PathWith(ctx, id, ask)
 	if errors.Is(err, fs.ErrNotExist) {
 		f.unconfirmed.forget(id)
 		return nil
@@ -126,7 +121,7 @@ func (f *FS) sendUnconfirmed(ctx context.Context, id uint64, ask caller) error {
 	if a == nil {
 		return nil
 	}
-	reply, err := ask(ctx, lookupMessage(path))
+	reply, err := ask(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Lookup{Lookup: &flarefsv1.Lookup{Path: path}}})
 	if err != nil {
 		return fmt.Errorf("looking up %d: %w", id, err)
 	}
@@ -150,10 +145,6 @@ func (f *FS) sendUnconfirmed(ctx context.Context, id uint64, ask caller) error {
 	}
 	f.unconfirmed.forget(id)
 	return nil
-}
-
-func lookupMessage(path []string) *flarefsv1.ClientMessage {
-	return &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Lookup{Lookup: &flarefsv1.Lookup{Path: path}}}
 }
 
 // caller makes a call, as sendNow or a Session's Call does.

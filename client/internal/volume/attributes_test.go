@@ -869,9 +869,6 @@ func TestFlushWithAttributesKeptWhileDisconnected(t *testing.T) {
 	s.files[3].name = "renamed.txt"
 	s.mu.Unlock()
 	fsys.Apply([]*flarefsv1.Change{{Id: 3, Parent: 2, Kind: flarefsv1.ChangeKind_CHANGE_KIND_RENAMED_TO}})
-	if fsys.PathCached(3) {
-		t.Fatal("the path is still cached")
-	}
 	conn := &connecting{s, make(chan struct{})}
 	fsys.call = conn
 	before := len(s.callKinds())
@@ -883,6 +880,22 @@ func TestFlushWithAttributesKeptWhileDisconnected(t *testing.T) {
 		t.Errorf("calls %q while disconnected", kinds)
 	}
 	close(conn.up)
+	// Nor if the connection goes as the folder is listed.
+	listed := false
+	s.on = func(m *flarefsv1.ClientMessage) error {
+		if session.CallKind(m) == "read_dir" {
+			listed = true
+			return session.ErrConnectionLost
+		}
+		return nil
+	}
+	if err := h.Flush(t.Context()); err != nil {
+		t.Errorf("Flush = %v, though the content is saved", err)
+	}
+	if kinds := s.callKinds()[before:]; !listed || len(kinds) > 0 {
+		t.Errorf("listed %t, then calls %q", listed, kinds)
+	}
+	s.on = nil
 	if err := h.Flush(t.Context()); err != nil {
 		t.Errorf("Flush = %v, though the content is saved", err)
 	}
