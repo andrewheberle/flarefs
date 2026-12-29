@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/andrewheberle/flarefs/client/internal/credential"
+	"github.com/andrewheberle/flarefs/client/internal/data"
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/oauth"
 	"github.com/andrewheberle/flarefs/client/internal/oauth/oauthtest"
@@ -176,7 +177,12 @@ func (m *signedInMount) mount(serve func(ctx context.Context, cfg mountConfig, v
 		}
 		return nil
 	}
-	return run(m.t.Context(), []string{"mount", m.f.URL, "home", "/mnt", "--cache-dir", filepath.Join(m.dir, "cache")}, m.env)
+	return m.runMount(m.t.Context())
+}
+
+// runMount runs flarefs mount with env as it is, and any more args.
+func (m *signedInMount) runMount(ctx context.Context, args ...string) error {
+	return run(ctx, append([]string{"mount", m.f.URL, "home", "/mnt", "--cache-dir", filepath.Join(m.dir, "cache")}, args...), m.env)
 }
 
 // withKey has the mount use a service account's key instead.
@@ -196,18 +202,25 @@ func refused(ctx context.Context, v *volume.Volume) bool {
 	return vfs.IsShutOut(err)
 }
 
-// losesAccess waits for the mount to have No access.
-func losesAccess(ctx context.Context, t *testing.T, v *volume.Volume) {
+// becomes waits for the file system calls to fail with want, or to get
+// through if it's nil.
+func becomes(ctx context.Context, t *testing.T, v *volume.Volume, want error) {
 	t.Helper()
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
 		_, err := v.ReadDir(ctx, vfs.RootID)
-		if errors.Is(err, vfs.ErrNoAccess) {
+		if errors.Is(err, want) {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("a call 10 s after the server refused the mount = %v, want vfs.ErrNoAccess", err)
+			t.Fatalf("a call after 10 s = %v, want %v", err, want)
 		}
 	}
+}
+
+// losesAccess waits for the mount to have No access.
+func losesAccess(ctx context.Context, t *testing.T, v *volume.Volume) {
+	t.Helper()
+	becomes(ctx, t, v, vfs.ErrNoAccess)
 }
 
 // resumes waits for the file system calls to get through again.
@@ -597,6 +610,292 @@ func TestMountKeyRefusedClosesSession(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestStoppedMountFollowsSignIn checks that a mount that was told to stop,
+// but which files in use still hold up, moves between its states as it does
+// before a stop, whether it got into the one it's in before the stop or since.
+func TestStoppedMountFollowsSignIn(t *testing.T) {
+	type mounted struct {
+		*signedInMount
+		cfg mountConfig
+		v   *volume.Volume
+	}
+	signOut := func(ctx context.Context, m mounted) {
+		m.f.FailRefreshes("invalid_grant")
+		token, err := m.cfg.tokens.Token(ctx)
+		if err != nil {
+			m.t.Fatal(err)
+		}
+		if _, err := m.cfg.tokens.Refresh(ctx, token); !errors.Is(err, oauth.ErrRefused) {
+			m.t.Fatalf("Refresh = %v, want ErrRefused", err)
+		}
+		becomes(ctx, m.t, m.v, vfs.ErrSignedOut)
+	}
+	loseAccess := func(ctx context.Context, m mounted) {
+		m.refuse(errNotListed)
+		m.drop()
+		losesAccess(ctx, m.t, m.v)
+	}
+	for _, tt := range []struct {
+		name string
+		key  bool
+		// refused has the sign-in refused as the mount starts.
+		refused bool
+		// from takes the mount from being let in to the state it changes
+		// from, if that's another, and to is what then changes it.
+		from func(context.Context, mounted)
+		to   func(context.Context, mounted)
+		want error
+	}{
+		{name: "let in to Signed out", to: signOut, want: vfs.ErrSignedOut},
+		{name: "let in to No access", to: loseAccess, want: vfs.ErrNoAccess},
+		{
+			name: "Signed out to let in", from: signOut,
+			to: func(_ context.Context, m mounted) { m.command("login", m.f.URL) },
+		},
+		{
+			name: "Signed out from the start to let in", refused: true,
+			to: func(_ context.Context, m mounted) { m.command("login", m.f.URL) },
+		},
+		{
+			name: "Signed out to No access", from: signOut,
+			to: func(_ context.Context, m mounted) {
+				m.refuse(errNotListed)
+				m.command("login", m.f.URL)
+			},
+			want: vfs.ErrNoAccess,
+		},
+		{
+			name: "No access to let in", from: loseAccess,
+			to: func(_ context.Context, m mounted) { m.refuse(nil) },
+		},
+		{
+			name: "No access to Signed out", from: loseAccess,
+			to: func(_ context.Context, m mounted) {
+				m.f.FailRefreshes("invalid_grant")
+				m.unauthorized()
+			},
+			want: vfs.ErrSignedOut,
+		},
+		{
+			name: "No access to a refused key", key: true, from: loseAccess,
+			to:   func(_ context.Context, m mounted) { m.unauthorized() },
+			want: vfs.ErrKeyRefused,
+		},
+	} {
+		for _, stoppedFirst := range []bool{false, true} {
+			if tt.from == nil && !stoppedFirst {
+				continue
+			}
+			t.Run(fmt.Sprintf("%s, stopped first %t", tt.name, stoppedFirst), func(t *testing.T) {
+				expiry := time.Hour
+				if tt.refused {
+					expiry = -time.Minute
+				}
+				m := newSignedInMount(t, expiry)
+				m.d.file = "content"
+				if tt.refused {
+					m.f.FailRefreshes("invalid_grant")
+				}
+				if tt.key {
+					m.withKey()
+				}
+				ctx, stop := context.WithCancel(t.Context())
+				defer stop()
+				m.env.serve = func(stopped context.Context, cfg mountConfig, v *volume.Volume, _ *slog.Logger, _ opObserver) error {
+					// The calls of programs outlive the stop.
+					ctx, now := t.Context(), mounted{m, cfg, v}
+					if stoppedFirst {
+						stop()
+						<-stopped.Done()
+					}
+					if tt.from != nil {
+						tt.from(ctx, now)
+					}
+					if !stoppedFirst {
+						stop()
+						<-stopped.Done()
+					}
+					tt.to(ctx, now)
+					becomes(ctx, t, v, tt.want)
+					return nil
+				}
+				err := m.runMount(ctx)
+				if errors.Is(tt.want, vfs.ErrKeyRefused) {
+					if exitStatus(err) != exitKeyRefused {
+						t.Errorf("mount = %v, with status %d; want %d", err, exitStatus(err), exitKeyRefused)
+					}
+				} else if err != nil {
+					t.Errorf("mount = %v", err)
+				}
+			})
+		}
+	}
+}
+
+// oneChunk is a chunkClient with the one chunk of a helloDialer's file.
+type oneChunk struct {
+	noFetcher
+	chunk string
+}
+
+func (c oneChunk) Fetch(context.Context, [32]byte) ([]byte, error) { return []byte(c.chunk), nil }
+
+// TestStoppedMountGoesToNoAccessAndBack checks that a mount told to stop, but
+// held up by files in use, moves to No access and back as it does before a
+// stop, for reads of files already open, new opens and listings alike.
+func TestStoppedMountGoesToNoAccessAndBack(t *testing.T) {
+	const content = "content"
+	m := newSignedInMount(t, time.Hour)
+	m.d.file = content
+	m.env.newFetcher = func(mountConfig, func(bool), data.PassSource, *slog.Logger) chunkClient {
+		return oneChunk{chunk: content}
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	m.env.serve = func(stopped context.Context, _ mountConfig, v *volume.Volume, _ *slog.Logger, _ opObserver) error {
+		ctx := t.Context()
+		entries, err := v.ReadDir(ctx, vfs.RootID)
+		if err != nil || len(entries) != 1 {
+			t.Fatalf("ReadDir = %v, %v; want one file", entries, err)
+		}
+		id := entries[0].ID
+		f, err := v.OpenRead(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = f.Close() }()
+		read := func(f vfs.File) error {
+			b := make([]byte, len(content))
+			n, err := f.ReadAt(ctx, b, 0)
+			if err != nil && !errors.Is(err, io.EOF) {
+				return err
+			}
+			if got := string(b[:n]); got != content {
+				t.Errorf("read %q, want %q", got, content)
+			}
+			return nil
+		}
+		reads := map[string]func() error{
+			"a file already open": func() error { return read(f) },
+			"a file opened since": func() error {
+				f, err := v.OpenRead(ctx, id)
+				if err != nil {
+					return err
+				}
+				defer func() { _ = f.Close() }()
+				return read(f)
+			},
+			"a listing": func() error { _, err := v.ReadDir(ctx, vfs.RootID); return err },
+		}
+		all := func(when string, want error) {
+			t.Helper()
+			for name, read := range reads {
+				if err := read(); !errors.Is(err, want) {
+					t.Errorf("%s %s = %v, want %v", name, when, err, want)
+				}
+			}
+		}
+		all("before the stop", nil)
+
+		stop()
+		<-stopped.Done()
+		all("after the stop", nil)
+		m.refuse(errNotListed)
+		m.drop()
+		for deadline := time.Now().Add(10 * time.Second); !strings.Contains(m.stderr.String(), "session ended"); time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("the Session is still up 10 s after the server refused the mount")
+			}
+		}
+		all("once access was lost", vfs.ErrNoAccess)
+		m.refuse(nil)
+		becomes(ctx, t, v, nil)
+		all("once let in again", nil)
+		return nil
+	}
+	if err := m.runMount(ctx); err != nil {
+		t.Errorf("mount = %v", err)
+	}
+}
+
+// TestStopWhileOpeningFirstSession checks that a stop ends a client that can't
+// reach the server yet at once, rather than after the reconnect timeout.
+func TestStopWhileOpeningFirstSession(t *testing.T) {
+	m := newSignedInMount(t, time.Hour)
+	m.refuse(errors.New("dial tcp: connect: network is unreachable"))
+	m.env.serve = func(context.Context, mountConfig, *volume.Volume, *slog.Logger, opObserver) error {
+		t.Error("mounted")
+		return nil
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	ended := make(chan error, 1)
+	go func() {
+		// Longer than the test waits.
+		ended <- m.runMount(ctx, "--reconnect-timeout", "1m")
+	}()
+	for deadline := time.Now().Add(10 * time.Second); m.dials.Load() == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the server wasn't tried within 10 s")
+		}
+	}
+	stop()
+	select {
+	case err := <-ended:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("mount = %v, want context.Canceled", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("still trying the server 10 s after the stop")
+	}
+}
+
+// TestCloseEndsLook checks that close ends a look at whether the mount can go
+// on, which a stop doesn't, and waits for it, and that nothing starts after.
+func TestCloseEndsLook(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		v := volume.NewVolume(&lazyCaller{}, volume.Options{})
+		defer v.Close()
+		sessions := &mountSession{log: slog.New(slog.DiscardHandler), fsys: v, caller: &lazyCaller{}}
+		opens, over := 0, false
+		var look context.Context
+		sessions.open = func(ctx context.Context, _ openOptions) (*session.Session, error) {
+			if opens++; opens == 1 {
+				return nil, errNotListed
+			}
+			look = ctx
+			<-ctx.Done()
+			time.Sleep(time.Second)
+			over = true
+			return nil, ctx.Err()
+		}
+		ctx, stop := context.WithCancel(t.Context())
+		if err := sessions.start(ctx); !errors.Is(err, session.ErrRejected) {
+			t.Fatalf("start = %v, want session.ErrRejected", err)
+		}
+		stop()
+		sessions.ended(errNotListed)
+		if !v.NoAccess() {
+			t.Error("the mount doesn't have No access once refused after the stop")
+		}
+		sessions.check(t.Context(), false)
+		synctest.Wait()
+		if look == nil || look.Err() != nil {
+			t.Fatal("no look under way after the stop")
+		}
+		sessions.close()
+		if !over {
+			t.Error("close didn't wait for the look")
+		}
+		if sessions.checkSignIn(t.Context()) {
+			t.Error("checkSignIn = true after close")
+		}
+		if opens != 2 {
+			t.Errorf("opened %d Sessions, want none after close", opens)
+		}
+	})
 }
 
 // TestNoAccessPace checks that calls to a mount with No access have it ask the

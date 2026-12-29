@@ -109,6 +109,9 @@ type server struct {
 	// afterReadDir, if set, runs after each ReadDir the server answered,
 	// outside the lock, before its reply is returned.
 	afterReadDir func()
+	// ignoreAttributes has a Commit leave the file's attributes, as a server
+	// before #557 does.
+	ignoreAttributes bool
 	// kinds lists the calls made, by kind, in order.
 	kinds []string
 	// asked lists how many chunks each MissingChunks asked about.
@@ -294,6 +297,13 @@ func (s *server) Send(ctx context.Context, m *flarefsv1.ClientMessage) (func(con
 		}
 		return r, err
 	}, nil
+}
+
+// takesAttributes is what the server's Hello says of a Commit's attributes.
+func (s *server) takesAttributes() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.ignoreAttributes
 }
 
 // callKinds returns the kinds of the calls made, in order.
@@ -769,6 +779,10 @@ func (s *server) answer(ctx context.Context, m *flarefsv1.ClientMessage) (*flare
 		f.gen++
 		f.written, f.changed = cmp.Or(cm.GetWrittenNs(), serverNow), cmp.Or(cm.GetChangedNs(), serverNow)
 		f.created = cmp.Or(cm.GetCreatedNs(), f.created)
+		if cm.Attributes != nil && !s.ignoreAttributes {
+			f.attributes = f.attributes&^settableAttributes | cm.GetAttributes()&settableAttributes
+		}
+		f.attributes |= archive // as the server sets with every Commit
 		s.commits++
 		return &flarefsv1.Reply{Result: &flarefsv1.Reply_Commit{Commit: s.entry(cm.GetId())}}, nil
 	}
@@ -986,7 +1000,8 @@ func newWriteFS(t *testing.T, s *server, workRoot string, opts ...func(*Options)
 	}
 	// Windows can't remove the folder while a dirty Working copy is open.
 	t.Cleanup(wd.Close)
-	o := Options{Chunks: store, Uploader: s, Work: wd, Machine: "test-host", Now: func() time.Time { return testTime }}
+	o := Options{Chunks: store, Uploader: s, Work: wd, Machine: "test-host", Now: func() time.Time { return testTime },
+		AcceptsCommitAttributes: s.takesAttributes}
 	for _, opt := range opts {
 		opt(&o)
 	}
@@ -2165,10 +2180,10 @@ func TestFirstWriteFetchesWhatItTouches(t *testing.T) {
 	}
 }
 
-// TestListingDoesntWaitForAFetch checks a listing, a lookup and a
-// GetInfo of a file being written answer at once, with its size before
-// it's committed, while a write to it waits on the network for the chunk
-// it writes into (#380).
+// TestListingDoesntWaitForAFetch checks a listing, a lookup, a GetInfo and a
+// change of the attributes of a file being written answer at once, with its
+// size before it's committed, while a write to it waits on the network for the
+// chunk it writes into (#380).
 func TestListingDoesntWaitForAFetch(t *testing.T) {
 	const size = 8 << 20
 	s := newServer()
@@ -2215,6 +2230,9 @@ func TestListingDoesntWaitForAFetch(t *testing.T) {
 		}},
 		{"Lookup", func() (vfs.Entry, error) { return fsys.Lookup(t.Context(), 2, "large.pst") }},
 		{"GetInfo", func() (vfs.Entry, error) { return fsys.GetInfo(t.Context(), id) }},
+		{"SetInfo of attributes", func() (vfs.Entry, error) {
+			return fsys.SetInfo(t.Context(), id, vfs.Info{Attributes: new(uint32(archive))})
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			type result struct {
@@ -3123,9 +3141,11 @@ func TestReopenWithACleanCopyKeptOpen(t *testing.T) {
 
 // TestConflictLeavesALaterOpenAlone checks that a save that goes to a
 // Conflicted copy fails only the opens of the Generation it was based on,
-// not one this Session made since, which overwrote the file meanwhile.
+// not one this Session made since, which overwrote the file meanwhile, on an
+// older server.
 func TestConflictLeavesALaterOpenAlone(t *testing.T) {
 	s := newServer()
+	s.ignoreAttributes = true
 	fsys := newWriteFS(t, s, t.TempDir())
 	ctx := t.Context()
 	a, err := fsys.OpenWrite(ctx, 3, true)

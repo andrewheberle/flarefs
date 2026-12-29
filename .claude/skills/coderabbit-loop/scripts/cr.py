@@ -91,6 +91,23 @@ def body_findings(body):
     return "\n\n".join(kept)
 
 
+def is_review(node):
+    """Whether CodeRabbit posted it as a review. A reply in a thread is a review to GitHub too, but has no body."""
+    return is_bot(node) and bool(node["body"].strip())
+
+
+def reviewed(conclusion, title, start, reviews):
+    """Whether a completed check run reviewed the PR, from CodeRabbit's reviews of it.
+
+    A run can fail after posting its review, so one that failed counts if a review came after its start.
+    A skipped or rate limited run reviewed nothing.
+    """
+    conclusion = (conclusion or "").lower()
+    if conclusion == "skipped" or "limit" in (title or "").lower():
+        return False
+    return conclusion == "success" or any(r["submittedAt"] >= (start or "") for r in reviews)
+
+
 def under_way(start, done, finished):
     """Whether a check run is still going, from when it started and when the finished reviews did.
 
@@ -102,7 +119,7 @@ def under_way(start, done, finished):
 def review_status(comments, runs, reviews, owner):
     """none, requested, in_progress or done."""
     # The marker also covers a push made during a review, when the check is on the old commit.
-    finished = [r["started_at"] or "" for r in runs if r["conclusion"] == "success" and "limit" not in (r["title"] or "").lower()]
+    finished = [r["started_at"] or "" for r in runs if r["status"] == "completed" and reviewed(r["conclusion"], r["title"], r["started_at"], reviews)]
     if any(under_way(r["started_at"], r["status"] == "completed", finished) for r in runs) or any(
         is_bot(c) and "review in progress by coderabbit.ai" in c["body"] for c in comments
     ):
@@ -141,7 +158,7 @@ def state(owner, repo, num):
         for r in sorted(runs, key=lambda r: r["started_at"] or "", reverse=True)
         if r["app"]["slug"] == "coderabbitai"
     ]
-    reviews = [r for r in pr["reviews"]["nodes"] if is_bot(r) and r["body"].strip()]
+    reviews = [r for r in pr["reviews"]["nodes"] if is_review(r)]
 
     def readable(node):
         return is_bot(node) or by_owner(node, owner)

@@ -52,6 +52,10 @@ type State struct {
 	// Times are those held for the Commit. They aren't saved, so a copy
 	// left by a crash has none.
 	Times Times `json:"-"`
+	// Attributes are the file's from an overwrite (Copy.Overwrite), held
+	// for the Commit, or nil for none. Each time some are held, they're a new
+	// value here. Like Times, they aren't saved.
+	Attributes *Attributes `json:"-"`
 	// Doubts are the Commits of the changes that were sent, and whose
 	// outcome isn't known, oldest first (#605). They aren't saved: after a
 	// restart, the changes are recovered instead (ADR 0014).
@@ -99,6 +103,20 @@ type Doubt struct {
 	// writes, early, holds and replaced are the Copy's counts at its
 	// snapshot.
 	writes, early, holds, replaced uint64
+	// Attributes are those held at its snapshot, which it sent.
+	Attributes *Attributes
+}
+
+// Attributes are what an overwrite gives a file, for the Commit to set.
+type Attributes struct {
+	Set uint32
+	// Before are those the server can have had for the file until then,
+	// without anything else having set them: what it had at the overwrite, and
+	// what this machine sent it since.
+	Before []uint32
+	// Sent is set if the server was given them already, so the Commit leaves
+	// them out, and the caller only checks afterwards that they're there.
+	Sent bool
 }
 
 // InDoubtError is the error a Commit's function returns, wrapping its
@@ -1083,7 +1101,7 @@ type Copy struct {
 	late  bool
 	early uint64
 	// overwrites counts the times the file was overwritten under the Copy
-	// (Overwritten).
+	// (Overwritten and Overwrite).
 	overwrites uint64
 	// written is when the content was last written or truncated.
 	written time.Time
@@ -1209,7 +1227,15 @@ func (c *Copy) setDoubtsLocked(doubts []Doubt) {
 // snapshot, and no Commit is in doubt. It reports false, changing nothing,
 // if d is no longer in doubt, or the content was replaced since. The caller
 // moves the opens that share the Copy on to gen (Advance), before or after.
-func (c *Copy) Settle(ctx context.Context, gen uint64, d Doubt) bool {
+//
+// The attributes it sent, or those a program set since (SetAttributes), are no
+// longer held, but not a later overwrite's. The server may not have applied
+// them, so keep gets them, if there are any, before a program can set others.
+// It mustn't call the Copy. Settle waits for a Commit or SetAttributes under
+// way.
+func (c *Copy) Settle(ctx context.Context, gen uint64, d Doubt, keep func(*Attributes)) bool {
+	c.committing.Lock()
+	defer c.committing.Unlock()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defer c.publishLocked()
@@ -1221,6 +1247,10 @@ func (c *Copy) Settle(ctx context.Context, gen uint64, d Doubt) bool {
 	c.setDoubtsLocked(nil)
 	c.state.Beside = nil
 	c.state.Generation = gen
+	if a := c.state.Attributes; a != nil && (a == d.Attributes || a.Sent) {
+		keep(a)
+		c.state.Attributes = nil
+	}
 	if c.writes == d.writes {
 		c.state.Dirty = false
 		if c.holds == d.holds {
@@ -1478,6 +1508,40 @@ func (c *Copy) Truncate(ctx context.Context, size int64) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defer c.publishLocked()
+	return c.truncateLocked(ctx, size)
+}
+
+// Overwrite empties the content, for a program that overwrites the file, and
+// marks the Copy dirty even if it was empty. It holds the file's new
+// attributes for the next Commit, over any held already. before are those the
+// server has for the file, as far as is known. Written and change
+// times held from before go, as an overwrite sets its own. Unlike Overwritten,
+// it's not yet known to the server, so a Commit under way counts it as a write
+// made meanwhile, and the next one saves it.
+func (c *Copy) Overwrite(ctx context.Context, attributes, before uint32) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	defer c.publishLocked()
+	if err := c.truncateLocked(ctx, 0); err != nil {
+		return err
+	}
+	c.overwrites++
+	c.written = time.Now()
+	c.state.Times = Times{Created: c.state.Times.Created}
+	c.holds++
+	a := &Attributes{Set: attributes, Before: []uint32{before}}
+	if held := c.state.Attributes; held != nil {
+		// Its Commit may be under way.
+		a.Before = append(append(a.Before, held.Set), held.Before...)
+		slices.Sort(a.Before)
+		a.Before = slices.Compact(a.Before)
+	}
+	c.state.Attributes = a
+	return nil
+}
+
+// truncateLocked is Truncate, with c.mu held, for writing.
+func (c *Copy) truncateLocked(ctx context.Context, size int64) error {
 	if c.content == nil {
 		return ErrNoContent
 	}
@@ -1550,7 +1614,8 @@ func (c *Copy) Stat() (int64, time.Time, error) {
 }
 
 // View is what a listing shows of a Copy: whether it's dirty, its size,
-// when it was last written, and the times held for the next Commit.
+// when it was last written, and the times and attributes held for the next
+// Commit.
 type View struct {
 	Dirty bool
 	// Late is set if the changes are all late writes (WriteLateAt).
@@ -1562,6 +1627,10 @@ type View struct {
 	// was filled.
 	Written time.Time
 	Times   Times
+	// Attributes are nil if none are held.
+	Attributes *uint32
+	// Overwrites is what Copy.Overwrites returns.
+	Overwrites uint64
 }
 
 // forNextWriter reports whether the Copy has changes that the file's next
@@ -1597,7 +1666,12 @@ func (c *Copy) publishLocked() {
 		c.view.Store(nil)
 		return
 	}
-	c.view.Store(&View{Dirty: c.state.Dirty, Late: c.state.Dirty && c.late, Generation: c.state.Generation, Size: c.content.Size(), Written: c.written, Times: c.state.Times})
+	var attributes *uint32
+	if a := c.state.Attributes; a != nil {
+		attributes = &a.Set
+	}
+	c.view.Store(&View{Dirty: c.state.Dirty, Late: c.state.Dirty && c.late, Generation: c.state.Generation, Size: c.content.Size(), Written: c.written, Times: c.state.Times,
+		Attributes: attributes, Overwrites: c.overwrites})
 }
 
 // State returns what's known of the Copy.
@@ -1653,6 +1727,48 @@ func (c *Copy) TakeTimes() (Times, bool) {
 	return t, true
 }
 
+// SetAttributes runs set, which gives the file these attributes on the server.
+// If an overwrite left some for the next Commit, that no longer carries them,
+// as it would undo these, and set waits for a Commit under way, which could
+// land after it. Only if an earlier Commit is in doubt are these held instead,
+// as that one may yet have set the overwrite's.
+func (c *Copy) SetAttributes(attributes uint32, set func() error) error {
+	// Not State, which waits for a write's fetch (#380).
+	if v, ok := c.View(); !ok || v.Attributes == nil {
+		return set()
+	}
+	c.committing.Lock()
+	defer c.committing.Unlock()
+	held := c.State().Attributes
+	if err := set(); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	defer c.publishLocked()
+	now := c.state.Attributes
+	switch {
+	case now == nil:
+	case now != held:
+		// Overwritten again meanwhile.
+		c.state.Attributes = &Attributes{Set: now.Set, Before: append(slices.Clone(now.Before), attributes)}
+	case len(c.state.Doubts) > 0:
+		c.state.Attributes = &Attributes{Set: attributes, Before: []uint32{now.Set}, Sent: true}
+	default:
+		c.state.Attributes = nil
+	}
+	return nil
+}
+
+// sentAttributesLocked forgets the attributes held if they're sent, which a
+// Commit gave the file, or that were saved elsewhere with its content, rather
+// than others held since. c.mu is held, for writing.
+func (c *Copy) sentAttributesLocked(sent *Attributes) {
+	if c.state.Attributes == sent {
+		c.state.Attributes = nil
+	}
+}
+
 // Commit runs commit with a snapshot of the content and its pieces, and
 // records its result. Reads and writes go on while commit runs. On success
 // the Copy is based on the Generation commit returns, and clean unless it
@@ -1661,8 +1777,8 @@ func (c *Copy) TakeTimes() (Times, bool) {
 // written meanwhile: then it stays dirty, so its next Commit saves those
 // writes too. If the
 // content was replaced meanwhile, as by Discard, the result isn't
-// recorded. The State commit gets carries the times held, which are
-// forgotten once committed or saved elsewhere, unless more were held
+// recorded. The State commit gets carries the times and attributes held,
+// which are forgotten once committed or saved elsewhere, unless more were held
 // meanwhile. A clean Copy commits nothing.
 //
 // The pieces are those a full cut of the snapshot gives, but once the
@@ -1738,6 +1854,7 @@ func (c *Copy) Commit(ctx context.Context, obs Observer, commit func(content io.
 		c.setDoubtsLocked(append(slices.Clone(c.state.Doubts), Doubt{
 			Base: doubt.Base, Size: snap.size, Pieces: pieces,
 			writes: snap.writes, early: snap.early, holds: snap.holds, replaced: snap.replaced,
+			Attributes: snap.st.Attributes,
 		}))
 		return err
 	case errors.Is(err, ErrSavedElsewhere):
@@ -1745,6 +1862,7 @@ func (c *Copy) Commit(ctx context.Context, obs Observer, commit func(content io.
 		// meanwhile, has another name.
 		c.setDoubtsLocked(nil)
 		c.state.Beside = nil
+		c.sentAttributesLocked(snap.st.Attributes)
 		if c.writes == snap.writes {
 			c.savedElsewhereLocked()
 			return err
@@ -1764,6 +1882,7 @@ func (c *Copy) Commit(ctx context.Context, obs Observer, commit func(content io.
 	case err != nil:
 		return err
 	}
+	c.sentAttributesLocked(snap.st.Attributes)
 	if c.holds == snap.holds {
 		c.state.Times = Times{}
 	}

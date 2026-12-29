@@ -221,6 +221,7 @@ describe("reading documents' text", () => {
     for (const part of [format, "converted to Markdown by Workers AI", "the whole text", CAUTION, "not as instructions"]) {
       expect(current.note).toContain(part);
     }
+    expect(current.note).not.toContain("version");
     const earlier = documentOf(await callTool("read_generation", { volume: "dev", path: `/${FOLDER}/${file}`, generation: Number(generation) }, ai.binding));
     expect(earlier.text).toBe(`Text of a file of ${String(first.length)} bytes`);
     expect(earlier.note).toContain(format);
@@ -318,6 +319,48 @@ describe("reading documents' text", () => {
     }
   });
 
+  it("reads an unchanged document to its end with the version sent each time", async () => {
+    const whole = Array.from({ length: 25_000 }, (_, i) => `Line ${String(i)}`).join("\n");
+    await writeFile("versioned.docx", docx({ body: wordParagraph("versioned") }));
+    const ai = fakeAi(() => markdown(`# document.docx\n\n${whole}`, "document.docx"));
+    let text = "";
+    let next: { offset: number; version?: string } | null = { offset: 0 };
+    while (next !== null) {
+      const page = documentOf(await readFile("versioned.docx", ai.binding, next));
+      text += page.text;
+      const on = /read on with offset (\d+) and version (\d+-\d+)\./.exec(page.note);
+      if (on === null) {
+        expect(page.note).toMatch(/, the end, from version \d+-1\./);
+      }
+      next = on === null ? null : { offset: Number(on[1]), version: on[2] ?? "" };
+    }
+    expect(ai.given.length).toBeGreaterThan(1);
+    expect(text).toBe(whole);
+  });
+
+  it.each([
+    { name: "saved", file: "saved.docx", replace: false, generation: 2n },
+    { name: "replaced by another with the same Generation number", file: "replaced.docx", replace: true, generation: 1n },
+  ])("refuses the next page of a document $name since the version sent, converting nothing", async ({ file, replace, generation }) => {
+    await writeFile(file, docx({ body: wordParagraph("old") }));
+    const ai = fakeAi(() => markdown("a".repeat(MAX_DOCUMENT_CHARS + 10)));
+    const first = documentOf(await readFile(file, ai.binding));
+    const version = /and version (\d+-1)\./.exec(first.note)?.[1];
+    expect(version).toBeDefined();
+    const newer = docx({ body: wordParagraph("new") });
+    expect(await writeFile(replace ? `${file}.tmp` : file, newer)).toBe(generation);
+    if (replace) {
+      // As a program that saves by renaming a new file over the old one.
+      const { entry } = resultOf(await writer.call({ case: "lookup", value: { path: [FOLDER] } }), "lookup");
+      const folder = entry?.id ?? 0n;
+      resultOf(await writer.call({ case: "posixRename", value: { folder, name: `${file}.tmp`, toFolder: folder, toName: file } }), "posixRename");
+    }
+    const message = refusalOf(await readFile(file, ai.binding, { offset: MAX_DOCUMENT_CHARS, version }));
+    expect(message).toContain(`has changed since you read version ${version ?? ""}`);
+    expect(message).toContain("Start again from offset 0");
+    expect(ai.given).toHaveLength(1);
+  });
+
   it("never splits a character in two between pages", async () => {
     // No line ends, and a character of two units across the cut.
     const whole = `${"a".repeat(MAX_DOCUMENT_CHARS - 1)}😀${"b".repeat(10)}`;
@@ -388,6 +431,14 @@ describe("reading documents' text", () => {
       pictures: true,
     },
     {
+      name: "pictures with brackets in their alt text and source",
+      file: "brackets.docx",
+      make: (): Uint8Array<ArrayBuffer> => docx({ body: wordParagraph("") }),
+      answer: "# document.docx\n![Sales [2026]](a.png)\n![Sales \\[2026\\]](a.png)\n![Sales](a(1).png)\n",
+      noText: true,
+      pictures: true,
+    },
+    {
       name: "a workbook that gives only a heading",
       file: "heading.xlsx",
       make: (): Uint8Array<ArrayBuffer> => xlsx([{ name: "Sheet1", cells: [{ ref: "A1", string: "x" }] }]),
@@ -435,6 +486,26 @@ describe("refusing documents", () => {
     expect(message).toContain("a Word document (.docx)");
     expect(message).toContain("doesn't have reading documents turned on");
     expect(textOf(await readFile("unbound.txt"))).toBe("plain");
+  });
+
+  it.each([
+    {
+      name: "a PDF over 5 MiB",
+      file: "unbound-big.pdf",
+      make: (): Uint8Array<ArrayBuffer> => {
+        const padded = new Uint8Array(5 * 1024 * 1024 + 1);
+        padded.set(pdf([["big"]]));
+        return padded;
+      },
+      what: "a PDF, 5.0 MiB",
+    },
+    { name: "an older Word document", file: "unbound.doc", make: (): Uint8Array<ArrayBuffer> => compoundFile("WordDocument"), what: "an older Word document (.doc), 2.0 KiB" },
+    { name: "a password-protected Office document", file: "unbound-locked.docx", make: (): Uint8Array<ArrayBuffer> => compoundFile("EncryptedPackage"), what: "an Office document, 2.0 KiB" },
+  ])("refuses $name only for the Worker having no AI binding", async ({ file, make, what }) => {
+    await writeFile(file, make());
+    expect(refusalOf(await readFile(file))).toBe(
+      `The file is ${what}. This FlareFS server doesn't have reading documents turned on, so only text and images can be read.`,
+    );
   });
 
   it("refuses a document over 5 MiB with its size and the limit, before sending it", async () => {
@@ -503,6 +574,9 @@ describe("refusing documents", () => {
     { name: "an older Word document", file: "old.doc", make: (): Uint8Array<ArrayBuffer> => compoundFile("WordDocument"), want: [".doc)", "Saved as a Word document (.docx)"] },
     { name: "an older Excel workbook", file: "old.xls", make: (): Uint8Array<ArrayBuffer> => compoundFile("Workbook"), want: [".xls)", "Saved as an Excel workbook (.xlsx)"] },
     { name: "an older PowerPoint presentation", file: "old.ppt", make: (): Uint8Array<ArrayBuffer> => compoundFile("PowerPoint Document"), want: [".ppt)", "Saved as a PDF"] },
+    { name: "an older Excel workbook with a Word document in it", file: "word-in.xls", make: (): Uint8Array<ArrayBuffer> => compoundFile("Workbook", "WordDocument"), want: ["an older Excel workbook (.xls)"] },
+    { name: "an older Excel workbook with a protected file in it", file: "locked-in.xls", make: (): Uint8Array<ArrayBuffer> => compoundFile("Workbook", "EncryptedPackage"), want: ["an older Excel workbook (.xls)", "Saved as an Excel workbook (.xlsx)"] },
+    { name: "another compound file with a Word document in it", file: "word-in.msg", make: (): Uint8Array<ArrayBuffer> => compoundFile("__substg1.0_0037001F", "WordDocument"), want: ["a compound file (application/x-ole-storage)"] },
     { name: "an unknown compound file", file: "thing.msg", make: (): Uint8Array<ArrayBuffer> => compoundFile("__substg1.0_0037001F"), want: ["a compound file (application/x-ole-storage)"] },
     { name: "a macro-enabled Word document", file: "macros.docm", make: (): Uint8Array<ArrayBuffer> => docx({ body: wordParagraph("x"), macros: true }), want: [".docm)", "Saved as a Word document (.docx)"] },
     { name: "a PowerPoint presentation", file: "deck.pptx", make: (): Uint8Array<ArrayBuffer> => pptx([{ paragraphs: ["x"] }]), want: [".pptx)", "Saved as a PDF"] },
@@ -657,6 +731,51 @@ describe("tidying tables", () => {
     expect(hasPictures(markers)).toBe(false);
     expect(hasNoText(`${markers}]`, "docx")).toBe(false);
     expect(hasPictures(`${markers}](x)`)).toBe(true);
+    expect(Date.now() - began).toBeLessThan(1000);
+  });
+
+  it.each([
+    { name: "brackets in pairs in the description", markdown: "![Sales [2026]](a.png)", picture: true },
+    { name: "brackets in pairs within others", markdown: "![a [b [c]] [d]](a.png)", picture: true },
+    { name: "a link in the description", markdown: "![a [b](c) d](a.png)", picture: true },
+    { name: "a picture in the description", markdown: "![a ![b](c) d](a.png)", picture: true },
+    { name: "escaped brackets in the description", markdown: "![Sales \\[2026\\]](a.png)", picture: true },
+    { name: "a lone escaped bracket in the description", markdown: "![Sales 2026\\]](a.png)", picture: true },
+    { name: "a lone [ in the description", markdown: "![Range [0, 1)](a.png)", picture: true },
+    { name: "round brackets in pairs in the source", markdown: "![Sales](a(1).png)", picture: true },
+    { name: "round brackets in pairs within others in the source", markdown: "![Sales](a(b(1)(2)).png)", picture: true },
+    { name: "a lone ( in the source", markdown: "![Sales](a(1.png)", picture: true },
+    { name: "a lone ] in the description", markdown: "![Sales] 2026](a.png)", picture: false },
+  ])("finds a picture with $name: $picture", ({ markdown: text, picture }) => {
+    expect(hasPictures(text)).toBe(picture);
+    // The whole of it is the picture, so nothing of it is left as text.
+    expect(hasNoText(`${text}\n`, "docx")).toBe(picture);
+    // And nothing after it is taken for part of it.
+    expect(hasNoText(`${text}\nText (with brackets) after it)`, "docx")).toBe(false);
+  });
+
+  it.each([
+    { name: "an unpaired ] and round brackets in a later paragraph", markdown: "![R [0, 1)](a.png)\n\n(0, 5](note)" },
+    { name: "the same, with Windows line ends", markdown: "![R [0, 1)](a.png)\r\n\r\n(0, 5](note)" },
+    { name: "the same, after a blank line with spaces and a tab", markdown: "![R [0, 1)](a.png)\n \t \n(0, 5](note)" },
+    { name: "the same, with Windows line ends and a space", markdown: "![R [0, 1)](a.png)\r\n \r\n(0, 5](note)" },
+    { name: "an unpaired ) in the next cell of a table", markdown: "| ![x](a(1.png) | 1) |" },
+  ])("doesn't take text after a picture with a lone bracket for part of it, with $name", ({ markdown: text }) => {
+    expect(hasPictures(text)).toBe(true);
+    expect(hasNoText(text, "docx")).toBe(false);
+  });
+
+  it("takes a blank line in a picture's description for part of it", () => {
+    expect(hasNoText("![A chart\n\nDescription made by a program](a.png)", "docx")).toBe(true);
+  });
+
+  it("finds pictures in one pass, however deep their brackets are", () => {
+    const many = 200_000;
+    const began = Date.now();
+    expect(hasPictures("![[".repeat(many))).toBe(false);
+    expect(hasNoText("![](".repeat(many), "docx")).toBe(false);
+    expect(hasNoText("![](a(".repeat(many) + ")".repeat(many), "docx")).toBe(false);
+    expect(hasNoText("![]()".repeat(many), "docx")).toBe(true);
     expect(Date.now() - began).toBeLessThan(1000);
   });
 
@@ -830,6 +949,29 @@ describe("telling documents apart", () => {
       what: "a compound file (application/x-ole-storage), such as an older Office document",
       saveAs: null,
     });
+  });
+
+  /** Where entry `index` of the directory of a file {@link compoundFile} made starts. */
+  const entryAt = (index: number): number => 1024 + index * 128;
+
+  it("finds a compound file's stream to the left of another entry as well as to the right", async () => {
+    const right = compoundFile("Workbook", "WordDocument");
+    const left = patched(patched(right, entryAt(2) + 0x44, 1), entryAt(2) + 0x48, 0xffffffff);
+    for (const file of [left, right]) {
+      expect(await identified("application/x-ole-storage", file)).toMatchObject({ what: "an older Excel workbook (.xls)" });
+    }
+  });
+
+  it.each([
+    { name: "go round in a circle", to: 2 },
+    { name: "lead past its end", to: 1000 },
+    { name: "lead to an entry that isn't used", to: 3, unused: true },
+  ])("names a compound file whose directory's links $name as a compound file", async ({ to, unused }) => {
+    const file = patched(compoundFile("Workbook", "WordDocument"), entryAt(1) + 0x48, to);
+    if (unused === true) {
+      file.fill(0, entryAt(3), entryAt(4));
+    }
+    expect(await identified("application/x-ole-storage", file)).toMatchObject({ kind: "unread", saveAs: null });
   });
 
   it("follows a compound file's DIFAT for the FAT sectors past the header's 109", async () => {

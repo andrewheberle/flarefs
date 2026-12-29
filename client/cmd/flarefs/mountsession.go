@@ -50,14 +50,16 @@ type mountSession struct {
 	// interval is signInCheckInterval, and askInterval the package's.
 	interval, askInterval time.Duration
 
-	// ctx ends the work in the background, which wg waits for.
+	// ctx ends the work in the background, which wg waits for. close ends it,
+	// not the mount being told to stop, as files in use can hold up the
+	// unmount for long after, and the mount follows its sign-in until then.
 	ctx  context.Context
 	stop context.CancelFunc
 	wg   sync.WaitGroup
 
 	mu sync.Mutex
-	// closing is set once close has begun, which can be long after ctx has
-	// ended, as files in use can hold up the unmount.
+	// closing is set once close has begun, which can be long after the mount
+	// is told to stop. Nothing starts in the background from then on.
 	closing bool
 	// checked is when the credential store was last looked at, or the
 	// sign-in ended.
@@ -93,18 +95,19 @@ type openOptions struct {
 }
 
 // start opens the mount's first Session. If the server refuses the sign-in,
-// the mount comes up Signed out, and start returns nil. ctx is the mount's.
+// the mount comes up Signed out, and start returns nil. ctx is the mount's,
+// and its end cuts start short, but not what comes after.
 func (m *mountSession) start(ctx context.Context) error {
-	m.ctx, m.stop = context.WithCancel(ctx)
+	m.ctx, m.stop = context.WithCancel(context.WithoutCancel(ctx))
 	signOuts := m.fsys.SignOuts()
-	s, err := m.open(m.ctx, openOptions{kept: m.fsys.KeptCursor(), restore: m.fsys.RestoreListings})
+	s, err := m.open(ctx, openOptions{kept: m.fsys.KeptCursor(), restore: m.fsys.RestoreListings})
 	if err != nil {
 		if m.tokens != nil && m.fsys.SignedOut() {
 			return nil
 		}
 		return fmt.Errorf("opening a session: %w", err)
 	}
-	_, err = m.use(s, signOuts)
+	_, err = m.use(ctx, s, signOuts)
 	return err
 }
 
@@ -132,8 +135,9 @@ func (m *mountSession) adopt(s *session.Session) {
 
 // use makes s the mount's Session, unless opened has, and lets the file system's calls through
 // if the mount hasn't been shut out since signOuts, which it reports.
-// Otherwise it closes s. It closes s if it fails, too.
-func (m *mountSession) use(s *session.Session, signOuts uint64) (letIn bool, err error) {
+// Otherwise it closes s. It closes s if it fails, too. The end of ctx cuts
+// short its look for what a crash left.
+func (m *mountSession) use(ctx context.Context, s *session.Session, signOuts uint64) (letIn bool, err error) {
 	if !m.ready {
 		if err := m.setUp(s); err != nil {
 			_ = s.Close()
@@ -145,7 +149,7 @@ func (m *mountSession) use(s *session.Session, signOuts uint64) (letIn bool, err
 		m.adopt(s)
 		// Before any file is opened. If the mount is shut out meanwhile,
 		// it's done again at the next Session.
-		if err := m.fsys.Recover(m.ctx); err != nil {
+		if err := m.fsys.Recover(ctx); err != nil {
 			m.log.Error("can't look for changes a crash left", logattr.Local("err", err))
 		}
 	}
@@ -178,14 +182,12 @@ func (m *mountSession) keyRefused() {
 
 // closeSession closes the Session, if there is one, once its credential is
 // refused. It doesn't wait for that, as the call that found out is still using
-// it. It does so even while unmounting, which files in use can hold up.
+// it.
 func (m *mountSession) closeSession() {
 	if s := m.caller.s.Load(); s != nil {
 		m.mu.Lock()
 		defer m.mu.Unlock()
-		if !m.closing { // or close does it
-			m.wg.Go(func() { _ = s.Close() })
-		}
+		m.goLocked(func() { _ = s.Close() }) // or close does it
 	}
 }
 
@@ -203,7 +205,7 @@ func (m *mountSession) ended(err error) {
 func (m *mountSession) loseAccess(err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.signInOver || m.ctx.Err() != nil {
+	if m.signInOver || m.closing {
 		return
 	}
 	m.asked = time.Now()
@@ -214,9 +216,9 @@ func (m *mountSession) loseAccess(err error) {
 }
 
 // goLocked runs f in the background, and reports whether it does: not once
-// the mount is stopping. m.mu is held.
+// close has begun. m.mu is held.
 func (m *mountSession) goLocked(f func()) bool {
-	if m.ctx.Err() != nil {
+	if m.closing {
 		return false
 	}
 	m.wg.Go(f)
@@ -284,7 +286,7 @@ func (m *mountSession) lookLocked() <-chan struct{} {
 		m.mu.Unlock()
 		close(done)
 	}) {
-		close(done) // unmounting
+		close(done) // unmounted
 		return done
 	}
 	m.checking = done
@@ -321,7 +323,7 @@ func (m *mountSession) look() {
 	m.mu.Unlock()
 	opened, letIn := err == nil, false
 	if opened {
-		letIn, err = m.use(s, signOuts)
+		letIn, err = m.use(m.ctx, s, signOuts)
 	}
 	switch {
 	case letIn && noAccess:
@@ -329,7 +331,7 @@ func (m *mountSession) look() {
 	case letIn:
 		m.log.Info("signed in again")
 	case err == nil || m.ctx.Err() != nil || m.fsys.SignOuts() != signOuts:
-		// Unmounting, or shut out again meanwhile, which has been logged.
+		// Unmounted, or shut out again meanwhile, which has been logged.
 	case session.Permanent(err):
 		// The sign-in or key itself is fine, but no use here, such as one of
 		// a person the Volume isn't shared with.

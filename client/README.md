@@ -2,6 +2,8 @@
 
 The Go client that mounts a **Volume**: go-fuse on Linux, and WinFsp's native API through go-winfsp on Windows (design review §4.5). Terms in bold are in the repo's `GLOSSARY.md`.
 
+WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos, https://github.com/winfsp/winfsp
+
 To install it, sign in and mount a **Volume**, follow [docs/using.md](../docs/using.md). This README is for working on the client.
 
 > **Status:** beta, released as 0.x pre-releases (the repo's `README.md`). On Linux, `flarefs mount` mounts a **Volume**: names, attributes, listings and file content, with changes from other machines showing within about a second. Creating, renaming and removing files and folders, writing and truncating them, `touch` and `chmod -w` work. On Windows, it mounts a **Volume** at a drive letter with WinFsp, with **Share modes** enforced across machines and checked against NTFS in CI. Its chunk cache and **Working copies** are sealed with the **Device**'s cache key.
@@ -197,7 +199,7 @@ goreleaser build --snapshot --clean
 packaging/windows/build-msi.sh 1.2.3 dist/flarefs_windows_amd64_v1/flarefs.exe flarefs.msi
 ```
 
-The version must be the one stamped in the exe, the snapshot's version without its suffix, which the script checks. `go test ./packaging/windows/` checks the WiX source's GUIDs, the exe's version, and that it registers the WinFsp Launcher class as `contrib/windows/flarefs-launcher.ps1` does. Releases sign the exes as GoReleaser builds them, and the MSI after it's built, with `packaging/windows/sign.sh`, which signs only when `FLAREFS_SIGN=1` (`release.yml`). CI builds the MSI, unsigned, in the Debian container the release uses, then `packaging/windows/test-msi.ps1` installs it on Windows: refused without WinFsp, then installed, upgraded from the previous release's MSI when that has one, and uninstalled, checking the exe, the machine's `PATH` and the Launcher class each time.
+The version must be the one stamped in the exe, the snapshot's version without its suffix, which the script checks. `go test ./packaging/windows/` checks the WiX source's GUIDs, the exe's version, that it installs `NOTICE.txt`, which has WinFsp's copyright notice, and that it registers the WinFsp Launcher class as `contrib/windows/flarefs-launcher.ps1` does. Releases sign the exes as GoReleaser builds them, and the MSI after it's built, with `packaging/windows/sign.sh`, which signs only when `FLAREFS_SIGN=1` (`release.yml`). CI builds the MSI, unsigned, in the Debian container the release uses, then `packaging/windows/test-msi.ps1` installs it on Windows: refused without WinFsp, then installed, upgraded from the previous release's MSI when that has one, and uninstalled, checking the exe, `NOTICE.txt`, the machine's `PATH` and the Launcher class each time.
 
 ### The apt repository
 

@@ -2614,6 +2614,7 @@ export class VolumeObject extends DurableObject<Env> {
           volumeLabel: attachment.volumeLabel,
           holdsCommits: true,
           acceptsDeltas: true,
+          acceptsCommitAttributes: true,
           cacheKey,
           ...usage(attachment.size, usedSpace(this.ctx.storage.sql)),
           ...(attachment.expires === null ? {} : { expiresMs: BigInt(attachment.expires) }),
@@ -2746,7 +2747,7 @@ function readMessage(bytes: Uint8Array, editing: boolean): ReadMessage {
  * @throws {@link Refusal} if an ID or count is out of range.
  */
 function commitRequest(call: Commit, session: string): CommitRequest {
-  const { writtenNs, changedNs, createdNs } = call;
+  const { writtenNs, changedNs, createdNs, attributes } = call;
   return {
     session,
     id: toId(call.id),
@@ -2762,6 +2763,7 @@ function commitRequest(call: Commit, session: string): CommitRequest {
     writtenNs,
     changedNs,
     createdNs,
+    attributes,
   };
 }
 

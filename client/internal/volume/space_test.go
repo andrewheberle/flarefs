@@ -1223,9 +1223,9 @@ func TestClosingAnOlderVersionKeepsNewerChangesCounted(t *testing.T) {
 
 // TestALateSaveOfADeletedVersionStopsCounting has a view's late writes being
 // saved as the file is deleted here, and another Session call that off before
-// the save's reply is handled. That counts the view's copy again, with a write
-// made during the save, but it's not to be saved any more, so nothing counts
-// once the view closes.
+// the save's reply is handled. The view's copy has a write made during the
+// save, but it's not to be saved any more, so nothing counts, whether or not
+// the view has closed.
 func TestALateSaveOfADeletedVersionStopsCounting(t *testing.T) {
 	s := newServer()
 	s.holdElsewhere(3)
@@ -1264,10 +1264,64 @@ func TestALateSaveOfADeletedVersionStopsCounting(t *testing.T) {
 	if !answered {
 		t.Fatal("the late writes weren't being saved")
 	}
+	if got := v.Space().Free; got != 80 {
+		t.Errorf("once the save has ended, %d bytes free, want 80, with nothing here to save", got)
+	}
 	if err := view.Close(); err != nil {
 		t.Fatal(err)
 	}
 	if got := v.Space().Free; got != 80 {
 		t.Errorf("once the view has closed, %d bytes free, want 80, with nothing here to save", got)
+	}
+}
+
+// TestALateSaveOfALeftVersionStopsCounting has another Session save the file
+// while a view's late writes are being saved, and a program here open that
+// version and close it before the save's reply is handled. A write made
+// through the view during the save goes to a Conflicted copy, so it doesn't
+// count as the file's growth, even with no newer Working copy to count.
+func TestALateSaveOfALeftVersionStopsCounting(t *testing.T) {
+	s := newServer()
+	c := &thenElsewhere{server: s}
+	v := testVolumeOn(t, c, s, t.TempDir())
+	find(t, v, "Docs", "a.txt")
+	tellUsage(v, s)
+	fsys := v.cur.Load().fs
+	_, view := mustOpen(t, fsys, classicWrite)
+	mustWrite(t, view, strings.Repeat("x", 52), 8) // to 60 bytes
+	if err := view.Cleanup(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, view, "late", 0)
+	answered := false
+	c.is = func(m *flarefsv1.ClientMessage) bool { return m.GetCommit() != nil }
+	c.elsewhere = func() {
+		answered = true
+		mustWrite(t, view, "more", 4)
+		s.commitElsewhere(3, []byte("theirs!!"))
+		tellUsage(v, s)
+		v.Apply([]*flarefsv1.Change{s.contentChange(3)})
+		_, r := mustOpen(t, fsys, classicRead)
+		if err := errors.Join(r.Cleanup(t.Context(), false), r.Close()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Whether the save fails doesn't matter: the file has a newer version.
+	_ = view.Flush(t.Context())
+	if !answered {
+		t.Fatal("the late writes weren't being saved")
+	}
+	if got := v.Space().Free; got != 80 {
+		t.Errorf("before the view's next save, %d bytes free, want 80, with 20 of 100 used", got)
+	}
+	// What was written during the save is still to be saved, beside the file.
+	if err := view.Flush(t.Context()); !errors.Is(err, vfs.ErrChangedElsewhere) {
+		t.Errorf("the view's next save = %v, want vfs.ErrChangedElsewhere", err)
+	}
+	if used, got := tellUsage(v, s), v.Space().Free; got != 100-used {
+		t.Errorf("after the view's next save, %d bytes free, with %d of 100 used", got, used)
+	}
+	if err := view.Close(); err != nil {
+		t.Fatal(err)
 	}
 }

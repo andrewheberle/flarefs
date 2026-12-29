@@ -1980,9 +1980,12 @@ type HelloResult struct {
 	// What the Session's Principal may do on the Volume (ADR 0053). The server
 	// enforces it whatever the client does. Unspecified from an older server,
 	// or one that can't tell just then: the client takes itself for an Editor.
-	Role          Role `protobuf:"varint,16,opt,name=role,proto3,enum=flarefs.v1.Role" json:"role,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Role Role `protobuf:"varint,16,opt,name=role,proto3,enum=flarefs.v1.Role" json:"role,omitempty"`
+	// The server applies a Commit's attributes (ADR 0010). A client sends them
+	// only when this is set, as another server would ignore them.
+	AcceptsCommitAttributes bool `protobuf:"varint,17,opt,name=accepts_commit_attributes,json=acceptsCommitAttributes,proto3" json:"accepts_commit_attributes,omitempty"`
+	unknownFields           protoimpl.UnknownFields
+	sizeCache               protoimpl.SizeCache
 }
 
 func (x *HelloResult) Reset() {
@@ -2125,6 +2128,13 @@ func (x *HelloResult) GetRole() Role {
 		return x.Role
 	}
 	return Role_ROLE_UNSPECIFIED
+}
+
+func (x *HelloResult) GetAcceptsCommitAttributes() bool {
+	if x != nil {
+		return x.AcceptsCommitAttributes
+	}
+	return false
 }
 
 // Settings a Volume gives a Device at Hello (ADR 0029). A client ignores
@@ -3812,7 +3822,13 @@ type Commit struct {
 	// In place of extents: what changed since base_generation (ADR 0039). Set
 	// only when HelloResult.accepts_deltas says the server takes one, as
 	// another server would see a Commit of no extents.
-	Delta         *Delta `protobuf:"bytes,11,opt,name=delta,proto3" json:"delta,omitempty"`
+	Delta *Delta `protobuf:"bytes,11,opt,name=delta,proto3" json:"delta,omitempty"`
+	// The attributes of a file the client overwrote or superseded before it
+	// wrote this content (ADR 0010), which replace the file's, as an Open that
+	// overwrites replaces them. Unchanged unless given. Either way
+	// FILE_ATTRIBUTE_ARCHIVE is set. Set only when
+	// HelloResult.accepts_commit_attributes says the server applies them.
+	Attributes    *uint32 `protobuf:"varint,12,opt,name=attributes,proto3,oneof" json:"attributes,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3922,6 +3938,13 @@ func (x *Commit) GetDelta() *Delta {
 		return x.Delta
 	}
 	return nil
+}
+
+func (x *Commit) GetAttributes() uint32 {
+	if x != nil && x.Attributes != nil {
+		return *x.Attributes
+	}
+	return 0
 }
 
 // New content as changes to the extent list of a base Generation: a Commit's
@@ -5318,7 +5341,7 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\asession\x18\x01 \x01(\tR\asession\x12\x16\n" +
 	"\x06secret\x18\x02 \x01(\fR\x06secret\x12\x18\n" +
 	"\ahandles\x18\x03 \x03(\x04R\ahandles\x12 \n" +
-	"\vincarnation\x18\x04 \x01(\fR\vincarnation\"\xc9\x04\n" +
+	"\vincarnation\x18\x04 \x01(\fR\vincarnation\"\x85\x05\n" +
 	"\vHelloResult\x12\x18\n" +
 	"\asession\x18\x01 \x01(\tR\asession\x12!\n" +
 	"\fvolume_label\x18\x02 \x01(\tR\vvolumeLabel\x12#\n" +
@@ -5338,7 +5361,8 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\x0fdevice_settings\x18\r \x01(\v2\x1a.flarefs.v1.DeviceSettingsR\x0edeviceSettings\x12\x15\n" +
 	"\x03seq\x18\x0e \x01(\x04H\x02R\x03seq\x88\x01\x01\x12!\n" +
 	"\fcaches_stale\x18\x0f \x01(\bR\vcachesStale\x12$\n" +
-	"\x04role\x18\x10 \x01(\x0e2\x10.flarefs.v1.RoleR\x04roleB\a\n" +
+	"\x04role\x18\x10 \x01(\x0e2\x10.flarefs.v1.RoleR\x04role\x12:\n" +
+	"\x19accepts_commit_attributes\x18\x11 \x01(\bR\x17acceptsCommitAttributesB\a\n" +
 	"\x05_sizeB\r\n" +
 	"\v_expires_msB\x06\n" +
 	"\x04_seq\"M\n" +
@@ -5492,7 +5516,7 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\rMissingChunks\x12\x16\n" +
 	"\x06hashes\x18\x01 \x03(\fR\x06hashes\"/\n" +
 	"\x13MissingChunksResult\x12\x18\n" +
-	"\amissing\x18\x01 \x03(\fR\amissing\"\x9e\x03\n" +
+	"\amissing\x18\x01 \x03(\fR\amissing\"\xd2\x03\n" +
 	"\x06Commit\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x16\n" +
 	"\x06handle\x18\x02 \x01(\x04R\x06handle\x12'\n" +
@@ -5508,10 +5532,14 @@ const file_flarefs_v1_flarefs_proto_rawDesc = "" +
 	"\fawait_chunks\x18\t \x01(\bR\vawaitChunks\x12\x1c\n" +
 	"\tuploading\x18\n" +
 	" \x03(\fR\tuploading\x12'\n" +
-	"\x05delta\x18\v \x01(\v2\x11.flarefs.v1.DeltaR\x05deltaB\r\n" +
+	"\x05delta\x18\v \x01(\v2\x11.flarefs.v1.DeltaR\x05delta\x12#\n" +
+	"\n" +
+	"attributes\x18\f \x01(\rH\x03R\n" +
+	"attributes\x88\x01\x01B\r\n" +
 	"\v_written_nsB\r\n" +
 	"\v_changed_nsB\r\n" +
-	"\v_created_ns\"O\n" +
+	"\v_created_nsB\r\n" +
+	"\v_attributes\"O\n" +
 	"\x05Delta\x12,\n" +
 	"\asplices\x18\x01 \x03(\v2\x12.flarefs.v1.SpliceR\asplices\x12\x18\n" +
 	"\aextents\x18\x02 \x01(\rR\aextents\"\\\n" +

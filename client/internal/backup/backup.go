@@ -140,7 +140,7 @@ func openWriter(ctx context.Context, cfg Config) (*writer, context.Context, erro
 	s, times := cfg.store, bucketLockTimes
 	if s == nil {
 		var err error
-		if s, err = newBucket(*cfg.Bucket, cfg.Concurrency); err != nil {
+		if s, err = newBucket(*cfg.Bucket, cfg.Concurrency, cfg.Logger); err != nil {
 			return nil, nil, err
 		}
 	}

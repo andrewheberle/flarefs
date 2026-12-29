@@ -5,7 +5,13 @@ import { DATA_RULE, InFile, TOOLS, type Tool, type ToolContext, type ToolOutcome
 /** Where the MCP server is, on the API hostname (ADR 0035). */
 export const MCP_PATH = "/mcp";
 
-/** What every tool is: it reads, and changes nothing, in FlareFS alone. */
+/**
+ * What every tool is: it reads, and changes nothing. `openWorldHint` is
+ * false as a tool reaches only the Volumes its user can read, and looks
+ * nothing up elsewhere. Where the operator has turned reading documents on,
+ * a document read is sent to Workers AI to be converted, which the
+ * descriptions of the tools that do so say.
+ */
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
 
 /**

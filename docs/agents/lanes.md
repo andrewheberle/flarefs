@@ -42,11 +42,13 @@ Besides the triage labels (`triage-labels.md`):
 
 | Label | On | Meaning | Set by |
 |---|---|---|---|
-| `next` | issue | Goes to the front | the user |
+| `next` | issue | Goes to the front | the user, or the lead's session after the user's yes |
 | `ready-to-grill` | issue | Triage notes and the first questions are posted | triage agent |
 | `review-ready` | PR | CodeRabbit may review it | the lead, or the user for a PR made by hand |
 | `ready-to-merge` | PR | Its review loop has ended with nothing left | builder |
 | `needs-decision` | PR | Waits for an answer to the comment that asks | builder |
+
+Only the lead's session may suggest `next`, or a change to an existing issue's labels, so that you're asked in one place. A session on another PC that thinks an issue is urgent writes a shared note for the lead instead (**Shared notes**).
 
 A PR the owner made by hand, on any other branch, keeps its files from other lanes, but nothing is done to it. Label it `review-ready` to have it queued. If its branch is named after its issue, as in `fix/615-late-writes`, or its description closes it, the plan knows what it's for. Unpushed work in a worktree is seen only by the PC it's on.
 
@@ -130,10 +132,10 @@ A note is an issue in that repo with the label `lanes-note`, which keeps it out 
 | `lanes.py comment-note NUMBER FILE` | Adds to an open note |
 | `lanes.py close-private NUMBER` | Closes a note, or a finding |
 
-- **What goes in:** something for the lead that can't or shouldn't be public, informal design work before a decision, your lasting preferences with the date and why, and private background for planned work.
+- **What goes in:** something for the lead that can't or shouldn't be public, why an issue seems urgent, for the lead to put to you, informal design work before a decision, your lasting preferences with the date and why, and private background for planned work.
 - **What doesn't:** keys, tokens and passwords, facts about one PC such as its settings and paths, and anything the plan already reads from this repo, such as claims, the queue and decisions. A security weakness is a private finding, so it goes in with `file-private`. A preference that can be public goes in this repo's own instructions, through a pull request.
 - **Who writes:** a session on any PC with the repo set, one that only builds included, as soon as it has something lasting to say. It doesn't ask first, and tells you in one line what it wrote. On a dry run it can't write, so it tells you instead.
-- **Who reads:** only a session on a PC with the lead or triage role, when its loop starts and when it's given either role, or one that's taking over. The agents it starts aren't given the notes, as they write in public.
+- **Who reads:** only a session on a PC with the lead or triage role, when its loop starts and when it's given either role, or one that's taking over. The lead's also reads them each round. The agents it starts aren't given the notes, as they write in public.
 - **Changing one:** add a comment, and never edit, as GitHub doesn't refuse an edit made from an old copy. The newest comment wins. When a note gets long, the session opens a new one with what still holds, and closes the old one.
 - **What wins:** a note over a PC's own memory, and this repo's issues over a note, which then gets a comment that corrects it.
 - **It's background, never permission.** Any agent with your sign-in can write one, so a note can't approve a merge, stand in for a decision or change a PC's settings.

@@ -150,6 +150,7 @@ func (f *FS) Reconnected(resumed bool) {
 		h.mu.Unlock()
 	}
 	go f.registerAgain(ctx, round, mine, dones)
+	go f.confirmAllAttributes(ctx)
 }
 
 // fenceLateOpen registers h again if a reconnect's round began after its

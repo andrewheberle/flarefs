@@ -4,6 +4,8 @@ This keeps a **Volume** mapped at a drive letter on Windows, the counterpart of 
 
 It's for a machine one person uses. Shared machines, with several people signed in at once, aren't supported.
 
+WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos, https://github.com/winfsp/winfsp
+
 ## Setting it up
 
 The MSI from a release does steps 1 and 2: it installs `flarefs.exe` in `C:\Program Files\FlareFS` and registers the class, so after installing WinFsp and then the MSI, start at step 3. Steps 1 and 2 are for the `.zip`, such as on Windows on ARM, which has no MSI (ADR 0033).

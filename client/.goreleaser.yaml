@@ -70,6 +70,9 @@ archives:
       # The user guide, beside the contributor README.
       - src: ../docs/using.md
         strip_parent: true
+      # WinFsp's copyright notice, for Windows only.
+      - src: '{{ if eq .Os "windows" }}packaging/windows/NOTICE.txt{{ end }}'
+        strip_parent: true
       # The systemd units, which the .deb and .rpm install, for Linux only.
       - src: '{{ if eq .Os "linux" }}contrib/systemd/*{{ end }}'
 

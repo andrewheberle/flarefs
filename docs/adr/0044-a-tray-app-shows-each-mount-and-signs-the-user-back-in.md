@@ -29,6 +29,10 @@ A mount runs where its user can't see it: on Windows in session 0, as a WinFsp L
     - **Nothing brings it back.** The mount can't be given another key, so it closes its **Session**, never asks the server again, and exits with status 77 once it's unmounted. The log and the errors say that the key was refused, and not to sign in again.
     - **A failed unmount is tried again every 2 s,** until it works or the folder is unmounted from outside, and is logged once. That goes for Ctrl-C and a service manager's stop too, for as long as the service manager waits: 30 s in our systemd units, which then kill the mount and detach its folder. A mount detached with `fusermount3 -u -z` leaves the folder alone, as it may have another mount by then.
     - **On Windows** an unmount doesn't wait for open files, so only the moment before it changes.
+  - *Amended by #975:* **a mount waiting to unmount still follows its sign-in.** Before, one told to stop while files on it were in use stayed as it was: a **Signed out** one wasn't let back in after `flarefs login`, so what a program saved to it had to wait for the next start.
+    - **It moves between its states as it does before the stop,** until it's unmounted. A **Signed out** mount looks for a new sign-in, one the server refuses has **No access** and asks again while it's used, and once let in, it saves what it couldn't.
+    - **A call waiting for a new Session goes on waiting after the stop,** for up to the reconnect timeout, 30 s by default, and can hold up the unmount meanwhile, as one on a mount that's reconnecting does.
+    - **A stop while the client is still opening its first Session** ends it at once, as before.
 - **Each mount serves a local channel,** for its own user only:
   - on Windows, a named pipe `\\.\pipe\flarefs-<user SID>-<volume>`, whose security descriptor allows only that user and SYSTEM, made through `golang.org/x/sys/windows`. A pipe made in session 0 can be opened from the user's desktop session;
   - on Linux, a Unix socket `$XDG_RUNTIME_DIR/flarefs/<volume>.sock`, of mode 600.

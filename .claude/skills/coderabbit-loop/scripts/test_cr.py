@@ -26,6 +26,11 @@ def thread(*notes, resolved=False):
             "comments": {"totalCount": len(notes), "nodes": list(notes)}}
 
 
+def run(status, conclusion, title, minutes_ago):
+    """CodeRabbit's check run on the head commit, as GitHub's REST API gives it."""
+    return {"status": status, "conclusion": conclusion, "output": {"title": title}, "started_at": at(minutes_ago), "app": {"slug": "coderabbitai"}}
+
+
 def read(comments=(), threads=(), runs=(), reviews=()):
     """state() against a stand-in for GitHub."""
     pr = {"state": "OPEN", "isDraft": False, "labels": {"nodes": []}, "headRefName": "issue/1", "headRefOid": "abc", "baseRefName": "main",
@@ -100,8 +105,6 @@ class Strangers(unittest.TestCase):
 
 class Status(unittest.TestCase):
     def test_a_check_run_left_behind_is_not_a_review(self):
-        def run(status, conclusion, title, minutes_ago):
-            return {"status": status, "conclusion": conclusion, "output": {"title": title}, "started_at": at(minutes_ago), "app": {"slug": "coderabbitai"}}
         left, finished = run("in_progress", None, "Review in progress", 76), run("completed", "success", "Finished", 60)
         for name, runs, want in [
             ("started again, and finished", [left, finished], "done"),
@@ -111,6 +114,24 @@ class Status(unittest.TestCase):
         ]:
             with self.subTest(name):
                 self.assertEqual(read(runs=runs)["review"], want)
+
+    def test_a_failed_check_run(self):
+        def review(body, minutes_ago):
+            return {"author": {"login": RABBIT, "__typename": "Bot"}, "submittedAt": at(minutes_ago), "url": "", "commit": {"oid": "abc"}, "body": body}
+        left, posted = run("in_progress", None, "Review in progress", 76), review("Findings", 53)
+        for conclusion in ("neutral", "failure"):
+            failed = run("completed", conclusion, "Review failed", 60)
+            for name, runs, reviews, want in [
+                ("posted a review", [failed], [posted], "done"),
+                ("posted a review, with a run left behind", [left, failed], [posted], "done"),
+                ("posted nothing", [failed], [], "none"),
+                ("posted nothing, with a run under way before it", [left, failed], [], "in_progress"),
+                ("only a reply since", [left, failed], [review("", 53)], "in_progress"),
+                ("a review before it, and one under way", [left, failed], [review("Findings", 90)], "in_progress"),
+                ("posted a review, and one under way since", [failed, run("in_progress", None, "Review in progress", 5)], [posted], "in_progress"),
+            ]:
+                with self.subTest(name, conclusion=conclusion):
+                    self.assertEqual(read(runs=runs, reviews=reviews)["review"], want)
 
 
 if __name__ == "__main__":

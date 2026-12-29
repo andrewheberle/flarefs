@@ -137,6 +137,7 @@ func (f *FS) abandon(ctx context.Context, removed uint64) {
 	}
 	f.noteAbandoned(ctx, removed, f.work.Abandon)
 	f.dropped(removed)
+	f.unconfirmed.forget(removed)
 	// Its changes aren't unsaved any more, so its list can age out.
 	f.extents.Closed(removed)
 }
@@ -176,26 +177,46 @@ func (f *FS) Rename(ctx context.Context, parent uint64, name string, newParent u
 // SetInfo implements vfs.FileSystem. Times set on a file with changes not
 // yet committed are held for its Commit, with no call, and win over later
 // writes (#135). Other times, set alone, are sent without waiting for the
-// reply. Attributes wait for it.
+// reply. Attributes wait for it, and replace any that an overwrite left for
+// the file's Commit (Copy.SetAttributes).
 func (f *FS) SetInfo(ctx context.Context, id uint64, info vfs.Info) (vfs.Entry, error) {
 	times := work.Times{Created: valueOf(info.Created), Written: valueOf(info.Written), Changed: valueOf(info.Changed)}
-	if !times.IsZero() {
-		if c := f.work.Peek(id); c != nil {
-			held := c.HoldTimes(times)
-			f.work.Release(c)
-			if held {
-				if info.Attributes == nil {
-					return f.GetInfo(ctx, id)
-				}
-				info = vfs.Info{Attributes: info.Attributes}
-			}
-		}
-		if info.Attributes == nil {
+	c := f.work.Peek(id)
+	if c != nil {
+		defer f.work.Release(c)
+	}
+	hold := func() bool { return !times.IsZero() && c != nil && c.HoldTimes(times) }
+	if info.Attributes == nil {
+		switch {
+		case hold():
+			return f.GetInfo(ctx, id)
+		case !times.IsZero():
 			return f.setTimesLater(ctx, id, info)
 		}
+		e, err := f.setInfoCall(ctx, id, info)
+		if err != nil {
+			return vfs.Entry{}, err
+		}
+		return f.withWorkingCopy(e), nil
 	}
-	e, err := f.setInfoCall(ctx, id, info)
-	if err != nil {
+	var e vfs.Entry
+	set := func() error {
+		// Once any wait for a Commit is over: times that it's too late for go
+		// with the attributes, as the server stamps a change time on a
+		// SetInfo that gives none.
+		if hold() {
+			info = vfs.Info{Attributes: info.Attributes}
+		}
+		return f.unconfirmed.replace(id, func() (err error) {
+			e, err = f.setInfoCall(ctx, id, info)
+			return err
+		})
+	}
+	if c != nil {
+		outer := set
+		set = func() error { return c.SetAttributes(*info.Attributes&settableAttributes, outer) }
+	}
+	if err := set(); err != nil {
 		return vfs.Entry{}, err
 	}
 	return f.withWorkingCopy(e), nil

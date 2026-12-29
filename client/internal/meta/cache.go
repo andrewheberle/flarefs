@@ -318,7 +318,9 @@ func (c *Cache) readDir(ctx context.Context, folder uint64) ([]vfs.Entry, error)
 	var entries []vfs.Entry
 	var err error
 	for attempt := 1; ; attempt++ {
-		entries, err = c.fetchListing(ctx, folder)
+		// The fetch is shared, so one caller's cancellation mustn't end it for
+		// the others.
+		entries, err = fetchListing(context.WithoutCancel(ctx), c.call.Call, folder)
 		c.mu.Lock()
 		if err == nil && c.epoch == epoch {
 			c.storeListing(folder, entries)
@@ -343,10 +345,9 @@ func (c *Cache) readDir(ctx context.Context, folder uint64) ([]vfs.Entry, error)
 // invalidation.
 const maxListingFetches = 3
 
-// fetchListing asks the server for a folder's listing. The fetch is shared,
-// so one caller's cancellation mustn't end it for the others.
-func (c *Cache) fetchListing(ctx context.Context, folder uint64) ([]vfs.Entry, error) {
-	reply, err := c.call.Call(context.WithoutCancel(ctx), &flarefsv1.ClientMessage{
+// fetchListing asks the server for a folder's listing, with call.
+func fetchListing(ctx context.Context, call func(context.Context, *flarefsv1.ClientMessage) (*flarefsv1.Reply, error), folder uint64) ([]vfs.Entry, error) {
+	reply, err := call(ctx, &flarefsv1.ClientMessage{
 		Call: &flarefsv1.ClientMessage_ReadDir{ReadDir: &flarefsv1.ReadDir{Folder: folder}},
 	})
 	if err != nil {

@@ -17,7 +17,9 @@ CGO_ENABLED=0 go build -o flarefs ./cmd/flarefs
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o flarefs.exe ./cmd/flarefs
 ```
 
-Copy `flarefs.exe` to the Windows machine. It needs WinFsp: if it's missing, run `winget install WinFsp.WinFsp`. The Linux machine needs `fusermount3`, from the `fuse3` package.
+Copy `flarefs.exe` to the Windows machine. It needs WinFsp: if it's missing, run `winget install WinFsp.WinFsp`. WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos, https://github.com/winfsp/winfsp
+
+The Linux machine needs `fusermount3`, from the `fuse3` package.
 
 **Mount on Linux.** Leave this terminal running, and do the checks in a second one:
 

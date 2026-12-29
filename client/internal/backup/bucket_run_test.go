@@ -11,7 +11,10 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -650,4 +653,129 @@ func TestEachOfStopsAtAnError(t *testing.T) {
 	if !errors.Is(err, broken) || len(calls) != 4 {
 		t.Errorf("err = %v after %d calls, want it after 4", err, len(calls))
 	}
+}
+
+// overNetwork has f's Backup in a bucket that's reached through n, with the
+// real timings. It's called in a synctest bubble.
+func (f *fixture) overNetwork(t *testing.T, n *s3Network) *bucket {
+	t.Helper()
+	f.t = t
+	s, b := n.open(t, 8, f.cfg.Logger)
+	f.cfg.Folder, f.cfg.Bucket, f.cfg.store = "", &b, s
+	f.cfg.client = (&network{handler: f.server.serve, fault: func(int, *http.Request) (*http.Response, error) { return nil, nil }}).use
+	return s
+}
+
+func (f *fixture) bucketWarnings() int { return strings.Count(f.log.String(), bucketWarning) }
+
+// TestBucketDoesntAnswerARun has a bucket that doesn't answer for the first 5
+// minutes of a run, or partway through one.
+func TestBucketDoesntAnswerARun(t *testing.T) {
+	for _, after := range []int{0, 8} {
+		t.Run(fmt.Sprintf("after %d requests", after), func(t *testing.T) {
+			f := newFixture(t)
+			f.server.save("a", 1, "one", "two")
+			synctest.Test(t, func(t *testing.T) {
+				var quiet time.Time
+				var mu sync.Mutex
+				f.overNetwork(t, &s3Network{handler: newFakeBucket(false), fault: func(_ http.ResponseWriter, r *http.Request, n int) bool {
+					mu.Lock()
+					if n == after+1 {
+						quiet = time.Now()
+					}
+					down := n > after && time.Since(quiet) < 5*time.Minute
+					mu.Unlock()
+					if down {
+						hang(r)
+					}
+					return down
+				}})
+				// The lock isn't renewed as the bucket comes back, which would show
+				// that it has before the last failure.
+				f.cfg.locks = &lockTimes{renew: time.Hour, again: time.Hour, stop: 2 * time.Hour, dead: 3 * time.Hour, release: time.Minute}
+				if err := f.run(); err != nil {
+					t.Fatalf("%v:\n%s", err, f.log.String())
+				}
+				log := f.log.String()
+				if f.bucketWarnings() != 1 || !strings.Contains(log, `err="using the bucket: nothing arrived for 1m0s"`) {
+					t.Fatalf("want one warning:\n%s", log)
+				}
+				line := log[:strings.Index(log, bucketWarning)]
+				at, _, _ := strings.Cut(line[strings.LastIndex(line, "time=")+len("time="):], " ")
+				if logged, err := time.Parse(time.RFC3339, at); err != nil || logged.Sub(quiet).Round(time.Second) != time.Minute {
+					t.Errorf("the warning came %v after the bucket went quiet, %v, want 1m", logged.Sub(quiet), err)
+				}
+			})
+		})
+	}
+}
+
+// TestServerAndBucketFail has both fail at once, which are two outages.
+func TestServerAndBucketFail(t *testing.T) {
+	f := newFixture(t)
+	f.server.save("a", 1, "one", "two")
+	synctest.Test(t, func(t *testing.T) {
+		f.overNetwork(t, &s3Network{handler: newFakeBucket(false), fault: failing(0, 20*time.Second)})
+		f.cfg.client = (&network{handler: f.server.serve, fault: during(0, 40*time.Second, unavailable)}).use
+		if err := f.run(); err != nil {
+			t.Fatalf("%v:\n%s", err, f.log.String())
+		}
+		if f.warnings() != 1 || f.bucketWarnings() != 1 {
+			t.Errorf("want a warning of the server and one of the bucket:\n%s", f.log.String())
+		}
+	})
+}
+
+// TestInterruptedRunIntoABucket checks that an interrupted run logs nothing of
+// the bucket.
+func TestInterruptedRunIntoABucket(t *testing.T) {
+	f := newFixture(t)
+	f.server.save("a", 1, "one", "two")
+	synctest.Test(t, func(t *testing.T) {
+		f.overNetwork(t, &s3Network{handler: newFakeBucket(false), fault: func(_ http.ResponseWriter, r *http.Request, _ int) bool {
+			hangs := strings.Contains(r.URL.Path, "/"+chunksDir+"/")
+			if hangs {
+				hang(r)
+			}
+			return hangs
+		}})
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		if err := Run(ctx, f.cfg); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("err = %v, want it interrupted", err)
+		}
+		if f.bucketWarnings() != 0 {
+			t.Errorf("it logged\n%s", f.log.String())
+		}
+	})
+}
+
+// TestBucketFailsAReader has a bucket fail for 3 minutes while a Backup in it
+// is read.
+func TestBucketFailsAReader(t *testing.T) {
+	f := newFixture(t)
+	f.server.save("a", 1, "one", "two")
+	synctest.Test(t, func(t *testing.T) {
+		var fault atomic.Pointer[func(http.ResponseWriter, *http.Request, int) bool]
+		s := f.overNetwork(t, &s3Network{handler: newFakeBucket(false), fault: func(w http.ResponseWriter, r *http.Request, n int) bool {
+			fails := fault.Load()
+			return fails != nil && (*fails)(w, r, n)
+		}})
+		if err := f.run(); err != nil {
+			t.Fatal(err)
+		}
+		f.log.Reset()
+		r, err := newBucketReader(t.Context(), s, *f.cfg.Bucket, f.cfg.Logger)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fails := failing(0, 3*time.Minute)
+		fault.Store(&fails)
+		if snapshots, err := r.Snapshots(t.Context()); err != nil || len(snapshots) != 1 || snapshots[0].Unreadable {
+			t.Errorf("the snapshots are %+v, %v", snapshots, err)
+		}
+		if f.bucketWarnings() != 1 {
+			t.Errorf("want one warning:\n%s", f.log.String())
+		}
+	})
 }
