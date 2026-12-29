@@ -338,6 +338,28 @@ describe("what a web token reaches", () => {
   });
 });
 
+describe("Strict-Transport-Security", () => {
+  const HSTS = "max-age=31536000";
+
+  it.each([
+    { name: "the app", url: `${WEB_ORIGIN}/`, want: HSTS },
+    { name: "a refusal on the web hostname", url: `${WEB_ORIGIN}/api/volumes`, want: HSTS },
+    { name: "the OAuth server's page on the API's hostname", url: `${ORIGIN}/authorize`, want: HSTS },
+    { name: "the app over plain HTTP", url: `${WEB_ORIGIN.replace("https:", "http:")}/`, want: null },
+  ])("on $name is $want", async ({ url, want }) => {
+    const assets = webEnv({ ASSETS: { fetch: () => new Response("the app") } });
+    const response = await send(new Request(url), assets);
+    expect(response.headers.get("Strict-Transport-Security")).toBe(want);
+  });
+
+  it("is on a signed-in user's answers too", async () => {
+    const { browser } = await signInWeb(provider);
+    const response = await web(browser, "/api/volumes");
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Strict-Transport-Security")).toBe(HSTS);
+  });
+});
+
 describe("per-Volume users lists on the web", () => {
   it.each([
     { email: "alice@example.com", want: ["dev", "listed"] },
@@ -425,6 +447,7 @@ describe("hostnames", () => {
     const browser = await send(new Request(`${WEB_ORIGIN}/`), environment);
     const native = await send(new Request(`${ORIGIN}/v1/volumes/dev/chunks/${"0".repeat(64)}`, { headers: await devAuth() }), environment);
     expect(browser.status).toBe(500);
+    expect(browser.headers.get("Strict-Transport-Security")).toBe("max-age=31536000");
     expect(native.status).toBe(404);
   });
 

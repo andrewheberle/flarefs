@@ -78,6 +78,10 @@ const (
 	// failure is logged at once. It's longer than the wait between two
 	// failures of one request, which is at most stallAfter and maxBackoff.
 	calmAfter = 2 * time.Minute
+	// recoveredAfter is calmAfter once a try that started after the last
+	// failed one has succeeded. A success alone isn't enough: a server that
+	// refuses some of the requests would have most failures logged.
+	recoveredAfter = 30 * time.Second
 	// damagedTries is how often a chunk that doesn't match its checksum is
 	// downloaded, as the damage may be on the way.
 	damagedTries = 3
@@ -112,6 +116,8 @@ type outage struct {
 	mu sync.Mutex
 	// failed is when a try last failed, and warned when one was last logged.
 	failed, warned time.Time
+	// recovered is whether a try that started after failed has succeeded.
+	recovered bool
 }
 
 // shouldWarn notes a failed try, and reports whether to log it.
@@ -119,13 +125,23 @@ func (o *outage) shouldWarn() bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	now := time.Now()
-	fresh := now.Sub(o.failed) >= calmAfter
-	o.failed = now
+	since := now.Sub(o.failed)
+	fresh := since >= calmAfter || o.recovered && since >= recoveredAfter
+	o.failed, o.recovered = now, false
 	if !fresh && now.Sub(o.warned) < warnEvery {
 		return false
 	}
 	o.warned = now
 	return true
+}
+
+// succeeded notes a try that began at started and got its whole answer.
+func (o *outage) succeeded(started time.Time) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if started.After(o.failed) {
+		o.recovered = true
+	}
 }
 
 // over makes the next failed try one to log.
@@ -338,6 +354,7 @@ func (c *client) do(ctx context.Context, r request) (answer, error) {
 	started := time.Now()
 	var last error
 	for attempt := 1; ; attempt++ {
+		tried := time.Now()
 		a, err := c.try(ctx, r, started.Add(c.startFor))
 		switch {
 		case ctx.Err() != nil:
@@ -348,6 +365,10 @@ func (c *client) do(ctx context.Context, r request) (answer, error) {
 		case passing(a.status):
 			err = fmt.Errorf("the server answered %d %s", a.status, http.StatusText(a.status))
 		default:
+			// The body of a refusal isn't read, so it may not have arrived.
+			if a.status < http.StatusBadRequest {
+				c.outage.succeeded(tried)
+			}
 			return a, nil
 		}
 		if errors.Is(err, errNoAnswer) && last != nil {
@@ -363,13 +384,14 @@ func (c *client) do(ctx context.Context, r request) (answer, error) {
 			}
 			limit, wait = min(limit, c.startFor), min(wait, startMaxBackoff)
 		}
-		giveUp := time.Since(started)+wait > limit
+		left := limit - time.Since(started)
+		giveUp := wait > left
 		if c.outage.shouldWarn() {
 			if giveUp {
 				// The first try can take all the time there is.
 				c.log.Warn("a request to the server failed: giving up", slog.Any("err", err))
 			} else {
-				c.log.Warn("a request to the server failed: trying again", slog.Any("err", err), slog.Duration("for_up_to", limit))
+				c.log.Warn("a request to the server failed: trying again", slog.Any("err", err), slog.Duration("for_up_to", left.Round(time.Second)))
 			}
 		}
 		if giveUp {

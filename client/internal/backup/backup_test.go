@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"maps"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -951,6 +952,35 @@ func (f *fixture) warnings() int {
 	return strings.Count(f.log.String(), "a request to the server failed")
 }
 
+// retryWarning is a warning that a request is tried again.
+type retryWarning struct {
+	at   time.Time
+	left time.Duration
+}
+
+// retryWarnings reads the warnings logged of requests that are tried again.
+func (f *fixture) retryWarnings() []retryWarning {
+	f.t.Helper()
+	var all []retryWarning
+	for line := range strings.Lines(f.log.String()) {
+		if !strings.Contains(line, "a request to the server failed: trying again") {
+			continue
+		}
+		at, _, _ := strings.Cut(strings.TrimPrefix(line, "time="), " ")
+		_, left, _ := strings.Cut(strings.TrimSpace(line), "for_up_to=")
+		var w retryWarning
+		var err error
+		if w.at, err = time.Parse(time.RFC3339, at); err != nil {
+			f.t.Fatal(err)
+		}
+		if w.left, err = time.ParseDuration(left); err != nil {
+			f.t.Fatal(err)
+		}
+		all = append(all, w)
+	}
+	return all
+}
+
 func TestRunSaysWhatItBacksUp(t *testing.T) {
 	f := newFixture(t)
 	f.server.save("a", 1, "one")
@@ -1140,10 +1170,13 @@ func TestFirstAnswerCutShort(t *testing.T) {
 		// broken is how long the server goes on cutting its answers short.
 		broken time.Duration
 		gaveUp bool
+		// warnings is how many are logged. An answer that's cut short is part
+		// of the outage, so there's one as it starts, and one 5 minutes later.
+		warnings int
 	}{
-		{"once", time.Second, false},
-		{"for 8 minutes", 8 * time.Minute, false},
-		{"for good", forever, true},
+		{"once", time.Second, false, 1},
+		{"for 8 minutes", 8 * time.Minute, false, 2},
+		{"for good", forever, true, 2},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newFixture(t)
@@ -1163,9 +1196,12 @@ func TestFirstAnswerCutShort(t *testing.T) {
 				} else if took := time.Since(start); took < 9*time.Minute || took > 11*time.Minute {
 					t.Errorf("it gave up after %v, want about 10m", took)
 				}
-				first, _, _ := strings.Cut(f.log.String(), "for_up_to=")
-				if !strings.Contains(first, "trying again") || !strings.Contains(f.log.String(), "for_up_to=10m0s") {
-					t.Errorf("want a warning that it tries again for up to 10 minutes:\n%s", f.log.String())
+				// The first try took 41 seconds of the 10 minutes.
+				if w := f.retryWarnings(); len(w) == 0 || w[0].left != 9*time.Minute+19*time.Second {
+					t.Errorf("want a warning that it tries again for up to 9m19s:\n%s", f.log.String())
+				}
+				if f.warnings() != tt.warnings {
+					t.Errorf("%d warnings, want %d:\n%s", f.warnings(), tt.warnings, f.log.String())
 				}
 			})
 		})
@@ -1184,12 +1220,15 @@ func TestOutageAfterAnAnswer(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				f.t = t
 				down := during(0, 9*time.Minute, tt.fault)
+				var began time.Time
 				f.cfg.client = (&network{handler: f.server.serve, fault: func(n int, r *http.Request) (*http.Response, error) {
 					// The first request fails too, which has a warning of its own.
 					if n == 1 {
 						return unavailable(r)
 					}
 					if n == 2 {
+						// The downloads all start once it's answered.
+						began = time.Now()
 						return nil, nil
 					}
 					return down(n, r)
@@ -1199,27 +1238,249 @@ func TestOutageAfterAnAnswer(t *testing.T) {
 				// One for the first request, one as the outage starts, and one
 				// 5 minutes later.
 				if f.warnings() != 3 {
-					t.Errorf("%d warnings, want 3:\n%s", f.warnings(), f.log.String())
+					t.Fatalf("%d warnings, want 3:\n%s", f.warnings(), f.log.String())
+				}
+				for _, w := range f.retryWarnings()[1:] {
+					want := 10*time.Minute - w.at.Sub(began)
+					if w.left%time.Second != 0 || (w.left-want).Abs() > 510*time.Millisecond {
+						t.Errorf("%v into the outage, for_up_to = %v, want %v in whole seconds", w.at.Sub(began), w.left, want)
+					}
 				}
 			})
 		})
 	}
 }
 
-// TestOutagesApart checks that each of two outages is logged as it starts.
-func TestOutagesApart(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		var o outage
-		for i, tt := range []struct {
-			after time.Duration
-			want  bool
-		}{{0, true}, {time.Second, false}, {90 * time.Second, false}, {2 * time.Minute, true}, {time.Second, false}} {
-			time.Sleep(tt.after)
-			if got := o.shouldWarn(); got != tt.want {
-				t.Errorf("failure %d: shouldWarn() = %t, want %t", i, got, tt.want)
+// TestTwoOutages has the server go down for a minute, work for a minute and go
+// down for another, and checks that both outages are logged.
+func TestTwoOutages(t *testing.T) {
+	for _, tt := range []struct{ downloads, chunks int }{{1, 40}, {8, 250}} {
+		t.Run(fmt.Sprintf("%d at a time", tt.downloads), func(t *testing.T) {
+			f := newFixture(t)
+			var chunks []string
+			for i := range tt.chunks {
+				chunks = append(chunks, strconv.Itoa(i))
 			}
+			f.server.save("a", 1, chunks...)
+			f.cfg.Concurrency = tt.downloads
+			synctest.Test(t, func(t *testing.T) {
+				f.t = t
+				start := time.Now()
+				first := during(time.Minute, 2*time.Minute, refusesConnection)
+				second := during(3*time.Minute, 4*time.Minute, unavailable)
+				f.cfg.client = (&network{handler: f.server.serve, fault: func(n int, r *http.Request) (*http.Response, error) {
+					if resp, err := first(n, r); resp != nil || err != nil {
+						return resp, err
+					}
+					if resp, err := second(n, r); resp != nil || err != nil {
+						return resp, err
+					}
+					return nil, sleep(r.Context(), 5*time.Second)
+				}}).use
+				f.mustRun()
+				if took := time.Since(start); took < 4*time.Minute {
+					t.Fatalf("it took %v, want it to go on past the second outage", took)
+				}
+				if log := f.log.String(); f.warnings() != 2 || !strings.Contains(log, "connection refused") || !strings.Contains(log, "answered 503") {
+					t.Errorf("%d warnings, want one of each outage:\n%s", f.warnings(), log)
+				}
+			})
+		})
+	}
+}
+
+// clientOver returns a client that sends its requests through n, and logs
+// to f.
+func (f *fixture) clientOver(n *network) *client {
+	f.t.Helper()
+	c, _, err := newClient(f.cfg.Server, "dev", testServiceKey, 1, f.cfg.Logger)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	n.use(c)
+	return c
+}
+
+// TestHalfOfRequestsRefused checks that a server that refuses half of the
+// requests for 30 minutes doesn't flood the log.
+func TestHalfOfRequestsRefused(t *testing.T) {
+	f := newFixture(t)
+	synctest.Test(t, func(t *testing.T) {
+		f.t = t
+		c := f.clientOver(&network{handler: func(http.ResponseWriter, *http.Request) {}, fault: func(_ int, r *http.Request) (*http.Response, error) {
+			if err := sleep(r.Context(), time.Second); err != nil {
+				return nil, err
+			}
+			if rand.IntN(2) == 0 {
+				return unavailable(r)
+			}
+			return nil, nil
+		}})
+		start := time.Now()
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Go(func() {
+				for time.Since(start) < 30*time.Minute {
+					if _, err := c.get(t.Context(), "export", nil, 1); err != nil {
+						t.Error(err)
+						return
+					}
+				}
+			})
+		}
+		wg.Wait()
+		// One as it starts and one every 5 minutes, and a few more if the
+		// failures happen to pause for 30 seconds.
+		if f.warnings() < 5 || f.warnings() > 15 {
+			t.Errorf("%d warnings, want about 7:\n%s", f.warnings(), f.log.String())
 		}
 	})
+}
+
+// TestAnswerBetweenFailures checks which answers end an outage, with two
+// failures 40 seconds apart.
+func TestAnswerBetweenFailures(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		status   int
+		warnings int
+	}{
+		{"a whole answer", http.StatusOK, 2},
+		{"a refusal, whose body isn't read", http.StatusNotFound, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t)
+			synctest.Test(t, func(t *testing.T) {
+				f.t = t
+				c := f.clientOver(&network{
+					handler: func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(tt.status) },
+					fault: func(n int, r *http.Request) (*http.Response, error) {
+						if n == 2 || n == 4 {
+							return unavailable(r)
+						}
+						return nil, nil
+					},
+				})
+				for i := range 3 {
+					if i == 2 {
+						time.Sleep(40 * time.Second)
+					}
+					if _, err := c.get(t.Context(), "export", nil, 1); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if f.warnings() != tt.warnings {
+					t.Errorf("%d warnings, want %d:\n%s", f.warnings(), tt.warnings, f.log.String())
+				}
+			})
+		})
+	}
+}
+
+// TestAnswerAskedForBeforeAFailure checks that a request that started before
+// another failed doesn't end the outage by succeeding after it.
+func TestAnswerAskedForBeforeAFailure(t *testing.T) {
+	f := newFixture(t)
+	synctest.Test(t, func(t *testing.T) {
+		f.t = t
+		c := f.clientOver(&network{
+			handler: func(http.ResponseWriter, *http.Request) {},
+			fault: func(n int, r *http.Request) (*http.Response, error) {
+				switch n {
+				case 2:
+					return nil, sleep(r.Context(), 10*time.Second)
+				case 3, 4:
+					return unavailable(r)
+				}
+				return nil, nil
+			},
+		})
+		get := func(ctx context.Context) error {
+			_, err := c.get(ctx, "export", nil, 1)
+			return err
+		}
+		if err := get(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		slow := make(chan error, 1)
+		go func() { slow <- get(t.Context()) }()
+		time.Sleep(5 * time.Second)
+		// It stops before it tries again, as that try would end the outage.
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		defer cancel()
+		if err := get(ctx); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("err = %v, want it to be stopped", err)
+		}
+		if err := <-slow; err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(30 * time.Second)
+		if err := get(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if f.warnings() != 1 {
+			t.Errorf("%d warnings, want 1:\n%s", f.warnings(), f.log.String())
+		}
+	})
+}
+
+// TestOutagesApart checks which failed tries are logged as the start of an
+// outage.
+func TestOutagesApart(t *testing.T) {
+	type step struct {
+		// after is how long after the step before it this one is.
+		after time.Duration
+		// succeeds is whether a try succeeds, rather than fails, and took how
+		// long ago it started.
+		succeeds bool
+		took     time.Duration
+		// want is whether a failed try is logged.
+		want bool
+	}
+	for _, tt := range []struct {
+		name  string
+		steps []step
+	}{
+		{"no success", []step{
+			{want: true},
+			{after: time.Second},
+			{after: 90 * time.Second},
+			{after: 2 * time.Minute, want: true},
+			{after: time.Second},
+		}},
+		{"a success since", []step{
+			{want: true},
+			{after: 10 * time.Second, succeeds: true, took: 9 * time.Second},
+			{after: 20 * time.Second, want: true},
+			// That success was before the last failure.
+			{after: 40 * time.Second},
+		}},
+		{"a success, but a failure within 30 seconds", []step{
+			{want: true},
+			{after: 10 * time.Second, succeeds: true, took: time.Second},
+			{after: 19 * time.Second},
+			{after: 40 * time.Second},
+		}},
+		{"a success that started before the last failure", []step{
+			{want: true},
+			{after: 10 * time.Second, succeeds: true, took: 11 * time.Second},
+			{after: 40 * time.Second},
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var o outage
+				for i, s := range tt.steps {
+					time.Sleep(s.after)
+					if s.succeeds {
+						o.succeeded(time.Now().Add(-s.took))
+					} else if got := o.shouldWarn(); got != s.want {
+						t.Errorf("step %d: shouldWarn() = %t, want %t", i, got, s.want)
+					}
+				}
+			})
+		})
+	}
 }
 
 func TestInterruptedWhileRetrying(t *testing.T) {

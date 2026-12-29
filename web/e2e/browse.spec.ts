@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { expect, request, test, type Locator, type Page, type Route } from "@playwright/test";
 import { announcements } from "./announced";
 import { droppable, slowReplies, stayDown, troubleListing, troubleReading } from "./connection";
@@ -80,6 +81,17 @@ test("the app links its icons and manifest, and the Worker serves them without a
   await anonymous.dispose();
 });
 
+test("_headers gives the app's files the headers the Worker does", async ({ request: client }) => {
+  const sent = (await client.get("/")).headers();
+  const file = await readFile("public/_headers", "utf8");
+  const listed = [...file.matchAll(/^ {2}([\w-]+): (.+)$/gm)].map(([, name = "", value = ""]): [string, string] => [name.toLowerCase(), value]);
+  expect(listed.map(([name]) => name)).toEqual(["content-security-policy", "x-content-type-options", "referrer-policy"]);
+  for (const [name, value] of listed) {
+    // A static file can't name the WebSocket's origin, which 'self' covers.
+    expect(sent[name]?.replace(" ws://localhost:8788", ""), name).toBe(value);
+  }
+});
+
 test("browses a Volume, follows another Session's changes, and downloads a file", async ({ context, page }) => {
   await signIn(page);
   const writerPage = await context.newPage();
@@ -138,7 +150,7 @@ test("browses a Volume, follows another Session's changes, and downloads a file"
   const href = await page.getByRole("link", { name: "Download hello.txt" }).getAttribute("href");
   const file = await context.request.get(href ?? "");
   expect(await file.text()).toBe(HELLO);
-  expect(file.headers()["content-security-policy"]).toBe("sandbox");
+  expect(file.headers()["content-security-policy"]).toBe("sandbox; frame-ancestors 'none'");
   expect(file.headers()["content-type"]).toBe("text/plain; charset=utf-8");
 
   // Back up through the breadcrumbs.

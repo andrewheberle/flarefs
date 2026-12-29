@@ -1,0 +1,8 @@
+# The headers the Worker sends with the app's files (serveApp in
+# server/src/worker.ts), for when it doesn't run first. 'self' covers the
+# Session's WebSocket too, where the Worker names its origin. HSTS is left to
+# the Worker, which sends it when the app first asks for /api/.
+/*
+  Content-Security-Policy: default-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: same-origin

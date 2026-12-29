@@ -209,6 +209,8 @@ Browsers can use a file manager on a hostname of its own, signed in through the 
    ```
 4. Open `https://<WEB_HOST>` and sign in. The start page lists the **Volumes** your email may use.
 
+Once a browser has opened the web app over HTTPS, it uses only HTTPS for the web hostname, and for `API_HOST` once it has signed in there, for a year after the last visit. The Worker sends `Strict-Transport-Security` for those hostnames alone, so the zone needs no setting for it, and its other hostnames aren't affected.
+
 The web hostname refuses every request while `FLAREFS_WEB` is set without `FLAREFS_OIDC`.
 
 ## 12. Optional: agents read documents

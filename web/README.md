@@ -33,4 +33,6 @@ To click around by hand, run the same stand-in identity provider, `node e2e/prov
 
 `dist/.assetsignore` is the one file of `dist/` in git: it keeps the folder there before a build, as `wrangler` refuses to start without the Worker's assets directory. Vite copies it back from `public/` after emptying `dist/`.
 
+`public/_headers` gives the app's files the Worker's policy, `nosniff` and `Referrer-Policy`, for when it doesn't run first (`run_worker_first` in `../server/wrangler.jsonc`). Change both together: an end-to-end test checks that each header in the file is what the Worker sends. `Strict-Transport-Security` comes only from the Worker. The build fails if it leaves a source map in `dist/`, as everything there is served.
+
 `src/gen` is generated from `../proto` by `buf.gen.yaml`. Regenerate it with `npm run generate` in `../server`, and commit the result.
