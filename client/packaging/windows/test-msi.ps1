@@ -4,8 +4,9 @@
 # With -WithoutWinFsp, it checks the MSI refuses to install while WinFsp is
 # missing. Otherwise, with WinFsp installed, it installs the MSI and checks
 # the exe, WinFsp's notice, PATH and the WinFsp Launcher class, then
-# uninstalls it and checks nothing is left. Given -PreviousMsi, it then installs that, upgrades it to
-# the MSI, checks the result, and uninstalls again.
+# uninstalls it and checks nothing is left. Given -PreviousMsi, it then
+# installs that, upgrades it to the MSI, checks the result, and uninstalls
+# again.
 #
 # Usage:
 #   packaging/windows/test-msi.ps1 -Msi flarefs.msi -Version 1.2.3 -WithoutWinFsp
