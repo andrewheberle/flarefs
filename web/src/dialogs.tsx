@@ -5,7 +5,7 @@ import { useFocusLost } from "./focus";
 import { Folder, type FolderState } from "./folder";
 import { Kind, type Entry } from "./gen/flarefs/v1/flarefs_pb";
 import { isHidden } from "./hidden";
-import { changeProblem, createProblem, failuresTitle, moveItems, planDelete, runDelete, type DeletePlan, type Failure, type Item } from "./operations";
+import { changeProblem, createProblem, failuresTitle, moveItems, planDelete, runDelete, unanswered, type DeletePlan, type Failure, type Item } from "./operations";
 import type { VolumeSession } from "./session";
 import { sortEntries } from "./sort";
 import { CONNECTED, useBack } from "./status";
@@ -236,17 +236,26 @@ export function NewFolderDialog({
   );
 }
 
-/** Asks for a new name for `item`, and renames it. */
+/**
+ * Asks for a new name for `item`, and renames it. If the answer to a rename
+ * was lost and `listed` shows that it was made, trying again carries on from
+ * the name the item has now.
+ */
 export function RenameDialog({
   through,
   item,
+  listed,
   onClose,
 }: {
   readonly through: Through;
   readonly item: Item;
+  /** What the item's folder holds now. */
+  readonly listed: readonly Entry[];
   readonly onClose: () => void;
 }): JSX.Element {
   const { path, entry } = item;
+  // The names asked for whose answers were lost, any of which it may have now.
+  const unsure = useRef(new Set<string>());
   return (
     <NameDialog
       through={through}
@@ -254,14 +263,20 @@ export function RenameDialog({
       initial={entry.name}
       submitLabel="Rename"
       submit={async (session, name) => {
-        if (name === entry.name) {
+        const folder = path.slice(0, -1);
+        // Under any other name, someone else has renamed it.
+        const now = listed.find((e) => e.id === entry.id && unsure.current.has(e.name)) ?? entry;
+        if (name === now.name) {
           return null;
         }
         try {
-          await session.rename(path, entry, [...path.slice(0, -1), name]);
+          await session.rename([...folder, now.name], now, [...folder, name]);
           return null;
         } catch (err) {
-          return changeProblem("renamed", entry, err, name);
+          if (unanswered(err)) {
+            unsure.current.add(name);
+          }
+          return changeProblem("renamed", now, err, name);
         }
       }}
       onClose={onClose}

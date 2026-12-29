@@ -835,9 +835,10 @@ function FolderView({
   const close = (): void => {
     setOpened(null);
   };
+  const listed = state.status === "ready" ? state.entries : [];
   // Shown whatever the listing's state, so that a dialog outlives a reload.
   const open =
-    dialog === null ? null : <Fragment key="dialog">{dialogOver(dialog, { through, label, path, showHidden: shown, onClose: close })}</Fragment>;
+    dialog === null ? null : <Fragment key="dialog">{dialogOver(dialog, { through, label, path, listed, showHidden: shown, onClose: close })}</Fragment>;
 
   // The same three children whatever the state, so that an open dialog stays
   // where it is in the document: moving it would close it. The first is the
@@ -1091,16 +1092,18 @@ function dialogOver(
     readonly through: Through;
     readonly label: string;
     readonly path: readonly string[];
+    /** What the folder holds now, hidden files included. */
+    readonly listed: readonly Entry[];
     readonly showHidden: boolean;
     readonly onClose: () => void;
   },
 ): JSX.Element {
-  const { through, label, path, showHidden, onClose } = over;
+  const { through, label, path, listed, showHidden, onClose } = over;
   switch (dialog.kind) {
     case "new-folder":
       return <NewFolderDialog through={through} path={path} onClose={onClose} />;
     case "rename":
-      return <RenameDialog through={through} item={dialog.item} onClose={onClose} />;
+      return <RenameDialog through={through} item={dialog.item} listed={listed} onClose={onClose} />;
     case "move":
       return <MoveDialog through={through} label={label} from={path} items={dialog.items} showHidden={showHidden} onClose={onClose} />;
     case "delete":
