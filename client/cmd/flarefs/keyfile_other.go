@@ -2,7 +2,10 @@
 
 package main
 
-import "os"
+import (
+	"fmt"
+	"os"
+)
 
 // keyFileFix is the command that takes everyone's access to a key file away.
 const keyFileFix = "chmod o= <file>"
@@ -13,7 +16,7 @@ const keyFileFix = "chmod o= <file>"
 func everyoneCanRead(file string) (bool, error) {
 	fi, err := os.Stat(file)
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("reading the file's mode: %w", err)
 	}
 	return fi.Mode().Perm()&0o004 != 0, nil
 }

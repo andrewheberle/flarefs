@@ -3,7 +3,9 @@
 package main
 
 import (
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -23,6 +25,34 @@ func setAccessList(t *testing.T, file, sddl string) {
 		t.Fatal(err)
 	}
 	if err := windows.SetNamedSecurityInfo(file, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// applyFix runs the command the warning gives on file.
+func applyFix(t *testing.T, file string) {
+	t.Helper()
+	command := strings.Fields(keyFileFix)
+	if command[0] != "icacls" || command[1] != "<file>" {
+		t.Fatalf("the fix is %q, want icacls <file> ...", keyFileFix)
+	}
+	icacls(t, append([]string{file}, command[2:]...)...)
+}
+
+// inherit gives file no access list but its folder's, which lets Everyone,
+// Authenticated Users and Users read it, as a new file in one is given.
+func inherit(t *testing.T, file string) {
+	t.Helper()
+	folder := filepath.Dir(file)
+	content, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	setAccessList(t, folder, "D:P(A;OICI;FR;;;WD)(A;OICI;FR;;;AU)(A;OICI;FRFX;;;BU)"+strings.Replace(ownerAccess(t), "(A;;", "(A;OICI;", 1))
+	if err := os.WriteFile(file, content, 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -70,13 +100,14 @@ func TestKeyFileAccessLists(t *testing.T) {
 			}
 			icacls(t, file, "/grant", "*"+user.User.Sid.String()+":F")
 		}, false},
+		{"from the folder", inherit, true},
 		{"after the fix the warning gives", func(t *testing.T, file string) {
 			list("(A;;FR;;;WD)(A;;FR;;;AU)(A;;FRFX;;;BU)")(t, file)
-			args := strings.Fields(strings.Replace(keyFileFix, "<file>", "FILE", 1))
-			if args[0] != "icacls" || args[1] != "FILE" {
-				t.Fatalf("the fix is %q, want icacls <file> ...", keyFileFix)
-			}
-			icacls(t, append([]string{file}, args[2:]...)...)
+			applyFix(t, file)
+		}, false},
+		{"from the folder, after the fix", func(t *testing.T, file string) {
+			inherit(t, file)
+			applyFix(t, file)
 		}, false},
 	}
 	for _, u := range keyFileUses() {

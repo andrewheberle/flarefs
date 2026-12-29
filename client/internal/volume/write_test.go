@@ -3016,7 +3016,7 @@ func TestUnsealedLeftoversAreKept(t *testing.T) {
 			if err := fsys.Recover(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			if n := strings.Count(logged.String(), "kept Working copies left by a crash that can't be read"); n != 1 || !strings.Contains(logged.String(), "count=1") {
+			if n := strings.Count(logged.String(), "kept Working copies left by a crash that can't be read: sealed with another key than this Device's, not sealed, or damaged"); n != 1 || !strings.Contains(logged.String(), "count=1") {
 				t.Errorf("logged %q, want one warning that a Working copy was kept", logged.String())
 			}
 			s.mu.Lock()

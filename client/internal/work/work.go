@@ -314,11 +314,13 @@ func (d *Dir) checkContent(k *keys, name string) error {
 		return nil
 	}
 	if err != nil {
-		return err
+		return fmt.Errorf("opening a Working copy's content: %w", err)
 	}
 	defer func() { _ = f.Close() }()
-	_, _, err = openLeft(f, k)
-	return err
+	if _, _, err := openLeft(f, k); err != nil {
+		return fmt.Errorf("checking a Working copy's content: %w", err)
+	}
+	return nil
 }
 
 // openLeft is openTorn for a leftover's content. An empty file, which a

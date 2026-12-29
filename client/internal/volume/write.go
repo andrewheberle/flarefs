@@ -1828,7 +1828,7 @@ func (f *FS) recoverCrashed(ctx context.Context, d *work.Dir) error {
 		return err
 	}
 	if unreadable > 0 {
-		f.log.Warn("kept Working copies left by a crash that can't be read: sealed with another key than this Device's, or damaged", slog.Int("count", unreadable))
+		f.log.Warn("kept Working copies left by a crash that can't be read: sealed with another key than this Device's, not sealed, or damaged", slog.Int("count", unreadable))
 	}
 	for _, st := range leftovers {
 		if f.holdsLeftover(ctx, d, st) {
