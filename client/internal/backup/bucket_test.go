@@ -816,6 +816,30 @@ func TestBucketOutages(t *testing.T) {
 	}
 }
 
+// TestBucketFirstAnswer checks that the bucket's first answer ends the outage
+// before it, but not one that only minio-go tries again.
+func TestBucketFirstAnswer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		log, logged := logOf()
+		statuses := []int{503, 499, 400, 200, 503}
+		s, _ := (&s3Network{handler: newFakeBucket(false), fault: func(w http.ResponseWriter, _ *http.Request, n int) bool {
+			if n > len(statuses) || statuses[n-1] == http.StatusOK {
+				return false
+			}
+			s3Error(w, statuses[n-1], "RequestTimeout", "no")
+			return true
+		}}).open(t, 1, log)
+		for want := 1; want <= 2; want++ {
+			if _, err := s.list(t.Context(), "."); err != nil {
+				t.Fatal(err)
+			}
+			if n := strings.Count(logged.String(), bucketWarning); n != want {
+				t.Errorf("%d warnings after listing %d times, want %d:\n%s", n, want, want, logged)
+			}
+		}
+	})
+}
+
 // TestBucketGivesUp checks when a bucket that never works is given up on, and
 // after how many requests: 10 by minio-go for each of ours.
 func TestBucketGivesUp(t *testing.T) {

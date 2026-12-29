@@ -158,16 +158,17 @@ func (t bucketTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, err //nolint:wrapcheck // retry describes it.
 	}
 	e := &bucketError{status: resp.StatusCode}
-	if !e.passing() && !b.reached.Swap(true) {
-		b.outage.over()
-	}
 	succeeded := resp.StatusCode/100 == 2
 	if !succeeded || req.Method == http.MethodPost {
 		// The end of an upload in parts can fail with a 200.
-		if e.code, err = peekCode(resp); err != nil {
-			c.failed(ctx, b.networkError(err))
-			return resp, nil // Reading the body gives the error.
-		}
+		e.code, err = peekCode(resp)
+	}
+	if !e.triedAgain() && !b.reached.Swap(true) {
+		b.outage.over()
+	}
+	if err != nil {
+		c.failed(ctx, b.networkError(err))
+		return resp, nil // Reading the body gives the error.
 	}
 	switch {
 	case e.triedAgain():
