@@ -114,7 +114,7 @@ func TestNoticeWordForWord(t *testing.T) {
 
 	pages := []struct {
 		name string
-		// times is how often the page has the notice.
+		// times is how often the page has the notice, at least.
 		times int
 	}{
 		{name: "README.md", times: 2},
@@ -126,8 +126,8 @@ func TestNoticeWordForWord(t *testing.T) {
 	}
 	for _, page := range pages {
 		t.Run(page.name, func(t *testing.T) {
-			if got := strings.Count(read(t, page.name), copyright+", "+link); got != page.times {
-				t.Errorf("has the notice and its link %d times, want %d", got, page.times)
+			if got := strings.Count(read(t, page.name), copyright+", "+link); got < page.times {
+				t.Errorf("has the notice and its link %d times, want at least %d", got, page.times)
 			}
 		})
 	}

@@ -161,13 +161,15 @@ func TestNotice(t *testing.T) {
 		"build-msi.sh":           `-D Notice="$here/NOTICE.txt"`,
 		"../../.goreleaser.yaml": `{{ if eq .Os "windows" }}packaging/windows/NOTICE.txt{{ end }}`,
 	} {
-		text, err := os.ReadFile(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(string(text), want) {
-			t.Errorf("%s doesn't have %s", name, want)
-		}
+		t.Run(name, func(t *testing.T) {
+			text, err := os.ReadFile(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(text), want) {
+				t.Errorf("doesn't have %s", want)
+			}
+		})
 	}
 }
 
