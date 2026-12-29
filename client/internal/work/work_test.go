@@ -1012,12 +1012,12 @@ func TestCommitsInDoubt(t *testing.T) {
 			}
 		}, 3, false, 0},
 		{"until settled on the last, with nothing written since", func(t *testing.T, c *Copy) {
-			if !c.Settle(t.Context(), 8, c.State().Doubts[1]) {
+			if !c.Settle(t.Context(), 8, c.State().Doubts[1], func(*Attributes) {}) {
 				t.Fatal("not settled")
 			}
 		}, 8, false, 0},
 		{"until settled on the first, with writes since", func(t *testing.T, c *Copy) {
-			if !c.Settle(t.Context(), 8, c.State().Doubts[0]) {
+			if !c.Settle(t.Context(), 8, c.State().Doubts[0], func(*Attributes) {}) {
 				t.Fatal("not settled")
 			}
 		}, 8, true, 0},
@@ -1076,7 +1076,7 @@ func TestSettleKeepsLateWritesLate(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if !c.Settle(t.Context(), 8, c.State().Doubts[0]) {
+			if !c.Settle(t.Context(), 8, c.State().Doubts[0], func(*Attributes) {}) {
 				t.Fatal("not settled")
 			}
 			if v, _ := c.View(); !v.Dirty || v.Late == ordinary {

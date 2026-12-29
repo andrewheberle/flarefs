@@ -4,11 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
+	"runtime"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
+	"github.com/andrewheberle/flarefs/client/internal/meta"
 	"github.com/andrewheberle/flarefs/client/internal/session"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
 )
@@ -71,6 +75,31 @@ func (s *server) setAttributes(id uint64, attributes uint32) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.files[id].attributes = attributes
+}
+
+// waitsFor waits until a goroutine of t's is waiting in the Copy's method for a
+// Commit, or another of its calls that Commits wait for, to end. It fails if
+// done, which has room for the goroutine's result, gets that first.
+func waitsFor(t *testing.T, method string, done chan error) {
+	t.Helper()
+	test, _, _ := strings.Cut(t.Name(), "/")
+	waiting := regexp.MustCompile(`sync\.\(\*Mutex\)\.Lock\(.*\n.*\n.*/work\.\(\*Copy\)\.` + method + `\(`)
+	buf := make([]byte, 1<<22)
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(time.Millisecond) {
+		for g := range strings.SplitSeq(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
+			if waiting.MatchString(g) && strings.Contains(g, "."+test+".") {
+				return
+			}
+		}
+		if len(done) > 0 {
+			t.Errorf("it didn't wait in %s", method)
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Errorf("nothing waits in %s", method)
+			return
+		}
+	}
 }
 
 // overwriting opens a.txt, overwrites it as hidden and writes "new" to it, with
@@ -151,12 +180,7 @@ func TestAttributesSetDuringTheCommitWaitForIt(t *testing.T) {
 				_, err := fsys.SetInfo(t.Context(), 3, vfs.Info{Attributes: &attributes})
 				set <- err
 			}()
-			select {
-			case err := <-set:
-				t.Errorf("SetInfo didn't wait for the Commit: %v", err)
-				set <- err
-			case <-time.After(20 * time.Millisecond):
-			}
+			waitsFor(t, "SetAttributes", set)
 		}
 		if err := h.Cleanup(t.Context(), false); err != nil {
 			t.Fatal(err)
@@ -601,7 +625,7 @@ func TestChangeTimeOutlastsAttributes(t *testing.T) {
 				_, err := fsys.SetInfo(t.Context(), 3, vfs.Info{Attributes: &attributes, Changed: &want})
 				set <- err
 			}()
-			time.Sleep(20 * time.Millisecond) // for it to wait for the Commit
+			waitsFor(t, "SetAttributes", set)
 		}
 		s.on = func(m *flarefsv1.ClientMessage) error {
 			if si := m.GetSetInfo(); si != nil && si.Attributes != nil {
@@ -647,4 +671,220 @@ func TestUnconfirmedAttributesOfAFileDeletedHere(t *testing.T) {
 	if a := fsys.unconfirmed.of(3); a != nil {
 		t.Errorf("%+v still kept", a)
 	}
+}
+
+// TestUnconfirmedAttributesAreKeptThroughAFailure checks that attributes kept
+// for a file are still there after something that would have sent or replaced
+// them fails, and are sent once it can be done.
+func TestUnconfirmedAttributesAreKeptThroughAFailure(t *testing.T) {
+	refuse := func(s *flaky, kind string) {
+		s.on = func(m *flarefsv1.ClientMessage) error {
+			if session.CallKind(m) == kind {
+				return errRefused
+			}
+			return nil
+		}
+	}
+	for _, tt := range []struct {
+		name string
+		try  func(t *testing.T, s *flaky, fsys *FS, h vfs.Handle)
+	}{
+		{"looking up the file", func(t *testing.T, s *flaky, _ *FS, h vfs.Handle) {
+			refuse(s, "lookup")
+			if err := h.Flush(t.Context()); err != nil {
+				t.Errorf("Flush = %v, though the content is saved", err)
+			}
+		}},
+		{"another file has its name", func(t *testing.T, s *flaky, _ *FS, h vfs.Handle) {
+			s.mu.Lock()
+			f, other := s.files[3], *s.files[3]
+			f.name = "moved.txt"
+			s.files[99] = &other
+			s.mu.Unlock()
+			if err := h.Flush(t.Context()); err != nil {
+				t.Errorf("Flush = %v, though the content is saved", err)
+			}
+			if got := s.attributesOf(99); got != archive {
+				t.Errorf("the other file has attributes %#x", got)
+			}
+			s.mu.Lock()
+			f.name = other.name
+			delete(s.files, 99)
+			s.mu.Unlock()
+		}},
+		{"a program sets others", func(t *testing.T, s *flaky, fsys *FS, _ vfs.Handle) {
+			refuse(s, "set_info")
+			attributes := testReadOnly
+			if _, err := fsys.SetInfo(t.Context(), 3, vfs.Info{Attributes: &attributes}); !errors.Is(err, errRefused) {
+				t.Errorf("SetInfo = %v, want %v", err, errRefused)
+			}
+		}},
+		{"another overwrite", func(t *testing.T, s *flaky, _ *FS, h vfs.Handle) {
+			refuse(s, "open")
+			if _, err := h.Overwrite(t.Context(), false, testReadOnly); !errors.Is(err, errRefused) {
+				t.Errorf("Overwrite = %v, want %v", err, errRefused)
+			}
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s, fsys, h := overwriting(t)
+			s.older()
+			s.fail = 1
+			if err := h.Flush(t.Context()); err != nil {
+				t.Fatalf("Flush = %v, though the content is saved", err)
+			}
+			tt.try(t, s, fsys, h)
+			s.mustHave(t, "new", 2, archive)
+			s.on = nil
+			if err := h.Cleanup(t.Context(), false); err != nil {
+				t.Fatal(err)
+			}
+			s.mustHave(t, "new", 2, testHidden|archive)
+		})
+	}
+}
+
+var errRefused = errors.New("refused")
+
+// TestOverwrittenAgainWithAttributesKept checks that a later overwrite's
+// attributes replace those kept from an earlier one.
+func TestOverwrittenAgainWithAttributesKept(t *testing.T) {
+	s, fsys, h := overwriting(t)
+	s.older()
+	s.fail = 1
+	if err := h.Flush(t.Context()); err != nil {
+		t.Fatalf("Flush = %v, though the content is saved", err)
+	}
+	s.mu.Lock()
+	s.ignoreAttributes = false
+	s.mu.Unlock()
+	if _, err := h.Overwrite(t.Context(), false, testSystem); err != nil {
+		t.Fatal(err)
+	}
+	if a := fsys.unconfirmed.of(3); a != nil {
+		t.Errorf("%+v still kept", a)
+	}
+	if err := h.Cleanup(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	s.mustHave(t, "", 3, testSystem|archive)
+}
+
+// TestOverwriteOfANewerGeneration checks that an overwrite of a file that the
+// cache already has at a later Generation than the open's is made on the
+// server, as its Commit would go to a Conflicted copy.
+func TestOverwriteOfANewerGeneration(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	_, h := mustOpen(t, fsys, classicWrite)
+	s.commitElsewhere(3, []byte("theirs"))
+	s.mu.Lock()
+	e := s.entry(3)
+	s.mu.Unlock()
+	fsys.Updated(meta.EntryOf(e))
+	if _, err := h.Overwrite(t.Context(), false, testHidden); err != nil {
+		t.Fatal(err)
+	}
+	s.mustHave(t, "", 3, testHidden)
+	mustWrite(t, h, "new", 0)
+	if err := h.Cleanup(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	s.mustHave(t, "new", 4, testHidden|archive)
+}
+
+// answering is the server, with then called after a program's SetInfo has reached
+// it, before the program is told.
+type answering struct {
+	*flaky
+	then func()
+}
+
+func (a *answering) Call(ctx context.Context, m *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
+	r, err := a.flaky.Call(ctx, m)
+	if session.CallKind(m) == "set_info" {
+		a.then()
+	}
+	return r, err
+}
+
+// TestAttributesSetAsASaveInDoubtIsSettled checks that an open that finds that
+// an overwrite's save had landed doesn't send its attributes over those that a
+// program is setting meanwhile, which here are the ones from before it.
+func TestAttributesSetAsASaveInDoubtIsSettled(t *testing.T) {
+	s, fsys, h := overwriting(t)
+	lost := false
+	s.on = func(m *flarefsv1.ClientMessage) error {
+		switch kind := session.CallKind(m); {
+		case kind == "commit" && !lost:
+			lost = true
+			_, _ = s.server.Call(session.WithRecord(context.Background(), nil), m)
+			return session.ErrConnectionLost
+		case kind == "get_extents" && lost:
+			s.on = nil
+			return errPastReconnect
+		}
+		return nil
+	}
+	if err := h.Flush(t.Context()); err == nil {
+		t.Fatal("the save succeeded, though its reply was lost")
+	}
+	s.mustHave(t, "new", 2, testHidden|archive)
+	opened := make(chan error, 1)
+	fsys.call = &answering{s, func() {
+		go func() {
+			_, again, err := fsys.Open(t.Context(), classicWrite)
+			if err == nil {
+				err = again.Close()
+			}
+			opened <- err
+		}()
+		waitsFor(t, "Settle", opened)
+	}}
+	attributes := uint32(0)
+	if _, err := fsys.SetInfo(t.Context(), 3, vfs.Info{Attributes: &attributes}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-opened; err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Cleanup(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	s.mustHave(t, "new", 2, 0)
+}
+
+// TestFlushWithAttributesKeptWhileDisconnected checks that a flush with nothing
+// to save doesn't wait for a reconnect to send attributes kept for the file,
+// even if finding the file's path takes a call.
+func TestFlushWithAttributesKeptWhileDisconnected(t *testing.T) {
+	s, fsys, h := overwriting(t)
+	s.older()
+	s.fail = 1
+	if err := h.Flush(t.Context()); err != nil {
+		t.Fatalf("Flush = %v, though the content is saved", err)
+	}
+	// Another Session renamed it, so finding its path lists the folder.
+	s.mu.Lock()
+	s.files[3].name = "renamed.txt"
+	s.mu.Unlock()
+	fsys.Apply([]*flarefsv1.Change{{Id: 3, Parent: 2, Kind: flarefsv1.ChangeKind_CHANGE_KIND_RENAMED_TO}})
+	if fsys.PathCached(3) {
+		t.Fatal("the path is still cached")
+	}
+	conn := &connecting{s, make(chan struct{})}
+	fsys.call = conn
+	before := len(s.callKinds())
+	if err := h.Flush(t.Context()); err != nil {
+		t.Errorf("Flush = %v, though the content is saved", err)
+	}
+	// The cache's calls, which would wait, get straight through here.
+	if kinds := s.callKinds()[before:]; len(kinds) > 0 {
+		t.Errorf("calls %q while disconnected", kinds)
+	}
+	close(conn.up)
+	if err := h.Flush(t.Context()); err != nil {
+		t.Errorf("Flush = %v, though the content is saved", err)
+	}
+	s.mustHave(t, "new", 2, testHidden|archive)
 }

@@ -39,6 +39,12 @@ func (c *Cache) Path(ctx context.Context, id uint64) ([]string, error) {
 	return nil, fmt.Errorf("finding the path of %d: names keep changing", id)
 }
 
+// PathCached reports whether Path answers for id without a call.
+func (c *Cache) PathCached(id uint64) bool {
+	_, missing, _ := c.pathCached(id)
+	return missing == 0
+}
+
 // pathCached builds the path from the cache. If a name on it is unknown,
 // it returns the folder whose listing would give it.
 func (c *Cache) pathCached(id uint64) (path []string, missing uint64, err error) {

@@ -1227,10 +1227,15 @@ func (c *Copy) setDoubtsLocked(doubts []Doubt) {
 // snapshot, and no Commit is in doubt. It reports false, changing nothing,
 // if d is no longer in doubt, or the content was replaced since. The caller
 // moves the opens that share the Copy on to gen (Advance), before or after.
-// The attributes it sent are no longer held, though the server may not have
-// applied them, and nor are any a program set since: that's for the caller to
-// find out (AttributesOf).
-func (c *Copy) Settle(ctx context.Context, gen uint64, d Doubt) bool {
+//
+// The attributes it sent, or those a program set since (SetAttributes), are no
+// longer held, but not a later overwrite's. The server may not have applied
+// them, so keep gets them, if there are any, before a program can set others.
+// It mustn't call the Copy. Settle waits for a Commit or SetAttributes under
+// way.
+func (c *Copy) Settle(ctx context.Context, gen uint64, d Doubt, keep func(*Attributes)) bool {
+	c.committing.Lock()
+	defer c.committing.Unlock()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defer c.publishLocked()
@@ -1242,7 +1247,8 @@ func (c *Copy) Settle(ctx context.Context, gen uint64, d Doubt) bool {
 	c.setDoubtsLocked(nil)
 	c.state.Beside = nil
 	c.state.Generation = gen
-	if c.attributesOfLocked(d) != nil {
+	if a := c.state.Attributes; a != nil && (a == d.Attributes || a.Sent) {
+		keep(a)
 		c.state.Attributes = nil
 	}
 	if c.writes == d.writes {
@@ -1260,23 +1266,6 @@ func (c *Copy) Settle(ctx context.Context, gen uint64, d Doubt) bool {
 		log.WarnContext(ctx, "can't save a Working copy's state after finding its save landed", logattr.Local("err", err))
 	}
 	return true
-}
-
-// AttributesOf returns the attributes held that the server was given already
-// if the Commit in doubt d landed, or nil for none: those it sent, or those a
-// program set since (SetAttributes), but not a later overwrite's.
-func (c *Copy) AttributesOf(d Doubt) *Attributes {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	return c.attributesOfLocked(d)
-}
-
-// attributesOfLocked is AttributesOf, with c.mu held.
-func (c *Copy) attributesOfLocked(d Doubt) *Attributes {
-	if a := c.state.Attributes; a != nil && (a == d.Attributes || a.Sent) {
-		return a
-	}
-	return nil
 }
 
 // Fill gives the Copy content if it has none: fill writes the current

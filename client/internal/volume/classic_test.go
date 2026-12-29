@@ -1305,7 +1305,7 @@ func TestAttributesSetDuringASaveThatConflicts(t *testing.T) {
 			_, err := fsys.SetInfo(ctx, 3, vfs.Info{Attributes: new(uint32(attributes))})
 			done <- err
 		}()
-		time.Sleep(10 * time.Millisecond) // for it to find the Commit under way
+		waitsFor(t, "SetAttributes", done)
 	}
 	if err := h.Flush(ctx); !errors.Is(err, vfs.ErrChangedElsewhere) {
 		t.Fatalf("Flush = %v, want ErrChangedElsewhere", err)

@@ -1349,16 +1349,7 @@ func (f *FS) settleDoubts(ctx context.Context, id, gen uint64, c *work.Copy) (bo
 	if !landed || got != gen {
 		return false, nil
 	}
-	held := c.AttributesOf(d)
-	if held != nil {
-		// Before c forgets them, so that a program which sets others finds
-		// them in one place or the other.
-		f.unconfirmed.keep(id, held)
-	}
-	if !c.Settle(ctx, got, d) {
-		if held != nil {
-			f.unconfirmed.forget(id)
-		}
+	if !c.Settle(ctx, got, d, func(a *work.Attributes) { f.unconfirmed.keep(id, a) }) {
 		return false, nil
 	}
 	// Settled, c may have nothing unsaved left, which kept the file's
