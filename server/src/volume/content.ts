@@ -63,7 +63,7 @@ import { ARCHIVE, entriesById, entryById, namedEntry, open, recordChange, type E
 export const MAX_EXTENTS = 400_000;
 
 /** A SHA-256's length in bytes. */
-const SHA256_LENGTH = 32;
+export const SHA256_LENGTH = 32;
 
 /** A file's content, as {@link getExtents} returns it. */
 export interface Content {

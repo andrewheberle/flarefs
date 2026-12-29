@@ -139,7 +139,7 @@ Then fill in, as its comments point out:
 
 The web app is optional and comes last (step 11). Until then, delete the parts the example marks as the web app's: the second route, `FLAREFS_WEB` and the `assets` block.
 
-Leave everything else as the example has it. It matches the release's `wrangler.jsonc`.
+On the Free plan, delete `limits` (Before you start, above). Leave everything else as the example has it. It matches the release's `wrangler.jsonc`.
 
 ## 7. Set the secrets
 

@@ -1,5 +1,5 @@
 import { toHex } from "./volume/cipher";
-import type { Download } from "./volume/content";
+import { SHA256_LENGTH, type Download } from "./volume/content";
 
 /** What {@link serveDownload} needs from the Worker's environment. */
 export interface DownloadSource {
@@ -14,9 +14,6 @@ export interface DownloadSource {
 
 /** A file ID in a URL: a positive decimal number, without leading zeros. */
 const FILE_ID = /^[1-9][0-9]{0,15}$/;
-
-/** How many bytes a chunk's SHA-256 takes in {@link Download}'s `hashes`. */
-const HASH_LENGTH = 32;
 
 /** The plain-text types shown inline, by extension. */
 const TEXT = "text/plain; charset=utf-8";
@@ -163,7 +160,7 @@ export async function serveDownload(
  * answer may have another (see {@link Download}).
  */
 function isReadable({ hashes, lengths }: Download): boolean {
-  return hashes instanceof Uint8Array && lengths instanceof Uint32Array && hashes.byteLength === lengths.length * HASH_LENGTH;
+  return hashes instanceof Uint8Array && lengths instanceof Uint32Array && hashes.byteLength === lengths.length * SHA256_LENGTH;
 }
 
 /**
@@ -194,7 +191,7 @@ function streamRange(
       }
       const from = at - offset;
       const to = Math.min(length, end - offset + 1);
-      const chunk = await read(toHex(hashes.subarray(index * HASH_LENGTH, (index + 1) * HASH_LENGTH)));
+      const chunk = await read(toHex(hashes.subarray(index * SHA256_LENGTH, (index + 1) * SHA256_LENGTH)));
       // By its place, as the error is logged, and its hash would confirm a known file.
       const which = `chunk ${String(index + 1)} of ${String(lengths.length)}`;
       if (chunk === null) {

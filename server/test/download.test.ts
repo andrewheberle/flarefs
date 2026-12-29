@@ -28,7 +28,7 @@ function randomBytes(length: number): Uint8Array<ArrayBuffer> {
   return bytes;
 }
 
-async function digest(bytes: Uint8Array<ArrayBuffer>): Promise<Uint8Array> {
+async function sha256(bytes: Uint8Array<ArrayBuffer>): Promise<Uint8Array> {
   return new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
 }
 
@@ -65,7 +65,7 @@ interface Written {
  */
 async function write(client: TestClient, name: string, lengths: readonly number[]): Promise<Written> {
   const chunks = lengths.map(randomBytes);
-  const hashes = await Promise.all(chunks.map(digest));
+  const hashes = await Promise.all(chunks.map(sha256));
   for (const [i, chunk] of chunks.entries()) {
     const response = await send(
       new Request(`https://flarefs.test/v1/volumes/dev/chunks/${toHex(hashes[i] ?? new Uint8Array())}`, {
@@ -356,8 +356,8 @@ describe("the download route", () => {
   // may answer the Worker with, so a HEAD is enough to test that.
   it("finds a file of the most chunks a file can have", { timeout: 120_000 }, async () => {
     const chunk = await write(client, `chunk-${crypto.randomUUID()}.bin`, [10]);
-    const sha256 = await digest(chunk.content);
-    const file = await commitNew(client, `largest-${crypto.randomUUID()}.bin`, new Array<{ sha256: Uint8Array; length: number }>(MAX_EXTENTS).fill({ sha256, length: 10 }));
+    const extent = { sha256: await sha256(chunk.content), length: 10 };
+    const file = await commitNew(client, `largest-${crypto.randomUUID()}.bin`, new Array<typeof extent>(MAX_EXTENTS).fill(extent));
     const response = await web(fileUrl(file.id), { method: "HEAD" });
     expect(response.status).toBe(200);
     expect(response.headers.get("Content-Length")).toBe(String(MAX_EXTENTS * 10));
@@ -390,10 +390,10 @@ describe("the download route", () => {
       vi.restoreAllMocks();
     });
 
-    it("gives a Worker of v0.11.0 or before no list of extents, so it fails before it sends anything", async () => {
+    it("gives a Worker of v0.11.0 or before no list of extents, so it fails before it sends any content", async () => {
       const file = await env.VOLUMES.get(env.VOLUMES.idFromName("dev")).download(Number(pdf.id));
-      // That Worker reads `extents.length` before it answers, and throws if
-      // there's no `extents`. An `extents` of another form could be misread.
+      // That Worker reads `extents.length` before it answers with content, and
+      // throws if there's no `extents`. An `extents` of another form could be misread.
       expect(file).toMatchObject({ size: 350 });
       expect(file).not.toHaveProperty("extents");
     });
