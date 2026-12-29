@@ -109,7 +109,7 @@ const OPEN_DOCUMENTS: ReadonlyMap<string, Identified> = new Map([
   ["application/vnd.oasis.opendocument.presentation", { kind: "unread", what: "an OpenDocument presentation (.odp)", saveAs: "a PDF" }],
 ]);
 
-/** The older Office formats, by a stream only they have. */
+/** The older Office formats, by a top-level stream only they have. */
 const COMPOUND: readonly { readonly stream: string; readonly is: Identified }[] = [
   // Protection hides an Office file's format, as its package is encrypted whole.
   { stream: "EncryptedPackage", is: { kind: "encrypted", what: "an Office document" } },
@@ -136,7 +136,7 @@ export async function identify(type: string, size: number, read: (start: number,
   }
 }
 
-/** A compound file, by its streams' names. One too large or damaged to read them is named as a compound file. */
+/** A compound file, by its top-level streams' names. One too large or damaged to read them is named as a compound file. */
 function identifyCompound(bytes: Uint8Array): Identified {
   const streams = new Set(compoundStreams(bytes) ?? []);
   const found = COMPOUND.find((c) => streams.has(c.stream));
