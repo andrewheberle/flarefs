@@ -780,10 +780,9 @@ func (s *server) answer(ctx context.Context, m *flarefsv1.ClientMessage) (*flare
 		f.written, f.changed = cmp.Or(cm.GetWrittenNs(), serverNow), cmp.Or(cm.GetChangedNs(), serverNow)
 		f.created = cmp.Or(cm.GetCreatedNs(), f.created)
 		if cm.Attributes != nil && !s.ignoreAttributes {
-			// As the server does: only what a client can set, and archive
-			// always.
-			f.attributes = f.attributes&^settableAttributes | cm.GetAttributes()&settableAttributes | archive
+			f.attributes = f.attributes&^settableAttributes | cm.GetAttributes()&settableAttributes
 		}
+		f.attributes |= archive // as the server sets with every Commit
 		s.commits++
 		return &flarefsv1.Reply{Result: &flarefsv1.Reply_Commit{Commit: s.entry(cm.GetId())}}, nil
 	}

@@ -883,7 +883,7 @@ func TestOverwriteDuringASave(t *testing.T) {
 	if err := a.Flush(ctx); err != nil {
 		t.Fatalf("a's Flush = %v", err)
 	}
-	if got, gen := s.content(3); got != "mineinal" || gen != 2 || s.attributesOf(3) != 0 {
+	if got, gen := s.content(3); got != "mineinal" || gen != 2 || s.attributesOf(3) != archive {
 		t.Errorf("after a's save the server has %q at Generation %d, attributes %#x", got, gen, s.attributesOf(3))
 	}
 	mustWrite(t, b, "new", 0)
