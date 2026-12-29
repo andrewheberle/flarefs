@@ -317,7 +317,7 @@ Each **Rollback** logs `rolling back a Volume` with its undo bookmark before it 
 
 ### A Volume kept shut by its Rollback's marker
 
-A **Rollback** leaves a marker in the chunk bucket, at `rollback/<volume ID>`, signed with a key derived from the master key. The **Volume** finishes the **Rollback** from it, and applies only a marker that's signed, made for this **Volume**, and newer than the last **Rollback** it finished. One that fails a check changes nothing, but the **Volume** stays shut until you deal with it: no **Session** opens, and uploads, **Backups** and new **Rollbacks** fail. Each attempt logs an error that says which check failed, such as `checking for a Rollback` for a mount:
+A **Rollback** leaves a marker in the chunk bucket, at `rollback/<volume ID>`, signed with a key derived from the master key. The **Volume** finishes the **Rollback** from it, and applies only a marker that's signed, made for this **Volume**, and newer than the last **Rollback** it finished. One that fails a check changes nothing, but the **Volume** stays shut until you deal with it: no **Session** opens, and uploads, **Backups** and new **Rollbacks** fail. Downloads that are already allowed, such as from the web app, can go on. Each attempt logs an error that says which check failed, such as `checking for a Rollback` for a mount:
 
 | The error says | What it means |
 |---|---|
