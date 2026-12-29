@@ -334,8 +334,8 @@ func (f *FS) unsaved(id uint64) (_ work.View, ok bool) {
 	return v, ok && v.Dirty
 }
 
-// withUnsaved returns e with the size, times and any attributes of the Working copy that v is
-// the View of, which has unsaved changes.
+// withUnsaved returns e with the size, times and any attributes of the Working
+// copy that v is the View of, which has unsaved changes.
 func withUnsaved(e vfs.Entry, v work.View) vfs.Entry {
 	e.Size = uint64(v.Size)
 	if v.Attributes != nil {
