@@ -44,7 +44,7 @@ import { Refusal } from "./refusal";
 import { WRITE } from "./share";
 import { lostChunks } from "./sweep";
 import { addUsed } from "./usage";
-import { ARCHIVE, entriesById, entryById, namedEntry, open, recordChange, type Entry } from "./volume";
+import { ARCHIVE, SETTABLE_ATTRIBUTES, entriesById, entryById, namedEntry, open, recordChange, type Entry } from "./volume";
 
 /**
  * File content (design review §4.3): which chunks a Volume lacks, Commits of
@@ -344,6 +344,12 @@ export interface CommitRequest {
   readonly changedNs?: bigint;
   /** Unchanged unless given. */
   readonly createdNs?: bigint;
+  /**
+   * Those of a file the client overwrote, which replace its own, as an
+   * overwrite at {@link open} does (ADR 0010). Bits outside
+   * {@link SETTABLE_ATTRIBUTES} are dropped. Unchanged unless given.
+   */
+  readonly attributes?: number;
 }
 
 /**
@@ -498,7 +504,7 @@ export function awaitedChunks(sql: SqlStorage, request: CommitRequest): Set<stri
  * Makes `extents`, or the base Generation with `delta` applied, file
  * `id`'s content, as its next Generation: the one it
  * supersedes joins the file's history, keeping its extents, the new ones are
- * stored, and the file's size, times, archive attribute and the Session's
+ * stored, and the file's size, times, attributes and the Session's
  * Principal, Device and machine follow, with when it became the file's
  * content. Allowed on a file that's Delete pending or has lost its name, as
  * long as the Handle is still held.
@@ -660,7 +666,7 @@ export function restore(sql: SqlStorage, request: RestoreRequest, now: bigint): 
     size: kept.size,
     createdNs: kept.createdNs,
     writtenNs: kept.writtenNs,
-    ...(fresh && kept.attributes !== null ? { attributes: kept.attributes } : {}),
+    ...(fresh && kept.attributes !== null ? { attributes: kept.attributes, mask: RESTORED_ATTRIBUTES } : {}),
   };
   const restored = supersede(sql, entry, content, now, (generation) => {
     copyExtents(sql, request.fromId, request.fromGeneration, entry.id, generation);
@@ -824,13 +830,15 @@ function requireChunks(sql: SqlStorage, extents: readonly Extent[]): void {
  * joins the file's history, keeping its extents, `store` stores the new
  * Generation's, and the file's size, times, archive attribute and the
  * Session's Principal, Device and machine follow, with `now` as when it
- * became the file's content, as do its {@link RESTORED_ATTRIBUTES} if
- * `content` gives them.
+ * became the file's content. So do the file's attributes if `content` gives
+ * them: all of {@link SETTABLE_ATTRIBUTES}, or only those in `mask`.
  */
 function supersede(
   sql: SqlStorage,
   entry: Entry,
-  content: Pick<CommitRequest, "session" | "size" | "writtenNs" | "changedNs" | "createdNs"> & { readonly attributes?: number },
+  content: Pick<CommitRequest, "session" | "size" | "writtenNs" | "changedNs" | "createdNs" | "attributes"> & {
+    readonly mask?: number;
+  },
   now: bigint,
   store: (generation: number) => void,
 ): Entry {
@@ -838,7 +846,8 @@ function supersede(
   capture(sql, entry.id, now);
   store(generation);
   addUsed(sql, content.size - entry.size);
-  const replaced = content.attributes === undefined ? 0 : RESTORED_ATTRIBUTES;
+  const { attributes, mask = SETTABLE_ATTRIBUTES } = content;
+  const replaced = attributes === undefined ? 0 : mask;
   sql.exec(
     `UPDATE inodes SET size = ?, generation = ?, win_attrs = (win_attrs & ~?) | ? | ?,
        ${MADE_BY},
@@ -847,7 +856,7 @@ function supersede(
     content.size,
     generation,
     replaced,
-    (content.attributes ?? 0) & replaced,
+    (attributes ?? 0) & replaced,
     ARCHIVE,
     content.session,
     now.toString(),

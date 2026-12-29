@@ -743,7 +743,225 @@ func TestReconnectRegistersClassicHandlesAgain(t *testing.T) {
 	}
 }
 
-func TestHandleOverwrite(t *testing.T) {
+// attributesOf returns the attributes the server has for a file.
+func (s *server) attributesOf(id uint64) uint32 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.files[id].attributes
+}
+
+// TestOverwriteWaitsForTheCommit checks that an overwrite is made here alone:
+// it makes no call and keeps the open's Handle, other Sessions have the file
+// as it was until Cleanup, and the one Commit then takes the attributes too,
+// whether or not the program wrote anything (#557).
+func TestOverwriteWaitsForTheCommit(t *testing.T) {
+	const hidden, directory = 0x2, 0x10
+	for _, supersede := range []bool{false, true} {
+		for _, wrote := range []string{"", "new"} {
+			t.Run(fmt.Sprintf("supersede=%t, wrote %q", supersede, wrote), func(t *testing.T) {
+				s := newServer()
+				s.files[3].attributes = 0x1 | 0x100
+				fsys := newWriteFS(t, s, t.TempDir())
+				ctx := t.Context()
+				_, h := mustOpen(t, fsys, vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen,
+					Access: vfs.Access{Read: true, Write: true}, Share: vfs.ShareAll})
+				if got := readAll(t, h); got != "original" {
+					t.Fatalf("read %q before", got)
+				}
+				_, other := mustOpen(t, fsys, classicRead)
+				if got := readAll(t, other); got != "original" {
+					t.Fatalf("read %q before", got)
+				}
+				calls := len(s.callKinds())
+				e, err := h.Overwrite(ctx, supersede, hidden|directory)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if e.Size != 0 || e.Attributes != hidden|archive || !e.Written.After(time.Unix(0, serverNow)) {
+					t.Errorf("entry %+v: want it empty, with the new attributes, written now", e)
+				}
+				if got, err := fsys.GetInfo(ctx, 3); err != nil || got.Size != 0 || got.Attributes != hidden|archive {
+					t.Errorf("GetInfo = %+v, %v: want what the overwrite left", got, err)
+				}
+				for name, f := range map[string]vfs.File{"the open": h, "another here": other} {
+					if got := readAll(t, f); got != "" {
+						t.Errorf("%s reads %q after: want it empty", name, got)
+					}
+				}
+				if wrote != "" {
+					mustWrite(t, h, wrote, 0)
+				}
+				if made := s.callKinds()[calls:]; len(made) != 0 {
+					t.Errorf("calls %q before Cleanup, want none", made)
+				}
+				if got, gen := s.content(3); got != "original" || gen != 1 || s.attributesOf(3) != 0x1|0x100 {
+					t.Errorf("before Cleanup the server has %q at Generation %d, attributes %#x: want the file as it was", got, gen, s.attributesOf(3))
+				}
+				if err := errors.Join(h.Cleanup(ctx, false), h.Close()); err != nil {
+					t.Fatal(err)
+				}
+				if made := s.callKinds()[calls:]; !slices.Equal(made, []string{"commit", "release"}) {
+					t.Errorf("calls %q, want one Commit and one Release", made)
+				}
+				if got, gen := s.content(3); got != wrote || gen != 2 || s.attributesOf(3) != hidden|archive {
+					t.Errorf("the server has %q at Generation %d, attributes %#x: want %q at 2, with the overwrite's", got, gen, s.attributesOf(3), wrote)
+				}
+				if got, err := fsys.GetInfo(ctx, 3); err != nil || got.Size != uint64(len(wrote)) || got.Attributes != hidden|archive {
+					t.Errorf("once saved, GetInfo = %+v, %v", got, err)
+				}
+			})
+		}
+	}
+}
+
+// TestOverwriteThatCantWaitForTheCommit checks that an overwrite the Commit
+// can't make is still made on the server at once: by an open that supersedes
+// the file with only delete access, whose Handle can't commit, and by one of
+// a file another Session has changed since, without a Conflicted copy.
+func TestOverwriteThatCantWaitForTheCommit(t *testing.T) {
+	const hidden = 0x2
+	t.Run("only delete access", func(t *testing.T) {
+		s := newServer()
+		fsys := newWriteFS(t, s, t.TempDir())
+		_, h := mustOpen(t, fsys, vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen, Access: vfs.Access{Delete: true}, Share: vfs.ShareAll})
+		if _, err := h.Overwrite(t.Context(), true, hidden); err != nil {
+			t.Fatal(err)
+		}
+		if got, gen := s.content(3); got != "" || gen != 2 || s.attributesOf(3) != hidden {
+			t.Errorf("the server has %q at Generation %d, attributes %#x: want it overwritten", got, gen, s.attributesOf(3))
+		}
+	})
+	for _, told := range []bool{false, true} {
+		t.Run(fmt.Sprintf("changed elsewhere while disconnected, told=%t", told), func(t *testing.T) {
+			s := newServer()
+			fsys := newWriteFS(t, s, t.TempDir())
+			_, h := mustOpen(t, fsys, classicWrite)
+			s.dropSession()
+			s.commitElsewhere(3, []byte("theirs"))
+			if told {
+				pushContent(s, fsys, 3)
+			}
+			// The Handle is being registered again as the overwrite is made.
+			fsys.Reconnected(false)
+			if _, err := h.Overwrite(t.Context(), false, hidden); err != nil {
+				t.Fatal(err)
+			}
+			mustWrite(t, h, "new", 0)
+			if err := h.Cleanup(t.Context(), false); err != nil {
+				t.Fatal(err)
+			}
+			if got, _ := s.content(3); got != "new" {
+				t.Errorf("the server has %q", got)
+			}
+			if got, ok := s.named(2, conflictedA); ok {
+				t.Errorf("a Conflicted copy has %q", got)
+			}
+		})
+	}
+}
+
+// TestOverwriteDuringASave checks an overwrite made while another open here
+// saves the file. The save lands, as it was made first, and the overwrite
+// goes on from it, with its attributes, which the save didn't have.
+func TestOverwriteDuringASave(t *testing.T) {
+	const hidden = 0x2
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	ctx := t.Context()
+	a, err := fsys.OpenWrite(ctx, 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, a, "mine", 0)
+	var b vfs.Handle
+	s.onUpload = func() {
+		_, b = mustOpen(t, fsys, classicWrite)
+		if _, err := b.Overwrite(ctx, false, hidden); err != nil {
+			t.Error(err)
+		}
+	}
+	if err := a.Flush(ctx); err != nil {
+		t.Fatalf("a's Flush = %v", err)
+	}
+	if got, gen := s.content(3); got != "mineinal" || gen != 2 || s.attributesOf(3) != archive {
+		t.Errorf("after a's save the server has %q at Generation %d, attributes %#x", got, gen, s.attributesOf(3))
+	}
+	mustWrite(t, b, "new", 0)
+	if err := errors.Join(b.Cleanup(ctx, false), b.Close(), a.Close()); err != nil {
+		t.Fatal(err)
+	}
+	if got, gen := s.content(3); got != "new" || gen != 3 || s.attributesOf(3) != hidden|archive {
+		t.Errorf("the server has %q at Generation %d, attributes %#x", got, gen, s.attributesOf(3))
+	}
+	if n := fsys.work.Len(); n != 0 {
+		t.Errorf("%d Working copies left", n)
+	}
+}
+
+// TestOverwriteWhoseCommitLosesItsReply checks that the attributes arrive once
+// a Commit whose reply was lost is found to have landed, or is sent again.
+func TestOverwriteWhoseCommitLosesItsReply(t *testing.T) {
+	const hidden = 0x2
+	for _, landed := range []bool{false, true} {
+		for _, wrote := range []string{"", "new"} {
+			t.Run(fmt.Sprintf("landed=%t, wrote %q", landed, wrote), func(t *testing.T) {
+				s := newServer()
+				fsys := newWriteFS(t, s, t.TempDir())
+				ctx := t.Context()
+				_, h := mustOpen(t, fsys, classicWrite)
+				if _, err := h.Overwrite(ctx, false, hidden); err != nil {
+					t.Fatal(err)
+				}
+				if wrote != "" {
+					mustWrite(t, h, wrote, 0)
+				}
+				losing(fsys, s, lose{"commit", landed, nil}, lose{"get_extents", false, errPastReconnect})
+				if err := h.Flush(ctx); err == nil {
+					t.Fatal("the first save succeeded, though its reply was lost")
+				}
+				if err := h.Cleanup(ctx, false); err != nil {
+					t.Fatal(err)
+				}
+				if got, gen := s.content(3); got != wrote || gen != 2 || s.attributesOf(3) != hidden|archive {
+					t.Errorf("the server has %q at Generation %d, attributes %#x", got, gen, s.attributesOf(3))
+				}
+				if got, ok := s.named(2, conflictedA); ok {
+					t.Errorf("a Conflicted copy has %q", got)
+				}
+				if e, err := fsys.GetInfo(ctx, 3); err != nil || e.Attributes != hidden|archive {
+					t.Errorf("GetInfo = %+v, %v", e, err)
+				}
+			})
+		}
+	}
+}
+
+// TestOverwriteCommittedToAnOlderServer checks that an overwrite made on a
+// connection to a server that applies a Commit's attributes keeps them if a
+// reconnect reaches one that doesn't before the Commit.
+func TestOverwriteCommittedToAnOlderServer(t *testing.T) {
+	const hidden = 0x2
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	_, h := mustOpen(t, fsys, classicWrite)
+	if _, err := h.Overwrite(t.Context(), false, hidden); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, h, "new", 0)
+	s.mu.Lock()
+	s.ignoreAttributes = true
+	s.mu.Unlock()
+	if err := h.Cleanup(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	if got, gen := s.content(3); got != "new" || gen != 2 || s.attributesOf(3) != hidden|archive {
+		t.Errorf("the server has %q at Generation %d, attributes %#x", got, gen, s.attributesOf(3))
+	}
+}
+
+// TestHandleOverwriteOnAnOlderServer checks the overwrite made on a server
+// that doesn't apply a Commit's attributes: an Open that overwrites the file.
+func TestHandleOverwriteOnAnOlderServer(t *testing.T) {
 	const hidden = 0x2
 	tests := []struct {
 		name      string
@@ -756,6 +974,7 @@ func TestHandleOverwrite(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			s := newServer()
+			s.ignoreAttributes = true
 			fsys := newWriteFS(t, s, t.TempDir())
 			ctx := t.Context()
 			_, h := mustOpen(t, fsys, vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen,
@@ -799,13 +1018,14 @@ func TestHandleOverwrite(t *testing.T) {
 	}
 }
 
-// TestOverwriteDoesntWaitForTheRelease checks that Overwrite releases the
-// first Handle without waiting for the reply, as that would add a round
+// TestOverwriteDoesntWaitForTheRelease checks that an Overwrite made on the
+// server, here an older one, releases the first Handle without waiting for the reply, as that would add a round
 // trip to every overwrite on Windows (#511), and that the Release is still
 // sent before it returns, so this Session's next call reaches the server
 // after it.
 func TestOverwriteDoesntWaitForTheRelease(t *testing.T) {
 	s := newServer()
+	s.ignoreAttributes = true
 	fsys := newWriteFS(t, s, t.TempDir())
 	_, h := mustOpen(t, fsys, vfs.OpenRequest{Path: aPath, Disposition: vfs.DispositionOpen,
 		Access: vfs.Access{Read: true, Write: true}, Share: shareRead})
@@ -988,5 +1208,115 @@ func TestCommitInDoubtAtCleanup(t *testing.T) {
 				t.Errorf("Conflicted copies %q", copies)
 			}
 		})
+	}
+}
+
+// TestOverwriteWhoseOlderServerIsOutOfTouch checks that an overwrite's
+// attributes aren't taken for saved when the Commit went to an older server
+// than the overwrite was made on: with its reply lost, or reached only as the
+// Commit was sent.
+func TestOverwriteWhoseOlderServerIsOutOfTouch(t *testing.T) {
+	const hidden = 0x2
+	overwritten := func(t *testing.T) (*server, *FS, vfs.Handle) {
+		t.Helper()
+		s := newServer()
+		fsys := newWriteFS(t, s, t.TempDir())
+		_, h := mustOpen(t, fsys, classicWrite)
+		if _, err := h.Overwrite(t.Context(), false, hidden); err != nil {
+			t.Fatal(err)
+		}
+		mustWrite(t, h, "new", 0)
+		return s, fsys, h
+	}
+	check := func(t *testing.T, s *server) {
+		t.Helper()
+		if got, gen := s.content(3); got != "new" || gen != 2 || s.attributesOf(3) != hidden|archive {
+			t.Errorf("the server has %q at Generation %d, attributes %#x", got, gen, s.attributesOf(3))
+		}
+	}
+	t.Run("settled by an open", func(t *testing.T) {
+		s, fsys, h := overwritten(t)
+		s.mu.Lock()
+		s.ignoreAttributes = true
+		s.mu.Unlock()
+		losing(fsys, s, lose{"commit", true, nil}, lose{"get_extents", false, errPastReconnect})
+		if err := h.Flush(t.Context()); err == nil {
+			t.Fatal("the save succeeded, though its reply was lost")
+		}
+		if ok, err := fsys.settleDoubts(t.Context(), 3, 2, h.(*handle).copy); !ok || err != nil {
+			t.Fatalf("settleDoubts = %t, %v", ok, err)
+		}
+		if err := h.Cleanup(t.Context(), false); err != nil {
+			t.Fatal(err)
+		}
+		check(t, s)
+	})
+	t.Run("reached while the Commit waits for a reconnect", func(t *testing.T) {
+		s, fsys, h := overwritten(t)
+		// Built for the newer server, and sent to the older one.
+		first := true
+		fsys.acceptsAttributes = func() bool {
+			if first {
+				first = false
+				s.mu.Lock()
+				s.ignoreAttributes = true
+				s.mu.Unlock()
+			}
+			return true
+		}
+		if err := h.Cleanup(t.Context(), false); err != nil {
+			t.Fatal(err)
+		}
+		check(t, s)
+	})
+	t.Run("after a reconnect to a newer server", func(t *testing.T) {
+		s, fsys, h := overwritten(t)
+		asked := 0
+		fsys.acceptsAttributes = func() bool { asked++; return asked > 1 }
+		losing(fsys, s, lose{"commit", true, nil})
+		if err := h.Cleanup(t.Context(), false); err != nil {
+			t.Fatal(err)
+		}
+		check(t, s)
+	})
+}
+
+// TestAttributesSetDuringASaveThatConflicts checks that attributes set on the
+// file while an overwrite's Commit runs reach the file, though the Commit's
+// content goes to a Conflicted copy.
+func TestAttributesSetDuringASaveThatConflicts(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	ctx := t.Context()
+	_, h := mustOpen(t, fsys, classicWrite)
+	if _, err := h.Overwrite(ctx, false, 0x2); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, h, "mine", 0)
+	s.commitElsewhere(3, []byte("theirs"))
+	const attributes = 0x1 | archive
+	set, done := false, make(chan error, 1)
+	s.onUpload = func() {
+		if set {
+			return
+		}
+		set = true
+		go func() {
+			_, err := fsys.SetInfo(ctx, 3, vfs.Info{Attributes: new(uint32(attributes))})
+			done <- err
+		}()
+		waitsFor(t, "SetAttributes", done)
+	}
+	if err := h.Flush(ctx); !errors.Is(err, vfs.ErrChangedElsewhere) {
+		t.Fatalf("Flush = %v, want ErrChangedElsewhere", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := s.named(2, conflictedA); !ok || got != "mine" {
+		t.Errorf("the Conflicted copy has %q, %t", got, ok)
+	}
+	if got, _ := s.content(3); got != "theirs" || s.attributesOf(3) != attributes {
+		t.Errorf("the file has %q, attributes %#x, want %#x", got, s.attributesOf(3), attributes)
 	}
 }

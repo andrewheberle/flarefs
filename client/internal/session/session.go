@@ -239,6 +239,9 @@ type Info struct {
 	// AcceptsDeltas says the server takes a Commit that carries a delta in
 	// place of its extents (ADR 0039).
 	AcceptsDeltas bool
+	// AcceptsCommitAttributes says the server applies a Commit's attributes
+	// (ADR 0010).
+	AcceptsCommitAttributes bool
 	// CacheKey is the Device's cache key for the Volume (ADR 0024), when
 	// Config.DeviceID is set: 32 bytes, held only in memory.
 	CacheKey []byte
@@ -745,7 +748,8 @@ func (s *Session) connect(ctx context.Context, prev *Info) (*connection, Info, e
 		s.log.Info("session resumed", slog.String("session", info.SessionID))
 	} else {
 		attrs := []any{slog.String("session", info.SessionID), slog.String("volume_label", info.VolumeLabel),
-			slog.Bool("holds_commits", info.HoldsCommits), slog.Bool("accepts_deltas", info.AcceptsDeltas)}
+			slog.Bool("holds_commits", info.HoldsCommits), slog.Bool("accepts_deltas", info.AcceptsDeltas),
+			slog.Bool("accepts_commit_attributes", info.AcceptsCommitAttributes)}
 		if prev == nil || prev == s.cfg.Resume { // Open's
 			// Whether the caches kept on disk were caught up, as the
 			// reconnected line says for a reconnect.
@@ -769,6 +773,8 @@ func (s *Session) infoOf(h *flarefsv1.HelloResult) (Info, error) {
 		Incarnation:    h.GetIncarnation(),
 		resumeSecret:   h.GetResumeSecret(),
 		DeviceSettings: h.GetDeviceSettings(),
+
+		AcceptsCommitAttributes: h.GetAcceptsCommitAttributes(),
 	}
 	if s.cfg.DeviceID != "" {
 		if len(h.GetCacheKey()) != CacheKeyLength {

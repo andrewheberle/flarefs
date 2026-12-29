@@ -14,6 +14,7 @@ import {
   release,
   rename,
   setDelete,
+  setInfo,
   unlink,
   type Entry,
 } from "../src/volume/volume";
@@ -22,6 +23,10 @@ import { connect, hello, type TestClient } from "./client";
 const NOW = 1_800_000_000_000_000_000n;
 const LATER = NOW + 1_000n;
 const ARCHIVE = 0x20;
+const READONLY = 0x1;
+const HIDDEN = 0x2;
+const TEMPORARY = 0x100;
+const NOT_INDEXED = 0x2000;
 
 /** Runs `fn` against a new Volume's storage, which the object has already migrated. */
 function inVolume<T>(fn: (sql: SqlStorage) => T): Promise<T> {
@@ -138,6 +143,28 @@ function plain(extents: readonly Extent[]): { hash: string; length: number }[] {
 }
 
 describe("commit", () => {
+  it("gives the file an overwrite's attributes with the content, in one change (ADR 0010)", async () => {
+    const result = await inVolume((sql) => {
+      const file = writable(sql, ["a"]);
+      setInfo(sql, { id: file.entry.id, attributes: READONLY | TEMPORARY }, NOW);
+      const changes = (): { kind: number }[] =>
+        sql.exec<{ kind: number }>("SELECT kind FROM changes WHERE ino = ? ORDER BY seq", file.entry.id).toArray();
+      const before = changes().length;
+      const DIRECTORY = 0x10;
+      const overwritten = commit(sql, commitOf(file, chunks(sql, 1), { attributes: HIDDEN | NOT_INDEXED | DIRECTORY }), LATER);
+      const added = changes().slice(before);
+      const next = { ...file, entry: overwritten };
+      const kept = commit(sql, commitOf(next, chunks(sql, 2)), LATER);
+      const cleared = commit(sql, commitOf({ ...file, entry: kept }, [], { attributes: 0 }), LATER);
+      return { overwritten, added, kept, cleared };
+    });
+    // Those the file had are replaced, a bit that can't be set is dropped, and ARCHIVE is always set.
+    expect(result.overwritten).toMatchObject({ attributes: HIDDEN | NOT_INDEXED | ARCHIVE, size: 1000, generation: 1 });
+    expect(result.added).toEqual([{ kind: ChangeKind.CONTENT }]);
+    expect(result.kept.attributes).toBe(HIDDEN | NOT_INDEXED | ARCHIVE);
+    expect(result.cleared).toMatchObject({ attributes: ARCHIVE, size: 0, generation: 3 });
+  });
+
   it.each([0, 1, MIN_PAGE_EXTENTS, MIN_PAGE_EXTENTS + 1, MAX_PAGE_EXTENTS + 1])(
     "stores %i extents, and getExtents returns them",
     async (count) => {
@@ -536,7 +563,8 @@ describe("content over the WebSocket", () => {
   }
 
   it("asks which chunks are missing, Commits, reads the extents back, and pushes the change", async () => {
-    const a = await session("A");
+    const a = await connect();
+    expect(resultOf(await a.call(hello("A")), "hello").value.acceptsCommitAttributes).toBe(true);
     const b = await session("B");
     const salt = Math.floor(Math.random() * 2 ** 32);
     const extents = [0, 1].map((n) => ({ sha256: hashOf(n, salt), length: 100 }));
@@ -571,12 +599,17 @@ describe("content over the WebSocket", () => {
       extents.map((e) => ({ hash: toHex(e.sha256), length: e.length })),
     );
 
+    const HIDDEN_ARCHIVE = HIDDEN | ARCHIVE;
+    const overwritten = await a.call({ case: "commit", value: { id, handle: opened.handle, baseGeneration: 1n, size: 0n, attributes: HIDDEN } });
+    expect(resultOf(overwritten, "commit").value).toMatchObject({ generation: 2n, size: 0n, attributes: HIDDEN_ARCHIVE });
+
     const stale = await a.call({ case: "commit", value: { id, handle: opened.handle, baseGeneration: 0n, size: 0n } });
     expect(resultOf(stale, "error").value.code).toBe(Code.STALE_GENERATION);
 
     await vi.waitFor(() => {
-      expect(b.pushed.filter((c) => c.id === id).map((c) => c.kind)).toEqual([ChangeKind.CREATED, ChangeKind.CONTENT]);
+      expect(b.pushed.filter((c) => c.id === id).map((c) => c.kind)).toEqual([ChangeKind.CREATED, ChangeKind.CONTENT, ChangeKind.CONTENT]);
     });
+    expect(b.pushed.findLast((c) => c.id === id)?.entry?.attributes).toBe(HIDDEN_ARCHIVE);
     a.close();
     b.close();
   });

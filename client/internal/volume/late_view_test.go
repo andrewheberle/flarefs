@@ -867,33 +867,33 @@ func TestAnotherSessionsChangeDuringASaveOfAViewHere(t *testing.T) {
 // empty: the view's version mustn't go back into it, nor its writes into what
 // the program has written since.
 func TestLateWriteAfterAnOverwriteHere(t *testing.T) {
-	for _, first := range []string{"the view", "the program"} {
-		for _, wrote := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s writes first, wrote=%t", first, wrote), func(t *testing.T) {
-				v := newViewed(t, wrote)
-				req := classicWrite
-				req.Disposition = vfs.DispositionOverwrite
-				_, h := mustOpen(t, v.fsys, req)
-				if first == "the program" {
-					mustWrite(t, h, "over", 0)
-				}
-				if _, _, err := v.w.Write(v.fc, []byte("LATE"), 0, false, true); err == nil {
-					t.Error("a write through the view of what was overwritten succeeded")
-				}
-				if first == "the view" {
-					mustWrite(t, h, "over", 0)
-				}
-				if err := errors.Join(h.Cleanup(t.Context(), false), h.Close()); err != nil {
-					t.Fatal(err)
-				}
-				v.w.Close(v.fc)
-				if got, _ := v.s.content(3); got != "over" {
-					t.Errorf("the file has %s, want over", brief(got))
-				}
-				if n := strings.Count(v.logged.String(), "that's lost"); n != 1 {
-					t.Errorf("logged %d times that the write is lost, want once: %s", n, v.logged.String())
-				}
-			})
+	for how, overwrite := range overwriters {
+		for _, first := range []string{"the view", "the program"} {
+			for _, wrote := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s, %s writes first, wrote=%t", how, first, wrote), func(t *testing.T) {
+					v := newViewed(t, wrote)
+					h := overwrite(t, v.fsys)
+					if first == "the program" {
+						mustWrite(t, h, "over", 0)
+					}
+					if _, _, err := v.w.Write(v.fc, []byte("LATE"), 0, false, true); err == nil {
+						t.Error("a write through the view of what was overwritten succeeded")
+					}
+					if first == "the view" {
+						mustWrite(t, h, "over", 0)
+					}
+					if err := errors.Join(h.Cleanup(t.Context(), false), h.Close()); err != nil {
+						t.Fatal(err)
+					}
+					v.w.Close(v.fc)
+					if got, _ := v.s.content(3); got != "over" {
+						t.Errorf("the file has %s, want over", brief(got))
+					}
+					if n := strings.Count(v.logged.String(), "that's lost"); n != 1 {
+						t.Errorf("logged %d times that the write is lost, want once: %s", n, v.logged.String())
+					}
+				})
+			}
 		}
 	}
 }
