@@ -757,7 +757,8 @@ func (h *handle) Flush(ctx context.Context) error {
 	}
 	st := h.copy.State()
 	if !st.Dirty {
-		return h.fs.confirmAttributes(ctx, h.id)
+		h.fs.confirmAttributes(ctx, h.id)
+		return nil
 	}
 	h.mu.Lock()
 	cleaned := h.cleaned
@@ -1009,7 +1010,13 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 			// that follows counts it once (ADR 0037).
 			committed, gen = size, e.Generation
 			f.savedCopy(id, gen, uint64(size), c)
-			if set.attributes != nil && !*set.applied {
+			switch {
+			case set.attributes == nil:
+			case *set.applied:
+				f.unconfirmed.forget(id)
+			case c.State().Attributes == set.attributes:
+				// Not if the file was overwritten again meanwhile: that
+				// one's Commit sets its own.
 				f.unconfirmed.keep(id, set.attributes)
 			}
 		}
@@ -1091,7 +1098,8 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 			return 0, err
 		}
 	}
-	return 0, f.confirmAttributes(ctx, id)
+	f.confirmAttributes(ctx, id)
+	return 0, nil
 }
 
 // settings are what a Commit sets besides the content: the times held for it,
@@ -1340,11 +1348,19 @@ func (f *FS) settleDoubts(ctx context.Context, id, gen uint64, c *work.Copy) (bo
 	}
 	// Not if the file was overwritten again since, or a program set others.
 	held := d.Attributes != nil && c.State().Attributes == d.Attributes
-	if !landed || got != gen || !c.Settle(ctx, got, d) {
+	if !landed || got != gen {
 		return false, nil
 	}
 	if held {
+		// Before c forgets them, so that a program which sets others finds
+		// them in one place or the other.
 		f.unconfirmed.keep(id, d.Attributes)
+	}
+	if !c.Settle(ctx, got, d) {
+		if held {
+			f.unconfirmed.forget(id)
+		}
+		return false, nil
 	}
 	// Settled, c may have nothing unsaved left, which kept the file's
 	// extents cached.
@@ -1360,9 +1376,7 @@ func (f *FS) settleDoubts(ctx context.Context, id, gen uint64, c *work.Copy) (bo
 			f.log.WarnContext(ctx, "can't set the times held for a save whose reply was lost", slog.Uint64("id", id), slog.Any("err", err))
 		}
 	}
-	if err := f.confirmAttributes(ctx, id); err != nil {
-		f.log.WarnContext(ctx, "can't confirm the attributes of a save whose reply was lost", slog.Uint64("id", id), slog.Any("err", err))
-	}
+	f.confirmAttributes(ctx, id)
 	return true, nil
 }
 
@@ -1437,7 +1451,7 @@ func (f *FS) commitCall(ctx context.Context, c *work.Copy, id, handle, base uint
 		if delta == nil {
 			cm.Extents = extentsOf(pieces)
 		}
-		if set.attributes != nil && f.takesAttributes() {
+		if set.attributes != nil && !set.attributes.Sent && f.takesAttributes() {
 			cm.Attributes = &set.attributes.Set
 		}
 		trace.SpanFromContext(ctx).SetAttributes(attribute.Bool("flarefs.delta", delta != nil))

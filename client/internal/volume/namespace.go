@@ -176,8 +176,8 @@ func (f *FS) Rename(ctx context.Context, parent uint64, name string, newParent u
 // SetInfo implements vfs.FileSystem. Times set on a file with changes not
 // yet committed are held for its Commit, with no call, and win over later
 // writes (#135). Other times, set alone, are sent without waiting for the
-// reply. Attributes wait for it. If an overwrite left some for the file's
-// Commit, that carries these instead (Copy.SetAttributes).
+// reply. Attributes wait for it, and replace any that an overwrite left for
+// the file's Commit (Copy.SetAttributes).
 func (f *FS) SetInfo(ctx context.Context, id uint64, info vfs.Info) (vfs.Entry, error) {
 	times := work.Times{Created: valueOf(info.Created), Written: valueOf(info.Written), Changed: valueOf(info.Changed)}
 	c := f.work.Peek(id)

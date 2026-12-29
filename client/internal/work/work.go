@@ -114,6 +114,9 @@ type Attributes struct {
 	// without anything else having set them: what it had at the overwrite, and
 	// what this machine sent it since.
 	Before []uint32
+	// Sent is set if the server was given them already, so the Commit leaves
+	// them out, and the caller only checks afterwards that they're there.
+	Sent bool
 }
 
 // InDoubtError is the error a Commit's function returns, wrapping its
@@ -1716,9 +1719,10 @@ func (c *Copy) TakeTimes() (Times, bool) {
 }
 
 // SetAttributes runs set, which gives the file these attributes on the server.
-// If an overwrite left some for the next Commit, that carries these instead,
-// which it would otherwise undo. Then set waits for a Commit under way, which
-// could land after it.
+// If an overwrite left some for the next Commit, that no longer carries them,
+// as it would undo these, and set waits for a Commit under way, which could
+// land after it. Only if an earlier Commit is in doubt are these held instead,
+// as that one may yet have set the overwrite's.
 func (c *Copy) SetAttributes(attributes uint32, set func() error) error {
 	if c.State().Attributes == nil {
 		return set()
@@ -1732,13 +1736,16 @@ func (c *Copy) SetAttributes(attributes uint32, set func() error) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defer c.publishLocked()
-	switch now := c.state.Attributes; {
+	now := c.state.Attributes
+	switch {
 	case now == nil:
-	case now == held:
-		c.state.Attributes = &Attributes{Set: attributes, Before: []uint32{attributes}}
-	default:
+	case now != held:
 		// Overwritten again meanwhile.
 		c.state.Attributes = &Attributes{Set: now.Set, Before: append(slices.Clone(now.Before), attributes)}
+	case len(c.state.Doubts) > 0:
+		c.state.Attributes = &Attributes{Set: attributes, Before: []uint32{now.Set}, Sent: true}
+	default:
+		c.state.Attributes = nil
 	}
 	return nil
 }

@@ -12,6 +12,7 @@ import (
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/meta"
+	"github.com/andrewheberle/flarefs/client/internal/session"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
 	"github.com/andrewheberle/flarefs/client/internal/work"
 )
@@ -84,16 +85,25 @@ func sameAttributes(a, b uint32) bool { return (a^b)&settableAttributes&^archive
 
 // confirmAttributes sends the attributes kept for the file, if there are any
 // and it still has those from before them. If something else has set them
-// since, they stay as they are. An error leaves them kept.
-//
-// The server is asked what the file has first, rather than the cache, and the
-// SetInfo fails rather than wait for a reconnect, so that what's set elsewhere
-// meanwhile is missed only if it comes between the two calls. Nothing in the
-// protocol makes a SetInfo depend on what it replaces, which that would take.
-func (f *FS) confirmAttributes(ctx context.Context, id uint64) error {
+// since, they stay as they are. A failure is only logged, as the content is
+// saved, and leaves them kept for the next save, close or reconnect.
+func (f *FS) confirmAttributes(ctx context.Context, id uint64) {
 	if f.unconfirmed.of(id) == nil {
-		return nil
+		return
 	}
+	if err := f.sendUnconfirmed(ctx, id); err != nil {
+		f.log.WarnContext(ctx, "can't check or send the attributes of a file that was overwritten: its content is saved, and they're tried again when it's next saved or closed, or after a reconnect",
+			slog.Uint64("id", id), slog.Any("err", err))
+	}
+}
+
+// sendUnconfirmed is confirmAttributes, returning the error.
+//
+// The server is asked what the file has first, rather than the cache, and
+// neither call waits for a reconnect, so that what's set elsewhere meanwhile is
+// missed only if it comes between the two. Nothing in the protocol makes a
+// SetInfo depend on what it replaces, which that would take.
+func (f *FS) sendUnconfirmed(ctx context.Context, id uint64) error {
 	f.unconfirmed.sending.Lock()
 	defer f.unconfirmed.sending.Unlock()
 	a := f.unconfirmed.of(id)
@@ -111,20 +121,26 @@ func (f *FS) confirmAttributes(ctx context.Context, id uint64) error {
 	fromBefore := slices.ContainsFunc(a.Before, func(b uint32) bool { return sameAttributes(has, b) })
 	if !sameAttributes(has, a.Set) && fromBefore {
 		set := a.Set | archive
-		wait, err := f.call.Send(ctx, setInfoMessage(id, vfs.Info{Attributes: &set}))
-		var reply *flarefsv1.Reply
-		if err == nil {
-			reply, err = wait(ctx)
-		}
-		if err != nil {
-			return fmt.Errorf("sending an overwrite's attributes of %d again: %w", id, err)
-		}
-		if r := reply.GetSetInfo(); r != nil {
-			f.Updated(meta.EntryOf(r))
+		if _, err := f.sendNow(session.WithRecord(ctx, func(reply *flarefsv1.Reply) {
+			if r := reply.GetSetInfo(); r != nil {
+				f.Updated(meta.EntryOf(r))
+			}
+		}), setInfoMessage(id, vfs.Info{Attributes: &set})); err != nil {
+			return fmt.Errorf("sending the attributes of %d again: %w", id, err)
 		}
 	}
 	f.unconfirmed.forget(id)
 	return nil
+}
+
+// sendNow makes a call that fails, rather than waits, if the connection is
+// down.
+func (f *FS) sendNow(ctx context.Context, msg *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
+	wait, err := f.call.Send(ctx, msg)
+	if err != nil {
+		return nil, err
+	}
+	return wait(ctx)
 }
 
 // serverAttributes asks the server for a file's attributes. The error is
@@ -134,7 +150,7 @@ func (f *FS) serverAttributes(ctx context.Context, id uint64) (uint32, error) {
 	if err != nil {
 		return 0, err
 	}
-	reply, err := f.call.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Lookup{Lookup: &flarefsv1.Lookup{Path: path}}})
+	reply, err := f.sendNow(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Lookup{Lookup: &flarefsv1.Lookup{Path: path}}})
 	if err != nil {
 		return 0, fmt.Errorf("looking up %d: %w", id, err)
 	}
@@ -146,14 +162,12 @@ func (f *FS) serverAttributes(ctx context.Context, id uint64) (uint32, error) {
 }
 
 // confirmAllAttributes is confirmAttributes for every file with some, for a
-// reconnect. Those that fail wait for the next, or for the file's next save.
+// reconnect.
 func (f *FS) confirmAllAttributes(ctx context.Context) {
 	f.unconfirmed.mu.Lock()
 	ids := slices.Sorted(maps.Keys(f.unconfirmed.files))
 	f.unconfirmed.mu.Unlock()
 	for _, id := range ids {
-		if err := f.confirmAttributes(ctx, id); err != nil && ctx.Err() == nil {
-			f.log.WarnContext(ctx, "can't send an overwrite's attributes again after a reconnect", slog.Uint64("id", id), slog.Any("err", err))
-		}
+		f.confirmAttributes(ctx, id)
 	}
 }

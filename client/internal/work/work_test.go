@@ -748,8 +748,8 @@ func TestCleanCopyHoldsNoTimes(t *testing.T) {
 	}
 }
 
-// TestSetAttributes checks which attributes the next Commit carries once a
-// program has set some on the server, which it does itself.
+// TestSetAttributes checks which attributes are left for the next Commit once
+// a program's are on the server.
 func TestSetAttributes(t *testing.T) {
 	refused := errors.New("refused")
 	_, c := filledCopy(t, "content")
@@ -757,6 +757,14 @@ func TestSetAttributes(t *testing.T) {
 		t.Helper()
 		if err := c.Overwrite(t.Context(), attributes, before); err != nil {
 			t.Error(err)
+		}
+	}
+	doubt := func() {
+		err := c.Commit(t.Context(), nil, func(_ io.ReaderAt, _ int64, _ []Piece, st State) (uint64, error) {
+			return 0, &InDoubtError{Base: st.Generation, Err: errors.New("no reply")}
+		})
+		if err == nil || len(c.State().Doubts) != 1 {
+			t.Errorf("Commit = %v, with %d in doubt", err, len(c.State().Doubts))
 		}
 	}
 	for _, tt := range []struct {
@@ -769,8 +777,9 @@ func TestSetAttributes(t *testing.T) {
 		{"no overwrite", nil, nil, nil, nil},
 		{"refused", func() { overwrite(2, 0) }, refused, nil, &Attributes{Set: 2, Before: []uint32{0}}},
 		{"after two overwrites, refused", func() { overwrite(3, 0) }, refused, nil, &Attributes{Set: 3, Before: []uint32{0, 2}}},
-		{"after an overwrite", nil, nil, nil, &Attributes{Set: 4, Before: []uint32{4}}},
-		{"overwritten meanwhile", nil, nil, func() { overwrite(5, 1) }, &Attributes{Set: 5, Before: []uint32{1, 4, 4}}},
+		{"after an overwrite", nil, nil, nil, nil},
+		{"overwritten meanwhile", func() { overwrite(2, 0) }, nil, func() { overwrite(5, 1) }, &Attributes{Set: 5, Before: []uint32{0, 1, 2, 4}}},
+		{"with a Commit in doubt", doubt, nil, nil, &Attributes{Set: 4, Before: []uint32{5}, Sent: true}},
 	} {
 		if tt.do != nil {
 			tt.do()

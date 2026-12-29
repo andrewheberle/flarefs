@@ -3,6 +3,7 @@ package volume
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -200,8 +201,11 @@ func TestUnconfirmedAttributesAreSentAgain(t *testing.T) {
 			s.mu.Lock()
 			s.fail = 1
 			s.mu.Unlock()
-			if err := h.Cleanup(t.Context(), false); !errors.Is(err, errSetInfo) {
-				t.Errorf("Cleanup = %v, want the failure", err)
+			if err := h.Cleanup(t.Context(), false); err != nil {
+				t.Errorf("Cleanup = %v, though the content is saved", err)
+			}
+			if _, _, handles := s.counts(); handles != 0 {
+				t.Errorf("%d Handles left after Cleanup", handles)
 			}
 			if err := h.Close(); err != nil {
 				t.Error(err)
@@ -213,8 +217,8 @@ func TestUnconfirmedAttributesAreSentAgain(t *testing.T) {
 			s, fsys, h := overwriting(t)
 			s.older()
 			s.fail = 1
-			if err := h.Flush(t.Context()); !errors.Is(err, errSetInfo) {
-				t.Fatalf("Flush = %v, want the failure", err)
+			if err := h.Flush(t.Context()); err != nil {
+				t.Fatalf("Flush = %v, though the content is saved", err)
 			}
 			s.mustHave(t, "new", 2, archive)
 			tt.again(t, fsys, h)
@@ -297,8 +301,8 @@ func TestUnconfirmedAttributesGiveWay(t *testing.T) {
 		s, _, h := overwriting(t)
 		s.older()
 		s.fail = 1
-		if err := h.Flush(t.Context()); !errors.Is(err, errSetInfo) {
-			t.Fatalf("Flush = %v, want the failure", err)
+		if err := h.Flush(t.Context()); err != nil {
+			t.Fatalf("Flush = %v, though the content is saved", err)
 		}
 		s.setAttributes(3, testSystem)
 		if err := h.Cleanup(t.Context(), false); err != nil {
@@ -310,8 +314,8 @@ func TestUnconfirmedAttributesGiveWay(t *testing.T) {
 		s, fsys, h := overwriting(t)
 		s.older()
 		s.fail = 1
-		if err := h.Flush(t.Context()); !errors.Is(err, errSetInfo) {
-			t.Fatalf("Flush = %v, want the failure", err)
+		if err := h.Flush(t.Context()); err != nil {
+			t.Fatalf("Flush = %v, though the content is saved", err)
 		}
 		// What the file had before the overwrite, so only knowing that it was
 		// set again tells.
@@ -363,8 +367,8 @@ func TestUnconfirmedAttributesOfAGoneFile(t *testing.T) {
 	s, fsys, h := overwriting(t)
 	s.older()
 	s.fail = 1
-	if err := h.Flush(t.Context()); !errors.Is(err, errSetInfo) {
-		t.Fatalf("Flush = %v, want the failure", err)
+	if err := h.Flush(t.Context()); err != nil {
+		t.Fatalf("Flush = %v, though the content is saved", err)
 	}
 	s.mu.Lock()
 	delete(s.files, 3)
@@ -373,4 +377,121 @@ func TestUnconfirmedAttributesOfAGoneFile(t *testing.T) {
 	if err := h.Flush(t.Context()); err != nil {
 		t.Errorf("Flush = %v", err)
 	}
+}
+
+// TestAttributesSetElsewhereAfterAProgramHere checks that once a program's
+// attributes are on the server, the Commit doesn't put them back over those
+// another Session sets later.
+func TestAttributesSetElsewhereAfterAProgramHere(t *testing.T) {
+	s, fsys, h := overwriting(t)
+	attributes := testReadOnly
+	if _, err := fsys.SetInfo(t.Context(), 3, vfs.Info{Attributes: &attributes}); err != nil {
+		t.Fatal(err)
+	}
+	s.setAttributes(3, testSystem)
+	if err := h.Cleanup(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	s.mustHave(t, "new", 2, testSystem|archive)
+}
+
+// TestAttributesSetWithASaveInDoubt checks that attributes a program sets while
+// an overwrite's Commit is in doubt outlast it, and give way to those another
+// Session sets after them, whether or not the Commit landed.
+func TestAttributesSetWithASaveInDoubt(t *testing.T) {
+	for _, landed := range []bool{false, true} {
+		for _, elsewhere := range []bool{false, true} {
+			t.Run(fmt.Sprintf("landed=%t, set elsewhere=%t", landed, elsewhere), func(t *testing.T) {
+				s, fsys, h := overwriting(t)
+				losing(fsys, s.server, lose{"commit", landed, nil}, lose{"get_extents", false, errPastReconnect})
+				if err := h.Flush(t.Context()); err == nil {
+					t.Fatal("the save succeeded, though its reply was lost")
+				}
+				attributes := testReadOnly
+				if _, err := fsys.SetInfo(t.Context(), 3, vfs.Info{Attributes: &attributes}); err != nil {
+					t.Fatal(err)
+				}
+				if elsewhere {
+					attributes = testSystem
+					s.setAttributes(3, attributes)
+				}
+				if err := h.Cleanup(t.Context(), false); err != nil {
+					t.Fatal(err)
+				}
+				if !landed {
+					attributes |= archive
+				}
+				s.mustHave(t, "new", 2, attributes)
+			})
+		}
+	}
+}
+
+// TestOverwrittenAgainDuringAnUnconfirmedSave checks that an overwrite's
+// attributes aren't sent once a later overwrite's are in the file.
+func TestOverwrittenAgainDuringAnUnconfirmedSave(t *testing.T) {
+	s, fsys, h := overwriting(t)
+	var again vfs.Handle
+	s.onUpload = func() {
+		if again != nil {
+			return
+		}
+		_, again = mustOpen(t, fsys, classicWrite)
+		if _, err := again.Overwrite(t.Context(), false, 0); err != nil {
+			t.Error(err)
+		}
+		s.older()
+	}
+	s.fail = 1
+	if err := h.Flush(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	s.fail, s.ignoreAttributes = 0, false
+	s.mu.Unlock()
+	if err := errors.Join(again.Cleanup(t.Context(), false), h.Cleanup(t.Context(), false)); err != nil {
+		t.Fatal(err)
+	}
+	s.mustHave(t, "", 3, archive)
+}
+
+// TestPushAfterAttributesAreSentAgain checks that the answer to attributes sent
+// again doesn't replace what a push that came after it put in the cache.
+func TestPushAfterAttributesAreSentAgain(t *testing.T) {
+	s, fsys, h := overwriting(t)
+	s.older()
+	s.fail = 1
+	if err := errors.Join(h.Flush(t.Context()), h.Close()); err != nil {
+		t.Fatal(err)
+	}
+	fsys.call = &pushing{s, func() {
+		s.commitElsewhere(3, []byte("newer elsewhere"))
+		s.mu.Lock()
+		e := s.entry(3)
+		s.mu.Unlock()
+		fsys.Apply([]*flarefsv1.Change{{Id: 3, Parent: 2, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT, Entry: e}})
+	}}
+	fsys.confirmAllAttributes(t.Context())
+	if e, err := fsys.GetInfo(t.Context(), 3); err != nil || e.Generation != 3 || e.Size != 15 {
+		t.Errorf("GetInfo = %+v, %v, want what was pushed", e, err)
+	}
+}
+
+// pushing is the server, with push called after the answer to a SetInfo sent
+// without waiting has been read, and before the sender goes on.
+type pushing struct {
+	*flaky
+	push func()
+}
+
+func (p *pushing) Send(ctx context.Context, m *flarefsv1.ClientMessage) (func(context.Context) (*flarefsv1.Reply, error), error) {
+	wait, err := p.flaky.Send(ctx, m)
+	if err != nil || session.CallKind(m) != "set_info" {
+		return wait, err
+	}
+	return func(ctx context.Context) (*flarefsv1.Reply, error) {
+		r, err := wait(ctx)
+		p.push()
+		return r, err
+	}, nil
 }
