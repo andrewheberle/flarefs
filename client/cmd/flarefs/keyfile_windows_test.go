@@ -29,14 +29,16 @@ func setAccessList(t *testing.T, file, sddl string) {
 	}
 }
 
-// applyFix runs the command the warning gives on file.
+// applyFix runs the commands the warning gives on file.
 func applyFix(t *testing.T, file string) {
 	t.Helper()
-	command := strings.Fields(keyFileFix)
-	if command[0] != "icacls" || command[1] != "<file>" {
-		t.Fatalf("the fix is %q, want icacls <file> ...", keyFileFix)
+	for _, line := range strings.Split(keyFileFix, ", then ") {
+		command := strings.Fields(line)
+		if command[0] != "icacls" || command[1] != "<file>" {
+			t.Fatalf("the fix is %q, want icacls <file> ...", keyFileFix)
+		}
+		icacls(t, append([]string{file}, command[2:]...)...)
 	}
-	icacls(t, append([]string{file}, command[2:]...)...)
 }
 
 // inherit gives file no access list but its folder's, which lets Everyone,
@@ -91,7 +93,7 @@ func TestKeyFileAccessLists(t *testing.T) {
 		{"Authenticated Users", list("(A;;FR;;;AU)"), true},
 		{"Users", list("(A;;FRFX;;;BU)"), true},
 		{"as docs/operating.md says", func(t *testing.T, file string) {
-			// Inherited rights that the step takes away.
+			inherit(t, file) // which the step takes away
 			icacls(t, file, "/inheritance:r", "/grant", "SYSTEM:R", "Administrators:F")
 			// The test's user may not be an administrator.
 			user, err := windows.GetCurrentProcessToken().GetTokenUser()

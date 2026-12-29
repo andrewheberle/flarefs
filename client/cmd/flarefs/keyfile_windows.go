@@ -10,11 +10,12 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// keyFileFix is the command that takes everyone's access to a key file away:
-// it keeps the rest of what the file has from its folder, and removes what's
-// given to Everyone, Authenticated Users and Users. Their names differ
+// keyFileFix is the commands that take everyone's access to a key file away.
+// The first makes what the file has from its folder its own, and the second
+// removes what's given to Everyone, Authenticated Users and Users. Given both
+// options at once, icacls leaves what came from the folder. Their names differ
 // between languages, so it has their SIDs.
-const keyFileFix = "icacls <file> /inheritance:d /remove:g *S-1-1-0 *S-1-5-11 *S-1-5-32-545"
+const keyFileFix = "icacls <file> /inheritance:d, then icacls <file> /remove:g *S-1-1-0 *S-1-5-11 *S-1-5-32-545"
 
 // everyoneCanRead reports whether file's access list lets Everyone,
 // Authenticated Users or Users read it. Go's file modes don't say.
@@ -22,6 +23,9 @@ func everyoneCanRead(file string) (bool, error) {
 	sd, err := windows.GetNamedSecurityInfo(file, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
 		return false, fmt.Errorf("reading the file's access list: %w", err)
+	}
+	if sd == nil {
+		return false, errors.New("the file has no access list to read")
 	}
 	return allowsEveryone(sd)
 }
