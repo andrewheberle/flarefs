@@ -1324,3 +1324,38 @@ func TestOverwriteWhoseOlderServerIsOutOfTouch(t *testing.T) {
 		check(t, s)
 	})
 }
+
+// TestAttributesSetDuringASaveThatConflicts checks that attributes set on the
+// file while an overwrite's Commit runs reach the file, though the Commit's
+// content goes to a Conflicted copy.
+func TestAttributesSetDuringASaveThatConflicts(t *testing.T) {
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	ctx := t.Context()
+	_, h := mustOpen(t, fsys, classicWrite)
+	if _, err := h.Overwrite(ctx, false, 0x2); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, h, "mine", 0)
+	s.commitElsewhere(3, []byte("theirs"))
+	const attributes = 0x1 | archive
+	set := false
+	s.onUpload = func() {
+		if set {
+			return
+		}
+		set = true
+		if _, err := fsys.SetInfo(ctx, 3, vfs.Info{Attributes: new(uint32(attributes))}); err != nil {
+			t.Error(err)
+		}
+	}
+	if err := h.Flush(ctx); !errors.Is(err, vfs.ErrChangedElsewhere) {
+		t.Fatalf("Flush = %v, want ErrChangedElsewhere", err)
+	}
+	if got, ok := s.named(2, conflictedA); !ok || got != "mine" {
+		t.Errorf("the Conflicted copy has %q, %t", got, ok)
+	}
+	if got, _ := s.content(3); got != "theirs" || s.attributesOf(3) != attributes {
+		t.Errorf("the file has %q, attributes %#x, want %#x", got, s.attributesOf(3), attributes)
+	}
+}

@@ -1820,12 +1820,12 @@ func (c *Copy) Commit(ctx context.Context, obs Observer, commit func(content io.
 		// meanwhile, has another name.
 		c.setDoubtsLocked(nil)
 		c.state.Beside = nil
+		c.sentAttributesLocked(snap.st.Attributes)
 		if c.writes == snap.writes {
 			c.savedElsewhereLocked()
 			return err
 		}
 		c.late = c.early == snap.early
-		c.sentAttributesLocked(snap.st.Attributes)
 		if c.holds == snap.holds {
 			c.state.Times = Times{}
 		}
@@ -2225,7 +2225,7 @@ func (c *Copy) savedElsewhereLocked() {
 		c.dir.leaveLocked(c)
 	}
 	c.dir.mu.Unlock()
-	c.state.Dirty, c.state.Times, c.state.Attributes = false, Times{}, nil
+	c.state.Dirty, c.state.Times = false, Times{}
 	// If this fails, a crash would leave the changes to be recovered too:
 	// saved twice, rather than lost.
 	_ = c.saveLocked()

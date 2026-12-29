@@ -1065,6 +1065,13 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 		} else {
 			f.resettle(id)
 		}
+		// Attributes set on the file while the Commit ran are the file's, not
+		// the Conflicted copy's.
+		if a := c.TakeAttributes(); a != nil {
+			if _, err := f.setInfoCall(ctx, id, vfs.Info{Attributes: a}); err != nil {
+				f.log.WarnContext(ctx, "can't set the attributes held for a file whose changes went to a Conflicted copy", slog.Uint64("id", id), slog.Any("err", err))
+			}
+		}
 		return base, errConflicted
 	}
 	if committed >= 0 {
