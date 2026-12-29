@@ -898,50 +898,6 @@ func TestOverwriteDuringASave(t *testing.T) {
 	}
 }
 
-// TestAttributesSetAfterAnOverwrite checks that attributes set on a file whose
-// overwrite isn't committed yet replace the overwrite's in its Commit, which
-// would otherwise undo them, and that those set while it's being committed
-// are sent once it has been.
-func TestAttributesSetAfterAnOverwrite(t *testing.T) {
-	const readOnly, hidden = uint32(0x1), uint32(0x2)
-	for _, during := range []bool{false, true} {
-		t.Run(fmt.Sprintf("during the Commit=%t", during), func(t *testing.T) {
-			s := newServer()
-			fsys := newWriteFS(t, s, t.TempDir())
-			ctx := t.Context()
-			_, h := mustOpen(t, fsys, classicWrite)
-			if _, err := h.Overwrite(ctx, false, hidden); err != nil {
-				t.Fatal(err)
-			}
-			mustWrite(t, h, "new", 0)
-			attributes := readOnly | archive
-			set := func() {
-				e, err := fsys.SetInfo(ctx, 3, vfs.Info{Attributes: &attributes})
-				if err != nil || e.Attributes != attributes || e.Size != 3 {
-					t.Errorf("SetInfo = %+v, %v", e, err)
-				}
-			}
-			want := []string{"commit", "release"}
-			calls := len(s.callKinds())
-			if during {
-				s.onUpload = set
-				want = []string{"commit", "set_info", "release"}
-			} else {
-				set()
-			}
-			if err := h.Cleanup(ctx, false); err != nil {
-				t.Fatal(err)
-			}
-			if made := s.callKinds()[calls:]; !slices.Equal(made, want) {
-				t.Errorf("calls %q, want %q", made, want)
-			}
-			if got := s.attributesOf(3); got != attributes {
-				t.Errorf("the server has attributes %#x, want %#x", got, attributes)
-			}
-		})
-	}
-}
-
 // TestOverwriteWhoseCommitLosesItsReply checks that the attributes arrive once
 // a Commit whose reply was lost is found to have landed, or is sent again.
 func TestOverwriteWhoseCommitLosesItsReply(t *testing.T) {
@@ -1339,18 +1295,23 @@ func TestAttributesSetDuringASaveThatConflicts(t *testing.T) {
 	mustWrite(t, h, "mine", 0)
 	s.commitElsewhere(3, []byte("theirs"))
 	const attributes = 0x1 | archive
-	set := false
+	set, done := false, make(chan error, 1)
 	s.onUpload = func() {
 		if set {
 			return
 		}
 		set = true
-		if _, err := fsys.SetInfo(ctx, 3, vfs.Info{Attributes: new(uint32(attributes))}); err != nil {
-			t.Error(err)
-		}
+		go func() {
+			_, err := fsys.SetInfo(ctx, 3, vfs.Info{Attributes: new(uint32(attributes))})
+			done <- err
+		}()
+		time.Sleep(10 * time.Millisecond) // for it to find the Commit under way
 	}
 	if err := h.Flush(ctx); !errors.Is(err, vfs.ErrChangedElsewhere) {
 		t.Fatalf("Flush = %v, want ErrChangedElsewhere", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 	if got, ok := s.named(2, conflictedA); !ok || got != "mine" {
 		t.Errorf("the Conflicted copy has %q, %t", got, ok)

@@ -175,31 +175,40 @@ func (f *FS) Rename(ctx context.Context, parent uint64, name string, newParent u
 
 // SetInfo implements vfs.FileSystem. Times set on a file with changes not
 // yet committed are held for its Commit, with no call, and win over later
-// writes (#135). So are attributes, if an overwrite left some for it. Other
-// times, set alone, are sent without waiting for the reply. Other attributes
-// wait for it.
+// writes (#135). Other times, set alone, are sent without waiting for the
+// reply. Attributes wait for it. If an overwrite left some for the file's
+// Commit, that carries these instead (Copy.SetAttributes).
 func (f *FS) SetInfo(ctx context.Context, id uint64, info vfs.Info) (vfs.Entry, error) {
 	times := work.Times{Created: valueOf(info.Created), Written: valueOf(info.Written), Changed: valueOf(info.Changed)}
-	if c := f.work.Peek(id); c != nil {
-		held := false
-		if !times.IsZero() && c.HoldTimes(times) {
-			held = true
-			info, times = vfs.Info{Attributes: info.Attributes}, work.Times{}
+	c := f.work.Peek(id)
+	if c != nil {
+		defer f.work.Release(c)
+	}
+	if !times.IsZero() {
+		if c != nil && c.HoldTimes(times) {
+			if info.Attributes == nil {
+				return f.GetInfo(ctx, id)
+			}
+			info = vfs.Info{Attributes: info.Attributes}
 		}
-		if info.Attributes != nil && c.HoldAttributes(*info.Attributes&settableAttributes) {
-			held = true
-			info.Attributes = nil
-		}
-		f.work.Release(c)
-		if held && times.IsZero() && info.Attributes == nil {
-			return f.GetInfo(ctx, id)
+		if info.Attributes == nil {
+			return f.setTimesLater(ctx, id, info)
 		}
 	}
-	if !times.IsZero() && info.Attributes == nil {
-		return f.setTimesLater(ctx, id, info)
+	var e vfs.Entry
+	set := func() (err error) {
+		e, err = f.setInfoCall(ctx, id, info)
+		return err
 	}
-	e, err := f.setInfoCall(ctx, id, info)
-	if err != nil {
+	if info.Attributes != nil {
+		call := set
+		set = func() error { return f.unconfirmed.replace(id, call) }
+		if c != nil {
+			outer := set
+			set = func() error { return c.SetAttributes(*info.Attributes&settableAttributes, outer) }
+		}
+	}
+	if err := set(); err != nil {
 		return vfs.Entry{}, err
 	}
 	return f.withWorkingCopy(e), nil

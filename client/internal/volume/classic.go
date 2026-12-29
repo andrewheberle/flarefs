@@ -276,10 +276,16 @@ func (h *handle) Overwrite(ctx context.Context, supersede bool, attributes uint3
 	if err != nil {
 		return vfs.Entry{}, err
 	}
-	if e, ok, err := h.overwriteHere(ctx, attributes); ok || err != nil {
-		return e, err
+	// This one's replace any that an earlier overwrite left.
+	earlier := h.fs.unconfirmed.take(h.id)
+	e, ok, err := h.overwriteHere(ctx, attributes)
+	if !ok && err == nil {
+		e, err = h.overwriteThere(ctx, first, supersede, attributes)
 	}
-	return h.overwriteThere(ctx, first, supersede, attributes)
+	if err != nil && earlier != nil {
+		h.fs.unconfirmed.keep(h.id, earlier)
+	}
+	return e, err
 }
 
 // overwriteHere empties the Working copy and marks it dirty, holding the
@@ -313,7 +319,7 @@ func (h *handle) overwriteHere(ctx context.Context, attributes uint32) (_ vfs.En
 		return vfs.Entry{}, false, err
 	}
 	defer done()
-	if err := h.copy.Overwrite(ctx, attributes&settableAttributes|archive); err != nil {
+	if err := h.copy.Overwrite(ctx, attributes&settableAttributes|archive, e.Attributes); err != nil {
 		return vfs.Entry{}, false, err
 	}
 	h.mu.Lock()

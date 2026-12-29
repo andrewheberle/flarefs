@@ -748,40 +748,47 @@ func TestCleanCopyHoldsNoTimes(t *testing.T) {
 	}
 }
 
-// TestAttributesHeldOnlyAfterAnOverwrite checks that attributes are held for a
-// Commit only in place of an overwrite's, and that ones a Commit under way
-// was too early for can be taken once the Copy is clean.
-func TestAttributesHeldOnlyAfterAnOverwrite(t *testing.T) {
+// TestSetAttributes checks which attributes the next Commit carries once a
+// program has set some on the server, which it does itself.
+func TestSetAttributes(t *testing.T) {
+	refused := errors.New("refused")
 	_, c := filledCopy(t, "content")
-	if c.HoldAttributes(1) {
-		t.Error("a clean Copy held attributes")
-	}
-	if _, err := c.WriteAt(t.Context(), []byte("new"), 0); err != nil {
-		t.Fatal(err)
-	}
-	if c.HoldAttributes(1) {
-		t.Error("a Copy with no overwrite held attributes")
-	}
-	if err := c.Overwrite(t.Context(), 1); err != nil {
-		t.Fatal(err)
-	}
-	if a := c.TakeAttributes(); a != nil {
-		t.Errorf("took attributes %d from a dirty Copy", *a)
-	}
-	err := c.Commit(t.Context(), nil, func(_ io.ReaderAt, _ int64, _ []Piece, st State) (uint64, error) {
-		if !c.HoldAttributes(2) {
-			t.Error("the Copy didn't hold attributes set during its Commit")
+	overwrite := func(attributes, before uint32) {
+		t.Helper()
+		if err := c.Overwrite(t.Context(), attributes, before); err != nil {
+			t.Error(err)
 		}
-		return st.Generation + 1, nil
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
-	if a := c.TakeAttributes(); a == nil || *a != 2 {
-		t.Errorf("TakeAttributes = %v, want 2", a)
-	}
-	if a := c.TakeAttributes(); a != nil {
-		t.Errorf("took attributes %d twice", *a)
+	for _, tt := range []struct {
+		name string
+		do   func()
+		err  error  // from setting attributes 4
+		then func() // while they're being set
+		held *Attributes
+	}{
+		{"no overwrite", nil, nil, nil, nil},
+		{"refused", func() { overwrite(2, 0) }, refused, nil, &Attributes{Set: 2, Before: []uint32{0}}},
+		{"after two overwrites, refused", func() { overwrite(3, 0) }, refused, nil, &Attributes{Set: 3, Before: []uint32{0, 2}}},
+		{"after an overwrite", nil, nil, nil, &Attributes{Set: 4, Before: []uint32{4}}},
+		{"overwritten meanwhile", nil, nil, func() { overwrite(5, 1) }, &Attributes{Set: 5, Before: []uint32{1, 4, 4}}},
+	} {
+		if tt.do != nil {
+			tt.do()
+		}
+		called := false
+		err := c.SetAttributes(4, func() error {
+			called = true
+			if tt.then != nil {
+				tt.then()
+			}
+			return tt.err
+		})
+		if !called || !errors.Is(err, tt.err) {
+			t.Errorf("%s: SetAttributes = %v, called %t", tt.name, err, called)
+		}
+		if got := c.State().Attributes; !reflect.DeepEqual(got, tt.held) {
+			t.Errorf("%s: %+v held, want %+v", tt.name, got, tt.held)
+		}
 	}
 }
 
@@ -812,7 +819,7 @@ func TestOverwrite(t *testing.T) {
 			_, c := filledCopy(t, "content")
 			c.HoldTimes(Times{Created: at(1), Written: at(2), Changed: at(3)})
 			before := c.Overwrites()
-			if err := c.Overwrite(t.Context(), first); err != nil {
+			if err := c.Overwrite(t.Context(), first, 0); err != nil {
 				t.Fatal(err)
 			}
 			if got := readCopy(t, c); got != "" {
@@ -825,11 +832,11 @@ func TestOverwrite(t *testing.T) {
 				t.Errorf("View = %+v", v)
 			}
 			err := c.Commit(t.Context(), nil, func(_ io.ReaderAt, size int64, _ []Piece, st State) (uint64, error) {
-				if size != 0 || st.Attributes == nil || *st.Attributes != first || st.Times != (Times{Created: at(1)}) {
+				if size != 0 || st.Attributes == nil || st.Attributes.Set != first || st.Times != (Times{Created: at(1)}) {
 					t.Errorf("the Commit got %d bytes, attributes %v and times %+v", size, st.Attributes, st.Times)
 				}
 				if tt.during {
-					if err := c.Overwrite(t.Context(), second); err != nil {
+					if err := c.Overwrite(t.Context(), second, 0); err != nil {
 						t.Error(err)
 					}
 				}
@@ -841,7 +848,7 @@ func TestOverwrite(t *testing.T) {
 			st := c.State()
 			var held uint32
 			if st.Attributes != nil {
-				held = *st.Attributes
+				held = st.Attributes.Set
 			}
 			if held != tt.held || st.Dirty != tt.dirty {
 				t.Errorf("attributes %d held, dirty %t: want %d, %t", held, st.Dirty, tt.held, tt.dirty)

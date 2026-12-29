@@ -130,6 +130,8 @@ type FS struct {
 	acceptsDeltas func() bool
 	// acceptsAttributes is Options.AcceptsCommitAttributes.
 	acceptsAttributes func() bool
+	// unconfirmed are overwrites' attributes the server may not have.
+	unconfirmed unconfirmed
 
 	*counts
 

@@ -757,7 +757,7 @@ func (h *handle) Flush(ctx context.Context) error {
 	}
 	st := h.copy.State()
 	if !st.Dirty {
-		return nil
+		return h.fs.confirmAttributes(ctx, h.id)
 	}
 	h.mu.Lock()
 	cleaned := h.cleaned
@@ -979,10 +979,9 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 	// be current once its changes are saved elsewhere.
 	counted := f.work.Current(id) == c
 	committed := int64(-1)
-	var gen uint64   // the Generation the Commit made
-	var set settings // what the Commit sets, zero if there was none to make
+	var gen uint64 // the Generation the Commit made
 	err = c.Commit(ctx, f.obs, func(content io.ReaderAt, size int64, pieces []work.Piece, st work.State) (uint64, error) {
-		set = settingsOf(st)
+		set := settingsOf(st)
 		// The Generation this snapshot is based on, which a conflict is
 		// refused on top of.
 		base = st.Generation
@@ -1010,6 +1009,9 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 			// that follows counts it once (ADR 0037).
 			committed, gen = size, e.Generation
 			f.savedCopy(id, gen, uint64(size), c)
+			if set.attributes != nil && !*set.applied {
+				f.unconfirmed.keep(id, set.attributes)
+			}
 		}
 		if lost || code(err) == flarefsv1.Code_CODE_STALE_GENERATION {
 			path, err := f.Path(ctx, id)
@@ -1065,13 +1067,6 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 		} else {
 			f.resettle(id)
 		}
-		// Attributes set on the file while the Commit ran are the file's, not
-		// the Conflicted copy's.
-		if a := c.TakeAttributes(); a != nil {
-			if _, err := f.setInfoCall(ctx, id, vfs.Info{Attributes: a}); err != nil {
-				f.log.WarnContext(ctx, "can't set the attributes held for a file whose changes went to a Conflicted copy", slog.Uint64("id", id), slog.Any("err", err))
-			}
-		}
 		return base, errConflicted
 	}
 	if committed >= 0 {
@@ -1090,25 +1085,20 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 	}
 	// This Session's own Commit: its other opens of the file go on.
 	f.advanced(id, gen, false, c)
-	// Held while another Commit ran, too late for it, or attributes that the
-	// server may not have applied.
-	left := takeSettings(c)
-	if left.attributes == nil && set.attributes != nil && !*set.applied {
-		left.attributes = set.attributes
-	}
-	if !left.isZero() {
-		if _, err := f.setInfoCall(ctx, id, left.info()); err != nil {
+	// Times held while another Commit ran, too late for it.
+	if times, ok := c.TakeTimes(); ok {
+		if _, err := f.setInfoCall(ctx, id, vfs.Info{Created: timeOf(times.Created), Written: timeOf(times.Written), Changed: timeOf(times.Changed)}); err != nil {
 			return 0, err
 		}
 	}
-	return 0, nil
+	return 0, f.confirmAttributes(ctx, id)
 }
 
 // settings are what a Commit sets besides the content: the times held for it,
 // and the attributes an overwrite left for it, or nil.
 type settings struct {
 	times      work.Times
-	attributes *uint32
+	attributes *work.Attributes
 	// applied is set to true once the server's answer shows it gave the file
 	// the attributes. It may not have: a Commit can wait for a reconnect, and
 	// reach an older server than the one its overwrite was made on.
@@ -1119,26 +1109,12 @@ func settingsOf(st work.State) settings {
 	return settings{times: st.Times, attributes: st.Attributes, applied: new(bool)}
 }
 
-// info is s as a SetInfo takes it.
-func (s settings) info() vfs.Info {
-	return vfs.Info{Attributes: s.attributes, Created: timeOf(s.times.Created), Written: timeOf(s.times.Written), Changed: timeOf(s.times.Changed)}
-}
-
 // answered notes whether e, the file as a Commit's answer has it, has the
-// attributes. The server sets archive with any Commit.
+// attributes.
 func (s settings) answered(e vfs.Entry) {
 	if s.attributes != nil {
-		*s.applied = (e.Attributes^*s.attributes)&settableAttributes&^archive == 0
+		*s.applied = sameAttributes(e.Attributes, s.attributes.Set)
 	}
-}
-
-func (s settings) isZero() bool { return s.times.IsZero() && s.attributes == nil }
-
-// takeSettings returns what c still holds for a Commit though it's clean, as
-// it was held while the last one ran, too late for it.
-func takeSettings(c *work.Copy) settings {
-	times, _ := c.TakeTimes()
-	return settings{times: times, attributes: c.TakeAttributes()}
 }
 
 // takesAttributes reports whether the server applies a Commit's attributes.
@@ -1325,17 +1301,21 @@ func (f *FS) commitOnOwn(ctx context.Context, c *work.Copy, id, handle, base uin
 	}
 	f.log.InfoContext(ctx, "a save whose reply was lost had landed: carrying on from it", slog.Uint64("id", id), slog.Uint64("generation", gen))
 	if size != d.Size || !samePieces(pieces, d.Pieces) {
+		if set.attributes == d.Attributes {
+			// They went with it, and something else may have set the file's
+			// since: FS.commit confirms them instead.
+			set.attributes = nil
+		}
 		e, err := f.commitPieces(ctx, c, id, handle, gen, set, content, size, pieces, nil)
 		return e, gen, err
 	}
-	// Nothing was written since: the save landed. The times and attributes
-	// held now went with it, unless some were held since, so they're set
-	// again, which changes no content.
-	if !set.isZero() {
-		if _, err := f.setInfoCall(ctx, id, set.info()); err != nil {
+	// Nothing was written since: the save landed. The times held now went
+	// with it, unless some were held since, so they're set again, which
+	// changes no content. The attributes are confirmed once this returns.
+	if !st.Times.IsZero() {
+		if _, err := f.setInfoCall(ctx, id, vfs.Info{Created: timeOf(st.Times.Created), Written: timeOf(st.Times.Written), Changed: timeOf(st.Times.Changed)}); err != nil {
 			return vfs.Entry{}, gen, err
 		}
-		*set.applied = true
 	}
 	return vfs.Entry{ID: id, Generation: gen, Size: uint64(size)}, gen, nil
 }
@@ -1358,8 +1338,13 @@ func (f *FS) settleDoubts(ctx context.Context, id, gen uint64, c *work.Copy) (bo
 		f.log.DebugContext(ctx, "checking whether a save whose reply was lost landed", slog.Uint64("id", id), slog.Any("err", err))
 		return false, err
 	}
+	// Not if the file was overwritten again since, or a program set others.
+	held := d.Attributes != nil && c.State().Attributes == d.Attributes
 	if !landed || got != gen || !c.Settle(ctx, got, d) {
 		return false, nil
+	}
+	if held {
+		f.unconfirmed.keep(id, d.Attributes)
 	}
 	// Settled, c may have nothing unsaved left, which kept the file's
 	// extents cached.
@@ -1368,13 +1353,15 @@ func (f *FS) settleDoubts(ctx context.Context, id, gen uint64, c *work.Copy) (bo
 	// Counted once, now the server's Used space has it.
 	f.savedCopy(id, got, uint64(d.Size), c)
 	f.advanced(id, got, false, c)
-	// Times held since its snapshot, and any attributes, with nothing
-	// written since, which no Commit will carry now, as a Commit's are
-	// (FS.commit).
-	if set := takeSettings(c); !set.isZero() {
-		if _, err := f.setInfoCall(ctx, id, set.info()); err != nil {
-			f.log.WarnContext(ctx, "can't set the times or attributes held for a save whose reply was lost", slog.Uint64("id", id), slog.Any("err", err))
+	// Times held since its snapshot, with nothing written since, which no
+	// Commit will carry now, as a Commit's are (FS.commit).
+	if times, ok := c.TakeTimes(); ok {
+		if _, err := f.setInfoCall(ctx, id, vfs.Info{Created: timeOf(times.Created), Written: timeOf(times.Written), Changed: timeOf(times.Changed)}); err != nil {
+			f.log.WarnContext(ctx, "can't set the times held for a save whose reply was lost", slog.Uint64("id", id), slog.Any("err", err))
 		}
+	}
+	if err := f.confirmAttributes(ctx, id); err != nil {
+		f.log.WarnContext(ctx, "can't confirm the attributes of a save whose reply was lost", slog.Uint64("id", id), slog.Any("err", err))
 	}
 	return true, nil
 }
@@ -1450,8 +1437,8 @@ func (f *FS) commitCall(ctx context.Context, c *work.Copy, id, handle, base uint
 		if delta == nil {
 			cm.Extents = extentsOf(pieces)
 		}
-		if f.takesAttributes() {
-			cm.Attributes = set.attributes
+		if set.attributes != nil && f.takesAttributes() {
+			cm.Attributes = &set.attributes.Set
 		}
 		trace.SpanFromContext(ctx).SetAttributes(attribute.Bool("flarefs.delta", delta != nil))
 		return f.callRecording(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Commit{Commit: cm}}, record)
