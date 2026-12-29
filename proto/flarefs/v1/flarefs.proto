@@ -369,6 +369,9 @@ message HelloResult {
   // enforces it whatever the client does. Unspecified from an older server,
   // or one that can't tell just then: the client takes itself for an Editor.
   Role role = 16;
+  // The server applies a Commit's attributes (ADR 0010). A client sends them
+  // only when this is set, as another server would ignore them.
+  bool accepts_commit_attributes = 17;
 }
 
 // What a Principal may do on a Volume (ADR 0053). It can change while a
@@ -747,6 +750,12 @@ message Commit {
   // only when HelloResult.accepts_deltas says the server takes one, as
   // another server would see a Commit of no extents.
   Delta delta = 11;
+  // The attributes of a file the client overwrote or superseded before it
+  // wrote this content (ADR 0010), which replace the file's, as an Open that
+  // overwrites replaces them. Unchanged unless given. Either way
+  // FILE_ATTRIBUTE_ARCHIVE is set. Set only when
+  // HelloResult.accepts_commit_attributes says the server applies them.
+  optional uint32 attributes = 12;
 }
 
 // New content as changes to the extent list of a base Generation: a Commit's

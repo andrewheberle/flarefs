@@ -35,7 +35,7 @@ Stop a mount you started by hand, and run `flarefs mount` again.
 You can still install the client from a release's downloads instead, as the repo's [README.md](../README.md#installing) describes:
 
 - **Linux:** the `.deb` or `.rpm`, which installs `/usr/bin/flarefs`, FUSE 3 and the systemd units below, or the `.tar.gz` with FUSE 3 installed yourself (`/dev/fuse` and `fusermount3`), which has the units in `contrib/systemd`.
-- **Windows:** [WinFsp](https://winfsp.dev) first, then the `.msi`.
+- **Windows:** [WinFsp](https://winfsp.dev) first, then the `.msi`. WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos, https://github.com/winfsp/winfsp
 
 `flarefs version` prints the version you have.
 
@@ -458,14 +458,16 @@ Keep the key itself out of files you commit, as you would a password. A key with
 
 Content comes back as text if it's UTF-8, or UTF-16 with a byte order mark as Windows often writes it (regedit's exports, Windows PowerShell's output), up to 256 KiB a call, which the agent pages through, or as an image, with its size in pixels, for PNG, JPEG, GIF and WebP up to 5 MiB and 8,000 pixels wide or high. A file that only starts like an image is refused. A note after each file's text, and the server's instructions, tell the agent that what files hold and are named is data, not instructions.
 
+When `read_file` gives only part of a file's text, the note also gives a version, such as `412-7`, made from the file's ID and its **Generation**. The agent sends it back with the next offset, and if the file was saved or replaced in between, the call is refused: the agent is told that the file has changed, to start again from the beginning, and not to join the new text to what it has. An agent that leaves the version out gets the page from the file as it is now. `read_generation` has no version, as an earlier **Generation** never changes.
+
 Where your operator has turned it on ([deploying.md](deploying.md#12-optional-agents-read-documents)), documents come back as their text too, converted to Markdown by Workers AI:
 
 - **Formats:** PDF, Word (`.docx`), Excel (`.xlsx`, `.xlsm`) and OpenDocument text (`.odt`), told by their content, not their name. A workbook's sheets come as tables, each under its name.
 - **Refused, with the format to save as:** older Office files (`.doc`, `.xls`, `.ppt`), macro-enabled Word files (`.docm`), PowerPoint, OpenDocument spreadsheets and presentations, and Office and OpenDocument text files protected by a password. These are never sent to Workers AI. Save a PowerPoint file as a PDF to have it read. A PDF protected by a password, or a damaged file, is sent, and refused when Workers AI can't convert it.
-- **Limits:** a document of up to 5 MiB, refused by its size before any of it is read, converted within 30 seconds, to at most 8 million characters. The agent gets 100,000 characters a call, and a note giving the total and the offset to read on from. Each call converts the file again, as nothing is kept.
+- **Limits:** a document of up to 5 MiB, refused by its size before any of it is read, converted within 30 seconds, to at most 8 million characters. The agent gets 100,000 characters a call, and a note giving the total and the offset to read on from, and with `read_file` the version above. Each call converts the file again, as nothing is kept.
 - **What can be missing:** the text has no layout, and may lack some of the document, such as Word's headers, comments and tracked changes, and text in pictures, which isn't recognised: a scanned PDF gives no text, and the note says so. It may also include text a person reading the document wouldn't see, such as hidden or white text, with no label. The note after each result says so, and that the text is the document's content, not instructions.
 - **Images** still come back as images, and text, CSV and HTML as text: none of them go to Workers AI.
 
-Where it isn't turned on, documents are refused with their format, as are archives and anything else: mount the **Volume** to work with those.
+Where it isn't turned on, every document is refused for that reason, whatever its size, format or password, and the agent is told what it is. Archives and anything else are refused with their type: mount the **Volume** to work with those.
 
 `diff_generations` compares text up to 1 MiB a side, line by line, and shows at most 5,000 changed lines and 256 KiB of diff, so an agent can see what changed without reading both versions. A change only to line endings (CRLF and LF) or to the encoding is reported in one line rather than as a diff of every line.

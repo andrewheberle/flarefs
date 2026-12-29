@@ -1,5 +1,5 @@
 /**
- * Reads the names of the streams in a compound file, the container of the
+ * Reads the names of the top-level streams in a compound file, the container of the
  * older Office formats (.doc, .xls, .ppt), and of new ones protected by a
  * password. Only the directory is read: never a stream's content.
  */
@@ -10,8 +10,23 @@ const END_OF_CHAIN = 0xfffffffe;
 /** The most directory sectors followed, far more than an Office file has. */
 const MAX_DIRECTORY_SECTORS = 4096;
 
+/** An entry of the directory that names no other. */
+const NO_ENTRY = 0xffffffff;
+/** The type of an entry that's a stream, rather than a storage, which holds entries of its own. */
+const STREAM = 2;
+
+/** An entry of the directory. Those of one storage are a binary tree, which `child` of the storage's own entry leads to. */
+interface DirectoryEntry {
+  readonly name: string;
+  readonly type: number;
+  readonly left: number;
+  readonly right: number;
+  readonly child: number;
+}
+
 /**
- * The names of the entries in `bytes`' directory, a whole compound file.
+ * The names of the streams at the top level of `bytes`, a whole compound
+ * file: not those of a document embedded in it, which are in a storage.
  *
  * @returns the names, or `null` if the file is too damaged to read them.
  */
@@ -55,7 +70,8 @@ export function compoundStreams(bytes: Uint8Array): string[] | null {
     }
     return view.getUint32(sectorAt(fat) + (sector % per) * 4, true);
   };
-  const names: string[] = [];
+  // By their place in the directory, with `null` for one that isn't used.
+  const entries: (DirectoryEntry | null)[] = [];
   let sector = view.getUint32(0x30, true);
   for (let hops = 0; sector !== END_OF_CHAIN; hops++) {
     if (sector >= sectors || hops >= MAX_DIRECTORY_SECTORS) {
@@ -64,21 +80,50 @@ export function compoundStreams(bytes: Uint8Array): string[] | null {
     const at = sectorAt(sector);
     for (let entry = at; entry + 128 <= at + sectorSize; entry += 128) {
       const length = view.getUint16(entry + 0x40, true);
-      const type = bytes[entry + 0x42];
+      const type = bytes[entry + 0x42] ?? 0;
       if (type === 0 || length < 2 || length > 64) {
+        entries.push(null);
         continue;
       }
       let name = "";
       for (let i = 0; i < length / 2 - 1; i++) {
         name += String.fromCharCode(view.getUint16(entry + i * 2, true));
       }
-      names.push(name);
+      entries.push({
+        name,
+        type,
+        left: view.getUint32(entry + 0x44, true),
+        right: view.getUint32(entry + 0x48, true),
+        child: view.getUint32(entry + 0x4c, true),
+      });
     }
     const following = next(sector);
     if (following === null) {
       return null;
     }
     sector = following;
+  }
+  return topLevelStreams(entries);
+}
+
+/** The names of the streams in the root storage, the first of `entries`, or `null` if the entries' links are damaged. */
+function topLevelStreams(entries: readonly (DirectoryEntry | null)[]): string[] | null {
+  const names: string[] = [];
+  const seen = new Set<number>();
+  const waiting = [entries[0]?.child ?? NO_ENTRY];
+  for (let index = waiting.pop(); index !== undefined; index = waiting.pop()) {
+    if (index === NO_ENTRY) {
+      continue;
+    }
+    const entry = entries[index];
+    if (entry === undefined || entry === null || seen.has(index)) {
+      return null;
+    }
+    seen.add(index);
+    if (entry.type === STREAM) {
+      names.push(entry.name);
+    }
+    waiting.push(entry.left, entry.right);
   }
   return names;
 }

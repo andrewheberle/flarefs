@@ -63,6 +63,41 @@ func TestPath(t *testing.T) {
 	}
 }
 
+// TestPathWith checks that PathWith makes its calls with the function it's
+// given, fails as that does, and lists a folder again if a push came after the
+// listing was read, which may predate it.
+func TestPathWith(t *testing.T) {
+	v := newFakeVolume()
+	c := New(v)
+	if _, err := c.Lookup(t.Context(), 1, "Docs"); err != nil {
+		t.Fatal(err)
+	}
+	rename := func(name string) {
+		v.set(1, &flarefsv1.Entry{Id: 2, Parent: 1, Name: name, Kind: flarefsv1.Kind_KIND_FOLDER})
+		c.Apply(change(flarefsv1.ChangeKind_CHANGE_KIND_RENAMED_TO, 2, 1))
+	}
+	rename("Papers")
+	before := v.callCount()
+	refused := errors.New("the connection is down")
+	if _, err := c.PathWith(t.Context(), 2, func(context.Context, *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
+		return nil, refused
+	}); !errors.Is(err, refused) || v.callCount() != before {
+		t.Errorf("err = %v after %d other calls, want %v after none", err, v.callCount()-before, refused)
+	}
+	calls := 0
+	got, err := c.PathWith(t.Context(), 2, func(ctx context.Context, m *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
+		calls++
+		reply, err := v.Call(ctx, m)
+		if calls == 1 {
+			rename("Archive")
+		}
+		return reply, err
+	})
+	if err != nil || !slices.Equal(got, []string{"Archive"}) || calls != 2 {
+		t.Errorf("PathWith = %q, %v after %d calls, want Archive after 2", got, err, calls)
+	}
+}
+
 func TestOwnChanges(t *testing.T) {
 	file := func(id, parent uint64, name string) vfs.Entry {
 		return vfs.Entry{ID: id, Parent: parent, Name: name}

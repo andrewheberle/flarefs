@@ -453,6 +453,8 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 		// Beside the chunk cache, as what both say is about this Volume.
 		IncarnationFile: filepath.Join(cfg.cacheDir, "volumes", cfg.volume, "incarnation"),
 		ListingsFile:    filepath.Join(cfg.cacheDir, "volumes", cfg.volume, "listings"),
+
+		AcceptsCommitAttributes: caller.acceptsCommitAttributes, // as HoldsCommits
 	})
 	defer fsys.Close()
 	m.WatchWork(fsys.WorkingCopies)
@@ -807,6 +809,13 @@ func (l *lazyCaller) holdsCommits() bool {
 func (l *lazyCaller) acceptsDeltas() bool {
 	s := l.s.Load()
 	return s != nil && s.Info().AcceptsDeltas
+}
+
+// acceptsCommitAttributes reports whether the Session's server applies a
+// Commit's attributes: not before the Session is open.
+func (l *lazyCaller) acceptsCommitAttributes() bool {
+	s := l.s.Load()
+	return s != nil && s.Info().AcceptsCommitAttributes
 }
 
 func (l *lazyCaller) Send(ctx context.Context, msg *flarefsv1.ClientMessage) (func(context.Context) (*flarefsv1.Reply, error), error) {
