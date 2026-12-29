@@ -749,6 +749,8 @@ Register-ScheduledTask -TaskName 'FlareFS backup builds' -Action $action -Trigge
 
 `-ExecutionTimeLimit 0` matters: by default a task is stopped after 3 days. The exit status is the task's `LastTaskResult`, from `Get-ScheduledTaskInfo 'FlareFS backup builds'`. The task keeps no log, so to see why one failed, run the same command by hand, as administrator.
 
+The Windows client uses WinFsp. WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos, https://github.com/winfsp/winfsp
+
 ## Upgrading from older versions
 
 What a deployment does before it deploys a release newer than the one it runs, oldest first.

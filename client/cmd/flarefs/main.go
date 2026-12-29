@@ -19,6 +19,7 @@ import (
 	"github.com/andrewheberle/flarefs/client/internal/volume"
 	"github.com/andrewheberle/simplecommand"
 	"github.com/bep/simplecobra"
+	"github.com/spf13/cobra"
 )
 
 func main() {
@@ -100,11 +101,33 @@ type chunkClient interface {
 	data.Uploader
 }
 
+// rootCommand is flarefs itself, which holds the other commands.
+type rootCommand struct {
+	*simplecommand.Command
+}
+
+// Init has flarefs --help end with WinFsp's notice on Windows.
+func (c *rootCommand) Init(cd *simplecobra.Commandeer) error {
+	if err := c.Command.Init(cd); err != nil {
+		return err
+	}
+	root := cd.CobraCommand
+	help := root.HelpFunc()
+	// The other commands inherit this, so it checks which one it's for.
+	root.SetHelpFunc(func(cmd *cobra.Command, args []string) {
+		help(cmd, args)
+		if cmd == root {
+			_ = printNotice(cmd.OutOrStdout(), "\n")
+		}
+	})
+	return nil
+}
+
 // run builds the command tree and executes it with args.
 func run(ctx context.Context, args []string, env environment) error {
-	root := simplecommand.New("flarefs", "Mounts a FlareFS Volume",
+	root := &rootCommand{Command: simplecommand.New("flarefs", "Mounts a FlareFS Volume",
 		simplecommand.WithSubCommands(newLoginCommand(env), newLogoutCommand(env), newMountCommand(env), newHistoryCommand(env), newHoldersCommand(env), newBackupCommand(env), newRestoreCommand(env), newRepairCommand(env), newVersionCommand(env)),
-	)
+	)}
 	x, err := simplecobra.New(root)
 	if err != nil {
 		return fmt.Errorf("building the commands: %w", err)
