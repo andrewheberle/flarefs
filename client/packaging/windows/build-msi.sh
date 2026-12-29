@@ -35,6 +35,7 @@ wixl --arch x64 \
 	-D Version="$version" \
 	-D Exe="$exe" \
 	-D License="$here/../../../LICENSE" \
+	-D Notice="$here/NOTICE.txt" \
 	-o "$output" \
 	"$here/flarefs.wxs"
 echo "built $output"

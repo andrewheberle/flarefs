@@ -35,7 +35,7 @@ Stop a mount you started by hand, and run `flarefs mount` again.
 You can still install the client from a release's downloads instead, as the repo's [README.md](../README.md#installing) describes:
 
 - **Linux:** the `.deb` or `.rpm`, which installs `/usr/bin/flarefs`, FUSE 3 and the systemd units below, or the `.tar.gz` with FUSE 3 installed yourself (`/dev/fuse` and `fusermount3`), which has the units in `contrib/systemd`.
-- **Windows:** [WinFsp](https://winfsp.dev) first, then the `.msi`.
+- **Windows:** [WinFsp](https://winfsp.dev) first, then the `.msi`. WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos, https://github.com/winfsp/winfsp
 
 `flarefs version` prints the version you have.
 

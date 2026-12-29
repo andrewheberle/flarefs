@@ -7,6 +7,7 @@
     Version - the ProductVersion, major.minor.patch
     Exe     - the path of the amd64 flarefs.exe
     License - the path of the repo's LICENSE
+    Notice  - the path of NOTICE.txt, which has WinFsp's copyright notice
 
   msi_test.go checks the GUIDs and the exe's DefaultVersion.
 -->
@@ -68,6 +69,10 @@
             <File Id="License" Name="LICENSE.txt" Source="$(var.License)" KeyPath="yes"/>
           </Component>
 
+          <Component Id="C.Notice" Guid="f18f325e-1a2b-4dce-aa75-7d7b793f976c">
+            <File Id="Notice" Name="NOTICE.txt" Source="$(var.Notice)" KeyPath="yes"/>
+          </Component>
+
           <!--
             flarefs.exe on the machine's PATH, for flarefs login. wixl 0.106
             reverses Permanent: it gives "yes" the Environment table's "-"
@@ -113,6 +118,7 @@
     <Feature Id="DefaultFeature" Level="1">
       <ComponentRef Id="C.Executable"/>
       <ComponentRef Id="C.License"/>
+      <ComponentRef Id="C.Notice"/>
       <ComponentRef Id="C.Path"/>
       <ComponentRef Id="C.Launcher"/>
     </Feature>

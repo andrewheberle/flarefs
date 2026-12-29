@@ -3,7 +3,7 @@
 #
 # With -WithoutWinFsp, it checks the MSI refuses to install while WinFsp is
 # missing. Otherwise, with WinFsp installed, it installs the MSI and checks
-# the exe, PATH and the WinFsp Launcher class, then uninstalls it and checks
+# the exe, WinFsp's notice, PATH and the WinFsp Launcher class, then uninstalls it and checks
 # nothing is left. Given -PreviousMsi, it then installs that, upgrades it to
 # the MSI, checks the result, and uninstalls again.
 #
@@ -34,6 +34,11 @@ $exe = Join-Path $installDir 'flarefs.exe'
 $launcherKey = 'HKLM:\SOFTWARE\WOW6432Node\WinFsp\Services\flarefs'
 $productKey = 'HKLM:\SOFTWARE\Andrew Heberle\FlareFS'
 $winfspKey = 'HKLM:\SOFTWARE\WOW6432Node\WinFsp'
+# what NOTICE.txt holds, and flarefs version and --help end with
+$winfspNotice = @(
+    'WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos'
+    'https://github.com/winfsp/winfsp'
+)
 # msiexec's verbose logs, which CI uploads when a test fails
 $logDir = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { $env:TEMP }
 
@@ -94,11 +99,23 @@ function Get-FlareFSInstalls {
 function Assert-Installed([string]$WantVersion) {
     Assert-True (Test-Path -LiteralPath $exe -PathType Leaf) "flarefs.exe installed in $installDir"
     Assert-True (Test-Path -LiteralPath (Join-Path $installDir 'LICENSE.txt') -PathType Leaf) 'LICENSE.txt installed'
+    $noticeFile = Join-Path $installDir 'NOTICE.txt'
+    Assert-True (Test-Path -LiteralPath $noticeFile -PathType Leaf) 'NOTICE.txt installed'
+    $notice = @(Get-Content -LiteralPath $noticeFile)
+    Assert-True (($notice -join "`n") -ceq ($winfspNotice -join "`n")) "NOTICE.txt has WinFsp's notice"
 
     $fileVersion = (Get-Item -LiteralPath $exe).VersionInfo.FileVersionRaw.ToString()
     Assert-True ($fileVersion -eq "$WantVersion.0") "flarefs.exe has file version $WantVersion.0 (got $fileVersion)"
-    & $exe version
+
+    $printed = @(& $exe version)
     Assert-True ($LASTEXITCODE -eq 0) 'flarefs.exe version runs'
+    Write-Output '-- flarefs version' $printed '--'
+    Assert-True ($printed.Count -eq 3 -and $printed[0].Contains($WantVersion)) 'flarefs version prints the version on its first line'
+    Assert-True (($printed[1..2] -join "`n") -ceq ($winfspNotice -join "`n")) "flarefs version ends with WinFsp's notice"
+    $printed = @(& $exe --help)
+    Assert-True ($LASTEXITCODE -eq 0) 'flarefs.exe --help runs'
+    Write-Output '-- flarefs --help' $printed '--'
+    Assert-True (($printed[-2..-1] -join "`n") -ceq ($winfspNotice -join "`n")) "flarefs --help ends with WinFsp's notice"
 
     $installs = @(Get-FlareFSInstalls)
     Assert-True ($installs.Count -eq 1) "one FlareFS install registered (got $($installs.Count))"

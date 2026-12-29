@@ -14,6 +14,11 @@ import (
 type wix struct {
 	Product struct {
 		Directories []directory `xml:"Directory"`
+		Features    []struct {
+			Components []struct {
+				ID string `xml:"Id,attr"`
+			} `xml:"ComponentRef"`
+		} `xml:"Feature"`
 	} `xml:"Product"`
 }
 
@@ -29,6 +34,7 @@ type component struct {
 	Files []struct {
 		ID             string `xml:"Id,attr"`
 		Name           string `xml:"Name,attr"`
+		Source         string `xml:"Source,attr"`
 		DefaultVersion string `xml:"DefaultVersion,attr"`
 	} `xml:"File"`
 	Registry []struct {
@@ -48,7 +54,7 @@ func components(dirs []directory) []component {
 	return all
 }
 
-func readWix(t *testing.T) ([]byte, []component) {
+func parseWix(t *testing.T) ([]byte, wix) {
 	t.Helper()
 	data, err := os.ReadFile("flarefs.wxs")
 	if err != nil {
@@ -58,6 +64,12 @@ func readWix(t *testing.T) ([]byte, []component) {
 	if err := xml.Unmarshal(data, &w); err != nil {
 		t.Fatalf("parsing flarefs.wxs: %v", err)
 	}
+	return data, w
+}
+
+func readWix(t *testing.T) ([]byte, []component) {
+	t.Helper()
+	data, w := parseWix(t)
 	comps := components(w.Product.Directories)
 	if len(comps) == 0 {
 		t.Fatal("no components in flarefs.wxs")
@@ -117,6 +129,45 @@ func TestExecutableVersion(t *testing.T) {
 	}
 	if exes == 0 {
 		t.Fatal("no exe in flarefs.wxs")
+	}
+}
+
+// TestNotice checks that the MSI and the Windows zip hold NOTICE.txt, which
+// has WinFsp's copyright notice. The client's tests check its text.
+func TestNotice(t *testing.T) {
+	_, w := parseWix(t)
+	id := ""
+	for _, c := range components(w.Product.Directories) {
+		for _, f := range c.Files {
+			if f.Name == "NOTICE.txt" && f.Source == "$(var.Notice)" {
+				id = c.ID
+			}
+		}
+	}
+	if id == "" {
+		t.Fatal("no component in flarefs.wxs installs NOTICE.txt")
+	}
+	installed := false
+	for _, f := range w.Product.Features {
+		for _, c := range f.Components {
+			installed = installed || c.ID == id
+		}
+	}
+	if !installed {
+		t.Errorf("no feature in flarefs.wxs has the component %s", id)
+	}
+
+	for name, want := range map[string]string{
+		"build-msi.sh":           `-D Notice="$here/NOTICE.txt"`,
+		"../../.goreleaser.yaml": `{{ if eq .Os "windows" }}packaging/windows/NOTICE.txt{{ end }}`,
+	} {
+		text, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(text), want) {
+			t.Errorf("%s doesn't have %s", name, want)
+		}
 	}
 }
 
