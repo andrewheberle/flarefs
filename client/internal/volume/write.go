@@ -979,9 +979,10 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 	// be current once its changes are saved elsewhere.
 	counted := f.work.Current(id) == c
 	committed := int64(-1)
-	var gen uint64     // the Generation the Commit made
-	var unsent *uint32 // the attributes the Commit couldn't carry
+	var gen uint64   // the Generation the Commit made
+	var set settings // what the Commit sets, zero if there was none to make
 	err = c.Commit(ctx, f.obs, func(content io.ReaderAt, size int64, pieces []work.Piece, st work.State) (uint64, error) {
+		set = settingsOf(st)
 		// The Generation this snapshot is based on, which a conflict is
 		// refused on top of.
 		base = st.Generation
@@ -991,9 +992,9 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 		var e vfs.Entry
 		var err error
 		if !lost {
-			e, err = f.commitPieces(ctx, c, id, handle, st.Generation, settingsOf(st), content, size, pieces, nil)
+			e, err = f.commitPieces(ctx, c, id, handle, st.Generation, set, content, size, pieces, nil)
 			if code(err) == flarefsv1.Code_CODE_STALE_GENERATION && len(st.Doubts) > 0 {
-				e, base, err = f.commitOnOwn(ctx, c, id, handle, base, err, st, content, size, pieces)
+				e, base, err = f.commitOnOwn(ctx, c, id, handle, base, err, st, set, content, size, pieces)
 			}
 		}
 		if code(err) == flarefsv1.Code_CODE_NO_SPACE {
@@ -1008,9 +1009,6 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 			// Settled as soon as the server has it, so the Usage push
 			// that follows counts it once (ADR 0037).
 			committed, gen = size, e.Generation
-			if !f.takesAttributes() {
-				unsent = st.Attributes
-			}
 			f.savedCopy(id, gen, uint64(size), c)
 		}
 		if lost || code(err) == flarefsv1.Code_CODE_STALE_GENERATION {
@@ -1085,15 +1083,14 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 	}
 	// This Session's own Commit: its other opens of the file go on.
 	f.advanced(id, gen, false, c)
-	// Held while another Commit ran, too late for it, or attributes that a
-	// server which doesn't apply a Commit's was sent none of: an older one,
-	// reached by a reconnect since the overwrite.
-	set := takeSettings(c)
-	if set.attributes == nil {
-		set.attributes = unsent
+	// Held while another Commit ran, too late for it, or attributes the
+	// Commit went without.
+	left := takeSettings(c)
+	if left.attributes == nil && set.without != nil && *set.without {
+		left.attributes = set.attributes
 	}
-	if !set.isZero() {
-		if _, err := f.setInfoCall(ctx, id, set.info()); err != nil {
+	if !left.isZero() {
+		if _, err := f.setInfoCall(ctx, id, left.info()); err != nil {
 			return 0, err
 		}
 	}
@@ -1105,10 +1102,14 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 type settings struct {
 	times      work.Times
 	attributes *uint32
+	// without is set to true if a Commit is sent without the attributes, to
+	// a server that doesn't apply them: an older one, reached by a reconnect
+	// since the overwrite.
+	without *bool
 }
 
 func settingsOf(st work.State) settings {
-	return settings{times: st.Times, attributes: st.Attributes}
+	return settings{times: st.Times, attributes: st.Attributes, without: new(bool)}
 }
 
 // info is s as a SetInfo takes it.
@@ -1299,7 +1300,7 @@ func (f *FS) landed(ctx context.Context, c *work.Copy, id uint64, sent []work.Do
 // committed on top of it, or if it's that content, is saved already. It
 // returns the base the content went on, or base and refused, the refusal,
 // if none landed: another Session changed the file.
-func (f *FS) commitOnOwn(ctx context.Context, c *work.Copy, id, handle, base uint64, refused error, st work.State, content io.ReaderAt, size int64, pieces []work.Piece) (vfs.Entry, uint64, error) {
+func (f *FS) commitOnOwn(ctx context.Context, c *work.Copy, id, handle, base uint64, refused error, st work.State, set settings, content io.ReaderAt, size int64, pieces []work.Piece) (vfs.Entry, uint64, error) {
 	gen, d, landed, err := f.landed(ctx, c, id, st.Doubts)
 	if err != nil {
 		return vfs.Entry{}, base, err
@@ -1309,13 +1310,13 @@ func (f *FS) commitOnOwn(ctx context.Context, c *work.Copy, id, handle, base uin
 	}
 	f.log.InfoContext(ctx, "a save whose reply was lost had landed: carrying on from it", slog.Uint64("id", id), slog.Uint64("generation", gen))
 	if size != d.Size || !samePieces(pieces, d.Pieces) {
-		e, err := f.commitPieces(ctx, c, id, handle, gen, settingsOf(st), content, size, pieces, nil)
+		e, err := f.commitPieces(ctx, c, id, handle, gen, set, content, size, pieces, nil)
 		return e, gen, err
 	}
 	// Nothing was written since: the save landed. The times and attributes
 	// held now went with it, unless some were held since, so they're set
 	// again, which changes no content.
-	if set := settingsOf(st); !set.isZero() {
+	if !set.isZero() {
 		if _, err := f.setInfoCall(ctx, id, set.info()); err != nil {
 			return vfs.Entry{}, gen, err
 		}
@@ -1351,8 +1352,9 @@ func (f *FS) settleDoubts(ctx context.Context, id, gen uint64, c *work.Copy) (bo
 	// Counted once, now the server's Used space has it.
 	f.savedCopy(id, got, uint64(d.Size), c)
 	f.advanced(id, got, false, c)
-	// Times and attributes held since its snapshot, with nothing written
-	// since, which no Commit will carry now, as a Commit's are (FS.commit).
+	// Times held since its snapshot, and any attributes, with nothing
+	// written since, which no Commit will carry now, as a Commit's are
+	// (FS.commit).
 	if set := takeSettings(c); !set.isZero() {
 		if _, err := f.setInfoCall(ctx, id, set.info()); err != nil {
 			f.log.WarnContext(ctx, "can't set the times or attributes held for a save whose reply was lost", slog.Uint64("id", id), slog.Any("err", err))
@@ -1434,6 +1436,8 @@ func (f *FS) commitCall(ctx context.Context, c *work.Copy, id, handle, base uint
 		}
 		if f.takesAttributes() {
 			cm.Attributes = set.attributes
+		} else if set.attributes != nil {
+			*set.without = true
 		}
 		trace.SpanFromContext(ctx).SetAttributes(attribute.Bool("flarefs.delta", delta != nil))
 		return f.callRecording(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Commit{Commit: cm}}, record)

@@ -101,9 +101,8 @@ type Doubt struct {
 	Size   int64
 	Pieces []Piece
 	// writes, early, holds and replaced are the Copy's counts at its
-	// snapshot, and attributes those it sent.
+	// snapshot.
 	writes, early, holds, replaced uint64
-	attributes                     *uint32
 }
 
 // InDoubtError is the error a Commit's function returns, wrapping its
@@ -1214,6 +1213,8 @@ func (c *Copy) setDoubtsLocked(doubts []Doubt) {
 // snapshot, and no Commit is in doubt. It reports false, changing nothing,
 // if d is no longer in doubt, or the content was replaced since. The caller
 // moves the opens that share the Copy on to gen (Advance), before or after.
+// Attributes held stay held, as the Commit may have gone to a server that
+// doesn't apply them: the next Commit takes them, or TakeAttributes.
 func (c *Copy) Settle(ctx context.Context, gen uint64, d Doubt) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1226,7 +1227,6 @@ func (c *Copy) Settle(ctx context.Context, gen uint64, d Doubt) bool {
 	c.setDoubtsLocked(nil)
 	c.state.Beside = nil
 	c.state.Generation = gen
-	c.sentAttributesLocked(d.attributes)
 	if c.writes == d.writes {
 		c.state.Dirty = false
 		if c.holds == d.holds {
@@ -1813,7 +1813,6 @@ func (c *Copy) Commit(ctx context.Context, obs Observer, commit func(content io.
 		c.setDoubtsLocked(append(slices.Clone(c.state.Doubts), Doubt{
 			Base: doubt.Base, Size: snap.size, Pieces: pieces,
 			writes: snap.writes, early: snap.early, holds: snap.holds, replaced: snap.replaced,
-			attributes: snap.st.Attributes,
 		}))
 		return err
 	case errors.Is(err, ErrSavedElsewhere):

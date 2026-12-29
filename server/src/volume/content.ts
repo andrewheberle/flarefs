@@ -666,7 +666,7 @@ export function restore(sql: SqlStorage, request: RestoreRequest, now: bigint): 
     size: kept.size,
     createdNs: kept.createdNs,
     writtenNs: kept.writtenNs,
-    ...(fresh && kept.attributes !== null ? { restoredAttributes: kept.attributes } : {}),
+    ...(fresh && kept.attributes !== null ? { attributes: kept.attributes, mask: RESTORED_ATTRIBUTES } : {}),
   };
   const restored = supersede(sql, entry, content, now, (generation) => {
     copyExtents(sql, request.fromId, request.fromGeneration, entry.id, generation);
@@ -831,14 +831,13 @@ function requireChunks(sql: SqlStorage, extents: readonly Extent[]): void {
  * Generation's, and the file's size, times, archive attribute and the
  * Session's Principal, Device and machine follow, with `now` as when it
  * became the file's content. So do the file's attributes if `content` gives
- * them, or only its {@link RESTORED_ATTRIBUTES} if it gives those of a
- * Generation restored.
+ * them: all of {@link SETTABLE_ATTRIBUTES}, or only those in `mask`.
  */
 function supersede(
   sql: SqlStorage,
   entry: Entry,
   content: Pick<CommitRequest, "session" | "size" | "writtenNs" | "changedNs" | "createdNs" | "attributes"> & {
-    readonly restoredAttributes?: number;
+    readonly mask?: number;
   },
   now: bigint,
   store: (generation: number) => void,
@@ -847,13 +846,8 @@ function supersede(
   capture(sql, entry.id, now);
   store(generation);
   addUsed(sql, content.size - entry.size);
-  const { attributes, restoredAttributes } = content;
-  let replaced = 0;
-  if (attributes !== undefined) {
-    replaced = SETTABLE_ATTRIBUTES;
-  } else if (restoredAttributes !== undefined) {
-    replaced = RESTORED_ATTRIBUTES;
-  }
+  const { attributes, mask = SETTABLE_ATTRIBUTES } = content;
+  const replaced = attributes === undefined ? 0 : mask;
   sql.exec(
     `UPDATE inodes SET size = ?, generation = ?, win_attrs = (win_attrs & ~?) | ? | ?,
        ${MADE_BY},
@@ -862,7 +856,7 @@ function supersede(
     content.size,
     generation,
     replaced,
-    (attributes ?? restoredAttributes ?? 0) & replaced,
+    (attributes ?? 0) & replaced,
     ARCHIVE,
     content.session,
     now.toString(),

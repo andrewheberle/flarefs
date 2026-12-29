@@ -1254,3 +1254,60 @@ func TestCommitInDoubtAtCleanup(t *testing.T) {
 		})
 	}
 }
+
+// TestOverwriteWhoseOlderServerIsOutOfTouch checks that an overwrite's
+// attributes aren't taken for saved when the Commit went to an older server,
+// whose reply was lost: found to have landed by the next open, or at once
+// after a reconnect to a newer server.
+func TestOverwriteWhoseOlderServerIsOutOfTouch(t *testing.T) {
+	const hidden = 0x2
+	overwritten := func(t *testing.T) (*server, *FS, vfs.Handle) {
+		t.Helper()
+		s := newServer()
+		fsys := newWriteFS(t, s, t.TempDir())
+		_, h := mustOpen(t, fsys, classicWrite)
+		if _, err := h.Overwrite(t.Context(), false, hidden); err != nil {
+			t.Fatal(err)
+		}
+		mustWrite(t, h, "new", 0)
+		return s, fsys, h
+	}
+	check := func(t *testing.T, s *server) {
+		t.Helper()
+		if got, gen := s.content(3); got != "new" || gen != 2 || s.attributesOf(3) != hidden|archive {
+			t.Errorf("the server has %q at Generation %d, attributes %#x", got, gen, s.attributesOf(3))
+		}
+	}
+	t.Run("settled by an open", func(t *testing.T) {
+		s, fsys, h := overwritten(t)
+		s.mu.Lock()
+		s.ignoreAttributes = true
+		s.mu.Unlock()
+		losing(fsys, s, lose{"commit", true, nil}, lose{"get_extents", false, errPastReconnect})
+		if err := h.Flush(t.Context()); err == nil {
+			t.Fatal("the save succeeded, though its reply was lost")
+		}
+		// As the change notification of the Commit has it.
+		e, err := fsys.Cache.GetInfo(t.Context(), 3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := fsys.settleDoubts(t.Context(), 3, 2, h.(*handle).copy); !ok || err != nil {
+			t.Fatalf("settleDoubts = %t, %v, with the file at %+v", ok, err, e)
+		}
+		if err := h.Cleanup(t.Context(), false); err != nil {
+			t.Fatal(err)
+		}
+		check(t, s)
+	})
+	t.Run("after a reconnect to a newer server", func(t *testing.T) {
+		s, fsys, h := overwritten(t)
+		asked := 0
+		fsys.acceptsAttributes = func() bool { asked++; return asked > 1 }
+		losing(fsys, s, lose{"commit", true, nil})
+		if err := h.Cleanup(t.Context(), false); err != nil {
+			t.Fatal(err)
+		}
+		check(t, s)
+	})
+}
