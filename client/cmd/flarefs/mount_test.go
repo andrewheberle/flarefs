@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -30,6 +31,7 @@ import (
 	"github.com/andrewheberle/flarefs/client/internal/otlptest"
 	"github.com/andrewheberle/flarefs/client/internal/session"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
+	"github.com/andrewheberle/flarefs/client/internal/vfs"
 	"github.com/andrewheberle/flarefs/client/internal/volume"
 	"github.com/andrewheberle/iecbyte"
 	"google.golang.org/protobuf/proto"
@@ -140,6 +142,9 @@ type helloDialer struct {
 	since atomic.Value
 	// resume is the Session the last Hello offered to resume, or "".
 	resume atomic.Value
+	// file, if set, is the content of the one file in the Volume's root, as
+	// one chunk, which listings and reads are answered with.
+	file string
 }
 
 func (d *helloDialer) Dial(context.Context) (session.Transport, error) {
@@ -191,6 +196,14 @@ func (t *helloTransport) Write(_ context.Context, b []byte) error {
 		t.d.since.Store(since)
 		t.d.resume.Store(h.GetResume().GetSession())
 	}
+	if reply := t.d.answerFile(&m); reply != nil {
+		b, err := proto.Marshal(&flarefsv1.ServerMessage{Kind: &flarefsv1.ServerMessage_Reply{Reply: reply}})
+		if err != nil {
+			return err
+		}
+		t.replies <- b
+		return nil
+	}
 	result := &flarefsv1.HelloResult{Session: "s1", VolumeLabel: "Home", ResumeSecret: []byte("secret"), DeviceSettings: t.d.settings, Seq: t.d.seq}
 	if i, ok := t.d.incarnation.Load().(string); ok {
 		result.Incarnation = []byte(i)
@@ -207,6 +220,27 @@ func (t *helloTransport) Write(_ context.Context, b []byte) error {
 	}
 	t.replies <- reply
 	return nil
+}
+
+// answerFile answers a listing or a read of the Volume's one file, and
+// returns nil for any other message, or if there's no file.
+func (d *helloDialer) answerFile(m *flarefsv1.ClientMessage) *flarefsv1.Reply {
+	if d.file == "" {
+		return nil
+	}
+	switch m.GetCall().(type) {
+	case *flarefsv1.ClientMessage_ReadDir:
+		return &flarefsv1.Reply{Id: m.GetId(), Result: &flarefsv1.Reply_ReadDir{ReadDir: &flarefsv1.ReadDirResult{Entries: []*flarefsv1.Entry{
+			{Id: 2, Parent: vfs.RootID, Name: "a.txt", Kind: flarefsv1.Kind_KIND_FILE, Size: uint64(len(d.file)), Generation: 1},
+		}}}}
+	case *flarefsv1.ClientMessage_GetExtents:
+		hash := sha256.Sum256([]byte(d.file))
+		return &flarefsv1.Reply{Id: m.GetId(), Result: &flarefsv1.Reply_GetExtents{GetExtents: &flarefsv1.GetExtentsResult{
+			Generation: 1, Size: uint64(len(d.file)), Extents: []*flarefsv1.Extent{{Sha256: hash[:], Length: uint32(len(d.file))}},
+		}}}
+	default:
+		return nil
+	}
 }
 
 // isClosed is whether Close has been called.
