@@ -425,8 +425,10 @@ function deflateSync(bytes: Uint8Array): Uint8Array {
  * An old-format Office file, or a password-protected new one, as a compound
  * file of 512-byte sectors holding one stream named `stream`, such as
  * "WordDocument", "Workbook", "PowerPoint Document" or "EncryptedPackage".
+ * With `embedded`, a storage beside it holds a stream of that name, as a
+ * document embedded in the file is held.
  */
-export function compoundFile(stream: string): Uint8Array<ArrayBuffer> {
+export function compoundFile(stream: string, embedded?: string): Uint8Array<ArrayBuffer> {
   const sector = 512;
   // The header, then sector 0, the FAT; sector 1, the directory; and
   // sector 2, the stream's data.
@@ -468,6 +470,13 @@ export function compoundFile(stream: string): Uint8Array<ArrayBuffer> {
   };
   entry(0, "Root Entry", 5, 1, 0xfffffffe, 0);
   entry(1, stream, 2, 0xffffffff, 2, sector);
+  if (embedded !== undefined) {
+    // The root's child is the storage, and the stream is its right sibling.
+    entry(0, "Root Entry", 5, 2, 0xfffffffe, 0);
+    entry(2, "MBD0001", 1, 3, 0, 0);
+    v.setUint32(sector * 2 + 2 * 128 + 0x48, 1, true);
+    entry(3, embedded, 2, 0xffffffff, 2, sector);
+  }
   return out;
 }
 

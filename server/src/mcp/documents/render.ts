@@ -120,37 +120,81 @@ function row(cells: readonly string[]): string {
   return `|${cells.map((c) => (c === "" ? " " : ` ${c} `)).join("|")}|`;
 }
 
+/** How deep brackets are paired in a picture. Past it the outermost is taken for a lone one, so that a hostile text can't fill the memory. */
+const MAX_NESTING = 32;
+
 /**
  * Finds the pictures in `markdown`, `![alt](src)`, empty ones (`![]()`)
- * included, as a regular expression would, with no `]` in the alt text or
- * `)` in the source. It scans once: the next `]` and `)` are kept, not
- * looked for again at each `![`, as a regular expression does.
+ * included. The alt text can hold square brackets in pairs, or escaped, and
+ * the source round ones in pairs, on one line. Where a lone `[` or `(`
+ * leaves the picture's own without a pair, the first `]` or `)` ends it.
+ * The text is gone through once, whatever it holds, with the brackets still
+ * open kept.
  *
- * @returns each picture's start and end (exclusive).
+ * @returns each picture's start and end (exclusive), in order, none in another.
  */
 function pictures(markdown: string): { readonly start: number; readonly end: number }[] {
   const found: { start: number; end: number }[] = [];
-  let close = -1;
-  let paren = -1;
-  for (let at = markdown.indexOf("!["); at >= 0; ) {
-    if (close < at + 2) {
-      close = markdown.indexOf("]", at + 2);
-      if (close < 0) {
+  const add = (start: number, end: number): void => {
+    // One found before that's in this one, or is this one cut short.
+    while ((found.at(-1)?.start ?? -1) >= start) {
+      found.pop();
+    }
+    if ((found.at(-1)?.end ?? 0) <= start) {
+      found.push({ start, end });
+    }
+  };
+  const push = (open: number[], value: number): void => {
+    open.push(value);
+    if (open.length > MAX_NESTING) {
+      open.shift();
+    }
+  };
+  // For each bracket still open: where its picture starts, or -1 if it isn't one's.
+  const square: number[] = [];
+  const round: number[] = [];
+  // The last picture's start with no `]`, and no `)`, since its own bracket.
+  let inAlt = -1;
+  let inSource = -1;
+  const first = markdown.indexOf("![");
+  for (let i = first < 0 ? markdown.length : first; i < markdown.length; i++) {
+    switch (markdown.charAt(i)) {
+      case "\\":
+        i++;
+        break;
+      case "\n":
+        round.length = 0;
+        break;
+      case "[": {
+        const start = i > 0 && markdown.charAt(i - 1) === "!" ? i - 1 : -1;
+        push(square, start);
+        inAlt = start < 0 ? inAlt : start;
+        break;
+      }
+      case "]": {
+        const paired = square.pop() ?? -1;
+        const start = paired < 0 ? inAlt : paired;
+        inAlt = -1;
+        if (start >= 0 && markdown.charAt(i + 1) === "(") {
+          i++;
+          push(round, start);
+          inSource = start;
+        }
+        break;
+      }
+      case "(":
+        push(round, -1);
+        break;
+      case ")": {
+        const paired = round.pop() ?? -1;
+        const start = paired < 0 ? inSource : paired;
+        inSource = -1;
+        if (start >= 0) {
+          add(start, i + 1);
+        }
         break;
       }
     }
-    if (markdown.charAt(close + 1) !== "(") {
-      at = markdown.indexOf("![", at + 1);
-      continue;
-    }
-    if (paren < close + 2) {
-      paren = markdown.indexOf(")", close + 2);
-      if (paren < 0) {
-        break;
-      }
-    }
-    found.push({ start: at, end: paren + 1 });
-    at = markdown.indexOf("![", paren + 1);
   }
   return found;
 }
@@ -196,10 +240,23 @@ export function hasNoText(markdown: string, format: DocumentFormat): boolean {
 }
 
 /**
- * Renders `text`, a prepared document of `format` and `size` bytes, from
- * character `offset`, to the most a call returns.
+ * What a note says after the range of a page that ends at `end` of `total`:
+ * how to read on, unless it's the last, and the file's `version`, if there's
+ * one to give.
  */
-export function renderDocument(text: string, format: DocumentFormat, size: number, offset: number): Rendered {
+export function pageEnd(end: number, total: number, version: string | null): string {
+  if (end < total) {
+    return `; read on with offset ${String(end)}${version === null ? "" : ` and version ${version}`}`;
+  }
+  return version === null ? "" : `, from version ${version}`;
+}
+
+/**
+ * Renders `text`, a prepared document of `format` and `size` bytes, from
+ * character `offset`, to the most a call returns. The note gives `version`
+ * unless that's the whole text.
+ */
+export function renderDocument(text: string, format: DocumentFormat, size: number, offset: number, version: string | null): Rendered {
   if (offset > 0 && offset >= text.length) {
     return { kind: "bad-offset", message: `The offset is past the text's end, at ${String(text.length)} characters.` };
   }
@@ -218,7 +275,7 @@ export function renderDocument(text: string, format: DocumentFormat, size: numbe
   const range =
     start === 0 && end === text.length
       ? "the whole text"
-      : `characters ${String(start)} to ${String(end)} of ${String(text.length)}${end < text.length ? `; read on with offset ${String(end)}` : ", the end"}`;
+      : `characters ${String(start)} to ${String(end)} of ${String(text.length)}${end < text.length ? "" : ", the end"}${pageEnd(end, text.length, version)}`;
   const notes: string[] = [];
   if (hasNoText(text, format)) {
     notes.push("No text was found besides headings, metadata and pictures' descriptions: the document may be a scan, or only pictures.");
