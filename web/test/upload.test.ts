@@ -178,10 +178,14 @@ describe("upload", () => {
 
   it("stops sending the other chunks once one fails", async () => {
     const session = tree();
-    session.store.before = () => {
+    let others: AbortSignal | undefined;
+    session.store.before = (signal) => {
+      others = signal;
       throw new Error("the server answered 503");
     };
-    await expect(run(session, "new.bin", "new", contentOf(20))).rejects.toThrow("the server answered 503");
+    // More chunks than are sent at once, but few, as cutting them is slow.
+    await expect(run(session, "new.bin", "new", contentOf(6))).rejects.toThrow("the server answered 503");
+    expect(others?.aborted).toBe(true);
     expect(session.store.sent).toEqual([]);
     expect(session.paths).not.toContain("Docs/new.bin");
   });

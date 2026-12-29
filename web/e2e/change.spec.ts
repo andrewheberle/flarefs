@@ -100,7 +100,9 @@ test("a dialog gives focus back when it closes, and one closed early leaves the 
     await newFolder.click();
     await expect(dialog.getByLabel("Name")).toBeFocused();
     await (close === "Cancel" ? dialog.getByRole("button", { name: "Cancel" }).click() : page.keyboard.press("Escape"));
-    await expect(dialog).toHaveCount(0);
+    // Removed, not only closed, which is when the app can open another. By its
+    // element, as a closed dialog has no role.
+    await expect(page.locator("dialog")).toHaveCount(0);
     await expect(newFolder).toBeFocused();
   }
 
