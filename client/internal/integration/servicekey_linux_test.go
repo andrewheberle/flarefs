@@ -16,6 +16,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // These are for Linux alone, as an unmount on Windows doesn't wait for open
@@ -127,12 +129,7 @@ func TestInterruptWhileInUse(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = f.Close() }()
-	if err := m.cmd.Process.Signal(os.Interrupt); err != nil {
-		t.Fatal(err)
-	}
-	eventually(t, 10*time.Second, "the failed unmount being logged", func() bool {
-		return strings.Contains(m.logText(), "can't unmount while files are in use")
-	})
+	interruptInUse(t, m)
 	// It goes on as before until then.
 	if _, err := f.Write(want); err != nil {
 		t.Error(err)
@@ -154,7 +151,7 @@ func TestInterruptWhileInUse(t *testing.T) {
 func TestInterruptedMountFollowsSignIn(t *testing.T) {
 	addr, _, _ := startOwnServer(t, "interrupted-sign-in", fmt.Sprintf("FLAREFS_ACCESS_TOKEN_TTL:%d", shortTokenTTL))
 	server := "http://" + addr
-	environ, _ := ownSignIns(t, server)
+	environ, store := ownSignIns(t, server)
 	logIn(t, environ, server)
 	mount := func(t *testing.T) *mount {
 		t.Helper()
@@ -194,17 +191,8 @@ func TestInterruptedMountFollowsSignIn(t *testing.T) {
 			openName, closedName := fmt.Sprintf("open-%d.bin", i), fmt.Sprintf("closed-%d.bin", i)
 			open, closed := create(openName), create(closedName)
 
-			interrupt := func() {
-				t.Helper()
-				if err := m.cmd.Process.Signal(os.Interrupt); err != nil {
-					t.Fatal(err)
-				}
-				eventually(t, 10*time.Second, "the failed unmount being logged", func() bool {
-					return strings.Contains(m.logText(), "can't unmount while files are in use")
-				})
-			}
 			if tt.stoppedFirst {
-				interrupt()
+				interruptInUse(t, m)
 			}
 			revokeGrants(t, server)
 			if err := open.Sync(); !errors.Is(err, fs.ErrPermission) {
@@ -214,7 +202,7 @@ func TestInterruptedMountFollowsSignIn(t *testing.T) {
 			refusesAll(t, m, read)
 			saysToSignIn(t, m)
 			if !tt.stoppedFirst {
-				interrupt()
+				interruptInUse(t, m)
 			}
 
 			logIn(t, environ, server)
@@ -235,6 +223,44 @@ func TestInterruptedMountFollowsSignIn(t *testing.T) {
 			exitsWith(t, m, 0)
 		})
 	}
+
+	// Its first Session opens only after the stop, and does what waited for
+	// one.
+	t.Run("refused at the start", func(t *testing.T) {
+		m := mount(t)
+		f, err := os.Create(m.path("crashed.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.Write([]byte("not saved")); err != nil {
+			t.Fatal(err)
+		}
+		m.kill()
+		_ = f.Close()
+
+		revokeGrants(t, server)
+		expire(t, store, addr)
+		m = mountOn(t, addr, m.cache, m.dir, m.point, m.extra, environ, nil)
+		// Nothing can be opened for reading, so this holds the folder alone,
+		// as a program does whose current folder it is.
+		dir, err := unix.Open(m.dir, unix.O_PATH|unix.O_CLOEXEC, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		held := os.NewFile(uintptr(dir), m.dir)
+		defer func() { _ = held.Close() }()
+		interruptInUse(t, m)
+		saysToSignIn(t, m)
+
+		logIn(t, environ, server)
+		resumesAfterLogin(t, m)
+		found, err := filepath.Glob(m.path("crashed (* unsaved changes *).txt"))
+		if err != nil || len(found) != 1 || !contentIs(found[0], []byte("not saved")) {
+			t.Errorf("Recovered copies %q, %v; want one, of the change the crash left", found, err)
+		}
+		_ = held.Close()
+		exitsWith(t, m, 0)
+	})
 }
 
 // TestInterruptedMountDetached checks that a stopped mount whose folder is
@@ -246,12 +272,7 @@ func TestInterruptedMountDetached(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = f.Close() }()
-	if err := m.cmd.Process.Signal(os.Interrupt); err != nil {
-		t.Fatal(err)
-	}
-	eventually(t, 10*time.Second, "the failed unmount being logged", func() bool {
-		return strings.Contains(m.logText(), "can't unmount while files are in use")
-	})
+	interruptInUse(t, m)
 	m.clear()
 	next := mountOn(t, env.proxy.addr(), "", m.dir, m.point, m.extra, nil, nil)
 	// Long enough for the first to have tried again.
@@ -265,6 +286,18 @@ func TestInterruptedMountDetached(t *testing.T) {
 	if _, err := os.ReadDir(next.dir); err != nil {
 		t.Errorf("the next mount = %v once the first has ended", err)
 	}
+}
+
+// interruptInUse stops m with Ctrl-C while something on it is in use, and
+// waits for it to find that it can't unmount.
+func interruptInUse(t *testing.T, m *mount) {
+	t.Helper()
+	if err := m.cmd.Process.Signal(os.Interrupt); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 10*time.Second, "the failed unmount being logged", func() bool {
+		return strings.Contains(m.logText(), "can't unmount while files are in use")
+	})
 }
 
 // exitsWith waits for m to end by itself, and checks its exit status.

@@ -177,7 +177,12 @@ func (m *signedInMount) mount(serve func(ctx context.Context, cfg mountConfig, v
 		}
 		return nil
 	}
-	return run(m.t.Context(), []string{"mount", m.f.URL, "home", "/mnt", "--cache-dir", filepath.Join(m.dir, "cache")}, m.env)
+	return m.runMount(m.t.Context())
+}
+
+// runMount runs flarefs mount with env as it is, and any more args.
+func (m *signedInMount) runMount(ctx context.Context, args ...string) error {
+	return run(ctx, append([]string{"mount", m.f.URL, "home", "/mnt", "--cache-dir", filepath.Join(m.dir, "cache")}, args...), m.env)
 }
 
 // withKey has the mount use a service account's key instead.
@@ -197,18 +202,25 @@ func refused(ctx context.Context, v *volume.Volume) bool {
 	return vfs.IsShutOut(err)
 }
 
-// losesAccess waits for the mount to have No access.
-func losesAccess(ctx context.Context, t *testing.T, v *volume.Volume) {
+// becomes waits for the file system calls to fail with want, or to get
+// through if it's nil.
+func becomes(ctx context.Context, t *testing.T, v *volume.Volume, want error) {
 	t.Helper()
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
 		_, err := v.ReadDir(ctx, vfs.RootID)
-		if errors.Is(err, vfs.ErrNoAccess) {
+		if errors.Is(err, want) {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("a call 10 s after the server refused the mount = %v, want vfs.ErrNoAccess", err)
+			t.Fatalf("a call after 10 s = %v, want %v", err, want)
 		}
 	}
+}
+
+// losesAccess waits for the mount to have No access.
+func losesAccess(ctx context.Context, t *testing.T, v *volume.Volume) {
+	t.Helper()
+	becomes(ctx, t, v, vfs.ErrNoAccess)
 }
 
 // resumes waits for the file system calls to get through again.
@@ -600,21 +612,6 @@ func TestMountKeyRefusedClosesSession(t *testing.T) {
 	}
 }
 
-// becomes waits for the file system calls to fail with want, or to get
-// through if it's nil.
-func becomes(ctx context.Context, t *testing.T, v *volume.Volume, want error) {
-	t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
-		_, err := v.ReadDir(ctx, vfs.RootID)
-		if errors.Is(err, want) {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("a call after 10 s = %v, want %v", err, want)
-		}
-	}
-}
-
 // TestStoppedMountFollowsSignIn checks that a mount that was told to stop,
 // but which files in use still hold up, moves between its states as it does
 // before a stop, whether it got into the one it's in before the stop or since.
@@ -638,11 +635,13 @@ func TestStoppedMountFollowsSignIn(t *testing.T) {
 	loseAccess := func(ctx context.Context, m mounted) {
 		m.refuse(errNotListed)
 		m.drop()
-		becomes(ctx, m.t, m.v, vfs.ErrNoAccess)
+		losesAccess(ctx, m.t, m.v)
 	}
 	for _, tt := range []struct {
 		name string
 		key  bool
+		// refused has the sign-in refused as the mount starts.
+		refused bool
 		// from takes the mount from being let in to the state it changes
 		// from, if that's another, and to is what then changes it.
 		from func(context.Context, mounted)
@@ -653,6 +652,10 @@ func TestStoppedMountFollowsSignIn(t *testing.T) {
 		{name: "let in to No access", to: loseAccess, want: vfs.ErrNoAccess},
 		{
 			name: "Signed out to let in", from: signOut,
+			to: func(_ context.Context, m mounted) { m.command("login", m.f.URL) },
+		},
+		{
+			name: "Signed out from the start to let in", refused: true,
 			to: func(_ context.Context, m mounted) { m.command("login", m.f.URL) },
 		},
 		{
@@ -686,8 +689,15 @@ func TestStoppedMountFollowsSignIn(t *testing.T) {
 				continue
 			}
 			t.Run(fmt.Sprintf("%s, stopped first %t", tt.name, stoppedFirst), func(t *testing.T) {
-				m := newSignedInMount(t, time.Hour)
+				expiry := time.Hour
+				if tt.refused {
+					expiry = -time.Minute
+				}
+				m := newSignedInMount(t, expiry)
 				m.d.file = "content"
+				if tt.refused {
+					m.f.FailRefreshes("invalid_grant")
+				}
 				if tt.key {
 					m.withKey()
 				}
@@ -695,23 +705,23 @@ func TestStoppedMountFollowsSignIn(t *testing.T) {
 				defer stop()
 				m.env.serve = func(stopped context.Context, cfg mountConfig, v *volume.Volume, _ *slog.Logger, _ opObserver) error {
 					// The calls of programs outlive the stop.
-					ctx, mm := t.Context(), mounted{m, cfg, v}
+					ctx, now := t.Context(), mounted{m, cfg, v}
 					if stoppedFirst {
 						stop()
 						<-stopped.Done()
 					}
 					if tt.from != nil {
-						tt.from(ctx, mm)
+						tt.from(ctx, now)
 					}
 					if !stoppedFirst {
 						stop()
 						<-stopped.Done()
 					}
-					tt.to(ctx, mm)
+					tt.to(ctx, now)
 					becomes(ctx, t, v, tt.want)
 					return nil
 				}
-				err := run(ctx, []string{"mount", m.f.URL, "home", "/mnt", "--cache-dir", filepath.Join(m.dir, "cache")}, m.env)
+				err := m.runMount(ctx)
 				if errors.Is(tt.want, vfs.ErrKeyRefused) {
 					if exitStatus(err) != exitKeyRefused {
 						t.Errorf("mount = %v, with status %d; want %d", err, exitStatus(err), exitKeyRefused)
@@ -805,7 +815,7 @@ func TestStoppedMountGoesToNoAccessAndBack(t *testing.T) {
 		all("once let in again", nil)
 		return nil
 	}
-	if err := run(ctx, []string{"mount", m.f.URL, "home", "/mnt", "--cache-dir", filepath.Join(m.dir, "cache")}, m.env); err != nil {
+	if err := m.runMount(ctx); err != nil {
 		t.Errorf("mount = %v", err)
 	}
 }
@@ -824,7 +834,7 @@ func TestStopWhileOpeningFirstSession(t *testing.T) {
 	ended := make(chan error, 1)
 	go func() {
 		// Longer than the test waits.
-		ended <- run(ctx, []string{"mount", m.f.URL, "home", "/mnt", "--cache-dir", filepath.Join(m.dir, "cache"), "--reconnect-timeout", "1m"}, m.env)
+		ended <- m.runMount(ctx, "--reconnect-timeout", "1m")
 	}()
 	for deadline := time.Now().Add(10 * time.Second); m.dials.Load() == 0; time.Sleep(time.Millisecond) {
 		if time.Now().After(deadline) {
