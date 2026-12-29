@@ -86,12 +86,13 @@ func sameAttributes(a, b uint32) bool { return (a^b)&settableAttributes&^archive
 // confirmAttributes sends the attributes kept for the file, if there are any
 // and it still has those from before them. If something else has set them
 // since, they stay as they are. A failure is only logged, as the content is
-// saved, and leaves them kept for the next save, close or reconnect.
-func (f *FS) confirmAttributes(ctx context.Context, id uint64) {
+// saved, and leaves them kept for the next save, close or reconnect. ask makes
+// the first call: sendNow, or f.call.Call to wait for the connection.
+func (f *FS) confirmAttributes(ctx context.Context, id uint64, ask caller) {
 	if f.unconfirmed.of(id) == nil {
 		return
 	}
-	if err := f.sendUnconfirmed(ctx, id); err != nil {
+	if err := f.sendUnconfirmed(ctx, id, ask); err != nil {
 		f.log.WarnContext(ctx, "can't check or send the attributes of a file that was overwritten: its content is saved, and they're tried again when it's next saved or closed, or after a reconnect",
 			slog.Uint64("id", id), slog.Any("err", err))
 	}
@@ -99,18 +100,13 @@ func (f *FS) confirmAttributes(ctx context.Context, id uint64) {
 
 // sendUnconfirmed is confirmAttributes, returning the error.
 //
-// The server is asked what the file has first, rather than the cache, and
-// neither call waits for a reconnect, so that what's set elsewhere meanwhile is
-// missed only if it comes between the two. Nothing in the protocol makes a
+// The server is asked what the file has first, rather than the cache, and the
+// SetInfo doesn't wait for a reconnect, so that what's set elsewhere meanwhile
+// is missed only if it comes between the two. Nothing in the protocol makes a
 // SetInfo depend on what it replaces, which that would take.
-func (f *FS) sendUnconfirmed(ctx context.Context, id uint64) error {
-	f.unconfirmed.sending.Lock()
-	defer f.unconfirmed.sending.Unlock()
-	a := f.unconfirmed.of(id)
-	if a == nil {
-		return nil
-	}
-	has, err := f.serverAttributes(ctx, id)
+func (f *FS) sendUnconfirmed(ctx context.Context, id uint64, ask caller) error {
+	// Before the lock: it can list a folder, which waits for a reconnect.
+	path, err := f.Path(ctx, id)
 	if errors.Is(err, fs.ErrNotExist) {
 		f.unconfirmed.forget(id)
 		return nil
@@ -118,20 +114,40 @@ func (f *FS) sendUnconfirmed(ctx context.Context, id uint64) error {
 	if err != nil {
 		return err
 	}
+	f.unconfirmed.sending.Lock()
+	defer f.unconfirmed.sending.Unlock()
+	a := f.unconfirmed.of(id)
+	if a == nil {
+		return nil
+	}
+	reply, err := ask(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Lookup{Lookup: &flarefsv1.Lookup{Path: path}}})
+	if err != nil {
+		return fmt.Errorf("looking up %d: %w", id, err)
+	}
+	if reply.GetLookup().GetEntry().GetId() != id {
+		return fmt.Errorf("looking up %d: another file has its name", id)
+	}
+	e := meta.EntryOf(reply.GetLookup().GetEntry())
+	has := e.Attributes
 	fromBefore := slices.ContainsFunc(a.Before, func(b uint32) bool { return sameAttributes(has, b) })
 	if !sameAttributes(has, a.Set) && fromBefore {
 		set := a.Set | archive
+		// With the change time it has, as the server stamps its own otherwise,
+		// over one that a program set.
 		if _, err := f.sendNow(session.WithRecord(ctx, func(reply *flarefsv1.Reply) {
 			if r := reply.GetSetInfo(); r != nil {
 				f.Updated(meta.EntryOf(r))
 			}
-		}), setInfoMessage(id, vfs.Info{Attributes: &set})); err != nil {
+		}), setInfoMessage(id, vfs.Info{Attributes: &set, Changed: &e.Changed})); err != nil {
 			return fmt.Errorf("sending the attributes of %d again: %w", id, err)
 		}
 	}
 	f.unconfirmed.forget(id)
 	return nil
 }
+
+// caller makes a call, as sendNow or a Session's Call does.
+type caller func(context.Context, *flarefsv1.ClientMessage) (*flarefsv1.Reply, error)
 
 // sendNow makes a call that fails, rather than waits, if the connection is
 // down.
@@ -143,31 +159,13 @@ func (f *FS) sendNow(ctx context.Context, msg *flarefsv1.ClientMessage) (*flaref
 	return wait(ctx)
 }
 
-// serverAttributes asks the server for a file's attributes. The error is
-// fs.ErrNotExist if the file has no name.
-func (f *FS) serverAttributes(ctx context.Context, id uint64) (uint32, error) {
-	path, err := f.Path(ctx, id)
-	if err != nil {
-		return 0, err
-	}
-	reply, err := f.sendNow(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Lookup{Lookup: &flarefsv1.Lookup{Path: path}}})
-	if err != nil {
-		return 0, fmt.Errorf("looking up %d: %w", id, err)
-	}
-	e := reply.GetLookup().GetEntry()
-	if e.GetId() != id {
-		return 0, fmt.Errorf("looking up %d: another file has its name", id)
-	}
-	return meta.EntryOf(e).Attributes, nil
-}
-
 // confirmAllAttributes is confirmAttributes for every file with some, for a
-// reconnect.
+// reconnect. It starts before calls can be sent, so it waits for that.
 func (f *FS) confirmAllAttributes(ctx context.Context) {
 	f.unconfirmed.mu.Lock()
 	ids := slices.Sorted(maps.Keys(f.unconfirmed.files))
 	f.unconfirmed.mu.Unlock()
 	for _, id := range ids {
-		f.confirmAttributes(ctx, id)
+		f.confirmAttributes(ctx, id, f.call.Call)
 	}
 }

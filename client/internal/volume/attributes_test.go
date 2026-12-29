@@ -495,3 +495,156 @@ func (p *pushing) Send(ctx context.Context, m *flarefsv1.ClientMessage) (func(co
 		return r, err
 	}, nil
 }
+
+// TestAttributesSetWithASaveInDoubtArentKept checks that attributes a program
+// set while a save was in doubt are done with once another open finds that it
+// landed: a later save doesn't put them back over another Session's.
+func TestAttributesSetWithASaveInDoubtArentKept(t *testing.T) {
+	s, fsys, h := overwriting(t)
+	losing(fsys, s.server, lose{"commit", true, nil}, lose{"get_extents", false, errPastReconnect})
+	if err := h.Flush(t.Context()); err == nil {
+		t.Fatal("the save succeeded, though its reply was lost")
+	}
+	attributes := testReadOnly
+	if _, err := fsys.SetInfo(t.Context(), 3, vfs.Info{Attributes: &attributes}); err != nil {
+		t.Fatal(err)
+	}
+	c := h.(*handle).copy
+	if ok, err := fsys.settleDoubts(t.Context(), 3, 2, c); !ok || err != nil {
+		t.Fatalf("settleDoubts = %t, %v", ok, err)
+	}
+	if a := c.State().Attributes; a != nil {
+		t.Errorf("%+v still held", a)
+	}
+	s.setAttributes(3, testHidden) // the overwrite's own
+	s.mu.Lock()
+	e := s.entry(3)
+	s.mu.Unlock()
+	fsys.Apply([]*flarefsv1.Change{{Id: 3, Parent: 2, Kind: flarefsv1.ChangeKind_CHANGE_KIND_INFO, Entry: e}})
+	mustWrite(t, h, "newer", 0)
+	if e, err := fsys.GetInfo(t.Context(), 3); err != nil || e.Attributes != testHidden {
+		t.Errorf("GetInfo = %+v, %v, want the other Session's attributes", e, err)
+	}
+	if err := h.Cleanup(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	s.mustHave(t, "newer", 3, testHidden|archive)
+}
+
+// connecting is the server on a connection that isn't up yet: a call waits for
+// it, and one sent without waiting fails, as a Session's do.
+type connecting struct {
+	*flaky
+	up chan struct{}
+}
+
+func (c *connecting) Call(ctx context.Context, m *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
+	select {
+	case <-c.up:
+		return c.flaky.Call(ctx, m)
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (c *connecting) Send(ctx context.Context, m *flarefsv1.ClientMessage) (func(context.Context) (*flarefsv1.Reply, error), error) {
+	select {
+	case <-c.up:
+		return c.flaky.Send(ctx, m)
+	default:
+		return nil, session.ErrDisconnected
+	}
+}
+
+// TestAttributesSentAgainOnceTheConnectionIsUp checks that a reconnect sends
+// the attributes kept even if that starts before calls can be sent, as the
+// Session says it has reconnected first.
+func TestAttributesSentAgainOnceTheConnectionIsUp(t *testing.T) {
+	s, fsys, h := overwriting(t)
+	s.older()
+	s.fail = 1
+	if err := errors.Join(h.Flush(t.Context()), h.Close()); err != nil {
+		t.Fatal(err)
+	}
+	conn := &connecting{s, make(chan struct{})}
+	fsys.call = conn
+	fsys.Reconnected(true)
+	time.Sleep(20 * time.Millisecond) // for it to have tried
+	close(conn.up)
+	for deadline := time.Now().Add(5 * time.Second); s.attributesOf(3) != testHidden|archive; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the server has attributes %#x", s.attributesOf(3))
+		}
+	}
+}
+
+// TestChangeTimeOutlastsAttributes checks that a change time a program sets
+// stays, though the server stamps its own on a SetInfo that gives none: one set
+// with attributes during an overwrite's Commit, and one the Commit took before
+// the overwrite's attributes were sent again.
+func TestChangeTimeOutlastsAttributes(t *testing.T) {
+	want := time.Unix(1_700_000_000, 0)
+	check := func(t *testing.T, s *flaky) {
+		t.Helper()
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if got := s.files[3].changed; got != want.UnixNano() {
+			t.Errorf("the change time is %v, want %v", time.Unix(0, got), want)
+		}
+	}
+	t.Run("set during the Commit", func(t *testing.T) {
+		s, fsys, h := overwriting(t)
+		set := make(chan error, 1)
+		s.onUpload = func() {
+			go func() {
+				attributes := testReadOnly
+				_, err := fsys.SetInfo(t.Context(), 3, vfs.Info{Attributes: &attributes, Changed: &want})
+				set <- err
+			}()
+			time.Sleep(20 * time.Millisecond) // for it to wait for the Commit
+		}
+		s.on = func(m *flarefsv1.ClientMessage) error {
+			if si := m.GetSetInfo(); si != nil && si.Attributes != nil {
+				time.Sleep(20 * time.Millisecond) // to land last
+			}
+			return nil
+		}
+		if err := errors.Join(h.Cleanup(t.Context(), false), <-set); err != nil {
+			t.Fatal(err)
+		}
+		s.mustHave(t, "new", 2, testReadOnly)
+		check(t, s)
+	})
+	t.Run("sent again after the Commit", func(t *testing.T) {
+		s, fsys, h := overwriting(t)
+		s.older()
+		if _, err := fsys.SetInfo(t.Context(), 3, vfs.Info{Changed: &want}); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.Cleanup(t.Context(), false); err != nil {
+			t.Fatal(err)
+		}
+		s.mustHave(t, "new", 2, testHidden|archive)
+		check(t, s)
+	})
+}
+
+// TestUnconfirmedAttributesOfAFileDeletedHere checks that attributes kept for a
+// file go with it when it's deleted here.
+func TestUnconfirmedAttributesOfAFileDeletedHere(t *testing.T) {
+	s, fsys, h := overwriting(t)
+	s.older()
+	s.fail = 1
+	if err := errors.Join(h.Flush(t.Context()), h.Close()); err != nil {
+		t.Fatal(err)
+	}
+	if fsys.unconfirmed.of(3) == nil {
+		t.Fatal("no attributes kept")
+	}
+	if err := fsys.Unlink(t.Context(), 2, "a.txt", false); err != nil {
+		t.Fatal(err)
+	}
+	if a := fsys.unconfirmed.of(3); a != nil {
+		t.Errorf("%+v still kept", a)
+	}
+}

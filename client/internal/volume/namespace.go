@@ -137,6 +137,7 @@ func (f *FS) abandon(ctx context.Context, removed uint64) {
 	}
 	f.noteAbandoned(ctx, removed, f.work.Abandon)
 	f.dropped(removed)
+	f.unconfirmed.forget(removed)
 	// Its changes aren't unsaved any more, so its list can age out.
 	f.extents.Closed(removed)
 }
@@ -184,29 +185,36 @@ func (f *FS) SetInfo(ctx context.Context, id uint64, info vfs.Info) (vfs.Entry, 
 	if c != nil {
 		defer f.work.Release(c)
 	}
-	if !times.IsZero() {
-		if c != nil && c.HoldTimes(times) {
-			if info.Attributes == nil {
-				return f.GetInfo(ctx, id)
-			}
-			info = vfs.Info{Attributes: info.Attributes}
-		}
-		if info.Attributes == nil {
+	hold := func() bool { return !times.IsZero() && c != nil && c.HoldTimes(times) }
+	if info.Attributes == nil {
+		switch {
+		case hold():
+			return f.GetInfo(ctx, id)
+		case !times.IsZero():
 			return f.setTimesLater(ctx, id, info)
 		}
+		e, err := f.setInfoCall(ctx, id, info)
+		if err != nil {
+			return vfs.Entry{}, err
+		}
+		return f.withWorkingCopy(e), nil
 	}
 	var e vfs.Entry
-	set := func() (err error) {
-		e, err = f.setInfoCall(ctx, id, info)
-		return err
-	}
-	if info.Attributes != nil {
-		call := set
-		set = func() error { return f.unconfirmed.replace(id, call) }
-		if c != nil {
-			outer := set
-			set = func() error { return c.SetAttributes(*info.Attributes&settableAttributes, outer) }
+	set := func() error {
+		// Once any wait for a Commit is over: times that it's too late for go
+		// with the attributes, as the server stamps a change time on a
+		// SetInfo that gives none.
+		if hold() {
+			info = vfs.Info{Attributes: info.Attributes}
 		}
+		return f.unconfirmed.replace(id, func() (err error) {
+			e, err = f.setInfoCall(ctx, id, info)
+			return err
+		})
+	}
+	if c != nil {
+		outer := set
+		set = func() error { return c.SetAttributes(*info.Attributes&settableAttributes, outer) }
 	}
 	if err := set(); err != nil {
 		return vfs.Entry{}, err

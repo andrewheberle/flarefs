@@ -2180,10 +2180,10 @@ func TestFirstWriteFetchesWhatItTouches(t *testing.T) {
 	}
 }
 
-// TestListingDoesntWaitForAFetch checks a listing, a lookup and a
-// GetInfo of a file being written answer at once, with its size before
-// it's committed, while a write to it waits on the network for the chunk
-// it writes into (#380).
+// TestListingDoesntWaitForAFetch checks a listing, a lookup, a GetInfo and a
+// change of the attributes of a file being written answer at once, with its
+// size before it's committed, while a write to it waits on the network for the
+// chunk it writes into (#380).
 func TestListingDoesntWaitForAFetch(t *testing.T) {
 	const size = 8 << 20
 	s := newServer()
@@ -2230,6 +2230,9 @@ func TestListingDoesntWaitForAFetch(t *testing.T) {
 		}},
 		{"Lookup", func() (vfs.Entry, error) { return fsys.Lookup(t.Context(), 2, "large.pst") }},
 		{"GetInfo", func() (vfs.Entry, error) { return fsys.GetInfo(t.Context(), id) }},
+		{"SetInfo of attributes", func() (vfs.Entry, error) {
+			return fsys.SetInfo(t.Context(), id, vfs.Info{Attributes: new(uint32(archive))})
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			type result struct {

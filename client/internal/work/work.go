@@ -1228,7 +1228,8 @@ func (c *Copy) setDoubtsLocked(doubts []Doubt) {
 // if d is no longer in doubt, or the content was replaced since. The caller
 // moves the opens that share the Copy on to gen (Advance), before or after.
 // The attributes it sent are no longer held, though the server may not have
-// applied them: that's for the caller to find out.
+// applied them, and nor are any a program set since: that's for the caller to
+// find out (AttributesOf).
 func (c *Copy) Settle(ctx context.Context, gen uint64, d Doubt) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1241,7 +1242,9 @@ func (c *Copy) Settle(ctx context.Context, gen uint64, d Doubt) bool {
 	c.setDoubtsLocked(nil)
 	c.state.Beside = nil
 	c.state.Generation = gen
-	c.sentAttributesLocked(d.Attributes)
+	if c.attributesOfLocked(d) != nil {
+		c.state.Attributes = nil
+	}
 	if c.writes == d.writes {
 		c.state.Dirty = false
 		if c.holds == d.holds {
@@ -1257,6 +1260,23 @@ func (c *Copy) Settle(ctx context.Context, gen uint64, d Doubt) bool {
 		log.WarnContext(ctx, "can't save a Working copy's state after finding its save landed", logattr.Local("err", err))
 	}
 	return true
+}
+
+// AttributesOf returns the attributes held that the server was given already
+// if the Commit in doubt d landed, or nil for none: those it sent, or those a
+// program set since (SetAttributes), but not a later overwrite's.
+func (c *Copy) AttributesOf(d Doubt) *Attributes {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.attributesOfLocked(d)
+}
+
+// attributesOfLocked is AttributesOf, with c.mu held.
+func (c *Copy) attributesOfLocked(d Doubt) *Attributes {
+	if a := c.state.Attributes; a != nil && (a == d.Attributes || a.Sent) {
+		return a
+	}
+	return nil
 }
 
 // Fill gives the Copy content if it has none: fill writes the current
@@ -1724,7 +1744,8 @@ func (c *Copy) TakeTimes() (Times, bool) {
 // land after it. Only if an earlier Commit is in doubt are these held instead,
 // as that one may yet have set the overwrite's.
 func (c *Copy) SetAttributes(attributes uint32, set func() error) error {
-	if c.State().Attributes == nil {
+	// Not State, which waits for a write's fetch (#380).
+	if v, ok := c.View(); !ok || v.Attributes == nil {
 		return set()
 	}
 	c.committing.Lock()

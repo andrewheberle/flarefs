@@ -757,7 +757,7 @@ func (h *handle) Flush(ctx context.Context) error {
 	}
 	st := h.copy.State()
 	if !st.Dirty {
-		h.fs.confirmAttributes(ctx, h.id)
+		h.fs.confirmAttributes(ctx, h.id, h.fs.sendNow)
 		return nil
 	}
 	h.mu.Lock()
@@ -1098,7 +1098,7 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 			return 0, err
 		}
 	}
-	f.confirmAttributes(ctx, id)
+	f.confirmAttributes(ctx, id, f.sendNow)
 	return 0, nil
 }
 
@@ -1346,18 +1346,17 @@ func (f *FS) settleDoubts(ctx context.Context, id, gen uint64, c *work.Copy) (bo
 		f.log.DebugContext(ctx, "checking whether a save whose reply was lost landed", slog.Uint64("id", id), slog.Any("err", err))
 		return false, err
 	}
-	// Not if the file was overwritten again since, or a program set others.
-	held := d.Attributes != nil && c.State().Attributes == d.Attributes
 	if !landed || got != gen {
 		return false, nil
 	}
-	if held {
+	held := c.AttributesOf(d)
+	if held != nil {
 		// Before c forgets them, so that a program which sets others finds
 		// them in one place or the other.
-		f.unconfirmed.keep(id, d.Attributes)
+		f.unconfirmed.keep(id, held)
 	}
 	if !c.Settle(ctx, got, d) {
-		if held {
+		if held != nil {
 			f.unconfirmed.forget(id)
 		}
 		return false, nil
@@ -1376,7 +1375,7 @@ func (f *FS) settleDoubts(ctx context.Context, id, gen uint64, c *work.Copy) (bo
 			f.log.WarnContext(ctx, "can't set the times held for a save whose reply was lost", slog.Uint64("id", id), slog.Any("err", err))
 		}
 	}
-	f.confirmAttributes(ctx, id)
+	f.confirmAttributes(ctx, id, f.sendNow)
 	return true, nil
 }
 
