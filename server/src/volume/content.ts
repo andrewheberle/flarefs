@@ -6,6 +6,7 @@ import {
   pageReader,
   readExtents,
   readHeldChunks,
+  readPackedExtents,
   spliceExtents,
   splicesBetween,
   splicedChunks,
@@ -14,6 +15,7 @@ import {
   writeSpliced,
   type Extent,
   type HeldChunks,
+  type PackedExtents,
   type Splice,
   type SplicedList,
 } from "./extents";
@@ -263,14 +265,10 @@ function historyOf(sql: SqlStorage, id: number): { lineage: number; deletedPathK
  * releases, so a later form of the chunks needs names of its own, as this one
  * has: up to v0.11.0 they were a list named `extents`.
  */
-export interface Download {
+export interface Download extends PackedExtents {
   readonly name: string;
   readonly generation: number;
   readonly size: number;
-  /** Each chunk's SHA-256, in order, one after the other. */
-  readonly hashes: Uint8Array<ArrayBuffer>;
-  /** Each chunk's length, in the same order. */
-  readonly lengths: Uint32Array<ArrayBuffer>;
 }
 
 /**
@@ -285,14 +283,12 @@ export function download(sql: SqlStorage, id: number): Download | null {
   if (entry?.kind !== Kind.FILE || entry.deletePending) {
     return null;
   }
-  const extents = readExtents(sql, entry.id, entry.generation);
-  const hashes = new Uint8Array(extents.length * SHA256_LENGTH);
-  const lengths = new Uint32Array(extents.length);
-  for (const [i, { sha256, length }] of extents.entries()) {
-    hashes.set(sha256, i * SHA256_LENGTH);
-    lengths[i] = length;
-  }
-  return { name: entry.name, generation: entry.generation, size: entry.size, hashes, lengths };
+  return {
+    name: entry.name,
+    generation: entry.generation,
+    size: entry.size,
+    ...readPackedExtents(sql, entry.id, entry.generation),
+  };
 }
 
 /**

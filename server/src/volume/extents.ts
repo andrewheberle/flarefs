@@ -413,6 +413,36 @@ export function readExtents(sql: SqlStorage, ino: number, generation: number): E
   return extents;
 }
 
+/** An extent list as two arrays, in order. */
+export interface PackedExtents {
+  /** Each chunk's SHA-256, one after the other. */
+  readonly hashes: Uint8Array<ArrayBuffer>;
+  /** Each chunk's length. */
+  readonly lengths: Uint32Array<ArrayBuffer>;
+}
+
+/**
+ * Reads file `ino`'s extents for `generation` as {@link readExtents} does,
+ * but packed, without an object for each: hundreds of thousands of those
+ * take tens of megabytes.
+ */
+export function readPackedExtents(sql: SqlStorage, ino: number, generation: number): PackedExtents {
+  const pages = readPages(sql, ino, generation);
+  const count = pages.reduce((n, page) => n + countOf(page), 0);
+  const hashes = new Uint8Array(count * HASH_LENGTH);
+  const lengths = new Uint32Array(count);
+  let i = 0;
+  for (const { view, layout } of pages) {
+    const bytes = new Uint8Array(view.buffer);
+    for (let at = 0; at < bytes.length; at += layout.stride) {
+      hashes.set(bytes.subarray(at + layout.hash, at + layout.hash + HASH_LENGTH), i * HASH_LENGTH);
+      lengths[i] = view.getUint32(at + layout.length, true);
+      i++;
+    }
+  }
+  return { hashes, lengths };
+}
+
 /**
  * The `i`th extent of `page`. Its hash is a view onto the page rather than a
  * copy: a file can have hundreds of thousands of extents, and the Volume
