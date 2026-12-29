@@ -4,20 +4,27 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"math/rand/v2"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
+	"os"
 	"path"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
-	"github.com/andrewheberle/flarefs/client/internal/printable"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
@@ -58,15 +65,23 @@ type bucket struct {
 	Bucket
 
 	api minio.Core
+	log *slog.Logger
 	// answered is whether the service has answered a request.
 	answered atomic.Bool
-	// retryFor, backoff and stall are the package's constants, except in
-	// tests, which set them before the first request.
+	// reached is whether it has given an answer that doesn't say to try again,
+	// which ends the first outage.
+	reached atomic.Bool
+	outage  outage
+	// retryFor, backoff and stall are the package's constants, and dial
+	// connects to the service, except in tests, which set them before the
+	// first request.
 	retryFor, backoff, stall time.Duration
+	dial                     func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
-// newBucket returns a store in b that makes up to conns requests at once.
-func newBucket(b Bucket, conns int) (*bucket, error) {
+// newBucket returns a store in b that makes up to conns requests at once, and
+// logs to log when they fail.
+func newBucket(b Bucket, conns int, log *slog.Logger) (*bucket, error) {
 	transport, ok := http.DefaultTransport.(*http.Transport)
 	if !ok {
 		return nil, errors.New("the default HTTP transport isn't one")
@@ -78,10 +93,9 @@ func newBucket(b Bucket, conns int) (*bucket, error) {
 	// Uploads sharing one HTTP/2 connection would share its speed.
 	transport.Protocols = new(http.Protocols)
 	transport.Protocols.SetHTTP1(true)
-	s := &bucket{Bucket: b, retryFor: retryFor, backoff: firstBackoff, stall: stallAfter}
-	dial := transport.DialContext
+	s := &bucket{Bucket: b, log: log, retryFor: retryFor, backoff: firstBackoff, stall: stallAfter, dial: transport.DialContext}
 	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		conn, err := dial(ctx, network, addr)
+		conn, err := s.dial(ctx, network, addr)
 		if err != nil {
 			return nil, err //nolint:wrapcheck // retry describes it.
 		}
@@ -92,10 +106,10 @@ func newBucket(b Bucket, conns int) (*bucket, error) {
 		Secure: b.Endpoint.Scheme == "https",
 		Region: b.Region,
 		// minio-go follows no redirects, which could take what's sent elsewhere.
-		Transport: checkedTransport{transport},
+		Transport: bucketTransport{RoundTripper: transport, bucket: s},
 	})
 	if err != nil {
-		return nil, fmt.Errorf("setting up the bucket: %w", s.describe(err))
+		return nil, errors.New("setting up the bucket: its endpoint can't be used")
 	}
 	s.api = *api
 	return s, nil
@@ -104,18 +118,237 @@ func newBucket(b Bucket, conns int) (*bucket, error) {
 // key is the object that holds the file name.
 func (b *bucket) key(name string) string { return path.Join(b.Prefix, name) }
 
-// checkedTransport checks the lock that a change needs before each request,
-// as minio-go tries some again itself.
-type checkedTransport struct{ http.RoundTripper }
+// bucketTransport sees every request that minio-go makes, also those that it
+// tries again itself. It checks the lock that a change needs before each, and
+// notes how each ended.
+type bucketTransport struct {
+	http.RoundTripper
 
-func (t checkedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if err := checkLock(req.Context()); err != nil {
+	bucket *bucket
+}
+
+func (t bucketTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	ctx, b := req.Context(), t.bucket
+	if err := checkLock(ctx); err != nil {
 		if req.Body != nil {
 			_ = req.Body.Close()
 		}
 		return nil, err
 	}
-	return t.RoundTripper.RoundTrip(req) //nolint:wrapcheck // retry describes it.
+	c, ok := ctx.Value(callKey{}).(*call)
+	if !ok {
+		c = &call{bucket: b, returned: true}
+	}
+	c.next()
+	// net/http makes a request again itself if a connection it had used before
+	// fails. If that took as long as a stall, it wasn't just an old connection.
+	var started time.Time
+	resp, err := t.RoundTripper.RoundTrip(req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GetConn: func(string) {
+			if !started.IsZero() && time.Since(started) >= b.stall {
+				c.failed(ctx, b.networkError(os.ErrDeadlineExceeded))
+			}
+			started = time.Now()
+		},
+	})))
+	if err != nil {
+		c.failed(ctx, b.networkError(err))
+		return nil, err //nolint:wrapcheck // retry describes it.
+	}
+	e := &bucketError{status: resp.StatusCode}
+	if !e.passing() && !b.reached.Swap(true) {
+		b.outage.over()
+	}
+	succeeded := resp.StatusCode/100 == 2
+	if !succeeded || req.Method == http.MethodPost {
+		// The end of an upload in parts can fail with a 200.
+		if e.code, err = peekCode(resp); err != nil {
+			c.failed(ctx, b.networkError(err))
+			return resp, nil // Reading the body gives the error.
+		}
+	}
+	switch {
+	case e.triedAgain():
+		c.failed(ctx, e)
+	case succeeded && e.code == "":
+		resp.Body = &watchedBody{
+			ReadCloser: resp.Body,
+			failed:     func(err error) { c.failed(ctx, b.networkError(err)) },
+			whole:      func() { c.whole(started) },
+		}
+	}
+	return resp, nil
+}
+
+// maxErrorBody is how much of an answer minio-go looks for an error in.
+const maxErrorBody = 1 << 20
+
+// peekCode returns the error code of an answer, if it's one in s3Codes, and
+// leaves the body to be read again.
+func peekCode(resp *http.Response) (string, error) {
+	read, err := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody))
+	rest := io.Reader(resp.Body)
+	if err != nil {
+		rest = failingReader{err}
+	}
+	resp.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(bytes.NewReader(read), rest), resp.Body}
+	if err != nil {
+		return "", err //nolint:wrapcheck // networkError describes it.
+	}
+	var answer struct {
+		XMLName xml.Name `xml:"Error"`
+		Code    string
+	}
+	if xml.Unmarshal(read, &answer) != nil {
+		answer.Code = ""
+	}
+	// minio-go prefers this header, which MinIO sends.
+	if code := resp.Header.Get("X-Minio-Error-Code"); code != "" {
+		answer.Code = code
+	}
+	return listedCode(answer.Code), nil
+}
+
+// failingReader is a reader that always fails.
+type failingReader struct{ err error }
+
+func (r failingReader) Read([]byte) (int, error) { return 0, r.err }
+
+// watchedBody is the body of an answer. It calls failed if it's cut short, or
+// whole once all of it has been read.
+type watchedBody struct {
+	io.ReadCloser
+
+	failed func(error)
+	whole  func()
+	// ended is whether either was called, or the body closed.
+	ended atomic.Bool
+}
+
+func (w *watchedBody) Read(p []byte) (int, error) {
+	n, err := w.ReadCloser.Read(p)
+	if err != nil && !w.ended.Swap(true) {
+		if err == io.EOF {
+			w.whole()
+		} else {
+			w.failed(err)
+		}
+	}
+	return n, err //nolint:wrapcheck // a Reader's EOF has to be returned as it is.
+}
+
+func (w *watchedBody) Close() error {
+	w.ended.Store(true)
+	return w.ReadCloser.Close() //nolint:wrapcheck // the caller describes it.
+}
+
+// callKey is the context's key for the call that a request is part of.
+type callKey struct{}
+
+// call is one call of retry, and what became of its requests.
+type call struct {
+	bucket  *bucket
+	started time.Time
+
+	mu sync.Mutex
+	// returned is whether retry has. A download's body is read after that.
+	returned bool
+	// noted is whether the last request failed and that was noted.
+	noted bool
+	// good is when the last request started, if its whole answer arrived. The
+	// next request, or the end of the call, shows that it made sense too.
+	good time.Time
+}
+
+// next is called before each request.
+func (c *call) next() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.settle()
+	c.noted = false
+}
+
+// settle notes the success of the last request. The caller holds c.mu.
+func (c *call) settle() {
+	if !c.good.IsZero() {
+		c.bucket.outage.succeeded(c.good)
+		c.good = time.Time{}
+	}
+}
+
+// end is called when retry returns.
+func (c *call) end(succeeded bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if succeeded {
+		c.settle()
+	}
+	c.returned = true
+}
+
+// whole notes that all of the answer to a request that began at started has
+// arrived.
+func (c *call) whole(started time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.good = started
+	if c.returned {
+		c.settle()
+	}
+}
+
+// unusable notes that the last request's answer made no sense, unless the
+// request has been noted as failed already.
+func (c *call) unusable(ctx context.Context, e *bucketError) {
+	c.mu.Lock()
+	noted := c.noted
+	c.good = time.Time{}
+	c.mu.Unlock()
+	if !noted {
+		c.failed(ctx, e)
+	}
+}
+
+// failed notes a failed request that's tried again, and logs it if an outage
+// starts with it, or has gone on for a while since the last warning. One that
+// ctx ended hasn't failed.
+func (c *call) failed(ctx context.Context, e *bucketError) {
+	if ctx.Err() != nil {
+		return
+	}
+	c.mu.Lock()
+	c.noted = true
+	returned := c.returned
+	c.mu.Unlock()
+	b := c.bucket
+	if !b.outage.shouldWarn() {
+		return
+	}
+	attrs := []slog.Attr{slog.Any("err", e)}
+	// Once retry has returned, a download is picked up again by another call.
+	// An error that only minio-go tries again has no such time either.
+	if !returned && e.passing() {
+		left := b.limit(e) - time.Since(c.started)
+		if end, ok := ctx.Deadline(); ok {
+			left = min(left, time.Until(end))
+		}
+		// minio-go can go on trying for longer than the time there is.
+		if left = left.Round(time.Second); left > 0 {
+			attrs = append(attrs, slog.Duration("for_up_to", left))
+		}
+	}
+	b.log.LogAttrs(ctx, slog.LevelWarn, "a request to the bucket failed: trying again", attrs...)
+}
+
+// limit is how long a request that failed with e is tried again.
+func (b *bucket) limit(e *bucketError) time.Duration {
+	if e.status == 0 && !b.answered.Load() {
+		return min(b.retryFor, firstRetryFor)
+	}
+	return b.retryFor
 }
 
 // stallingConn is a connection that fails once nothing has moved on it for a
@@ -142,7 +375,7 @@ func (b *bucket) put(ctx context.Context, name string, body io.ReadSeeker, size 
 	ctx, span := tracing.Start(ctx, "backup bucket PUT")
 	defer tracing.End(span, &err)
 	span.SetAttributes(attribute.Int64("flarefs.bytes", size))
-	err = b.retry(ctx, "writing a file", func() error {
+	err = b.retry(ctx, "writing a file", func(ctx context.Context) error {
 		if _, err := body.Seek(0, io.SeekStart); err != nil {
 			return fmt.Errorf("reading what to write: %w", err)
 		}
@@ -219,7 +452,7 @@ type bucketReader struct {
 const maxLost = 5
 
 func (r *bucketReader) open() error {
-	return hintMissing(r.bucket.retry(r.ctx, "reading a file", func() error {
+	return hintMissing(r.bucket.retry(r.ctx, "reading a file", func(ctx context.Context) error {
 		opts := minio.GetObjectOptions{}
 		var err error
 		switch {
@@ -231,7 +464,7 @@ func (r *bucketReader) open() error {
 		if err != nil {
 			return err //nolint:wrapcheck // retry describes it.
 		}
-		body, info, _, err := r.bucket.api.GetObject(r.ctx, r.bucket.Name, r.bucket.key(r.name), opts)
+		body, info, _, err := r.bucket.api.GetObject(ctx, r.bucket.Name, r.bucket.key(r.name), opts)
 		if err != nil {
 			return err //nolint:wrapcheck // as above.
 		}
@@ -296,13 +529,16 @@ func (r *bucketReader) Close() error {
 	if r.body == nil {
 		return nil
 	}
-	return r.body.Close() //nolint:wrapcheck // nothing is lost if it fails.
+	if err := r.body.Close(); err != nil {
+		return r.bucket.describe(err)
+	}
+	return nil
 }
 
 func (b *bucket) size(ctx context.Context, name string) (size int64, err error) {
 	ctx, span := tracing.Start(ctx, "backup bucket HEAD")
 	defer tracing.End(span, &err)
-	err = b.retry(ctx, "looking for a file", func() error {
+	err = b.retry(ctx, "looking for a file", func(ctx context.Context) error {
 		info, err := b.api.StatObject(ctx, b.Name, b.key(name), minio.StatObjectOptions{})
 		size = info.Size
 		return err //nolint:wrapcheck // retry describes it.
@@ -313,7 +549,7 @@ func (b *bucket) size(ctx context.Context, name string) (size int64, err error) 
 func (b *bucket) delete(ctx context.Context, name string) (err error) {
 	ctx, span := tracing.Start(ctx, "backup bucket DELETE")
 	defer tracing.End(span, &err)
-	err = b.retry(ctx, "deleting a file", func() error {
+	err = b.retry(ctx, "deleting a file", func(ctx context.Context) error {
 		return b.api.RemoveObject(ctx, b.Name, b.key(name), minio.RemoveObjectOptions{}) //nolint:wrapcheck // retry describes it.
 	})
 	if errors.Is(err, fs.ErrNotExist) {
@@ -329,7 +565,7 @@ func (b *bucket) list(ctx context.Context, dir string) (files []stored, err erro
 	if prefix == "./" {
 		prefix = "" // The whole bucket.
 	}
-	err = b.retry(ctx, "listing files", func() error {
+	err = b.retry(ctx, "listing files", func(ctx context.Context) error {
 		files = nil
 		for o := range b.api.ListObjectsIter(ctx, b.Name, minio.ListObjectsOptions{Prefix: prefix}) {
 			if o.Err != nil {
@@ -351,11 +587,14 @@ func (b *bucket) list(ctx context.Context, dir string) (files []stored, err erro
 
 // retry calls do, which makes a request, until it succeeds or fails for good.
 // minio-go tries each request again for about 10 seconds. This goes on for
-// retryFor, so that a run outlasts a short outage.
-func (b *bucket) retry(ctx context.Context, doing string, do func() error) error {
-	wait, started := b.backoff, time.Now()
+// retryFor, so that a run outlasts a short outage. The requests have to be made
+// with the context that do is given.
+func (b *bucket) retry(ctx context.Context, doing string, do func(ctx context.Context) error) (err error) {
+	wait, c := b.backoff, &call{bucket: b, started: time.Now()}
+	defer func() { c.end(err == nil) }()
+	calling := context.WithValue(ctx, callKey{}, c)
 	for {
-		err := do()
+		err := do(calling)
 		if ctx.Err() != nil {
 			return context.Cause(ctx) //nolint:wrapcheck // the caller says what was interrupted.
 		}
@@ -367,13 +606,10 @@ func (b *bucket) retry(ctx context.Context, doing string, do func() error) error
 		if failed.status != 0 {
 			b.answered.Store(true)
 		}
-		limit := b.retryFor
-		if !b.answered.Load() {
-			limit = min(limit, firstRetryFor)
-		}
-		if !failed.passing() || time.Since(started)+wait > limit {
+		if !failed.passing() || time.Since(c.started)+wait > b.limit(failed) {
 			return fmt.Errorf("%s: %w", doing, failed)
 		}
+		c.unusable(ctx, failed)
 		// Up to 20% less, so requests failing together don't retry in step.
 		if err := sleep(ctx, wait-time.Duration(rand.Int64N(int64(wait)/5+1))); err != nil {
 			return err
@@ -382,40 +618,179 @@ func (b *bucket) retry(ctx context.Context, doing string, do func() error) error
 	}
 }
 
-// bucketError is a failed request to a bucket. It holds text rather than the
-// error it's from, which could hold a credential that the service repeats.
+// bucketError is a failed request to a bucket. It gives a short reason that
+// FlareFS makes itself, which is the same in the log and in the error that a
+// command ends with: the answer's status and an error code that s3Codes has, or
+// what went wrong on the network.
 type bucketError struct {
-	// status is the answer's, or 0 if there was none.
+	// status is the answer's, or 0 if there was none, or none that made sense.
 	status int
-	code   string
-	text   string
+	// code is empty for one that s3Codes doesn't have.
+	code string
+	// text is the reason, if there's no status.
+	text string
 }
 
-// describe returns what's safe to log of a request's error.
+// s3Codes are the error codes that an error may show, and whether minio-go
+// tries a request that failed with one again whatever its status. An expired
+// token never recovers, so it isn't marked though minio-go does.
+var s3Codes = map[string]bool{
+	"AccessDenied":                 false,
+	"AccountProblem":               false,
+	"AllAccessDisabled":            false,
+	"AuthorizationHeaderMalformed": false,
+	"BadDigest":                    false,
+	"Conflict":                     false,
+	"EntityTooLarge":               false,
+	"EntityTooSmall":               false,
+	"ExpiredToken":                 false,
+	"ExpiredTokenException":        false,
+	"IncompleteBody":               false,
+	"InternalError":                true,
+	"InvalidAccessKeyId":           false,
+	"InvalidArgument":              false,
+	"InvalidBucketName":            false,
+	"InvalidDigest":                false,
+	"InvalidObjectState":           false,
+	"InvalidPart":                  false,
+	"InvalidPartOrder":             false,
+	"InvalidRange":                 false,
+	"InvalidRegion":                false,
+	"InvalidRequest":               false,
+	"InvalidSecurity":              false,
+	"InvalidToken":                 false,
+	"KeyTooLongError":              false,
+	"MalformedXML":                 false,
+	"MethodNotAllowed":             false,
+	"MissingContentLength":         false,
+	"MissingContentMD5":            false,
+	"NoSuchBucket":                 false,
+	"NoSuchKey":                    false,
+	"NoSuchUpload":                 false,
+	"NotImplemented":               false,
+	"ObjectLockedByBucketPolicy":   false,
+	"OperationAborted":             false,
+	"PermanentRedirect":            false,
+	"PreconditionFailed":           false,
+	"QuotaExceeded":                false,
+	"RequestError":                 true,
+	"RequestLimitExceeded":         true,
+	"RequestThrottled":             true,
+	"RequestTimeTooSkewed":         false,
+	"RequestTimeout":               true,
+	"ServiceUnavailable":           false,
+	"SignatureDoesNotMatch":        false,
+	"SlowDown":                     true,
+	"SlowDownRead":                 true,
+	"SlowDownWrite":                true,
+	"TemporaryRedirect":            false,
+	"Throttling":                   true,
+	"ThrottlingException":          true,
+	"TooManyRequests":              false,
+	"XAmzContentSHA256Mismatch":    false,
+	"XMinioInvalidObjectName":      false,
+	"XMinioStorageFull":            false,
+}
+
+// listedCode returns code if s3Codes has it, and otherwise nothing.
+func listedCode(code string) string {
+	if _, ok := s3Codes[code]; ok {
+		return code
+	}
+	return ""
+}
+
+// notS3 is the reason for an answer that isn't an error, or one that S3 gives.
+const notS3 = "its answer isn't one that S3 gives"
+
+// describe returns why a call to minio-go failed.
 func (b *bucket) describe(err error) *bucketError {
-	e := &bucketError{}
-	if resp, ok := errors.AsType[minio.ErrorResponse](err); ok {
-		e.status, e.code = resp.StatusCode, b.redact(resp.Code)
-		e.text = fmt.Sprintf("it answered %d %s: %s", resp.StatusCode, resp.Code, resp.Error())
-	} else {
-		e.text = withoutURL(err).Error()
-		if u, ok := errors.AsType[*url.Error](err); ok {
-			// minio-go repeats the URL in some, which has a file's name in it.
-			e.text = strings.ReplaceAll(e.text, u.URL, b.Endpoint.Host)
-		}
+	if _, ok := errors.AsType[*bucketError](err); ok {
+		// From a request within another. Only this one's status counts.
+		return &bucketError{text: err.Error()}
 	}
-	e.text = b.redact(e.text)
-	return e
+	if resp, ok := errors.AsType[minio.ErrorResponse](err); ok {
+		if resp.StatusCode == 0 {
+			return &bucketError{text: notS3} // It can't use the headers.
+		}
+		return &bucketError{status: resp.StatusCode, code: listedCode(resp.Code)}
+	}
+	_, syntax := errors.AsType[*xml.SyntaxError](err)
+	_, kind := errors.AsType[xml.UnmarshalError](err)
+	if syntax || kind || err == io.EOF { // The last is an empty answer.
+		return &bucketError{text: notS3}
+	}
+	return b.networkError(err)
 }
 
-// redact takes the credentials out of text.
-func (b *bucket) redact(text string) string {
-	for _, secret := range []string{b.SessionToken, b.SecretAccessKey, b.AccessKeyID} {
-		if secret != "" {
-			text = strings.ReplaceAll(text, secret, "[redacted]")
+// networkError returns why a request got no whole answer, in a few words of
+// FlareFS's or the system's.
+func (b *bucket) networkError(err error) *bucketError {
+	return &bucketError{text: b.networkReason(withoutURL(err))}
+}
+
+func (b *bucket) networkReason(err error) string {
+	errno, isErrno := errors.AsType[syscall.Errno](err)
+	if _, ok := errors.AsType[*fs.PathError](err); ok {
+		if isErrno {
+			return "reading what to write: " + errno.Error()
 		}
+		return "reading what to write failed"
 	}
-	return text
+	if dns, ok := errors.AsType[*net.DNSError](err); ok {
+		switch {
+		case dns.IsNotFound:
+			return "no such host"
+		case dns.IsTimeout:
+			return "looking up its address took too long"
+		}
+		return "looking up its address failed"
+	}
+	if isErrno {
+		return errno.Error()
+	}
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		return fmt.Sprintf("nothing arrived for %s", b.stall)
+	}
+	if reason := tlsReason(err); reason != "" {
+		return reason
+	}
+	if timeout, ok := errors.AsType[net.Error](err); ok && timeout.Timeout() {
+		return "connecting took too long"
+	}
+	text := err.Error()
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, net.ErrClosed) ||
+		// minio-go's own for those two, and net/http's, which have no type.
+		strings.HasPrefix(text, "Connection closed by foreign host") || strings.HasSuffix(text, "http: server closed idle connection") {
+		return "the connection was closed early"
+	}
+	return "the connection failed, or its answer made no sense"
+}
+
+// tlsReason returns what's wrong with the TLS of a connection, or nothing if
+// it isn't that.
+func tlsReason(err error) string {
+	if record, ok := errors.AsType[tls.RecordHeaderError](err); ok && string(record.RecordHeader[:]) != "HTTP/" {
+		return "what answered doesn't use TLS"
+	} else if ok || errors.Is(err, http.ErrSchemeMismatch) {
+		return "it answered with HTTP, not HTTPS"
+	}
+	if _, ok := errors.AsType[x509.UnknownAuthorityError](err); ok {
+		return "its certificate is from an authority that isn't trusted"
+	}
+	if _, ok := errors.AsType[x509.HostnameError](err); ok {
+		return "its certificate is for another host"
+	}
+	if invalid, ok := errors.AsType[x509.CertificateInvalidError](err); ok && invalid.Reason == x509.Expired {
+		return "its certificate has expired, or isn't valid yet"
+	}
+	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
+		return "its certificate isn't valid"
+	}
+	if op, ok := errors.AsType[*net.OpError](err); ok && op.Op == "remote error" {
+		return "it refused the TLS connection"
+	}
+	return ""
 }
 
 // hintMissing adds to a bucket's refusal to read a file what may be behind it.
@@ -428,7 +803,19 @@ func hintMissing(err error) error {
 	return err
 }
 
-func (e *bucketError) Error() string { return errStore.Error() + ": " + printable.Line(e.text) }
+func (e *bucketError) Error() string {
+	if e.status == 0 {
+		return errStore.Error() + ": " + e.text
+	}
+	text := strings.TrimSpace(fmt.Sprintf("the bucket answered %d %s", e.status, http.StatusText(e.status)))
+	if e.status/100 == 2 {
+		text += " with an error"
+	}
+	if e.code != "" {
+		text += " (" + e.code + ")"
+	}
+	return text
+}
 
 // Is reports what the error means to a Backup.
 func (e *bucketError) Is(target error) bool {
@@ -449,4 +836,14 @@ func (e *bucketError) Is(target error) bool {
 // passing reports whether the request may succeed later.
 func (e *bucketError) passing() bool {
 	return e.status == 0 || e.status == http.StatusRequestTimeout || e.status == http.StatusTooManyRequests || e.status >= 500
+}
+
+// statusClientClosed is nginx's for a client that went away, which minio-go
+// tries again.
+const statusClientClosed = 499
+
+// triedAgain reports whether the request is tried again, by minio-go or by
+// retry.
+func (e *bucketError) triedAgain() bool {
+	return e.passing() || e.status == statusClientClosed || s3Codes[e.code]
 }

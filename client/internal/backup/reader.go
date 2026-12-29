@@ -71,7 +71,7 @@ const readersAtOnce = 8
 // OpenBucket opens the Backup in a bucket for reading. The Reader works until
 // ctx ends.
 func OpenBucket(ctx context.Context, b Bucket, log *slog.Logger) (*Reader, error) {
-	s, err := newBucket(b, readersAtOnce)
+	s, err := newBucket(b, readersAtOnce, log)
 	if err != nil {
 		return nil, err
 	}
