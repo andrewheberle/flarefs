@@ -126,7 +126,7 @@ func (f *FS) Open(ctx context.Context, req vfs.OpenRequest) (vfs.Entry, vfs.Hand
 		// local disk. Opens of a version from before the one overwritten
 		// keep theirs, and what they haven't saved. Another open mustn't run
 		// between the caches having the new Generation and this: see
-		// handle.Overwrite.
+		// handle.overwriteThere.
 		empty = true
 		f.work.Leave(e.ID, e.Generation-1)
 		c, _ := f.work.AcquireAt(e.ID, e.Generation-1)
@@ -255,9 +255,76 @@ func (h *handle) Rename(ctx context.Context, to []string, replace bool) (vfs.Ent
 	return h.fs.withWorkingCopy(e), nil
 }
 
-// Overwrite implements vfs.Handle. It opens the file again, overwriting
-// it, with the open's own access and Share mode, and releases the first
-// Handle for the second, without waiting for the reply.
+// settableAttributes are the Windows attributes a client can set, as
+// SETTABLE_ATTRIBUTES in the server's volume.ts has them, and archive is
+// FILE_ATTRIBUTE_ARCHIVE, which the server sets with every Commit.
+const (
+	settableAttributes = 0x1 | 0x2 | 0x4 | archive | 0x100 | 0x2000
+	archive            = 0x20
+)
+
+// Overwrite implements vfs.Handle. It empties the Working copy, with no call,
+// and the Commit at Cleanup takes that to the server with the attributes
+// (overwriteHere). Where it can't, it overwrites the file on the server.
+func (h *handle) Overwrite(ctx context.Context, supersede bool, attributes uint32) (vfs.Entry, error) {
+	if h.folder {
+		return vfs.Entry{}, vfs.ErrIsFolder
+	}
+	// It waits while a reconnect registers the Handle again, which finds out
+	// whether another Session has changed the file.
+	first, err := h.through(ctx)
+	if err != nil {
+		return vfs.Entry{}, err
+	}
+	if e, ok, err := h.overwriteHere(ctx, attributes); ok || err != nil {
+		return e, err
+	}
+	return h.overwriteThere(ctx, first, supersede, attributes)
+}
+
+// overwriteHere empties the Working copy and marks it dirty, holding the
+// attributes for the Commit, as truncating a file to open it does on Linux
+// (ADR 0010). The open keeps its Handle, which no other Session can write
+// the file beside (ADR 0043), so other Sessions read what the file had until
+// the Commit. A Commit under way for another open here goes on, and this
+// comes after it.
+//
+// It reports false, having changed nothing, if the overwrite has to be made
+// on the server: the server doesn't apply a Commit's attributes, the open
+// can't write, as one that supersedes the file with only delete access can't,
+// or another Session has changed the file since the open, so that a Commit
+// would go to a Conflicted copy.
+func (h *handle) overwriteHere(ctx context.Context, attributes uint32) (_ vfs.Entry, ok bool, err error) {
+	if !h.writable || !h.fs.takesAttributes() || h.isStale() || h.older() || h.copy.Abandoned() {
+		return vfs.Entry{}, false, nil
+	}
+	e, err := h.fs.Cache.GetInfo(ctx, h.id)
+	if err != nil {
+		return vfs.Entry{}, false, err
+	}
+	if e.Generation > h.copy.Generation() {
+		return vfs.Entry{}, false, nil
+	}
+	if err := h.fill(ctx, true); err != nil {
+		return vfs.Entry{}, false, err
+	}
+	done, err := h.reserve(ctx, 0)
+	if err != nil {
+		return vfs.Entry{}, false, err
+	}
+	defer done()
+	if err := h.copy.Overwrite(ctx, attributes&settableAttributes|archive); err != nil {
+		return vfs.Entry{}, false, err
+	}
+	h.mu.Lock()
+	h.content = nil
+	h.mu.Unlock()
+	return h.fs.withWorkingCopy(e), true, nil
+}
+
+// overwriteThere opens the file again, overwriting it, with the open's own
+// access and Share mode, and releases first, its Handle, for the second,
+// without waiting for the reply.
 //
 // The caches have the new Generation before the Working copy goes on to it
 // here, where a save has them the other way round (commitCall). An open made
@@ -266,14 +333,7 @@ func (h *handle) Rename(ctx context.Context, to []string, replace bool) (vfs.Ent
 // a lock during an overwrite that keeps every other open on the mount out
 // (src/dll/fsop.c). So don't let opens run during an overwrite without closing
 // that gap first (#685).
-func (h *handle) Overwrite(ctx context.Context, supersede bool, attributes uint32) (vfs.Entry, error) {
-	if h.folder {
-		return vfs.Entry{}, vfs.ErrIsFolder
-	}
-	first, err := h.through(ctx)
-	if err != nil {
-		return vfs.Entry{}, err
-	}
+func (h *handle) overwriteThere(ctx context.Context, first uint64, supersede bool, attributes uint32) (vfs.Entry, error) {
 	path, err := h.fs.Path(ctx, h.id)
 	if err != nil {
 		return vfs.Entry{}, err

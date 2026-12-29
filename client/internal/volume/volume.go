@@ -54,6 +54,10 @@ type Options struct {
 	// carries only what changed (ADR 0039), as its Hello reply says, for
 	// each connection.
 	AcceptsDeltas func() bool
+	// AcceptsCommitAttributes, if set, reports whether the server applies a
+	// Commit's attributes, so an overwrite can wait for the Commit (ADR
+	// 0010), as its Hello reply says, for each connection.
+	AcceptsCommitAttributes func() bool
 	// CheckSignIn, if set, is called at each call while the mount is Signed
 	// out (Volume.SignOut) or has No access (Volume.LoseAccess), to look for a
 	// new sign-in or ask the server again, and call Volume.SignIn if that lets
@@ -124,6 +128,8 @@ type FS struct {
 	holdsCommits func() bool
 	// acceptsDeltas is Options.AcceptsDeltas.
 	acceptsDeltas func() bool
+	// acceptsAttributes is Options.AcceptsCommitAttributes.
+	acceptsAttributes func() bool
 
 	*counts
 
@@ -214,6 +220,8 @@ func New(c Caller, opts Options) *FS {
 
 		holdsCommits:  opts.HoldsCommits,
 		acceptsDeltas: opts.AcceptsDeltas,
+
+		acceptsAttributes: opts.AcceptsCommitAttributes,
 	}
 	f.commitsDone = sync.NewCond(&f.hmu)
 	f.extents.SetOpen(f.inUse)
@@ -326,10 +334,13 @@ func (f *FS) unsaved(id uint64) (_ work.View, ok bool) {
 	return v, ok && v.Dirty
 }
 
-// withUnsaved returns e with the size and times of the Working copy that v is
+// withUnsaved returns e with the size, times and any attributes of the Working copy that v is
 // the View of, which has unsaved changes.
 func withUnsaved(e vfs.Entry, v work.View) vfs.Entry {
 	e.Size = uint64(v.Size)
+	if v.Attributes != nil {
+		e.Attributes = *v.Attributes
+	}
 	if !v.Written.IsZero() {
 		e.Written = v.Written
 		if e.Changed.Before(v.Written) {

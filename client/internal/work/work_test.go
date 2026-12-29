@@ -748,6 +748,71 @@ func TestCleanCopyHoldsNoTimes(t *testing.T) {
 	}
 }
 
+// TestOverwrite checks that an overwrite empties the content, holds the
+// attributes for a Commit, drops the times that were held but the creation
+// time, and refuses late writes from before it.
+func TestOverwrite(t *testing.T) {
+	at := func(s int64) time.Time { return time.Unix(s, 0) }
+	conflicted := fmt.Errorf("conflicted: %w", ErrSavedElsewhere)
+	failed := errors.New("the connection went")
+	const first, second = uint32(1), uint32(2)
+	for _, tt := range []struct {
+		name   string
+		during bool // whether the file is overwritten again as it's committed
+		result error
+		// held are the attributes held after the Commit, or 0.
+		held  uint32
+		dirty bool
+	}{
+		{"committed", false, nil, 0, false},
+		{"saved elsewhere", false, conflicted, 0, false},
+		{"not committed", false, failed, first, true},
+		{"overwritten again, committed", true, nil, second, true},
+		{"overwritten again, saved elsewhere", true, conflicted, second, true},
+		{"overwritten again, not committed", true, failed, second, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, c := filledCopy(t, "content")
+			c.HoldTimes(Times{Created: at(1), Written: at(2), Changed: at(3)})
+			before := c.Overwrites()
+			if err := c.Overwrite(t.Context(), first); err != nil {
+				t.Fatal(err)
+			}
+			if got := readCopy(t, c); got != "" {
+				t.Errorf("it has %q after the overwrite", got)
+			}
+			if _, err := c.WriteLateAt(t.Context(), []byte("late"), 0, before); !errors.Is(err, ErrOverwritten) {
+				t.Errorf("a late write from before the overwrite = %v, want ErrOverwritten", err)
+			}
+			if v, _ := c.View(); !v.Dirty || v.Late || v.Attributes == nil || *v.Attributes != first || v.Written.IsZero() {
+				t.Errorf("View = %+v", v)
+			}
+			err := c.Commit(t.Context(), nil, func(_ io.ReaderAt, size int64, _ []Piece, st State) (uint64, error) {
+				if size != 0 || st.Attributes == nil || *st.Attributes != first || st.Times != (Times{Created: at(1)}) {
+					t.Errorf("the Commit got %d bytes, attributes %v and times %+v", size, st.Attributes, st.Times)
+				}
+				if tt.during {
+					if err := c.Overwrite(t.Context(), second); err != nil {
+						t.Error(err)
+					}
+				}
+				return st.Generation + 1, tt.result
+			})
+			if !errors.Is(err, tt.result) {
+				t.Fatalf("err = %v, want %v", err, tt.result)
+			}
+			st := c.State()
+			var held uint32
+			if st.Attributes != nil {
+				held = *st.Attributes
+			}
+			if held != tt.held || st.Dirty != tt.dirty {
+				t.Errorf("attributes %d held, dirty %t: want %d, %t", held, st.Dirty, tt.held, tt.dirty)
+			}
+		})
+	}
+}
+
 // openKeyed opens a Dir and gives it the tests' key.
 func openKeyed(root string) (*Dir, error) {
 	d, err := OpenDir(root)

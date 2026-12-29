@@ -523,6 +523,14 @@ var overwriters = map[string]func(t *testing.T, fsys *FS) vfs.Handle{
 		}
 		return h
 	},
+	"an open, then its overwrite on an older server": func(t *testing.T, fsys *FS) vfs.Handle {
+		fsys.acceptsAttributes = nil
+		_, h := mustOpen(t, fsys, classicWrite)
+		if _, err := h.Overwrite(t.Context(), false, 0); err != nil {
+			t.Fatal(err)
+		}
+		return h
+	},
 }
 
 // TestAnOverwriteKeepsUnsavedChangesToAnOlderVersion overwrites a file that

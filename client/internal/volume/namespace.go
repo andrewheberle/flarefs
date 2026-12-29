@@ -175,24 +175,28 @@ func (f *FS) Rename(ctx context.Context, parent uint64, name string, newParent u
 
 // SetInfo implements vfs.FileSystem. Times set on a file with changes not
 // yet committed are held for its Commit, with no call, and win over later
-// writes (#135). Other times, set alone, are sent without waiting for the
-// reply. Attributes wait for it.
+// writes (#135). So are attributes, if an overwrite left some for it. Other
+// times, set alone, are sent without waiting for the reply. Other attributes
+// wait for it.
 func (f *FS) SetInfo(ctx context.Context, id uint64, info vfs.Info) (vfs.Entry, error) {
 	times := work.Times{Created: valueOf(info.Created), Written: valueOf(info.Written), Changed: valueOf(info.Changed)}
-	if !times.IsZero() {
-		if c := f.work.Peek(id); c != nil {
-			held := c.HoldTimes(times)
-			f.work.Release(c)
-			if held {
-				if info.Attributes == nil {
-					return f.GetInfo(ctx, id)
-				}
-				info = vfs.Info{Attributes: info.Attributes}
-			}
+	if c := f.work.Peek(id); c != nil {
+		held := false
+		if !times.IsZero() && c.HoldTimes(times) {
+			held = true
+			info, times = vfs.Info{Attributes: info.Attributes}, work.Times{}
 		}
-		if info.Attributes == nil {
-			return f.setTimesLater(ctx, id, info)
+		if info.Attributes != nil && c.HoldAttributes(*info.Attributes&settableAttributes) {
+			held = true
+			info.Attributes = nil
 		}
+		f.work.Release(c)
+		if held && times.IsZero() && info.Attributes == nil {
+			return f.GetInfo(ctx, id)
+		}
+	}
+	if !times.IsZero() && info.Attributes == nil {
+		return f.setTimesLater(ctx, id, info)
 	}
 	e, err := f.setInfoCall(ctx, id, info)
 	if err != nil {
