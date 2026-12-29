@@ -109,6 +109,8 @@ func newBucket(b Bucket, conns int, log *slog.Logger) (*bucket, error) {
 		Transport: bucketTransport{RoundTripper: transport, bucket: s},
 	})
 	if err != nil {
+		// Nothing has been asked of the service yet, and minio-go only checks the
+		// endpoint here.
 		return nil, errors.New("setting up the bucket: its endpoint can't be used")
 	}
 	s.api = *api
@@ -136,7 +138,7 @@ func (t bucketTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	c, ok := ctx.Value(callKey{}).(*call)
-	if !ok {
+	if !ok { // No request is made outside a call today.
 		c = &call{bucket: b, returned: true}
 	}
 	c.next()
@@ -174,7 +176,7 @@ func (t bucketTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		resp.Body = &watchedBody{
 			ReadCloser: resp.Body,
 			failed:     func(err error) { c.failed(ctx, b.networkError(err)) },
-			whole:      func() { c.whole(started) },
+			whole:      func() { c.whole(started, resp.ContentLength >= 0) },
 		}
 	}
 	return resp, nil
@@ -290,10 +292,14 @@ func (c *call) end(succeeded bool) {
 }
 
 // whole notes that all of the answer to a request that began at started has
-// arrived.
-func (c *call) whole(started time.Time) {
+// arrived. sized is whether the answer said how long it is: only the download's
+// reader can tell whether one that didn't is whole.
+func (c *call) whole(started time.Time, sized bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.returned && !sized {
+		return
+	}
 	c.good = started
 	if c.returned {
 		c.settle()
@@ -513,6 +519,11 @@ func (r *bucketReader) read(p []byte) (int, error) {
 		if err == nil {
 			return 0, nil
 		}
+		if err == io.EOF {
+			// The answer didn't say how long it is, so nothing else noticed.
+			err = io.ErrUnexpectedEOF
+			(&call{bucket: r.bucket, returned: true}).failed(r.ctx, r.bucket.networkError(err))
+		}
 		_ = r.body.Close()
 		r.body = nil
 		if r.ctx.Err() != nil {
@@ -703,6 +714,9 @@ func listedCode(code string) string {
 // notS3 is the reason for an answer that isn't an error, or one that S3 gives.
 const notS3 = "its answer isn't one that S3 gives"
 
+// connectingTooLong is the reason for a connection that timed out.
+const connectingTooLong = "connecting took too long"
+
 // describe returns why a call to minio-go failed.
 func (b *bucket) describe(err error) *bucketError {
 	if _, ok := errors.AsType[*bucketError](err); ok {
@@ -749,6 +763,10 @@ func (b *bucket) networkReason(err error) string {
 	if isErrno {
 		return errno.Error()
 	}
+	op, isOp := errors.AsType[*net.OpError](err)
+	if isOp && op.Op == "dial" && op.Timeout() {
+		return connectingTooLong // It can be an os.ErrDeadlineExceeded too.
+	}
 	if errors.Is(err, os.ErrDeadlineExceeded) {
 		return fmt.Sprintf("nothing arrived for %s", b.stall)
 	}
@@ -756,7 +774,7 @@ func (b *bucket) networkReason(err error) string {
 		return reason
 	}
 	if timeout, ok := errors.AsType[net.Error](err); ok && timeout.Timeout() {
-		return "connecting took too long"
+		return connectingTooLong
 	}
 	text := err.Error()
 	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, net.ErrClosed) ||

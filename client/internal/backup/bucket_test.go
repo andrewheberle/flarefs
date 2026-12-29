@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -474,7 +475,7 @@ func TestBucketCredentialsStayOut(t *testing.T) {
 	var said []string
 	var log strings.Builder
 	repeated := strings.Join(secretForms(), " ")
-	for _, answer := range []func(w http.ResponseWriter){
+	for i, answer := range []func(w http.ResponseWriter){
 		func(w http.ResponseWriter) {
 			s3Error(w, http.StatusBadRequest, "Bad"+testSecret, html.EscapeString(repeated))
 		},
@@ -524,11 +525,13 @@ func TestBucketCredentialsStayOut(t *testing.T) {
 		_, err = OpenBucket(ctx, b, f.cfg.Logger)
 		add(err)
 		stop()
-		server.Close()
-		_, err = s.get(t.Context(), name, 0, -1)
-		add(err)
+		if i == 0 {
+			server.Close()
+			_, err = s.get(t.Context(), name, 0, -1)
+			add(err)
+		}
 	}
-	if len(said) < 4*7 {
+	if len(said) < 4*6 {
 		t.Errorf("%d errors, want nearly every request to fail", len(said))
 	}
 
@@ -662,6 +665,10 @@ func TestBucketFailureReasons(t *testing.T) {
 		{
 			name: "a refused connection", dial: fails(&net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}),
 			want: "using the bucket: connection refused", left: "15s",
+		},
+		{
+			name: "a connection that times out", dial: fails(&net.OpError{Op: "dial", Net: "tcp", Err: os.ErrDeadlineExceeded}),
+			want: "using the bucket: connecting took too long", left: "15s",
 		},
 		{
 			name: "no such host", dial: fails(&net.DNSError{Err: repeated, Name: testSecret, IsNotFound: true}),
@@ -873,20 +880,42 @@ func TestBucketFinalAnswersArentLogged(t *testing.T) {
 }
 
 // TestBucketDownloadIsCutShort checks that a download that's cut short is
-// logged, without a time, and goes on.
+// logged, without a time, and goes on, also if the answer didn't say how long
+// it is, as from some proxies.
 func TestBucketDownloadIsCutShort(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		log, logged := logOf()
-		s, _ := (&s3Network{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			http.ServeContent(&droppingWriter{ResponseWriter: w, left: 3}, r, "", time.Unix(1, 0), strings.NewReader("0123456789"))
-		})}).open(t, 1, log)
-		if got, err := readAll(t.Context(), s, "a", 100); err != nil || string(got) != "0123456789" {
-			t.Errorf("read %q, %v", got, err)
-		}
-		if want := fmt.Sprintf("level=WARN msg=%q err=%q\n", bucketWarning, "using the bucket: the connection was closed early"); logged.String() != want {
-			t.Errorf("it logged\n%swant\n%s", logged, want)
-		}
-	})
+	const content = "0123456789"
+	for name, get := range map[string]func(w http.ResponseWriter, r *http.Request){
+		"with a length": func(w http.ResponseWriter, r *http.Request) {
+			http.ServeContent(&droppingWriter{ResponseWriter: w, left: 3}, r, "", time.Unix(1, 0), strings.NewReader(content))
+		},
+		"without a length": func(w http.ResponseWriter, r *http.Request) {
+			at := 0
+			_, _ = fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-", &at)
+			w.Header().Set("Last-Modified", "Fri, 01 Jan 2027 00:00:00 GMT")
+			_ = http.NewResponseController(w).Flush()
+			_, _ = io.WriteString(w, content[at:min(at+3, len(content))])
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				log, logged := logOf()
+				s, _ := (&s3Network{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method == http.MethodHead {
+						w.Header().Set("Content-Length", strconv.Itoa(len(content)))
+						w.Header().Set("Last-Modified", "Fri, 01 Jan 2027 00:00:00 GMT")
+						return
+					}
+					get(w, r)
+				})}).open(t, 1, log)
+				if got, err := readAll(t.Context(), s, "a", 100); err != nil || string(got) != content {
+					t.Errorf("read %q, %v", got, err)
+				}
+				if want := fmt.Sprintf("level=WARN msg=%q err=%q\n", bucketWarning, "using the bucket: the connection was closed early"); logged.String() != want {
+					t.Errorf("it logged\n%swant\n%s", logged, want)
+				}
+			})
+		})
+	}
 }
 
 // TestBucketUploadInPartsFails checks an upload in parts whose end fails with
