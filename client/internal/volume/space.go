@@ -252,10 +252,10 @@ func (f *FS) saved(id, gen, committed uint64, view viewer) {
 	f.savedLocked(id, gen, committed, view)
 }
 
-// savedCopy is saved after a Commit of the Working copy c, which may be an
-// older version's by now, as when another Session saved a newer one. c's
-// changes no longer count then. Nor is another's growth, if one has become
-// current, counted from what c saved.
+// savedCopy is saved after a Commit of the Working copy c. Only the current
+// Working copy's changes count, so c's don't if it's an older version's by
+// now, even with none current. If another is current, its growth isn't
+// counted from what c saved.
 func (f *FS) savedCopy(id, gen, committed uint64, c *work.Copy) {
 	s := &f.space
 	s.mu.Lock()
