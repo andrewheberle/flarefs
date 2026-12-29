@@ -30,7 +30,6 @@ func TestCommandsShortenStrayAnswers(t *testing.T) {
 		return
 	}
 	const stray = "what-arrived-after-the-answer"
-	addr := strayServer(t, stray)
 	const place = "s3://backups/dev"
 	for name, args := range map[string][]string{
 		"backup run":    {"backup", "run", "http://127.0.0.1:1", "dev", place},
@@ -40,6 +39,7 @@ func TestCommandsShortenStrayAnswers(t *testing.T) {
 		"repair":        {"repair", place, "--server", "http://127.0.0.1:1"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			addr := strayServer(t, stray)
 			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCommandsShortenStrayAnswers$") //nolint:gosec // it's this test.
@@ -60,8 +60,8 @@ func TestCommandsShortenStrayAnswers(t *testing.T) {
 }
 
 // strayServer returns the address of a server whose answers have stray after
-// their end. On each connection it says to try again, and once a few have been
-// made, it refuses.
+// their end. It says to try again on the first 3 connections, and refuses on
+// the rest.
 func strayServer(t *testing.T, stray string) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -75,10 +75,9 @@ func strayServer(t *testing.T, stray string) string {
 			if err != nil {
 				return
 			}
-			// Each connection takes one request, as what's stray ends it. The
-			// commands run one at a time, and make 4 each.
+			// Each connection takes one request, as what's stray ends it.
 			status := "503 Service Unavailable"
-			if n%4 == 3 {
+			if n >= 3 {
 				status = "403 Forbidden"
 			}
 			go func() {
