@@ -7,13 +7,15 @@ export const MAX_PATH_LENGTH = 32_767;
 /** Characters Windows refuses in a name: control characters and `< > : " / \ | ? *`. */
 const FORBIDDEN = /[\u0000-\u001f<>:"/\\|?*]/;
 
-/** Device names Windows reserves, with or without an extension. */
+/** Device names Windows reserves, with or without an extension. It takes the digits ¹, ² and ³ for 1, 2 and 3. */
 const RESERVED = new Set([
   "CON",
   "PRN",
   "AUX",
   "NUL",
-  ...[1, 2, 3, 4, 5, 6, 7, 8, 9].flatMap((n) => [`COM${String(n)}`, `LPT${String(n)}`]),
+  "CONIN$",
+  "CONOUT$",
+  ...["1", "2", "3", "4", "5", "6", "7", "8", "9", "\u00b9", "\u00b2", "\u00b3"].flatMap((digit) => [`COM${digit}`, `LPT${digit}`]),
 ]);
 
 /**

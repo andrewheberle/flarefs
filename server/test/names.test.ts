@@ -7,6 +7,14 @@ const RESERVED = [
   "AUX",
   "NUL",
   ...[1, 2, 3, 4, 5, 6, 7, 8, 9].flatMap((n) => [`COM${String(n)}`, `LPT${String(n)}`]),
+  "COM\u00b9",
+  "COM\u00b2",
+  "COM\u00b3",
+  "LPT\u00b9",
+  "LPT\u00b2",
+  "LPT\u00b3",
+  "CONIN$",
+  "CONOUT$",
 ];
 
 describe("nameProblem", () => {
@@ -18,6 +26,13 @@ describe("nameProblem", () => {
     { name: "non-ASCII", value: "Straße 日本語" },
     { name: "a reserved name inside a longer one", value: "CONSOLE.txt" },
     { name: "a reserved name with a digit beyond 9", value: "COM10" },
+    { name: "a reserved name with a superscript digit and more", value: "COM\u00b90" },
+    { name: "COM0, which Windows doesn't list as reserved", value: "COM0" },
+    { name: "LPT0, which Windows doesn't list as reserved", value: "LPT0" },
+    { name: "CONIN without its $", value: "CONIN" },
+    { name: "a direction control", value: "invoice\u202egpj.exe" },
+    { name: "a C1 control", value: "Bob\u00e2\u0080\u0099s notes.txt" },
+    { name: "a zero-width joiner", value: "\u{1f469}\u200d\u{1f4bb}.txt" },
   ])("accepts $name", ({ value }) => {
     expect(nameProblem(value)).toBeNull();
   });
