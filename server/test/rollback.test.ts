@@ -564,12 +564,12 @@ describe("a Rollback", () => {
   });
 
   /** The stored marker of Volume `id`, as JSON. */
-  async function storedMarker(id: string): Promise<Record<string, unknown>> {
+  async function storedMarker(id: string): Promise<{ signed: object }> {
     const stored = await env.CHUNKS.get(markerKey(id));
     if (stored === null) {
       throw new Error("the Volume has no marker");
     }
-    return stored.json<Record<string, unknown>>();
+    return stored.json<{ signed: object }>();
   }
 
   /** Replaces the marker of Volume `id`. */
@@ -641,7 +641,7 @@ describe("a Rollback", () => {
     const { signed, ...unsigned } = await storedMarker(id);
     await plant(id, unsigned);
     await expectShut(id, "has no MAC");
-    await plant(id, { ...unsigned, signed: { ...(signed as object), mac: "0".repeat(64) } });
+    await plant(id, { ...unsigned, signed: { ...signed, mac: "0".repeat(64) } });
     await expectShut(id, "MAC is wrong");
     // The report, which wakes a Volume nobody is using, logs it too.
     const error = vi.spyOn(console, "error").mockImplementation(() => undefined);

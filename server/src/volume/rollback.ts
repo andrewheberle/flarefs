@@ -96,7 +96,7 @@ export interface Marker {
 
 /** Who signed a {@link Marker}, and its MAC. */
 export interface Signature {
-  /** The ID of the master key whose {@link MasterKey.markerKey} made the MAC. */
+  /** The ID of the master key whose {@link MasterKey.markerSigningKey} made the MAC. */
   readonly masterId: string;
   /** The MAC of {@link signedBytes}, in lowercase hex. */
   readonly mac: string;
@@ -169,7 +169,7 @@ export function markerKey(volume: string): string {
 
 /** Signs `volume`'s marker with `master` and writes it, replacing the last Rollback's. */
 export async function writeMarker(bucket: R2Bucket, volume: string, marker: Marker, master: MasterKey): Promise<void> {
-  const mac = toHex(await crypto.subtle.sign("HMAC", master.markerKey, signedBytes(volume, marker)));
+  const mac = toHex(await crypto.subtle.sign("HMAC", master.markerSigningKey, signedBytes(volume, marker)));
   const signed: Signature = { masterId: master.id, mac };
   await bucket.put(markerKey(volume), JSON.stringify({ ...marker, keepUntil: marker.keepUntil.toString(), signed }));
 }
@@ -213,7 +213,7 @@ export async function checkMarker(sql: SqlStorage, volume: string, marker: Store
     throw new MarkerError("the Rollback marker has no MAC");
   }
   const master = await masterKeyFor(await masters(), signed.masterId, "the Rollback marker is signed under");
-  if (!(await crypto.subtle.verify("HMAC", master.markerKey, fromHex(signed.mac), signedBytes(volume, marker)))) {
+  if (!(await crypto.subtle.verify("HMAC", master.markerSigningKey, fromHex(signed.mac), signedBytes(volume, marker)))) {
     throw new MarkerError("the Rollback marker's MAC is wrong");
   }
   const { finished } = states(sql);

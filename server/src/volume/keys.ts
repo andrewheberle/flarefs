@@ -40,7 +40,7 @@ export interface MasterKey {
   /** The key, for AES-GCM, and not extractable. */
   readonly key: CryptoKey;
   /** The key derived from it that signs a Rollback's marker (rollback.ts), for HMAC-SHA-256, and not extractable. */
-  readonly markerKey: CryptoKey;
+  readonly markerSigningKey: CryptoKey;
 }
 
 /**
@@ -93,14 +93,14 @@ export async function readMasterKey(binding: unknown, name = MASTER_KEY_BINDING)
   const id = toHex(await crypto.subtle.sign("HMAC", hmac, MASTER_ID_INFO)).slice(0, 16);
   const key = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]);
   // No salt, as the master key is already uniformly random.
-  const markerKey = await crypto.subtle.deriveKey(
+  const markerSigningKey = await crypto.subtle.deriveKey(
     { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(0), info: MARKER_KEY_INFO },
     await crypto.subtle.importKey("raw", raw, "HKDF", false, ["deriveKey"]),
     { name: "HMAC", hash: "SHA-256", length: 256 },
     false,
     ["sign", "verify"],
   );
-  return { id, key, markerKey };
+  return { id, key, markerSigningKey };
 }
 
 /**

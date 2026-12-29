@@ -24,14 +24,14 @@ describe("readMasterKey", () => {
     expect(TEST_MASTER_KEY).not.toContain(master.id);
     expect((await readMasterKey(secret(TEST_MASTER_KEY))).id).toBe(master.id);
     expect(master.key.extractable).toBe(false);
-    expect(master.markerKey.extractable).toBe(false);
+    expect(master.markerSigningKey.extractable).toBe(false);
   });
 
   it("derives the key that signs Rollback markers from the secret, for that alone", async () => {
     const message = new TextEncoder().encode("flarefs master key id v1");
     const sign = async (binding: unknown): Promise<string> => {
-      const { markerKey } = await readMasterKey(binding);
-      return Buffer.from(await crypto.subtle.sign("HMAC", markerKey, message)).toString("hex");
+      const { markerSigningKey } = await readMasterKey(binding);
+      return Buffer.from(await crypto.subtle.sign("HMAC", markerSigningKey, message)).toString("hex");
     };
     const mac = await sign(env.FLAREFS_MASTER_KEY);
     expect(await sign(secret(TEST_MASTER_KEY))).toBe(mac);
