@@ -774,6 +774,7 @@ What a deployment does before it deploys a release newer than the one it runs, o
   - **Optional:** to give people or **Service accounts** read-only access, deploy with the config as it is, then add `viewers` in another deploy at least an hour later (Editors and Viewers, above). A **Volume**'s object can run the old release for some minutes after a deploy, and would let a newly added Viewer change files.
   - **Optional:** to let agents read PDF, Word, Excel and OpenDocument text files through the MCP server, add the `ai` block ([deploying.md](deploying.md#12-optional-agents-read-documents), which says what's then sent to Workers AI).
 - **To v0.11.1:** add the `limits` line below to the Worker's config.
+  - **You can't go back to v0.11.0 afterwards.** Each **Volume**'s database is upgraded, and older releases can't open it. Back up first if you want a way back (Backups, above).
   - **Large files download whole from the web app.** Before you deploy, add this to `wrangler.production.jsonc`, beside `main`, as in `wrangler.production.example.jsonc`:
 
     ```jsonc
