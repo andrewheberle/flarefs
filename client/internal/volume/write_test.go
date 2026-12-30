@@ -37,6 +37,12 @@ import (
 // server is a Volume in memory that checks Commits as the real one does:
 // through a Handle, against the base Generation, with every chunk present.
 type server struct {
+	// reading is held while record records a reply or applyPush applies a
+	// push. It stands in for a Session's one reading goroutine, which handles
+	// each message in full before the next. mu guards the files instead, and
+	// isn't held then, as either can lead to another call.
+	reading sync.Mutex
+
 	mu      sync.Mutex
 	files   map[uint64]*sfile
 	chunks  map[[32]byte][]byte
@@ -294,7 +300,7 @@ func (s *server) Send(ctx context.Context, m *flarefsv1.ClientMessage) (func(con
 			return nil, replyErr
 		}
 		if err == nil {
-			session.Record(sent, r)
+			s.record(sent, r)
 		}
 		return r, err
 	}, nil
@@ -491,7 +497,7 @@ func (s *server) call(ctx context.Context, m *flarefsv1.ClientMessage) (*flarefs
 	}
 	r, err := s.answer(ctx, m)
 	if err == nil {
-		session.Record(ctx, r)
+		s.record(ctx, r)
 	}
 	if err == nil && r.GetOpen() != nil {
 		s.mu.Lock()
@@ -510,6 +516,20 @@ func (s *server) call(ctx context.Context, m *flarefsv1.ClientMessage) (*flarefs
 		}
 	}
 	return r, err
+}
+
+// record records the reply r to the call made with ctx, as a Session does.
+func (s *server) record(ctx context.Context, r *flarefsv1.Reply) {
+	s.reading.Lock()
+	defer s.reading.Unlock()
+	session.Record(ctx, r)
+}
+
+// applyPush applies a push of changes to v, as a Session does.
+func (s *server) applyPush(v *Volume, changes ...*flarefsv1.Change) {
+	s.reading.Lock()
+	defer s.reading.Unlock()
+	v.Apply(changes)
 }
 
 // answer makes the call m.
