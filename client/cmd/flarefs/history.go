@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/url"
 	"path"
 	"slices"
@@ -203,6 +204,7 @@ func isRolledBack(ctx context.Context) bool {
 // Incarnation has changed: a file ID from before the Rollback may now be
 // another file's (ADR 0027).
 func openSession(ctx context.Context, stop context.CancelCauseFunc, server *url.URL, volume string, creds credentials, env environment) (*session.Session, error) {
+	creds.warnOpenFile(slog.New(slog.NewTextHandler(env.stderr, nil)))
 	dialCfg := mountConfig{server: server, volume: volume}
 	deviceID, err := dialCfg.signInWith(ctx, creds, nil, env)
 	if err != nil {

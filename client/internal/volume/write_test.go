@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"math/rand/v2"
 	"net/http"
@@ -2880,66 +2881,47 @@ func TestRecoverLeftovers(t *testing.T) {
 		dirty      bool
 		wantFolder uint64
 		wantName   string
-		// plaintext is a leftover from a client before ADR 0024, which
-		// left its content and State unsealed.
-		plaintext bool
 		// torn is a leftover whose block the crash tore, so it doesn't
 		// open, and wantContent what its Recovered copy holds.
 		torn        bool
 		wantContent string
 	}{
-		{"beside its file", []string{"Docs", "a.txt"}, true, 2, "a (test-host's unsaved changes 2026-12-03 090507).txt", false, false, ""},
-		{"at the root when its folder has gone", []string{"Gone", "b.txt"}, true, 1, "b (test-host's unsaved changes 2026-12-03 090507).txt", false, false, ""},
-		{"nothing to commit", []string{"Docs", "a.txt"}, false, 0, "", false, false, ""},
-		{"in plaintext, from before sealing", []string{"Docs", "a.txt"}, true, 2, "a (test-host's unsaved changes 2026-12-03 090507).txt", true, false, ""},
-		{"in plaintext, with nothing to commit", []string{"Docs", "a.txt"}, false, 0, "", true, false, ""},
-		{"torn by the crash", []string{"Docs", "a.txt"}, true, 2, "a (test-host's unsaved changes 2026-12-03 090507).txt", false, true, "\x00\x00\x00\x00\x00\x00\x00"},
+		{"beside its file", []string{"Docs", "a.txt"}, true, 2, "a (test-host's unsaved changes 2026-12-03 090507).txt", false, ""},
+		{"at the root when its folder has gone", []string{"Gone", "b.txt"}, true, 1, "b (test-host's unsaved changes 2026-12-03 090507).txt", false, ""},
+		{"nothing to commit", []string{"Docs", "a.txt"}, false, 0, "", false, ""},
+		{"torn by the crash", []string{"Docs", "a.txt"}, true, 2, "a (test-host's unsaved changes 2026-12-03 090507).txt", true, "\x00\x00\x00\x00\x00\x00\x00"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			root := t.TempDir()
 			// A Working copy left by a crash: written, never committed.
-			if tt.plaintext {
-				st, err := json.Marshal(work.State{ID: 3, Generation: 1, Path: tt.path, Dirty: tt.dirty})
+			wd, err := work.OpenDir(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := wd.SetKey(make([]byte, work.KeyLength)); err != nil {
+				t.Fatal(err)
+			}
+			c := wd.Acquire(3)
+			if err := c.Fill(work.State{Generation: 1, Path: tt.path}, nil); err != nil {
+				t.Fatal(err)
+			}
+			if tt.dirty {
+				if _, err := c.WriteAt(t.Context(), []byte("unsaved"), 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// The crashed client's files are closed, as its exit does:
+			// Windows can't remove them otherwise.
+			wd.Close()
+			if tt.torn {
+				raw, err := os.ReadFile(filepath.Join(root, "3"))
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(filepath.Join(root, "3.json"), st, 0o600); err != nil {
+				raw[len(raw)-1] ^= 1 // in the only block's tag
+				if err := os.WriteFile(filepath.Join(root, "3"), raw, 0o600); err != nil {
 					t.Fatal(err)
-				}
-				content := map[bool]string{true: "unsaved"}[tt.dirty]
-				if err := os.WriteFile(filepath.Join(root, "3"), []byte(content), 0o600); err != nil {
-					t.Fatal(err)
-				}
-			} else {
-				wd, err := work.OpenDir(root)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := wd.SetKey(make([]byte, work.KeyLength)); err != nil {
-					t.Fatal(err)
-				}
-				c := wd.Acquire(3)
-				if err := c.Fill(work.State{Generation: 1, Path: tt.path}, nil); err != nil {
-					t.Fatal(err)
-				}
-				if tt.dirty {
-					if _, err := c.WriteAt(t.Context(), []byte("unsaved"), 0); err != nil {
-						t.Fatal(err)
-					}
-				}
-				// The crashed client's files are closed, as its exit does:
-				// Windows can't remove them otherwise.
-				wd.Close()
-				if tt.torn {
-					raw, err := os.ReadFile(filepath.Join(root, "3"))
-					if err != nil {
-						t.Fatal(err)
-					}
-					raw[len(raw)-1] ^= 1 // in the only block's tag
-					if err := os.WriteFile(filepath.Join(root, "3"), raw, 0o600); err != nil {
-						t.Fatal(err)
-					}
 				}
 			}
 
@@ -2981,6 +2963,79 @@ func TestRecoverLeftovers(t *testing.T) {
 			}
 			if files, err := os.ReadDir(root); err != nil || len(files) != 0 {
 				t.Errorf("files left after recovery: %v, %v", files, err)
+			}
+		})
+	}
+}
+
+// TestUnsealedLeftoversAreKept checks that a leftover whose State or content
+// isn't sealed, as v0.1.0 left them, isn't recovered: nothing goes to the
+// server, the log says it was kept, and its files stay as they are.
+func TestUnsealedLeftoversAreKept(t *testing.T) {
+	for _, sealedState := range []bool{false, true} {
+		t.Run(map[bool]string{false: "State and content", true: "content only"}[sealedState], func(t *testing.T) {
+			root := t.TempDir()
+			st := work.State{Generation: 1, Path: []string{"Docs", "a.txt"}, Dirty: true}
+			want := map[string][]byte{"3": []byte("unsaved")}
+			if sealedState {
+				wd, err := work.OpenDir(root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := wd.SetKey(make([]byte, work.KeyLength)); err != nil {
+					t.Fatal(err)
+				}
+				c := wd.Acquire(3)
+				if err := c.Fill(st, nil); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := c.WriteAt(t.Context(), []byte("sealed"), 0); err != nil {
+					t.Fatal(err)
+				}
+				wd.Close()
+				if want["3.json"], err = os.ReadFile(filepath.Join(root, "3.json")); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				st.ID = 3
+				b, err := json.Marshal(st)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want["3.json"] = b
+			}
+			for name, b := range want {
+				if err := os.WriteFile(filepath.Join(root, name), b, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			s := newServer()
+			var logged bytes.Buffer
+			fsys := newWriteFS(t, s, root, func(o *Options) { o.Logger = slog.New(slog.NewTextHandler(&logged, nil)) })
+			if err := fsys.Recover(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if n := strings.Count(logged.String(), "kept Working copies left by a crash that can't be read: sealed with another key than this Device's, not sealed, or damaged"); n != 1 || !strings.Contains(logged.String(), "count=1") {
+				t.Errorf("logged %q, want one warning that a Working copy was kept", logged.String())
+			}
+			s.mu.Lock()
+			creates := s.creates
+			s.mu.Unlock()
+			if commits, uploads, _ := s.counts(); creates != 0 || commits != 0 || uploads != 0 {
+				t.Errorf("%d files created, %d Commits, %d chunks uploaded; want none", creates, commits, uploads)
+			}
+			if n := fsys.CommitStats().Recovered; n != 0 {
+				t.Errorf("%d Recovered copies counted, want none", n)
+			}
+			entries, err := os.ReadDir(root)
+			if err != nil || len(entries) != len(want) {
+				t.Errorf("files left: %v, %v; want the two there were", entries, err)
+			}
+			for name, b := range want {
+				if got, err := os.ReadFile(filepath.Join(root, name)); err != nil || !bytes.Equal(got, b) {
+					t.Errorf("%s is now %q, %v; want it as it was", name, got, err)
+				}
 			}
 		})
 	}

@@ -141,9 +141,11 @@ func newBackupConfig(args []string, flags backupFlags, env environment) (backup.
 	if key == nil {
 		return backup.Config{}, fmt.Errorf("a Backup needs a service account's key with the backup scope: give it in %s or a file named by --service-key-file", serviceKeyEnv)
 	}
+	log := slog.New(slog.NewTextHandler(env.stderr, nil))
+	warnOpenKeyFile(log, "service key", key.file)
 	return backup.Config{
 		Server: server, Volume: args[1], ServiceKey: key.key, Folder: place.folder, Bucket: place.bucket,
 		Concurrency: flags.concurrency, Rate: flags.limitRate.Get(), Full: flags.full,
-		Logger: slog.New(slog.NewTextHandler(env.stderr, nil)),
+		Logger: log,
 	}, nil
 }

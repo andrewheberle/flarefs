@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"github.com/andrewheberle/flarefs/client/internal/backup"
@@ -13,7 +14,8 @@ import (
 const masterKeyEnv = "FLAREFS_MASTER_KEY"
 
 // readMasterKey reads a master key from file if it's given, and otherwise
-// from the environment. Its errors never quote the key.
+// from the environment. Its errors never quote the key. It warns of a file
+// that everyone can read.
 func readMasterKey(file string, env environment) (backup.MasterKey, error) {
 	text, where := env.getenv(masterKeyEnv), masterKeyEnv
 	if file != "" {
@@ -32,5 +34,6 @@ func readMasterKey(file string, env environment) (backup.MasterKey, error) {
 	if err != nil {
 		return backup.MasterKey{}, fmt.Errorf("%s doesn't hold a master key: %w", where, err)
 	}
+	warnOpenKeyFile(slog.New(slog.NewTextHandler(env.stderr, nil)), "master key", file)
 	return key, nil
 }

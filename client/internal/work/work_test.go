@@ -957,10 +957,9 @@ var errSaved = errors.New("saved")
 // leftover's State saved with SaveLeftover, read as they were saved.
 func TestStateWithoutBeside(t *testing.T) {
 	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "5.json"), []byte(`{"id":5,"generation":2,"path":["a.txt"],"dirty":true}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "5"), []byte("unsaved"), 0o600); err != nil {
+	leaveCopy(t, root, 5, []byte("unsaved"))
+	state := testKeys(t).sealState(5, []byte(`{"id":5,"generation":2,"path":["a.txt"],"dirty":true}`))
+	if err := os.WriteFile(filepath.Join(root, "5.json"), state, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	d, err := openKeyed(root)

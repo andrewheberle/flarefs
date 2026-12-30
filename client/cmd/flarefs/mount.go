@@ -340,6 +340,7 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 		slog.Bool("names", cfg.names),
 		slog.String("credential", cfg.credentials().kind()),
 	)
+	cfg.credentials().warnOpenFile(logger)
 	if deviceErr != nil {
 		return deviceErr
 	}
