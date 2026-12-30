@@ -94,7 +94,8 @@ func TestKeyFileAccessLists(t *testing.T) {
 		{"Users", list("(A;;FRFX;;;BU)"), true},
 		{"as docs/operating.md says", func(t *testing.T, file string) {
 			inherit(t, file) // which the step takes away
-			icacls(t, file, "/inheritance:r", "/grant", "SYSTEM:R", "Administrators:F")
+			// SYSTEM and Administrators, whose names differ between languages.
+			icacls(t, file, "/inheritance:r", "/grant", "*S-1-5-18:R", "*S-1-5-32-544:F")
 			// The test's user may not be an administrator.
 			user, err := windows.GetCurrentProcessToken().GetTokenUser()
 			if err != nil {

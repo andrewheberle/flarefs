@@ -101,7 +101,7 @@ A job with no person to sign in, such as a CI run or a script, mounts with a **S
 - **Let only the account that uses the key file read it.** If every account on the machine can, the client logs a warning, once a run for each file, with the commands that fix it, and carries on. It does the same for `--master-key-file` and `flarefs repair --admin-token-file`.
   - On Linux, that's a file others can read, such as one with mode 0644 or 0444. `chmod o= <file>` takes that away. Access for the file's group, such as 0440 or 0640, gets no warning.
   - On Windows, that's a file whose access list lets Everyone, Authenticated Users or Users read it. `icacls <file> /inheritance:d`, then `icacls <file> /remove:g *S-1-1-0 *S-1-5-11 *S-1-5-32-545`, takes that away, by their SIDs. Run them as two commands, as in one, `icacls` leaves the access the file has from its folder. If the account that uses the file could read it only as one of those, give it access of its own first, with `icacls <file> /grant <account>:R`.
-  - In a container, a Secret or a file often has mode 0444 or 0644 by default. The warning does no harm there if nobody else can run anything in the container. To be rid of it, set the mode, such as with `defaultMode: 0440` in Kubernetes.
+  - In a container, a Secret or a file often has mode 0444 or 0644 by default. The warning does no harm there if nobody else can run anything in the container. To be rid of it, set the mode, such as with `defaultMode: 0440` in Kubernetes. The container's user then needs the file's group to read it: a pod that doesn't run as root needs an `fsGroup`, as in the example in [operating.md](operating.md#scheduling-backups).
 - `mount`, `history`, `holders` and `restore --to-volume` all take it, before a sign-in `flarefs login` stored.
 - Its cache goes in `flarefs/service/<device ID>` under the user cache folder, apart from a person's, unless `--cache-dir` on the command line names another. A `cache-dir` in the config file, which is a person's, doesn't apply.
 - When the server refuses the key, because it was revoked or has expired, or the account lacks the `client` scope, the command exits with status 77 and says to ask for a new key.
@@ -359,7 +359,7 @@ An operator can give a **Volume** a size (ADR 0037). It counts the bytes of the 
 
 ## Your machine's cache and device ID
 
-The client keeps file content it has read in `--cache-dir`, so it survives restarts, and **Working copies** of files being written. Both are encrypted with a key the server gives this machine for each **Volume** at each connection, so they can't be read without access to the **Volume** (ADR 0024).
+The client keeps file content it has read in `--cache-dir`, so it survives restarts, and **Working copies** of files being written. Both are encrypted with a key the server gives this machine for each **Volume** at each connection, so they can't be read without access to the **Volume** (ADR 0024). The exception is a **Working copy** that v0.1.0 left there, which isn't encrypted: see "kept unread" in [Troubleshooting](#troubleshooting).
 
 The machine's identity is its device ID, one for your account on the machine. It's in a file named `device-id` in a state folder, apart from any cache folder, so you can delete a cache without losing it or your sign-ins:
 
