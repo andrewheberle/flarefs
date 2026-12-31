@@ -911,9 +911,7 @@ export class VolumeObject extends DurableObject<Env> {
    * yet is left without one. Called over RPC by the Worker's admin route.
    */
   async keyStatus(): Promise<KeyStatus> {
-    if (this.rollingBack !== null) {
-      throw new Error("the Volume is being rolled back: try again");
-    }
+    this.refuseWhileRollingBack();
     this.collect();
     try {
       await this.settle();
@@ -928,14 +926,15 @@ export class VolumeObject extends DurableObject<Env> {
     // A re-wrap is reported by the call that read the keys, so a second
     // report says there was nothing left to do. The object logs each one.
     const loaded = this.keys !== null;
+    let keys: VolumeKeys;
     try {
-      const { master, rewrappedFrom } = await this.volumeKeys();
-      // One may have begun while this awaited, with the old wrapping in its marker.
-      this.refuseWhileRollingBack();
-      return { state: "current", master, rewrappedFrom: loaded ? null : rewrappedFrom };
+      keys = await this.volumeKeys();
     } catch (err) {
       return { state: "error", master: wrapping, error: err instanceof Error ? err.message : String(err) };
     }
+    // A Rollback may have begun while this awaited, with the old wrapping in its marker.
+    this.refuseWhileRollingBack();
+    return { state: "current", master: keys.master, rewrappedFrom: loaded ? null : keys.rewrappedFrom };
   }
 
   /**

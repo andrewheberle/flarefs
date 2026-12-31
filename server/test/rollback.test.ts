@@ -888,11 +888,11 @@ describe("a Rollback", () => {
     const { attempt } = await runInDurableObject(stubOf(id), async (instance: VolumeObject) => {
       const held = heldMasterKey();
       Reflect.set(instance, "env", { ...env, FLAREFS_MASTER_KEY: held.binding });
-      const report = instance.keyStatus();
+      const refused = expect(instance.keyStatus()).rejects.toThrow("being rolled back");
       await held.reached;
       const begun = await instance.beginRollback({ kind: "bookmark", bookmark: then });
       held.open();
-      expect(await report).toMatchObject({ state: "error", error: expect.stringContaining("being rolled back") as unknown });
+      await refused;
       return begun;
     });
     // The marker brought the old wrapping back, which the next report finds.
