@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -154,6 +155,8 @@ type rollbackVolume struct {
 	rollsBack bool
 	// env is more environment variables for the restore.
 	env map[string]string
+	// credential is what the restore signs in with: testAccess if it's "".
+	credential string
 
 	mu sync.Mutex
 	// nextID is behind the IDs of both files and Handles, which a Rollback
@@ -201,7 +204,7 @@ func (v *rollbackVolume) Dial(context.Context) (session.Transport, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	v.conns++
-	return &volumeConn{v: v, n: v.conns, replies: make(chan []byte, 100), closed: make(chan struct{})}, nil
+	return &volumeConn{v: v, n: v.conns, credential: v.credential, replies: make(chan []byte, 100), closed: make(chan struct{})}, nil
 }
 
 func (v *rollbackVolume) Upload(_ context.Context, hash [32]byte, chunk []byte) error {
@@ -228,11 +231,13 @@ func (v *rollbackVolume) rollBack(theirs bool) {
 
 // volumeConn is the nth connection to a rollbackVolume.
 type volumeConn struct {
-	v       *rollbackVolume
-	n       int
-	replies chan []byte
-	closed  chan struct{}
-	once    sync.Once
+	v *rollbackVolume
+	n int
+	// credential is what it was opened with: testAccess if it's "".
+	credential string
+	replies    chan []byte
+	closed     chan struct{}
+	once       sync.Once
 }
 
 func (c *volumeConn) Read(ctx context.Context) ([]byte, error) {
@@ -276,7 +281,7 @@ func (c *volumeConn) Write(_ context.Context, b []byte) error {
 
 // Credential is the token it was opened with, so that the Session has none to
 // renew.
-func (c *volumeConn) Credential() string { return testAccess }
+func (c *volumeConn) Credential() string { return cmp.Or(c.credential, testAccess) }
 
 func (c *volumeConn) Ping(context.Context) error { return nil }
 

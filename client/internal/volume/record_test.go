@@ -26,7 +26,8 @@ type pushedBehind struct {
 
 	mu sync.Mutex
 	// push reports whether it pushed. Until it has, it's tried behind each
-	// reply of the kind.
+	// reply of the kind. Any changes it applies go through server.applyPush, so
+	// not while a reply is being recorded.
 	push func() bool
 	// next, if set, runs before the call after the push.
 	next func()
@@ -229,7 +230,7 @@ func TestPushBehindAReplyWins(t *testing.T) {
 				_, ok := s.find(tt.path)
 				s.mu.Unlock()
 				if ok {
-					v.Apply(s.infoElsewhere(t, theirs, tt.path...))
+					s.applyPush(v, s.infoElsewhere(t, theirs, tt.path...)...)
 				}
 				return ok
 			}
@@ -270,7 +271,7 @@ func TestPushedNameBehindARemovalStays(t *testing.T) {
 		s.files[50] = &sfile{parent: 2, name: "a.txt", gen: 1}
 		e := s.entry(50)
 		s.mu.Unlock()
-		v.Apply([]*flarefsv1.Change{{Id: 50, Parent: 2, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CREATED, Entry: e}})
+		s.applyPush(v, &flarefsv1.Change{Id: 50, Parent: 2, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CREATED, Entry: e})
 		return true
 	}, nil)
 	if err := v.Unlink(t.Context(), docs, "a.txt", false); err != nil {
@@ -300,7 +301,7 @@ func TestFolderRemovedElsewhereBehindItsCreateGoes(t *testing.T) {
 		s.mu.Lock()
 		delete(s.files, id)
 		s.mu.Unlock()
-		v.Apply([]*flarefsv1.Change{{Id: id, Parent: 2, Kind: flarefsv1.ChangeKind_CHANGE_KIND_UNLINKED}})
+		s.applyPush(v, &flarefsv1.Change{Id: id, Parent: 2, Kind: flarefsv1.ChangeKind_CHANGE_KIND_UNLINKED})
 		return true
 	}, nil)
 	if _, err := v.Mkdir(t.Context(), docs, "New"); err != nil {
@@ -348,9 +349,11 @@ func TestCommitBehindASaveIsRead(t *testing.T) {
 				s.loseHeld = landedThenLost
 				s.mu.Unlock()
 			}
+			pushed := make(chan struct{})
 			c.arm(func() bool {
+				defer close(pushed)
 				s.commitElsewhere(3, []byte("theirs, newer"))
-				v.Apply([]*flarefsv1.Change{s.contentChange(3)})
+				s.applyPush(v, s.contentChange(3))
 				return true
 			}, nil)
 			// The open is told that another machine changed the file.
@@ -359,6 +362,9 @@ func TestCommitBehindASaveIsRead(t *testing.T) {
 			if pushing, _ := c.pending(); pushing {
 				t.Fatalf("no %s call was made", tt.kind)
 			}
+			// It can be behind the GetExtents of a prefetch, which the save
+			// doesn't wait for.
+			<-pushed
 			check := func(when string) {
 				t.Helper()
 				if got := readA(t, v); got != "theirs, newer" {

@@ -383,7 +383,7 @@ A **Backup** holds each file's history as the **Volume** has it, with who saved 
 
 1. Issue a **Service account** with the `backup` scope (above), and add `svc:<name>` to the **Volume**'s `viewers` list, or `users`. As a Viewer it can take a **Backup**, and never change the **Volume** (Editors and Viewers, above).
 2. On a machine outside Cloudflare, make a folder for this **Volume** alone. On a disk of its own, use a folder on the disk rather than where it's mounted: if the disk isn't mounted, the folder isn't there, and the run fails instead of filling the system disk.
-3. Run it, with the key in a file:
+3. Run it, with the key in a file that only the account running it can read, as the client logs a warning if everyone on the machine can:
    ```sh
    flarefs backup run --service-key-file /etc/flarefs/backup-key "https://$API_HOST" <volume ID> /mnt/backups/<volume ID>
    ```
@@ -809,4 +809,6 @@ What a deployment does before it deploys a release newer than the one it runs, o
 
     A deleted file or folder can't be restored after the upgrade to a path that holds such a name, so restore and rename any you still need before it. Restoring a **Backup** into a **Volume** skips files at such a path, and lists them.
   - **A computer can't connect if its name holds a control character, a line or paragraph separator, or a character that changes the direction of text.** That's rare. Rename the computer before you deploy.
+  - **A client that last mounted a Volume with v0.1.0** has to mount it once with v0.11.0 before it's upgraded to v0.11.1, with the same `--cache-dir`, to have any unsaved changes left there recovered. Later clients don't open what v0.1.0 left. They keep it where it is, and log a warning that a **Working copy** can't be read ([using.md](using.md#troubleshooting)).
+  - **The client warns of a key file that everyone on its machine can read,** for `--service-key-file`, `--master-key-file` and `flarefs repair --admin-token-file`. It still uses the file, so nothing stops working. The warning says how to fix it, and so does [using.md](using.md#scripts-ci-and-servers-a-service-key).
 - **Any version:** a deployment made before the bucket lock was documented adds it as in deploying.md step 2.

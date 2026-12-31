@@ -182,7 +182,8 @@ func newRepairConfig(args []string, flags repairFlags, env environment) (repairC
 }
 
 // readAdminToken reads the admin token from file if it's given, and otherwise
-// from the environment. Its errors never quote the token.
+// from the environment. Its errors never quote the token. It warns of a file
+// that everyone can read.
 func readAdminToken(file string, env environment) (string, error) {
 	text, where := env.getenv(adminTokenEnv), adminTokenEnv
 	if file != "" {
@@ -200,5 +201,6 @@ func readAdminToken(file string, env environment) (string, error) {
 	if token == "" || strings.ContainsFunc(token, func(r rune) bool { return r <= ' ' || r > '~' }) {
 		return "", fmt.Errorf("%s doesn't hold an admin token", where)
 	}
+	warnOpenKeyFile(slog.New(slog.NewTextHandler(env.stderr, nil)), "admin token", file)
 	return token, nil
 }

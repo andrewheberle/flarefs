@@ -47,6 +47,8 @@ var errServiceKeyRefused = errors.New("the server refused the service key: it ma
 type serviceKey struct {
 	key    string
 	device string
+	// file is the file it was read from, or "" for the environment.
+	file string
 }
 
 // credentials are what a command calls the server with: a service key, or
@@ -83,7 +85,8 @@ func readCredentials(serviceKeyFile string, server *url.URL, env environment) (c
 }
 
 // readServiceKey reads a service account's key from file if it's given,
-// and otherwise from the environment, returning nil if neither has one.
+// and otherwise from the environment, returning nil if neither has one. The
+// caller calls warnOpenKeyFile for the file, once it has a log.
 func readServiceKey(file string, env environment) (*serviceKey, error) {
 	if file != "" {
 		b, err := env.readFile(file)
@@ -95,7 +98,12 @@ func readServiceKey(file string, env environment) (*serviceKey, error) {
 		if key == "" {
 			return nil, fmt.Errorf("the service key file %s is empty", file)
 		}
-		return parseServiceKey(key, "the service key file "+file)
+		k, err := parseServiceKey(key, "the service key file "+file)
+		if err != nil {
+			return nil, err
+		}
+		k.file = file
+		return k, nil
 	}
 	key := strings.TrimSpace(env.getenv(serviceKeyEnv))
 	if key == "" {
