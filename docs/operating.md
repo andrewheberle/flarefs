@@ -326,7 +326,7 @@ A **Rollback** leaves a marker in the chunk bucket, at `rollback/<volume ID>`, s
 | `MAC is wrong` | It was changed, or belongs to another **Volume** |
 | `is from an older Rollback than the last one finished` | A later **Rollback** has finished since |
 
-1. **If the master key isn't bound,** bind the one the error names as `FLAREFS_MASTER_KEY_PREVIOUS`, and deploy. The **Volume** then finishes by itself. Run the master key report until `remaining` is 0 before you remove the binding (Rotating the master key, above).
+1. **If the master key isn't bound,** bind the one the error names as `FLAREFS_MASTER_KEY_PREVIOUS`, and deploy. The **Volume** then finishes by itself. If another key is bound there already, first finish that rotation for the other **Volumes** with the master key report, as their keys may still need it. Run the master key report until `remaining` is 0 before you remove the binding (Rotating the master key, above).
 2. **Otherwise, look in the logs** for the **Volume**'s last `rolling back a Volume`. If `rolled back a Volume` or `gave a rolled back Volume its new Incarnation` follows it, or there was never a **Rollback**, keep a copy of the marker and delete it from the bucket. The **Volume** opens at the next try. Two things to check first:
    - **The logs may not go back far enough,** as Workers Logs are kept for seven days. If the **Volume** was rolled back before the oldest line you have, and you can't tell that it finished, go to step 3, with the `bookmark` from the route's answer.
    - **The marker also keeps the chunks that an undo needs.** If the last **Rollback** was less than 31 days ago and you may still want to undo it, do that right after deleting the marker, as garbage collection can delete them from then on.
@@ -334,7 +334,7 @@ A **Rollback** leaves a marker in the chunk bucket, at `rollback/<volume ID>`, s
    npx wrangler r2 object get "<bucket>/rollback/<volume ID>" --file marker.json --remote
    npx wrangler r2 object delete "<bucket>/rollback/<volume ID>" --remote
    ```
-3. **If neither line follows it,** the **Rollback** may not have finished. Copy and delete the marker as in step 2, then at once roll back again, to the `bookmark` in that `rolling back a Volume` line. Then revoke again any **Grants** and keys you revoked shortly before the first **Rollback**. This loses:
+3. **If neither line follows it,** the **Rollback** may not have finished. Ask people to stop saving to the **Volume** until this is done, as the second **Rollback** undoes anything saved before it. Copy and delete the marker as in step 2, then at once roll back again, to the `bookmark` in that `rolling back a Volume` line. Then revoke again any **Grants** and keys you revoked shortly before the first **Rollback**. This loses:
    - the cache keys of **Devices** first seen since the time gone back to, and with them any unsaved changes on those **Devices**;
    - the **Volume**'s own key, if it was made after that time, and with it the content saved under it. The marker holds that key, wrapped by the master key, so keep the copy.
 
