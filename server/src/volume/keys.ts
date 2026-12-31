@@ -173,12 +173,19 @@ export interface Unwrapped {
  *
  * Two calls may run at once, so the row is read again, in the same
  * synchronous step as the write, before a key is stored or re-wrapped.
+ * `beforeStoring` is called in that step too, before a new key is stored,
+ * and throws if none may be.
  *
  * @throws MasterKeyError if the stored key was wrapped by a master key
  * that's neither bound one, leaving it as it is.
  * @throws Error if the stored key doesn't unwrap.
  */
-export async function volumeKey(sql: SqlStorage, masters: MasterKeys, now: bigint): Promise<Unwrapped> {
+export async function volumeKey(
+  sql: SqlStorage,
+  masters: MasterKeys,
+  now: bigint,
+  beforeStoring: () => void = () => undefined,
+): Promise<Unwrapped> {
   const { current } = masters;
   const stored = readRow(sql);
   if (stored === null) {
@@ -188,8 +195,9 @@ export async function volumeKey(sql: SqlStorage, masters: MasterKeys, now: bigin
 
     // Another call may have stored a key while this one awaited.
     if (readRow(sql) !== null) {
-      return volumeKey(sql, masters, now);
+      return volumeKey(sql, masters, now, beforeStoring);
     }
+    beforeStoring();
     sql.exec(
       "INSERT INTO volume_key (only, key_id, wrapped, master_id, created_ns) VALUES (1, ?, ?, ?, CAST(? AS INTEGER))",
       id,

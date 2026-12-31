@@ -744,6 +744,185 @@ describe("a Rollback", () => {
     const { incarnation } = await rollBack(id, { bookmark: then });
     expect(hex((await hello(stubOf(id))).result.incarnation)).toBe(incarnation);
   });
+
+  /** Connects to `stub`, as `deviceId`, for a Hello to follow. */
+  function connectAs(stub: Stub, deviceId: string): Promise<TestClient> {
+    return connect({}, (request) => {
+      const headers = new Headers(request.headers);
+      setSessionHeaders(headers, { name: TEST_PRINCIPAL, device: deviceId }, { label: "Rollback" }, false);
+      return stub.fetch(new Request(request, { headers }));
+    });
+  }
+
+  /** Says Hello as `deviceId` on `client`, and returns its cache key, or the code its WebSocket closes with. */
+  async function cacheKeyOn(client: TestClient, deviceId: string): Promise<Uint8Array | number> {
+    const answered = client.call({ case: "hello", value: { protocolVersion: 1, machine: "laptop", deviceId } });
+    return Promise.race([
+      client.closed,
+      answered.then(({ result }) => {
+        if (result.case !== "hello") {
+          throw new Error("the Hello was refused");
+        }
+        return result.value.cacheKey;
+      }),
+    ]);
+  }
+
+  /** How many keys the Volume and its Devices have. */
+  function keyCount(stub: Stub): Promise<number> {
+    return runInDurableObject(stub, (_, { storage }) =>
+      storage.sql.exec("SELECT key_id FROM volume_key UNION ALL SELECT device FROM device_keys").toArray().length,
+    );
+  }
+
+  it("makes no Volume key once it has begun, so an undo keeps the one made after it", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const { id } = fresh();
+    const then = await bookmarkNow(stubOf(id));
+    await fakeRecovery(stubOf(id));
+    const { attempt, undo } = await stubOf(id).beginRollback({ kind: "bookmark", bookmark: then });
+    await runInDurableObject(stubOf(id), async (instance: VolumeObject) => {
+      await expect(instance.chunkKey()).rejects.toThrow("being rolled back");
+      await expect(instance.exportPage({ kind: "full" })).rejects.toThrow("being rolled back");
+      await expect(instance.lostChunks(null)).rejects.toThrow("being rolled back");
+      await expect(instance.repairChunk(id, "ab".repeat(32), new ArrayBuffer(40), "0".repeat(32))).rejects.toThrow("being rolled back");
+      await expect(
+        instance.storeSealedChunk(id, "ab".repeat(32), new ArrayBuffer(40), "0".repeat(32), { principal: TEST_PRINCIPAL, grant: null, device: null }),
+      ).rejects.toThrow("being rolled back");
+    });
+    expect(await keyCount(stubOf(id))).toBe(0);
+
+    await stubOf(id).restartForRollback(attempt).catch(() => undefined);
+    const key = await stubOf(id).chunkKey();
+    await fakeRecovery(stubOf(id));
+    await rollBack(id, { bookmark: undo });
+    expect(await stubOf(id).chunkKey()).toEqual(key);
+  });
+
+  it("makes no cache key once it has begun, so the Device's first one stays the same", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { id } = fresh();
+    await stubOf(id).chunkKey();
+    const then = await bookmarkNow(stubOf(id));
+    const deviceId = newDevice();
+    const early = await connectAs(stubOf(id), deviceId);
+    await fakeRecovery(stubOf(id));
+    const { attempt } = await stubOf(id).beginRollback({ kind: "bookmark", bookmark: then });
+    // Closed, so the client connects again.
+    expect(await cacheKeyOn(early, deviceId)).toBe(1011);
+    expect(await keyCount(stubOf(id))).toBe(1);
+
+    await stubOf(id).restartForRollback(attempt).catch(() => undefined);
+    const { cacheKey } = (await hello(stubOf(id), { deviceId })).result;
+    expect((await hello(stubOf(id), { deviceId })).result.cacheKey).toEqual(cacheKey);
+  });
+
+  it("still reads and uses the keys there are once it has begun", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const { id } = fresh();
+    const deviceId = newDevice();
+    const { cacheKey } = (await hello(stubOf(id), { deviceId })).result;
+    const key = await stubOf(id).chunkKey();
+    const then = await bookmarkNow(stubOf(id));
+    await restart(id); // Forgets the key, which has to be read again.
+    const early = await connectAs(stubOf(id), deviceId);
+    await fakeRecovery(stubOf(id));
+    await stubOf(id).beginRollback({ kind: "bookmark", bookmark: then });
+    expect(await stubOf(id).chunkKey()).toEqual(key);
+    expect(await cacheKeyOn(early, deviceId)).toEqual(cacheKey);
+    const body = new TextEncoder().encode("saved as the Rollback begins");
+    const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", body)).toHex();
+    const sealed = await (await chunkCipher(key)).seal(hash, body.slice().buffer);
+    const uploader = { principal: TEST_PRINCIPAL, grant: null, device: null };
+    expect(await stubOf(id).storeSealedChunk(id, hash, sealed.buffer, key.id, uploader)).toBe("created");
+  });
+
+  /** A binding of the master key whose first read waits until `open` is called, and says when it's `reached`. */
+  function heldMasterKey(): { binding: { get: () => Promise<string> }; reached: Promise<void>; open: () => void } {
+    const reached = Promise.withResolvers<undefined>();
+    const opened = Promise.withResolvers<undefined>();
+    let first = true;
+    const get = async (): Promise<string> => {
+      if (first) {
+        first = false;
+        reached.resolve(undefined);
+        await opened.promise;
+      }
+      return env.FLAREFS_MASTER_KEY.get();
+    };
+    return {
+      binding: { get },
+      reached: reached.promise,
+      open: () => {
+        opened.resolve(undefined);
+      },
+    };
+  }
+
+  it("makes no Volume key for a call that was under way when it began", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const { id } = fresh();
+    const then = await bookmarkNow(stubOf(id));
+    await fakeRecovery(stubOf(id));
+    await runInDurableObject(stubOf(id), async (instance: VolumeObject) => {
+      const held = heldMasterKey();
+      Reflect.set(instance, "env", { ...env, FLAREFS_MASTER_KEY: held.binding });
+      const refused = expect(instance.chunkKey()).rejects.toThrow("being rolled back");
+      await held.reached;
+      await instance.beginRollback({ kind: "bookmark", bookmark: then });
+      held.open();
+      await refused;
+    });
+    expect(await keyCount(stubOf(id))).toBe(0);
+  });
+
+  it("doesn't report a key re-wrapped by a call that was under way when it began", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const { id } = fresh();
+    await rebind(stubOf(id), { FLAREFS_MASTER_KEY: env.FLAREFS_MASTER_KEY_PREVIOUS });
+    const key = await stubOf(id).chunkKey();
+    const then = await bookmarkNow(stubOf(id));
+    await restart(id);
+    await fakeRecovery(stubOf(id));
+    const { attempt } = await runInDurableObject(stubOf(id), async (instance: VolumeObject) => {
+      const held = heldMasterKey();
+      Reflect.set(instance, "env", { ...env, FLAREFS_MASTER_KEY: held.binding });
+      const report = instance.keyStatus();
+      await held.reached;
+      const begun = await instance.beginRollback({ kind: "bookmark", bookmark: then });
+      held.open();
+      expect(await report).toMatchObject({ state: "error", error: expect.stringContaining("being rolled back") as unknown });
+      return begun;
+    });
+    // The marker brought the old wrapping back, which the next report finds.
+    await stubOf(id).restartForRollback(attempt).catch(() => undefined);
+    const previous = await readMasterKey(env.FLAREFS_MASTER_KEY_PREVIOUS);
+    expect(await stubOf(id).keyStatus()).toMatchObject({ state: "current", rewrappedFrom: previous.id });
+    expect(await stubOf(id).chunkKey()).toEqual(key);
+  });
+
+  it("makes keys again after one that failed to begin", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const { id } = fresh();
+    const deviceId = newDevice();
+    await runInDurableObject(stubOf(id), async (instance: VolumeObject) => {
+      instance.recovery = {
+        bookmarkAt: () => Promise.reject(new Error("unused")),
+        async restoreOnRestart() {
+          await expect(instance.chunkKey()).rejects.toThrow("being rolled back");
+          throw new Error("no such bookmark");
+        },
+        restart: () => Promise.reject(new Error("unused")),
+      };
+      await expect(instance.beginRollback({ kind: "bookmark", bookmark: "unknown" })).rejects.toThrow("no such bookmark");
+    });
+    const key = await stubOf(id).chunkKey();
+    const { cacheKey } = (await hello(stubOf(id), { deviceId })).result;
+    await restart(id);
+    expect(await stubOf(id).chunkKey()).toEqual(key);
+    expect((await hello(stubOf(id), { deviceId })).result.cacheKey).toEqual(cacheKey);
+  });
 });
 
 describe("a Rollback's second step", () => {

@@ -930,6 +930,8 @@ export class VolumeObject extends DurableObject<Env> {
     const loaded = this.keys !== null;
     try {
       const { master, rewrappedFrom } = await this.volumeKeys();
+      // One may have begun while this awaited, with the old wrapping in its marker.
+      this.refuseWhileRollingBack();
       return { state: "current", master, rewrappedFrom: loaded ? null : rewrappedFrom };
     } catch (err) {
       return { state: "error", master: wrapping, error: err instanceof Error ? err.message : String(err) };
@@ -941,6 +943,9 @@ export class VolumeObject extends DurableObject<Env> {
    * needs them since the object woke. A key the previous master key wraps is
    * re-wrapped with the current one on the way (#189). The previous master
    * key is read only then.
+   *
+   * No key is created while a Rollback is pending, as the restore would lose
+   * it: the caller's client tries again. One that's stored is still read.
    */
   private volumeKeys(): Promise<VolumeKeys> {
     this.keys ??= (async () => {
@@ -950,7 +955,9 @@ export class VolumeObject extends DurableObject<Env> {
       }
       const masters = await this.masterKeys();
       const { current } = masters;
-      const { key, rewrappedFrom } = await volumeKey(this.ctx.storage.sql, masters, nowNs());
+      const { key, rewrappedFrom } = await volumeKey(this.ctx.storage.sql, masters, nowNs(), () => {
+        this.refuseWhileRollingBack();
+      });
       if (rewrappedFrom !== null) {
         console.log({ message: "re-wrapped the Volume's key", from: rewrappedFrom, to: current.id });
       }
@@ -2261,7 +2268,9 @@ export class VolumeObject extends DurableObject<Env> {
       if (deviceId !== "") {
         try {
           const { key } = await this.volumeKeys();
-          cacheKey = await deviceKey(this.ctx.storage.sql, key, deviceId, nowNs());
+          cacheKey = await deviceKey(this.ctx.storage.sql, key, deviceId, nowNs(), () => {
+            this.refuseWhileRollingBack();
+          });
         } catch (err) {
           console.error({ message: "a Device's cache key", error: err instanceof Error ? err.message : String(err) });
           ws.close(1011, "the server couldn't give the Device its cache key; try again");

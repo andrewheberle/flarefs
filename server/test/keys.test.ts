@@ -99,6 +99,27 @@ describe("volumeKey", () => {
     expect(rows).toBe(1);
   });
 
+  it("stores no new key if that's refused while it's being made, and still reads one that's stored", async () => {
+    const master = await readMasterKey(env.FLAREFS_MASTER_KEY);
+    await runInDurableObject(fresh(), async (_, state) => {
+      const { sql } = state.storage;
+      let refuse = false;
+      const beforeStoring = (): void => {
+        if (refuse) {
+          throw new Error("not now");
+        }
+      };
+      const making = volumeKey(sql, only(master), 1n, beforeStoring);
+      refuse = true;
+      await expect(making).rejects.toThrow("not now");
+      expect(sql.exec("SELECT * FROM volume_key").toArray()).toEqual([]);
+      refuse = false;
+      const made = await volumeKey(sql, only(master), 2n, beforeStoring);
+      refuse = true;
+      expect(await volumeKey(sql, only(master), 3n, beforeStoring)).toEqual(made);
+    });
+  });
+
   it("re-wraps a key the previous master key wraps, keeping the key itself", async () => {
     const current = await readMasterKey(env.FLAREFS_MASTER_KEY);
     const previous = await readMasterKey(env.FLAREFS_MASTER_KEY_PREVIOUS, "FLAREFS_MASTER_KEY_PREVIOUS");
