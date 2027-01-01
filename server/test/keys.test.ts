@@ -24,6 +24,20 @@ describe("readMasterKey", () => {
     expect(TEST_MASTER_KEY).not.toContain(master.id);
     expect((await readMasterKey(secret(TEST_MASTER_KEY))).id).toBe(master.id);
     expect(master.key.extractable).toBe(false);
+    expect(master.markerSigningKey.extractable).toBe(false);
+  });
+
+  it("derives the key that signs Rollback markers from the secret, for that alone", async () => {
+    const message = new TextEncoder().encode("flarefs master key id v1");
+    const sign = async (binding: unknown): Promise<string> => {
+      const { markerSigningKey } = await readMasterKey(binding);
+      return Buffer.from(await crypto.subtle.sign("HMAC", markerSigningKey, message)).toString("hex");
+    };
+    const mac = await sign(env.FLAREFS_MASTER_KEY);
+    expect(await sign(secret(TEST_MASTER_KEY))).toBe(mac);
+    expect(await sign(env.FLAREFS_MASTER_KEY_PREVIOUS)).not.toBe(mac);
+    // The master key itself, as an HMAC key, gives its ID.
+    expect(mac.slice(0, 16)).not.toBe((await readMasterKey(env.FLAREFS_MASTER_KEY)).id);
   });
 
   it("ignores whitespace around the secret", async () => {
@@ -83,6 +97,27 @@ describe("volumeKey", () => {
     });
     expect(a.key).toEqual(b.key);
     expect(rows).toBe(1);
+  });
+
+  it("stores no new key if that's refused while it's being made, and still reads one that's stored", async () => {
+    const master = await readMasterKey(env.FLAREFS_MASTER_KEY);
+    await runInDurableObject(fresh(), async (_, state) => {
+      const { sql } = state.storage;
+      let refuse = false;
+      const beforeStoring = (): void => {
+        if (refuse) {
+          throw new Error("not now");
+        }
+      };
+      const making = volumeKey(sql, only(master), 1n, beforeStoring);
+      refuse = true;
+      await expect(making).rejects.toThrow("not now");
+      expect(sql.exec("SELECT * FROM volume_key").toArray()).toEqual([]);
+      refuse = false;
+      const made = await volumeKey(sql, only(master), 2n, beforeStoring);
+      refuse = true;
+      expect(await volumeKey(sql, only(master), 3n, beforeStoring)).toEqual(made);
+    });
   });
 
   it("re-wraps a key the previous master key wraps, keeping the key itself", async () => {

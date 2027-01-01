@@ -79,6 +79,7 @@ import {
   wrappedVolumeKey,
   wrappingMasterId,
   type KeyStatus,
+  type MasterKeys,
   type WrappedVolumeKey,
 } from "./keys";
 import { MIGRATION_LIMITS, endPass, migrateBatch, needsPass, passInProgress, startPass, type MigrationLimits } from "./migrate";
@@ -112,13 +113,16 @@ import {
 } from "./sessions";
 import { Refusal } from "./refusal";
 import {
+  checkMarker,
   finishRollback,
   finishedAs,
   holds,
+  newAttempt,
   newMarker,
   noteAttempt,
   pointInTime,
   readMarker,
+  unfinished,
   writeMarker,
   type Begun,
   type Marker,
@@ -907,11 +911,14 @@ export class VolumeObject extends DurableObject<Env> {
    * yet is left without one. Called over RPC by the Worker's admin route.
    */
   async keyStatus(): Promise<KeyStatus> {
-    if (this.rollingBack !== null) {
-      throw new Error("the Volume is being rolled back: try again");
-    }
+    this.refuseWhileRollingBack();
     this.collect();
-    await this.settle();
+    try {
+      await this.settle();
+    } catch (err) {
+      this.logUnsettled(err);
+      throw err;
+    }
     const wrapping = wrappingMasterId(this.ctx.storage.sql);
     if (wrapping === null) {
       return { state: "none" };
@@ -919,12 +926,15 @@ export class VolumeObject extends DurableObject<Env> {
     // A re-wrap is reported by the call that read the keys, so a second
     // report says there was nothing left to do. The object logs each one.
     const loaded = this.keys !== null;
+    let keys: VolumeKeys;
     try {
-      const { master, rewrappedFrom } = await this.volumeKeys();
-      return { state: "current", master, rewrappedFrom: loaded ? null : rewrappedFrom };
+      keys = await this.volumeKeys();
     } catch (err) {
       return { state: "error", master: wrapping, error: err instanceof Error ? err.message : String(err) };
     }
+    // A Rollback may have begun while this awaited, with the old wrapping in its marker.
+    this.refuseWhileRollingBack();
+    return { state: "current", master: keys.master, rewrappedFrom: loaded ? null : keys.rewrappedFrom };
   }
 
   /**
@@ -932,6 +942,9 @@ export class VolumeObject extends DurableObject<Env> {
    * needs them since the object woke. A key the previous master key wraps is
    * re-wrapped with the current one on the way (#189). The previous master
    * key is read only then.
+   *
+   * No key is created while a Rollback is pending, as the restore would lose
+   * it: the caller's client tries again. One that's stored is still read.
    */
   private volumeKeys(): Promise<VolumeKeys> {
     this.keys ??= (async () => {
@@ -939,12 +952,11 @@ export class VolumeObject extends DurableObject<Env> {
         // A Rollback to before the Volume had a key brings its key with it.
         await this.settle();
       }
-      const current = await readMasterKey(this.env.FLAREFS_MASTER_KEY);
-      const { key, rewrappedFrom } = await volumeKey(
-        this.ctx.storage.sql,
-        { current, previous: () => readPreviousMasterKey(Reflect.get(this.env, PREVIOUS_MASTER_KEY_BINDING)) },
-        nowNs(),
-      );
+      const masters = await this.masterKeys();
+      const { current } = masters;
+      const { key, rewrappedFrom } = await volumeKey(this.ctx.storage.sql, masters, nowNs(), () => {
+        this.refuseWhileRollingBack();
+      });
       if (rewrappedFrom !== null) {
         console.log({ message: "re-wrapped the Volume's key", from: rewrappedFrom, to: current.id });
       }
@@ -957,6 +969,12 @@ export class VolumeObject extends DurableObject<Env> {
       }
     });
     return keys;
+  }
+
+  /** Reads the current master key, and the previous one when it's asked for. */
+  private async masterKeys(): Promise<MasterKeys> {
+    const current = await readMasterKey(this.env.FLAREFS_MASTER_KEY);
+    return { current, previous: () => readPreviousMasterKey(Reflect.get(this.env, PREVIOUS_MASTER_KEY_BINDING)) };
   }
 
   /**
@@ -1248,9 +1266,11 @@ export class VolumeObject extends DurableObject<Env> {
    * and finishes that Rollback if this storage went back for it and nothing
    * has (ADR 0027). Whatever the restored storage would get wrong waits for
    * this: opening a Session, making the Volume's key and deleting chunks.
+   * A marker that fails {@link checkMarker} changes nothing, and keeps them
+   * waiting until the operator deals with it (docs/operating.md).
    *
    * @returns The marker, or `null` if the Volume was never rolled back.
-   * @throws Error if R2 fails, so the caller can't go on.
+   * @throws Error if R2 fails, or the marker can't be applied, so the caller can't go on.
    */
   private settle(): Promise<Marker | null> {
     this.settled ??= (async () => {
@@ -1259,10 +1279,14 @@ export class VolumeObject extends DurableObject<Env> {
         return null; // The Worker names every Volume's object.
       }
       const marker = await readMarker(this.env.CHUNKS, volume);
-      if (marker !== null && finishRollback(this.ctx.storage, marker, nowNs())) {
-        this.keys = null;
-        this.toldUsed = usedSpace(this.ctx.storage.sql);
-        console.log({ message: "gave a rolled back Volume its new Incarnation", volume, incarnation: finishedAs(this.ctx.storage.sql, marker.attempt) });
+      const { sql } = this.ctx.storage;
+      if (marker !== null && unfinished(sql, marker)) {
+        await checkMarker(sql, volume, marker, () => this.masterKeys());
+        if (finishRollback(this.ctx.storage, marker, nowNs())) {
+          this.keys = null;
+          this.toldUsed = usedSpace(sql);
+          console.log({ message: "gave a rolled back Volume its new Incarnation", volume, incarnation: finishedAs(sql, marker.attempt) });
+        }
       }
       return marker;
     })();
@@ -1275,6 +1299,11 @@ export class VolumeObject extends DurableObject<Env> {
     return settled;
   }
 
+  /** Logs why {@link settle} failed, for a caller whose own caller doesn't. */
+  private logUnsettled(err: unknown): void {
+    console.error({ message: "checking for a Rollback", volume: this.ctx.id.name, error: err instanceof Error ? err.message : String(err) });
+  }
+
   /**
    * A Rollback's first step (ADR 0027): leaves its marker in R2, and has the
    * object's next restart bring its storage back to `target`. The caller then
@@ -1282,7 +1311,7 @@ export class VolumeObject extends DurableObject<Env> {
    * itself after {@link rollbackRestartMs}. It logs the undo bookmark, in
    * case the route never answers. Called over RPC by the Worker's admin route.
    *
-   * @throws Error if the target is out of the recovery's reach, R2 fails, or another Rollback has begun.
+   * @throws Error if the target is out of the recovery's reach, the master key can't be read, R2 fails, or another Rollback has begun.
    */
   async beginRollback(target: RollbackTarget): Promise<Begun> {
     if (this.rollingBack !== null) {
@@ -1292,18 +1321,21 @@ export class VolumeObject extends DurableObject<Env> {
     if (volume === undefined) {
       throw new Error("the object wasn't given its Volume's ID as its name");
     }
-    const attempt = crypto.randomUUID();
-    this.rollingBack = attempt;
+    const { sql } = this.ctx.storage;
+    this.rollingBack = newAttempt(sql, Date.now());
     try {
-      const { sql } = this.ctx.storage;
+      const { current } = await this.masterKeys(); // Signs the marker.
       // The last Rollback's marker is about to be replaced, so it has to have finished.
       await this.settle();
+      // Named afresh, to be newer than one that finished just now.
+      const attempt = newAttempt(sql, Date.now());
+      this.rollingBack = attempt;
       const bookmark = target.kind === "time" ? await this.recovery.bookmarkAt(target.ms) : target.bookmark;
       // Noted for certain before the marker's there, which would otherwise
       // take this storage for storage that had gone back.
       noteAttempt(sql, attempt);
       await this.ctx.storage.sync();
-      await writeMarker(this.env.CHUNKS, volume, newMarker(sql, attempt, nowNs()));
+      await writeMarker(this.env.CHUNKS, volume, newMarker(sql, attempt, nowNs()), current);
       const undo = await this.recovery.restoreOnRestart(bookmark);
       console.log({ message: "rolling back a Volume", volume, bookmark, undo });
       setTimeout(() => void this.recovery.restart(), this.rollbackRestartMs);
@@ -2223,7 +2255,7 @@ export class VolumeObject extends DurableObject<Env> {
       try {
         await this.settle();
       } catch (err) {
-        console.error({ message: "checking for a Rollback", error: err instanceof Error ? err.message : String(err) });
+        this.logUnsettled(err);
         ws.close(1011, "the server couldn't check whether the Volume was rolled back; try again");
         return;
       }
@@ -2235,7 +2267,9 @@ export class VolumeObject extends DurableObject<Env> {
       if (deviceId !== "") {
         try {
           const { key } = await this.volumeKeys();
-          cacheKey = await deviceKey(this.ctx.storage.sql, key, deviceId, nowNs());
+          cacheKey = await deviceKey(this.ctx.storage.sql, key, deviceId, nowNs(), () => {
+            this.refuseWhileRollingBack();
+          });
         } catch (err) {
           console.error({ message: "a Device's cache key", error: err instanceof Error ? err.message : String(err) });
           ws.close(1011, "the server couldn't give the Device its cache key; try again");
