@@ -5,6 +5,11 @@
 # Explorer does. The pushed changes can cost it the whole folder's listing
 # again (#126), which its budget catches at any size. So the folder has only
 # 200 files, as seeding 1,000 took most of the scenario's time (#885).
+#
+# The client doesn't wait for a closed file's Release, so the rename could
+# reach the server before it or after, and a row more or less was read. The
+# wait in office-save, which its time leaves out, lets it finish first, as in
+# folder-of-files.
 sessions 2
 cache warm
 repeat 3
@@ -30,6 +35,7 @@ action office-save
 open t docs/report.tmp create rw - file ok
 write t 0 20480 ok
 close t ok
+wait 200 ok
 open r docs/report.tmp open d rwd file ok
 rename r docs/report.docx replace ok
 close r ok
