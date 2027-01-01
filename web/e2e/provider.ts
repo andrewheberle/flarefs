@@ -1,8 +1,10 @@
 // A stand-in for the identity provider (ADR 0034), for the end-to-end tests
 // only. It answers OIDC discovery, publishes its key, and signs whoever the
-// tests chose in at once: /authorize sends the browser straight back with a
-// code, and /token exchanges it for an ID token for that email, and renews
+// tests chose in at once: /authorize sends the browser back with a code, by way
+// of another origin, as a provider that signs people in elsewhere does, and /token exchanges it for an ID token for that email, and renews
 // refresh tokens. The tests choose who signs in next with /as?email=<email>.
+// It also stands in for an app that signs in, whose /app sends the browser on to
+// another origin.
 //
 // Node runs it as TypeScript, stripping the types.
 import { createHash, randomUUID } from "node:crypto";
@@ -10,6 +12,8 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 
 const PORT = 8790;
 const ISSUER = `http://127.0.0.1:${String(PORT)}`;
+/** Another origin, which this server answers too. */
+const ELSEWHERE = `http://localhost:${String(PORT)}`;
 /** The Worker's client at the provider, as playwright.config.ts gives it. */
 const CLIENT_ID = "flarefs-e2e";
 const CLIENT_SECRET = "e2e-provider-secret";
@@ -135,10 +139,22 @@ createServer((request, response) => {
       const back = new URL(redirect);
       back.searchParams.set("code", code);
       back.searchParams.set("state", params.get("state") ?? "");
-      response.writeHead(302, { Location: back.toString() });
+      response.writeHead(302, { Location: `${ELSEWHERE}/elsewhere?back=${encodeURIComponent(back.toString())}` });
       response.end();
       return;
     }
+    case "/elsewhere":
+      response.writeHead(302, { Location: url.searchParams.get("back") ?? "" });
+      response.end();
+      return;
+    case "/app":
+      response.writeHead(302, { Location: `${ELSEWHERE}/app-home${url.search}` });
+      response.end();
+      return;
+    case "/app-home":
+      response.writeHead(200, { "Content-Type": "text/html" });
+      response.end("<h1>The app's own page</h1>");
+      return;
     case "/token":
       if (request.method === "POST") {
         void token(request, response);

@@ -321,12 +321,16 @@ async function serveGrants(request: Request, volumes: readonly AdminVolume[], gr
   if ((principal === null) === (device === null) || (device !== null && (!DEVICE_ID.test(device) || grant !== null))) {
     return new Response("Give principal (an email), optionally with grant, or device (a Device ID)", { status: 400 });
   }
-  let chosen = principal !== null ? await grants.byPrincipal(principal) : await grants.byDevice(device ?? "");
-  if (grant !== null) {
-    chosen = chosen.filter((g) => g.id === grant);
-  }
+  const all = principal !== null ? await grants.byPrincipal(principal) : await grants.byDevice(device ?? "");
+  let chosen = grant === null ? all : all.filter((g) => g.id === grant);
   if (request.method === "GET") {
     return Response.json({ grants: chosen.map(listed) }, { headers: { "Cache-Control": "no-store" } });
+  }
+  if (grant !== null) {
+    // A sign-in on the same Device that's still to be exchanged has the
+    // Grant's key, which the Volumes refuse from now on, so it ends too.
+    const keys = new Set(chosen.map((g) => g.key));
+    chosen = all.filter((g) => keys.has(g.key));
   }
   // A Session carries its Grant's key, not its ID, so one Grant that has gone can't be matched to its Sessions.
   let of: SessionsOf | null = null;

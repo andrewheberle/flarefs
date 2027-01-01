@@ -3,14 +3,18 @@
 package oauthtest
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"html"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -263,23 +267,20 @@ func (s *Server) Device(refresh string) string {
 	return ""
 }
 
-// Browser follows a sign-in's redirects to the loopback address, as a
-// browser on the same machine does, keeping cookies as a browser would.
+// Browser follows a sign-in to the loopback address, as a browser on the same
+// machine does, pressing Continue if the server asks and keeping cookies as a
+// browser would.
 func Browser(ctx context.Context, address string) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
-	if err != nil {
-		return err
-	}
-	resp, err := (&http.Client{Jar: &jar{}}).Do(req)
+	resp, err := signIn(ctx, &http.Client{Jar: &jar{}}, address)
 	if err != nil {
 		return err
 	}
 	return resp.Body.Close()
 }
 
-// Landing follows a sign-in's redirects up to the command line's loopback
-// address, and returns that address, which a browser on another machine
-// ends on. It keeps cookies as a browser would.
+// Landing follows a sign-in as [Browser] does, up to the command line's
+// loopback address, and returns that address, which a browser on another
+// machine ends on.
 func Landing(ctx context.Context, address string) (string, error) {
 	client := &http.Client{Jar: &jar{}, CheckRedirect: func(req *http.Request, _ []*http.Request) error {
 		if strings.HasPrefix(req.URL.String(), "http://127.0.0.1:") && req.URL.Path == "/callback" {
@@ -287,11 +288,7 @@ func Landing(ctx context.Context, address string) (string, error) {
 		}
 		return nil
 	}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
-	if err != nil {
-		return "", err
-	}
-	resp, err := client.Do(req)
+	resp, err := signIn(ctx, client, address)
 	if err != nil {
 		return "", err
 	}
@@ -300,6 +297,76 @@ func Landing(ctx context.Context, address string) (string, error) {
 		return "", fmt.Errorf("the sign-in ended at %s, not a redirect to the loopback address", resp.Status)
 	}
 	return resp.Header.Get("Location"), nil
+}
+
+// maxPage bounds how much of a page is read.
+const maxPage = 1 << 20
+
+// continueButton is the button that goes on with a sign-in, on the page a
+// server asks with, hiddenField each field its form sends with it, and refresh
+// where the page after it goes on to by itself.
+var (
+	continueButton = regexp.MustCompile(`<button type="submit" name="([^"]+)" value="([^"]+)"[^>]*>Continue</button>`)
+	refresh        = regexp.MustCompile(`<meta http-equiv="refresh" content="\d+;url=([^"]+)">`)
+	hiddenField    = regexp.MustCompile(`<input type="hidden" name="([^"]+)" value="([^"]*)">`)
+)
+
+// signIn opens a sign-in's address and, if the server answers with a page
+// that has a Continue button, presses it, and goes on from the page after it
+// without the wait. The form posts to the page's own address, without its
+// query. The caller closes the response's body.
+func signIn(ctx context.Context, client *http.Client, address string) (*http.Response, error) {
+	resp, page, err := open(ctx, client, address)
+	if err != nil {
+		return nil, err
+	}
+	button := continueButton.FindSubmatch(page)
+	if button == nil {
+		// The loopback address's answer, which ends the sign-in.
+		return resp, nil
+	}
+	form := url.Values{string(button[1]): {string(button[2])}}
+	for _, field := range hiddenField.FindAllSubmatch(page, -1) {
+		form.Set(string(field[1]), html.UnescapeString(string(field[2])))
+	}
+	action := *resp.Request.URL
+	action.RawQuery = ""
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, action.String(), strings.NewReader(form.Encode()))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, page, err = read(client.Do(req))
+	if err != nil {
+		return nil, err
+	}
+	if next := refresh.FindSubmatch(page); next != nil {
+		resp, _, err = open(ctx, client, html.UnescapeString(string(next[1])))
+	}
+	return resp, err
+}
+
+// open gets address, and returns the response and its body.
+func open(ctx context.Context, client *http.Client, address string) (*http.Response, []byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	return read(client.Do(req))
+}
+
+// read reads a response's body, leaving it to be read again.
+func read(resp *http.Response, err error) (*http.Response, []byte, error) {
+	if err != nil {
+		return nil, nil, err
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxPage))
+	_ = resp.Body.Close()
+	if err != nil {
+		return nil, nil, err
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+	return resp, body, nil
 }
 
 // jar keeps cookies by host name, as a browser does on loopback addresses:

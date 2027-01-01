@@ -10,7 +10,7 @@ import {
 import type { Principal } from "./auth";
 import { parseVolumes, type OAuthConfig } from "./config";
 import { SignInError, finishSignIn, newSignIn, recheck, signInOrigin, signInUrl, type SignInSecrets } from "./oidc";
-import { consentPage, errorPage } from "./pages";
+import { backToAppPage, commandLinePage, consentPage, errorPage, signInNextPage } from "./pages";
 import { isDeviceId } from "./volume/devices";
 import { volumeObject } from "./volumes";
 
@@ -22,8 +22,14 @@ import { volumeObject } from "./volumes";
  * register themselves, for `/mcp` (ADR 0035).
  */
 
-/** Where a sign-in starts, and where the consent form posts. */
+/** Where a sign-in starts, and where the forms of the pages it shows post. */
 export const AUTHORIZE_PATH = "/authorize";
+
+/** The page that a form's yes leads to, which goes on to the identity provider. */
+const NEXT_PATH = "/oauth/continue";
+
+/** The page that the consent page's no leads to, which goes back to the app. */
+const BACK_PATH = "/oauth/back";
 
 /** Where the identity provider sends the browser back. */
 export const CALLBACK_PATH = "/oauth/callback";
@@ -104,6 +110,12 @@ export interface GrantProps {
  */
 interface GrantState extends GrantProps {
   readonly upstream: string | null;
+  /**
+   * {@link GrantMetadata.signIn}, which the code exchange needs to replace
+   * the Device's earlier Grants, as it isn't given the metadata. `null` for a
+   * Grant from before it was kept here.
+   */
+  readonly signIn: string | null;
 }
 
 /**
@@ -156,7 +168,11 @@ export function oauthServer(config: OAuthConfig): OAuthAuthorizationServer<Env> 
       refreshTokenTTL: GRANT_IDLE_TTL_S,
       refreshTokenIdleTTL: GRANT_IDLE_TTL_S,
       scopesSupported: ["offline_access"],
-      tokenExchangeCallback: ({ grantType, props, env, userId, grantId }) => checkWithProvider(grantType, props, env, config, { userId, grantId }),
+      tokenExchangeCallback: async ({ grantType, props, env, clientId, userId, grantId }) => {
+        const issued = await checkWithProvider(grantType, props, env, config, { userId, grantId });
+        await finishDeviceSignIn(grantType, props, env, config, { userId, clientId });
+        return issued;
+      },
       onError: ({ code, status, internal }) => {
         console.warn({ message: "refusing an OAuth request", code, status, category: internal.category, reason: internal.reason });
       },
@@ -167,8 +183,8 @@ export function oauthServer(config: OAuthConfig): OAuthAuthorizationServer<Env> 
 }
 
 /**
- * Answers the OAuth server's routes on the API hostname: the sign-in and
- * consent page, the provider's callback, `flarefs login`'s discovery, the
+ * Answers the OAuth server's routes on the API hostname: the sign-in and its
+ * pages, the provider's callback, `flarefs login`'s discovery, the
  * resources' metadata, and the library's own (metadata, token, revocation
  * and registration).
  *
@@ -181,7 +197,11 @@ export async function serveOAuth(request: Request, env: Env, ctx: ExecutionConte
   const resources = resourcesOf(config);
   switch (url.pathname) {
     case AUTHORIZE_PATH:
-      return request.method === "POST" ? decideConsent(request, oauth, config) : authorize(request, env, oauth, config);
+      return request.method === "POST" ? decide(request, env, oauth, config) : authorize(request, env, oauth, config);
+    case NEXT_PATH:
+      return goOn(request, config);
+    case BACK_PATH:
+      return goBack(request, config);
     case CALLBACK_PATH:
       return callback(request, env, oauth, config);
     case LOGIN_PATH:
@@ -253,6 +273,9 @@ async function tokenEndpoint(server: OAuthAuthorizationServer<Env>, request: Req
   if (revoking?.publicClient === true) {
     await markRevoked(env, revoking.userId, revoking.grantId);
     await closeRevokedSessions(env, revoking.key);
+    if (revoking.device !== null) {
+      await revokeSharingKey(env, server.getOAuthApi(env), revoking);
+    }
   }
   const response = await server.fetch(request, env, ctx);
   if (revoking?.publicClient === false && response.ok) {
@@ -260,6 +283,19 @@ async function tokenEndpoint(server: OAuthAuthorizationServer<Env>, request: Req
     await closeRevokedSessions(env, revoking.key);
   }
   return response;
+}
+
+/**
+ * Revokes the Device's other Grants with a revoked Grant's key, which a
+ * sign-in there takes from the earlier Grant: one that's still to be
+ * exchanged ends with it.
+ */
+async function revokeSharingKey(env: Env, oauth: OAuthHelpers, revoked: Revocation): Promise<void> {
+  for (const grant of await listGrants(oauth, revoked.userId)) {
+    if (grant.id !== revoked.grantId && readMetadata(grant.metadata)?.key === revoked.key) {
+      await revokeGrant(env, oauth, grant.id, revoked.userId);
+    }
+  }
 }
 
 /** Has every Volume record a revoked Grant's key, if it has one, and close the Sessions it opened. */
@@ -278,6 +314,8 @@ interface Revocation {
   readonly publicClient: boolean;
   /** The Grant's own key, which its Sessions carry, or `null` if its metadata has none. */
   readonly key: string | null;
+  /** The Device, for a command line Grant. */
+  readonly device: string | null;
 }
 
 /**
@@ -318,8 +356,8 @@ async function revocationOf(server: OAuthAuthorizationServer<Env>, request: Requ
   const bare =
     request.headers.get("Authorization") === null && !form.get("client_secret") && !form.get("client_assertion") && !form.get("client_assertion_type");
   const client = bare ? await server.getOAuthApi(env).lookupClient(clientId) : null;
-  const key = readMetadata(Reflect.get(grant, "metadata"))?.key ?? null;
-  return { userId, grantId, publicClient: client?.tokenEndpointAuthMethod === "none", key };
+  const meta = readMetadata(Reflect.get(grant, "metadata"));
+  return { userId, grantId, publicClient: client?.tokenEndpointAuthMethod === "none", key: meta?.key ?? null, device: meta?.device ?? null };
 }
 
 /**
@@ -394,9 +432,9 @@ async function revokeGrant(env: Env, oauth: OAuthHelpers, grantId: string, userI
 }
 
 /**
- * Starts a sign-in. The Worker's own clients go straight to the provider; any
- * other client is first shown the consent page, unless this browser has
- * approved it.
+ * Starts a sign-in. The web app goes straight to the provider. The command
+ * line is first shown its page, at every sign-in, and any other client the
+ * consent page, unless this browser has approved it.
  */
 async function authorize(request: Request, env: Env, oauth: OAuthHelpers, config: OAuthConfig): Promise<Response> {
   let authRequest: AuthRequest;
@@ -414,24 +452,26 @@ async function authorize(request: Request, env: Env, oauth: OAuthHelpers, config
   if (resource === null || authRequest.resource !== resource) {
     return redirect(authorizationErrorRedirect(authRequest, "invalid_target", "this client can't ask for that resource"));
   }
-  if (kind === "cli") {
-    const device = new URL(request.url).searchParams.get("device_id");
-    if (device === null || !isDeviceId(device)) {
-      return redirect(authorizationErrorRedirect(authRequest, "invalid_request", "the command line must give its device_id"));
-    }
-    return startSignIn(oauth, config, authRequest, device, new Headers());
-  }
   if (kind === "web") {
     return startSignIn(oauth, config, authRequest, null, new Headers());
   }
-  if (await oauth.isConsentRemembered(request, authRequest, { secret: await consentSecret(config) })) {
+  const device = kind === "cli" ? new URL(request.url).searchParams.get("device_id") : null;
+  if (kind === "cli") {
+    if (device === null || !isDeviceId(device)) {
+      return redirect(authorizationErrorRedirect(authRequest, "invalid_request", "the command line must give its device_id"));
+    }
+  } else if (await oauth.isConsentRemembered(request, authRequest, { secret: await consentSecret(config) })) {
     return startSignIn(oauth, config, authRequest, null, new Headers());
   }
-  let provider: string;
   try {
-    provider = await signInOrigin(config.provider);
+    // Before asking, so nobody's asked about a sign-in that can't start.
+    await signInOrigin(config.provider);
   } catch (err) {
     return refuseSignIn(err, authRequest);
+  }
+  if (device !== null) {
+    const { handle, headers } = await oauth.beginConsent(authRequest);
+    return commandLinePage({ device, handle, action: AUTHORIZE_PATH, redirectUri: authRequest.redirectUri }, headers);
   }
   const description = await oauth.describeConsent(authRequest);
   const consent = await oauth.beginConsent(authRequest);
@@ -443,34 +483,64 @@ async function authorize(request: Request, env: Env, oauth: OAuthHelpers, config
       redirectIsLoopback: description.redirectIsLoopback,
       handle: consent.handle,
       action: AUTHORIZE_PATH,
-      onward: [provider, authRequest.redirectUri],
     },
     consent.headers,
   );
 }
 
-/** Takes the consent form's answer: on Allow, remembers it for this browser and starts the sign-in. */
-async function decideConsent(request: Request, oauth: OAuthHelpers, config: OAuthConfig): Promise<Response> {
+/**
+ * Takes the answer to the form of the consent page or of the command line's
+ * page. An answer to the consent page that redirects back to the app goes by
+ * way of a page that says so. The command line takes its answer at a loopback
+ * address, so that goes there at once.
+ */
+async function decide(request: Request, env: Env, oauth: OAuthHelpers, config: OAuthConfig): Promise<Response> {
   let form: FormData;
   try {
     form = await request.formData();
   } catch {
-    return errorPage("This sign-in can't go on", "The consent form wasn't sent as expected. Start the sign-in again from the app.", 400);
+    return refuseForm("app");
   }
+  const answer = await answerForm(request, form, env, oauth, config);
+  return answer.status === 302 && !form.has("device_id") ? showBack(config, answer) : answer;
+}
+
+/**
+ * Answers a page's form, and on Allow or Continue starts the sign-in. A 302
+ * goes back to the client, at the redirect URI the library checked. Only the
+ * command line's form has a Device ID, and only the consent page's answer is
+ * remembered for this browser. The form says which it is, as the library gives
+ * the request back only once it has the answer, and the client is then checked
+ * against it.
+ */
+async function answerForm(request: Request, form: FormData, env: Env, oauth: OAuthHelpers, config: OAuthConfig): Promise<Response> {
   const handle = form.get("handle");
-  if (typeof handle !== "string") {
-    return errorPage("This sign-in can't go on", "The consent form wasn't sent as expected. Start the sign-in again from the app.", 400);
+  const device = form.get("device_id");
+  const from = device === null ? "app" : "command line";
+  if (typeof handle !== "string" || (device !== null && (typeof device !== "string" || !isDeviceId(device)))) {
+    return refuseForm(from);
   }
   try {
     if (form.get("decision") !== "allow") {
       const denied = await oauth.denyConsent(request, handle);
       return new Response(null, { status: 302, headers: denied.headers });
     }
-    const approved = await oauth.approveConsent(request, handle, { remember: { secret: await consentSecret(config) } });
-    return await startSignIn(oauth, config, approved.request, null, approved.headers);
+    const approved = await oauth.approveConsent(request, handle, device === null ? { remember: { secret: await consentSecret(config) } } : {});
+    if (((await clientKindOf(env, approved.request.clientId)) === "cli") !== (device !== null)) {
+      return refuseForm(from);
+    }
+    return await showSignIn(oauth, config, approved.request, device, approved.headers);
   } catch (err) {
-    return refuseRequest(err);
+    return refuseRequest(err, from);
   }
+}
+
+/** Where someone starts a sign-in again. */
+type StartedFrom = "app" | "command line" | "app or the command line";
+
+/** Answers a form that isn't one of the Worker's own pages' as they sent it. */
+function refuseForm(from: StartedFrom): Response {
+  return errorPage("This sign-in can't go on", `The form wasn't sent as expected. Start the sign-in again from the ${from}.`, 400);
 }
 
 /** What the provider's callback needs back: the sign-in's secrets, and the Device, if the command line signed in. */
@@ -478,7 +548,36 @@ interface Pending extends SignInSecrets {
   readonly device: string | null;
 }
 
-/** Sends the browser to the provider, keeping what the callback needs with the request. */
+/** A sign-in that's ready to go on to the provider, at `url`, with the headers that tie it to this browser. */
+interface Upstream {
+  readonly url: string;
+  readonly state: string;
+  readonly headers: Headers;
+}
+
+/**
+ * Makes a sign-in at the provider, keeping what the callback needs with the request.
+ *
+ * @returns the sign-in, or the answer if the provider can't be reached.
+ */
+async function beginSignIn(
+  oauth: OAuthHelpers,
+  config: OAuthConfig,
+  authRequest: AuthRequest,
+  device: string | null,
+  headers: Headers,
+): Promise<Upstream | Response> {
+  const secrets = newSignIn();
+  const pending: Pending = { ...secrets, device };
+  const upstream = await oauth.beginUpstream(authRequest, { data: pending, headers });
+  try {
+    return { url: await signInUrl(config.provider, callbackUrl(config), upstream.state, secrets), state: upstream.state, headers: upstream.headers };
+  } catch (err) {
+    return refuseSignIn(err, authRequest);
+  }
+}
+
+/** Sends the browser straight to the provider. */
 async function startSignIn(
   oauth: OAuthHelpers,
   config: OAuthConfig,
@@ -486,32 +585,166 @@ async function startSignIn(
   device: string | null,
   headers: Headers,
 ): Promise<Response> {
-  const secrets = newSignIn();
-  const pending: Pending = { ...secrets, device };
-  const upstream = await oauth.beginUpstream(authRequest, { data: pending, headers });
-  try {
-    upstream.headers.set("Location", await signInUrl(config.provider, callbackUrl(config), upstream.state, secrets));
-  } catch (err) {
-    return refuseSignIn(err, authRequest);
+  const upstream = await beginSignIn(oauth, config, authRequest, device, headers);
+  return upstream instanceof Response ? upstream : redirect(upstream.url, upstream.headers);
+}
+
+/**
+ * The cookie holding the provider's address for the page that goes on there,
+ * with part of the state's hash after it, so two sign-ins in one browser
+ * don't share it.
+ */
+const NEXT_COOKIE_PREFIX = "__Host-flarefs-sign-in-";
+
+/** The cookie holding an app's address for the page that goes back there, with an ID of the page's own after it. */
+const BACK_COOKIE_PREFIX = "__Host-flarefs-back-";
+
+/** How long those cookies last: as long as the library keeps a sign-in that the callback hasn't ended. */
+const NEXT_COOKIE_TTL_S = 10 * 60;
+
+/**
+ * The longest value to keep in one. Browsers drop a cookie whose name and
+ * value are over 4,096 bytes, so the page for a longer address answers the
+ * form itself. It can't be gone back to.
+ */
+const MAX_COOKIE_VALUE = 3_800;
+
+/**
+ * Answers a form that was posted with the page that goes on to the provider,
+ * as a browser would hold a redirect there, and any after it, to the form's
+ * form-action. The page has an address of its own, so going back to it, or
+ * reloading it, doesn't post the form again.
+ */
+async function showSignIn(
+  oauth: OAuthHelpers,
+  config: OAuthConfig,
+  authRequest: AuthRequest,
+  device: string | null,
+  headers: Headers,
+): Promise<Response> {
+  const upstream = await beginSignIn(oauth, config, authRequest, device, headers);
+  if (upstream instanceof Response) {
+    return upstream;
   }
-  upstream.headers.set("Cache-Control", "no-store");
-  return new Response(null, { status: 302, headers: upstream.headers });
+  const id = await nextId(upstream.state);
+  const out = new Headers(upstream.headers);
+  const value = encodeURIComponent(upstream.url);
+  if (value.length > MAX_COOKIE_VALUE) {
+    return signInNextPage(upstream.url, out);
+  }
+  out.append("Set-Cookie", nextCookie(`${NEXT_COOKIE_PREFIX}${id}`, value, NEXT_COOKIE_TTL_S));
+  out.set("Location", `${NEXT_PATH}?sign_in=${id}`);
+  out.set("Cache-Control", "no-store");
+  return new Response(null, { status: 303, headers: out });
+}
+
+/** Names a sign-in on the page that goes on to the provider, by its state, without giving that. */
+async function nextId(state: string): Promise<string> {
+  return (await sha256Hex(state)).slice(0, 16);
+}
+
+/** The `Set-Cookie` that keeps `value` in the cookie `name`, or drops it if `maxAge` is 0. */
+function nextCookie(name: string, value: string, maxAge: number): string {
+  return `${name}=${value}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${String(maxAge)}`;
+}
+
+/** The ID of a page that goes on by itself, in its address and its cookie's name. */
+const NEXT_ID = /^[0-9a-f]{16}$/;
+
+/** Shows the page that goes on to the provider, at the address {@link showSignIn} kept in this browser. */
+async function goOn(request: Request, config: OAuthConfig): Promise<Response> {
+  const id = new URL(request.url).searchParams.get("sign_in") ?? "";
+  const kept = NEXT_ID.test(id) ? readNext(request, `${NEXT_COOKIE_PREFIX}${id}`) : null;
+  const url = kept !== null && URL.canParse(kept) ? new URL(kept) : null;
+  const ended = (): Response => errorPage("This sign-in can't go on", "Start the sign-in again from the app or the command line.", 400);
+  if (url === null) {
+    return ended();
+  }
+  try {
+    return url.origin === (await signInOrigin(config.provider)) ? signInNextPage(url.toString()) : ended();
+  } catch (err) {
+    if (!(err instanceof SignInError)) {
+      throw err;
+    }
+    // The sign-in is still good, so the same page works once the provider answers.
+    console.warn({ message: "couldn't go on to the identity provider", reason: err.reason });
+    return errorPage("Couldn't reach the identity provider", "Wait a moment, then reload this page.", 503);
+  }
+}
+
+/**
+ * Turns `answer`, a redirect back to an app, into the page that goes there,
+ * for the same reason and at an address of its own, as {@link showSignIn}
+ * does. The app's address is kept in this browser with a tag that only the
+ * Worker can make, so the page goes only where the library's checked redirect
+ * would have.
+ */
+async function showBack(config: OAuthConfig, answer: Response): Promise<Response> {
+  const url = answer.headers.get("Location") ?? "";
+  const out = new Headers(answer.headers);
+  const id = crypto.getRandomValues(new Uint8Array(8)).toHex();
+  const tag = new Uint8Array(await crypto.subtle.sign("HMAC", await backKey(config), backTagged(id, url))).toHex();
+  const value = `${tag}.${encodeURIComponent(url)}`;
+  if (value.length > MAX_COOKIE_VALUE) {
+    out.delete("Location");
+    return backToAppPage(url, out);
+  }
+  out.append("Set-Cookie", nextCookie(`${BACK_COOKIE_PREFIX}${id}`, value, NEXT_COOKIE_TTL_S));
+  out.set("Location", `${BACK_PATH}?to=${id}`);
+  return new Response(null, { status: 303, headers: out });
+}
+
+/** Shows the page that goes back to the app, at the address {@link showBack} kept in this browser. */
+async function goBack(request: Request, config: OAuthConfig): Promise<Response> {
+  const id = new URL(request.url).searchParams.get("to") ?? "";
+  const [, tag = "", url = ""] = /^([0-9a-f]{64})\.(.+)$/.exec((NEXT_ID.test(id) ? readNext(request, `${BACK_COOKIE_PREFIX}${id}`) : null) ?? "") ?? [];
+  return (await crypto.subtle.verify("HMAC", await backKey(config), Uint8Array.fromHex(tag), backTagged(id, url)))
+    ? backToAppPage(url)
+    : errorPage("This sign-in can't go on", "Start the sign-in again from the app.", 400);
+}
+
+/** What the tag of an app's address covers: the address, and the page it's for. */
+function backTagged(id: string, url: string): Uint8Array<ArrayBuffer> {
+  return new TextEncoder().encode(`${id} ${url}`);
+}
+
+/** The key of those tags, made from the provider's client secret, which every isolate has. */
+function backKey(config: OAuthConfig): Promise<CryptoKey> {
+  const key = new TextEncoder().encode(`flarefs-back:${config.provider.clientSecret}`);
+  return crypto.subtle.importKey("raw", key, { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
+}
+
+/** The value of cookie `name`, decoded, or `null` if there's none that decodes. */
+function readNext(request: Request, name: string): string | null {
+  const pair = (request.headers.get("Cookie") ?? "")
+    .split(";")
+    .map((c) => c.trim())
+    .find((c) => c.startsWith(`${name}=`));
+  try {
+    return pair === undefined ? null : decodeURIComponent(pair.slice(name.length + 1));
+  } catch {
+    return null;
+  }
 }
 
 /**
  * Finishes a sign-in at the provider's callback: checks the ID token, then
  * records the Grant and sends the browser back to the client with its code.
+ * The library drops a Grant whose code isn't exchanged within 10 minutes.
  */
 async function callback(request: Request, env: Env, oauth: OAuthHelpers, config: OAuthConfig): Promise<Response> {
   let resumed: Awaited<ReturnType<typeof oauth.finishUpstream>>;
   try {
     resumed = await oauth.finishUpstream(request);
   } catch (err) {
-    return refuseRequest(err);
+    // The library doesn't say whose sign-in it was.
+    return refuseRequest(err, "app or the command line");
   }
   const { request: authRequest, headers } = resumed;
   const pending = readPending(resumed.data);
   const params = new URL(request.url).searchParams;
+  // The sign-in at the provider is over, so the page that goes on there is too.
+  headers.append("Set-Cookie", nextCookie(`${NEXT_COOKIE_PREFIX}${await nextId(params.get("state") ?? "")}`, "", 0));
   const code = params.get("code");
   if (pending === null || params.has("error") || code === null) {
     console.warn({ message: "refusing a sign-in", reason: params.get("error") ?? "no-code", client: authRequest.clientId });
@@ -534,18 +767,18 @@ async function callback(request: Request, env: Env, oauth: OAuthHelpers, config:
   const signIn = `${String(Date.now()).padStart(15, "0")}-${crypto.randomUUID()}`;
   const props: GrantProps = { email: identity.email, device: pending.device, key };
   const metadata: GrantMetadata = { ...props, subject: identity.subject, signIn };
-  const state: GrantState = { ...props, upstream: identity.refreshToken };
+  const state: GrantState = { ...props, upstream: identity.refreshToken, signIn };
   const { redirectTo } = await oauth.completeAuthorization({
     request: authRequest,
     userId,
     metadata,
     scope: authRequest.scope,
     props: state,
-    // A command line sign-in replaces only this Device's earlier Grant, below.
+    // A command line sign-in replaces only this Device's earlier Grant, once its code is exchanged.
     ...(firstParty ? { revokeExistingGrants: false } : {}),
   });
   if (pending.device !== null) {
-    await replaceDeviceGrants(env, oauth, userId, authRequest.clientId, pending.device, signIn, key);
+    await recordDevicePrincipal(env, pending.device, userId);
   }
   console.log({ message: "signed in", principal: identity.email, client: authRequest.clientId, device: pending.device });
   return redirect(redirectTo, headers);
@@ -586,7 +819,7 @@ async function checkWithProvider(
   return upstream === null ? { accessTokenProps: forToken(state) } : { newProps: { ...state, upstream }, accessTokenProps: forToken(state) };
 }
 
-/** What an access token carries of a Grant's state: never the provider's refresh token. */
+/** What an access token carries of a Grant's state: never the provider's refresh token, nor the sign-in's order. */
 function forToken(state: GrantState): GrantProps {
   return { email: state.email, device: state.device, key: state.key };
 }
@@ -630,7 +863,8 @@ function readState(value: unknown): GrantState | null {
     return null;
   }
   const upstream: unknown = Reflect.get(value, "upstream") ?? null;
-  return upstream === null || typeof upstream === "string" ? { ...props, upstream } : null;
+  const signIn: unknown = Reflect.get(value, "signIn");
+  return upstream === null || typeof upstream === "string" ? { ...props, upstream, signIn: typeof signIn === "string" ? signIn : null } : null;
 }
 
 /** The key of the Principal's latest command line Grant on `device`, if they have one. */
@@ -643,11 +877,35 @@ async function deviceGrantKey(oauth: OAuthHelpers, userId: string, client: strin
 }
 
 /**
+ * Finishes a command line sign-in as its code is exchanged, replacing the
+ * Device's earlier Grants. The library has checked the code by then, and stores the tokens
+ * after. A code issued before {@link GrantState.signIn} was kept has already
+ * replaced them, at the provider's callback.
+ *
+ * @throws OAuthError if a Volume can't be reached, with nothing revoked.
+ */
+async function finishDeviceSignIn(
+  grantType: string,
+  props: unknown,
+  env: Env,
+  config: OAuthConfig,
+  grant: { readonly userId: string; readonly clientId: string },
+): Promise<void> {
+  const state = grantType === "authorization_code" ? readState(props) : null;
+  if (state === null || state.device === null || state.signIn === null) {
+    return;
+  }
+  await replaceDeviceGrants(env, oauthServer(config).getOAuthApi(env), grant.userId, grant.clientId, state.device, state.signIn, state.key);
+}
+
+/**
  * Revokes the Principal's command line Grants on `device` from sign-ins
- * before `signIn`, and records that they've signed in there. Two sign-ins
- * at once agree which was earlier, so the later always keeps its Grant; if
- * the earlier stores its Grant after the later has replaced, both stay, and
- * the next sign-in on the Device replaces both.
+ * before `signIn`. Two sign-ins at once agree which was earlier, so the later always keeps its Grant. If
+ * the earlier's code is exchanged after the later's, it's refused, and if
+ * both are at once, the earlier's Grant may be stored again, but is refused
+ * at its first refresh (see {@link revokedKey}). If the earlier first stores
+ * its Grant after the later has replaced, both stay, and the next sign-in on
+ * the Device replaces both.
  */
 async function replaceDeviceGrants(
   env: Env,
@@ -669,11 +927,24 @@ async function replaceDeviceGrants(
   const lost = replaced.flatMap(({ meta }) => (meta === null || meta.key === key ? [] : [meta.key]));
   if (lost.length > 0) {
     const volumes = parseVolumes(env.FLAREFS_VOLUMES);
-    await Promise.all(volumes.map((v) => volumeObject(env, v).closeSessions(lost)));
+    try {
+      await Promise.all(volumes.map((v) => volumeObject(env, v).closeSessions(lost)));
+    } catch (err) {
+      console.warn({ message: "couldn't finish a sign-in: a Volume couldn't be reached", device, error: err instanceof Error ? err.message : String(err) });
+      throw new OAuthError("temporarily_unavailable", {
+        description: "the sign-in couldn't be finished; sign in again shortly",
+        statusCode: 503,
+        headers: { "Retry-After": "30" },
+      });
+    }
   }
   for (const { grant } of replaced) {
     await revokeGrant(env, oauth, grant.id, userId);
   }
+}
+
+/** Records that the user has signed in on `device`, so its Grants can be found, with one that's still to be exchanged. */
+async function recordDevicePrincipal(env: Env, device: string, userId: string): Promise<void> {
   const member = `${DEVICE_KEY_PREFIX}${device}:${userId}`;
   if ((await env.OAUTH_KV.get(member)) === null) {
     await env.OAUTH_KV.put(member, "1");
@@ -807,12 +1078,12 @@ async function consentSecret(config: OAuthConfig): Promise<string> {
 }
 
 /** Answers a request the library refused: back to the client when that's safe, and otherwise with the error page. */
-function refuseRequest(err: unknown): Response {
+function refuseRequest(err: unknown, from: StartedFrom = "app"): Response {
   if (err instanceof AuthorizationError) {
     if (err.redirectTo !== undefined) {
       return redirect(err.redirectTo);
     }
-    return errorPage("This sign-in can't go on", `${err.description}. Start the sign-in again from the app.`, 400);
+    return errorPage("This sign-in can't go on", `${err.description}. Start the sign-in again from the ${from}.`, 400);
   }
   throw err;
 }

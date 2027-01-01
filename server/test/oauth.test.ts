@@ -12,7 +12,10 @@ import {
   authorize,
   basicAuth,
   cliClient,
+  continueCli,
   exchange,
+  goBack,
+  goOn,
   location,
   oauthEnv,
   refresh,
@@ -121,7 +124,7 @@ describe("discovery", () => {
     expect(new Set(ids).size).toBe(2);
     for (const clientId of ids) {
       const client = { ...(await cliClient(DEVICE_A, environment)), clientId };
-      const upstream = location(await authorize(new Browser(), client));
+      const upstream = await continueCli(new Browser(), client);
       expect(upstream.searchParams.get("error")).toBeNull();
       expect(upstream.origin).toBe(IDP);
     }
@@ -281,7 +284,7 @@ describe("refusing a sign-in", () => {
   /** Starts a command line sign-in, and returns the provider's callback's answer for `claims`. */
   async function signInWith(claims: Parameters<typeof returnFromProvider>[3]): Promise<URL> {
     const browser = new Browser();
-    const upstream = location(await authorize(browser, await cliClient()));
+    const upstream = await continueCli(browser, await cliClient());
     return location(await returnFromProvider(browser, provider, upstream, claims));
   }
 
@@ -301,7 +304,7 @@ describe("refusing a sign-in", () => {
 
   it("sends the client back with access_denied when the user cancels at the provider", async () => {
     const browser = new Browser();
-    const upstream = location(await authorize(browser, await cliClient()));
+    const upstream = await continueCli(browser, await cliClient());
     const state = upstream.searchParams.get("state") ?? "";
     const back = location(await browser.fetch(`${ORIGIN}/oauth/callback?error=access_denied&state=${encodeURIComponent(state)}`));
     expect(back.searchParams.get("error")).toBe("access_denied");
@@ -309,7 +312,7 @@ describe("refusing a sign-in", () => {
 
   it("refuses the provider's callback a second time, and in another browser", async () => {
     const browser = new Browser();
-    const upstream = location(await authorize(browser, await cliClient()));
+    const upstream = await continueCli(browser, await cliClient());
     expect((await returnFromProvider(new Browser(), provider, upstream)).status).toBe(400);
     location(await returnFromProvider(browser, provider, upstream));
     const replay = await returnFromProvider(browser, provider, upstream);
@@ -340,9 +343,8 @@ describe("signing in from an MCP client", () => {
     const csp = page.headers.get("Content-Security-Policy") ?? "";
     expect(csp).toContain("default-src 'none'");
     expect(csp).toContain("frame-ancestors 'none'");
-    // A browser holds the redirects after a form's post to form-action too:
-    // Allow goes on to the provider, and Deny back to the client.
-    expect(csp).toContain(`form-action 'self' ${new URL(IDP).origin} https://agent.example;`);
+    // Allow and Deny both lead to a page of this origin's.
+    expect(csp).toContain("form-action 'self';");
     expect(page.headers.get("X-Frame-Options")).toBe("DENY");
 
     const handle = /name="handle" value="([^"]+)"/.exec(html)?.[1] ?? "";
@@ -351,7 +353,7 @@ describe("signing in from an MCP client", () => {
       body: new URLSearchParams({ handle, decision: "allow" }),
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
     });
-    const back = location(await returnFromProvider(browser, provider, location(allow)));
+    const back = location(await returnFromProvider(browser, provider, await goOn(browser, allow)));
     expect(back.origin).toBe("https://agent.example");
     const response = await exchange(client, back);
     expect(response.status).toBe(200);
@@ -373,7 +375,7 @@ describe("signing in from an MCP client", () => {
       body: new URLSearchParams({ handle, decision: "deny" }),
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
     });
-    expect(location(deny).searchParams.get("error")).toBe("access_denied");
+    expect((await goBack(browser, deny)).searchParams.get("error")).toBe("access_denied");
   });
 
   it.each([
@@ -578,7 +580,14 @@ describe("revoking Grants", () => {
     });
 
     missOnce();
-    await expect(signInCli(provider, device, as("sam@example.com"), environment)).rejects.toThrow();
+    const browser = new Browser(environment);
+    const client = await cliClient(device, environment);
+    const back = location(await returnFromProvider(browser, provider, await continueCli(browser, client), as("sam@example.com")));
+    const failed = await exchange(client, back, environment);
+    expect(fail).toBe(false);
+    expect(failed.status).toBe(503);
+    expect(failed.headers.get("Retry-After")).toBe("30");
+    expect(await failed.json()).toMatchObject({ error: "temporarily_unavailable" });
     // Nothing was revoked: the first Grant, whose Session is open, is still there beside the failed sign-in's.
     const { grants } = await (await admin(`grants?device=${device}`)).json<{ grants: unknown[] }>();
     expect(grants).toHaveLength(2);
@@ -607,10 +616,21 @@ describe("revoking Grants", () => {
     expect(grants.map((g) => g.principal).sort()).toEqual(["mia@example.com", "noah@example.com"]);
   });
 
-  it("keeps one Grant of two sign-ins at once on the same Device", async () => {
+  it("keeps the later of two sign-ins at once on the same Device", async () => {
     const device = "9".repeat(32);
-    const results = await Promise.allSettled([signInCli(provider, device, as("olga@example.com")), signInCli(provider, device, as("olga@example.com"))]);
-    expect(results.some((r) => r.status === "fulfilled")).toBe(true);
+    const client = await cliClient(device);
+    const code = async (): Promise<URL> => {
+      const browser = new Browser();
+      return location(await returnFromProvider(browser, provider, await continueCli(browser, client), as("olga@example.com")));
+    };
+    // Both have their codes before either exchanges it.
+    const answers = await Promise.all((await Promise.all([code(), code()])).map((back) => exchange(client, back)));
+    const signedIn = await Promise.all(answers.filter((r) => r.status === 200).map((r) => r.json<Tokens>()));
+    expect(signedIn.length).toBeGreaterThan(0);
+    // The earlier one's exchange can be answered as the later one revokes it, and is then refused at its first refresh.
+    const { clientId } = client;
+    const refreshed = await Promise.all(signedIn.map((tokens) => refresh(clientId, tokens.refresh_token)));
+    expect(refreshed.filter((r) => r.status === 200)).toHaveLength(1);
     const { grants } = await (await admin("grants?principal=olga@example.com")).json<{ grants: unknown[] }>();
     expect(grants).toHaveLength(1);
   });
@@ -699,7 +719,7 @@ describe("asking the identity provider again at each refresh", () => {
   });
 
   it("asks the provider for offline access", async () => {
-    const upstream = location(await authorize(new Browser(), await cliClient()));
+    const upstream = await continueCli(new Browser(), await cliClient());
     expect(upstream.searchParams.get("scope")).toBe("openid email offline_access");
   });
 });
@@ -834,7 +854,7 @@ describe("revoking a Grant while it's being refreshed", () => {
       body: new URLSearchParams({ handle, decision: "allow" }),
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
     });
-    const back = location(await returnFromProvider(browser, provider, location(allow), { email }));
+    const back = location(await returnFromProvider(browser, provider, await goOn(browser, allow), { email }));
     const exchanged = await exchange(client, back, oauthEnv(), { secret });
     expect(exchanged.status).toBe(200);
     return { clientId, secret, tokens: await exchanged.json<Tokens>() };
@@ -949,7 +969,7 @@ describe("revoking a Grant while it's being refreshed", () => {
       body: new URLSearchParams({ handle, decision: "allow" }),
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
     });
-    const back = location(await returnFromProvider(browser, provider, location(allow), { email }));
+    const back = location(await returnFromProvider(browser, provider, await goOn(browser, allow), { email }));
     const exchanged = await exchange(client, back, oauthEnv(), { assertion: await assertion() });
     expect(exchanged.status).toBe(200);
     return { clientId, assertion, stranger, tokens: await exchanged.json<Tokens>() };
@@ -999,7 +1019,7 @@ describe("revoking a Grant while it's being refreshed", () => {
   it("refuses the code exchange of a sign-in whose Grant was revoked meanwhile", async () => {
     const browser = new Browser();
     const client = await cliClient(DEVICE_F);
-    const upstream = location(await authorize(browser, client));
+    const upstream = await continueCli(browser, client);
     const back = location(await returnFromProvider(browser, provider, upstream, { email: "zoe.inflight@example.com" }));
     // As a revocation that came between the sign-in and its exchange, and was undone.
     const { userId, grantId } = idsOf(back.searchParams.get("code") ?? "");

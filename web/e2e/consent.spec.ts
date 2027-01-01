@@ -56,14 +56,6 @@ async function answer(page: Page, button: string): Promise<URL> {
   return new URL((await back).url());
 }
 
-test("allowing an MCP client goes on to the provider and back to the client with a code", async ({ page }) => {
-  await fetch(`${PROVIDER}/as?email=${encodeURIComponent("alice@example.com")}`);
-  await openConsent(page);
-  const back = await answer(page, "Allow");
-  expect(back.searchParams.get("code")).not.toBeNull();
-  expect(back.searchParams.get("state")).toBe("client-state");
-});
-
 test("denying an MCP client sends the browser back to the client with access_denied", async ({ page }) => {
   await openConsent(page);
   const back = await answer(page, "Deny");
@@ -90,12 +82,236 @@ for (const width of [390, 1280]) {
   });
 }
 
+/** Where `flarefs login` takes its answer. Nothing listens there: the tests watch the browser ask for it. */
+const COMMAND_LINE_REDIRECT = "http://127.0.0.1:9/callback";
+
+/** Opens the page `flarefs login` starts with in `page`, for a new Device. */
+async function openCommandLine(page: Page): Promise<void> {
+  const login: unknown = await (await fetch(`${NATIVE}/v1/login`)).json();
+  const id: unknown = typeof login === "object" && login !== null ? Reflect.get(login, "client_id") : undefined;
+  expect(typeof id).toBe("string");
+  const url = new URL(`${NATIVE}/authorize`);
+  url.searchParams.set("response_type", "code");
+  url.searchParams.set("client_id", String(id));
+  url.searchParams.set("redirect_uri", COMMAND_LINE_REDIRECT);
+  url.searchParams.set("state", "client-state");
+  url.searchParams.set("code_challenge", createHash("sha256").update(randomBytes(32).toString("base64url")).digest("base64url"));
+  url.searchParams.set("code_challenge_method", "S256");
+  url.searchParams.set("resource", `${NATIVE}/v1`);
+  url.searchParams.set("device_id", randomBytes(16).toString("hex"));
+  await page.goto(url.toString());
+  await expect(page.getByRole("heading", { name: "Sign in to the FlareFS command line?" })).toBeVisible();
+}
+
+/** The two pages that ask, each with the button that says yes, and where the client takes its answer. */
+const ASKING = [
+  { name: "the command line's page", open: openCommandLine, yes: "Continue", redirect: COMMAND_LINE_REDIRECT },
+  { name: "the consent page", open: (page: Page) => openConsent(page), yes: "Allow", redirect: CLIENT_REDIRECT },
+] as const;
+
+/** Where the stand-in provider sends the browser on to, on another origin than its own. */
+const ELSEWHERE = "http://localhost:8790/elsewhere";
+
+/**
+ * Keeps the browser on the page that goes on to the provider, whose answer
+ * then has no content, so a slow run can't be sent on halfway through a test.
+ */
+async function hold(page: Page): Promise<void> {
+  await page.route(`${PROVIDER}/authorize*`, (route) => route.fulfill({ status: 204 }));
+}
+
+/** Where an MCP client takes its answer that sends the browser on to another site, {@link APP_HOME}. */
+const APP = `${PROVIDER}/app`;
+
+/** Where the browser ends up then, on another origin than {@link APP}. */
+const APP_HOME = "http://localhost:8790/app-home";
+
+/** Opens the consent page for an MCP client at {@link APP}. */
+function openApp(page: Page): Promise<void> {
+  return openConsent(page, "An agent", APP);
+}
+
+/** Lets the browser go on to the provider again. */
+async function release(page: Page): Promise<void> {
+  await page.unroute(`${PROVIDER}/authorize*`);
+}
+
+for (const javaScriptEnabled of [true, false]) {
+  test.describe(`with script ${javaScriptEnabled ? "on" : "off"}`, () => {
+    test.use({ javaScriptEnabled });
+
+    for (const { name, open, yes, redirect } of ASKING) {
+      /** The client's redirect URI as the browser asks for it, once `act` is done. */
+      const answered = async (page: Page, act: () => Promise<unknown>): Promise<URL> => {
+        const back = page.waitForRequest((r) => r.url().startsWith(redirect), { timeout: 15_000 });
+        await act();
+        return new URL((await back).url());
+      };
+
+      /** Says yes, and waits for the page that goes on to the provider. */
+      const sayYes = async (page: Page): Promise<void> => {
+        await page.getByRole("button", { name: yes }).click();
+        await expect(page.getByRole("heading", { name: "Taking you to sign in…" })).toBeVisible();
+      };
+
+      /** Goes back to the page that asked, on a page {@link hold} holds, and says yes again. */
+      const startAgain = async (page: Page): Promise<void> => {
+        if (yes === "Continue") {
+          await page.goBack();
+          await release(page);
+          await sayYes(page);
+        } else {
+          // This browser approved the MCP client, so it isn't asked again, and goes on to the client, where nothing listens.
+          await page.goBack().catch(() => undefined);
+        }
+      };
+
+      test(`${name} goes on by itself, with ${yes}, to a provider that redirects to another site`, async ({ page }) => {
+        const elsewhere = page.waitForRequest((r) => r.url().startsWith(ELSEWHERE));
+        await open(page);
+        let shown = 0;
+        const back = await answered(page, async () => {
+          await sayYes(page);
+          shown = Date.now();
+        });
+        expect(Date.now() - shown).toBeGreaterThan(1000);
+        await elsewhere;
+        expect(back.searchParams.get("code")).not.toBeNull();
+        expect(back.searchParams.get("state")).toBe("client-state");
+      });
+
+      test(`${name} goes on with the next page's link, by keyboard`, async ({ page }) => {
+        await hold(page);
+        await open(page);
+        const byItself = page.waitForResponse((r) => r.url().startsWith(`${PROVIDER}/authorize`));
+        await page.getByRole("button", { name: yes }).focus();
+        await page.keyboard.press("Enter");
+        await expect(page.getByRole("heading", { name: "Taking you to sign in…" })).toBeVisible();
+        // The page goes on by itself only once, so from here only the link can.
+        await byItself;
+        await release(page);
+        await page.keyboard.press("Tab");
+        await expect(page.getByRole("link", { name: "Go to sign-in" })).toBeFocused();
+        const back = await answered(page, () => page.keyboard.press("Enter"));
+        expect(back.searchParams.get("code")).not.toBeNull();
+      });
+
+      test(`${name} works again after Back on the next page`, async ({ page }) => {
+        await hold(page);
+        await open(page);
+        await sayYes(page);
+        const back = await answered(page, () => startAgain(page));
+        expect(back.searchParams.get("code")).not.toBeNull();
+      });
+
+      test(`${name} works again after Back at the provider`, async ({ page }) => {
+        // The provider shows a page of its own until it's let go on.
+        const own = "<h1>The provider's own page</h1>";
+        await page.route(`${PROVIDER}/authorize*`, (route) => route.fulfill({ contentType: "text/html", body: own }));
+        await open(page);
+        await sayYes(page);
+        await expect(page.getByRole("heading", { name: "The provider's own page" })).toBeVisible();
+        await release(page);
+        await hold(page);
+        await page.goBack();
+        await expect(page.getByRole("heading", { name: "Taking you to sign in…" })).toBeVisible();
+        const back = await answered(page, () => startAgain(page));
+        expect(back.searchParams.get("code")).not.toBeNull();
+      });
+    }
+
+    const goingBack = (page: Page) => page.getByRole("heading", { name: "Taking you back…" });
+
+    /** Waits for the browser to be at the app's own page, and checks that it was told no. */
+    const refused = async (page: Page): Promise<void> => {
+      await expect(page.getByRole("heading", { name: "The app's own page" })).toBeVisible({ timeout: 15_000 });
+      const at = new URL(page.url());
+      expect(at.origin + at.pathname).toBe(APP_HOME);
+      expect(at.searchParams.get("error")).toBe("access_denied");
+      expect(at.searchParams.get("state")).toBe("client-state");
+      expect(at.searchParams.get("code")).toBeNull();
+    };
+
+    test("Deny goes back by itself to an app that redirects to another site", async ({ page }) => {
+      await openApp(page);
+      await page.getByRole("button", { name: "Deny" }).click();
+      await expect(goingBack(page)).toBeVisible();
+      const shown = Date.now();
+      await refused(page);
+      expect(Date.now() - shown).toBeGreaterThan(1000);
+    });
+
+    test("Deny goes back to the app with the next page's link, by keyboard", async ({ page }) => {
+      await page.route(`${APP}?*`, (route) => route.fulfill({ status: 204 }));
+      await openApp(page);
+      const byItself = page.waitForResponse((r) => r.url().startsWith(`${APP}?`));
+      await page.getByRole("button", { name: "Deny" }).focus();
+      await page.keyboard.press("Enter");
+      await expect(goingBack(page)).toBeVisible();
+      // The page goes on by itself only once, so from here only the link can.
+      await byItself;
+      await page.unroute(`${APP}?*`);
+      await page.keyboard.press("Tab");
+      await expect(page.getByRole("link", { name: "Go back to the app" })).toBeFocused();
+      await page.keyboard.press("Enter");
+      await refused(page);
+    });
+
+    test("the consent page can be answered again after Deny, with Back from the app", async ({ page }) => {
+      await openApp(page);
+      await page.getByRole("button", { name: "Deny" }).click();
+      await refused(page);
+      await page.route(`${APP}?*`, (route) => route.fulfill({ status: 204 }));
+      await page.goBack();
+      await expect(goingBack(page)).toBeVisible();
+      await page.goBack();
+      await expect(page.getByRole("heading", { name: "Allow An agent to read your files?" })).toBeVisible();
+      await page.unroute(`${APP}?*`);
+      await page.getByRole("button", { name: "Allow" }).click();
+      await expect(page.getByRole("heading", { name: "The app's own page" })).toBeVisible({ timeout: 15_000 });
+      expect(new URL(page.url()).searchParams.get("code")).not.toBeNull();
+    });
+
+    test("the command line's page can be answered by keyboard, and Cancel goes back with access_denied", async ({ page }) => {
+      await openCommandLine(page);
+      await page.keyboard.press("Tab");
+      await expect(page.getByRole("button", { name: "Continue" })).toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(page.getByRole("button", { name: "Cancel" })).toBeFocused();
+      const back = page.waitForRequest((r) => r.url().startsWith(COMMAND_LINE_REDIRECT));
+      await page.keyboard.press("Space");
+      const { searchParams } = new URL((await back).url());
+      expect(searchParams.get("error")).toBe("access_denied");
+      expect(searchParams.get("state")).toBe("client-state");
+    });
+  });
+}
+
 /** The web app's address for a sign-in's answer. Opened by itself, it shows the error page. */
 const CALLBACK = "/login/callback";
 
 /** The Worker's own pages: between them, they have every part the colours apply to. */
 const PAGES = [
   { name: "consent", open: (page: Page) => openConsent(page, "An agent", "http://127.0.0.1:9/callback") },
+  { name: "command line", open: openCommandLine },
+  {
+    name: "next",
+    open: async (page: Page) => {
+      await hold(page);
+      await openCommandLine(page);
+      await page.getByRole("button", { name: "Continue" }).click();
+      await expect(page.getByRole("heading", { name: "Taking you to sign in…" })).toBeVisible();
+    },
+  },
+  {
+    name: "back",
+    open: async (page: Page) => {
+      await page.route(`${APP}?*`, (route) => route.fulfill({ status: 204 }));
+      await openApp(page);
+      await page.getByRole("button", { name: "Deny" }).click();
+      await expect(page.getByRole("heading", { name: "Taking you back…" })).toBeVisible();
+    },
+  },
   {
     name: "error",
     open: async (page: Page) => {
@@ -115,11 +331,17 @@ const LOGOS = {
 const TEXT_COLOURS = {
   light: {
     consent: ["rgb(22, 35, 59) on rgb(255, 255, 255)", "rgb(255, 255, 255) on rgb(22, 35, 59)"],
+    "command line": ["rgb(22, 35, 59) on rgb(255, 255, 255)", "rgb(255, 255, 255) on rgb(22, 35, 59)"],
+    next: ["rgb(22, 35, 59) on rgb(255, 255, 255)"],
+    back: ["rgb(22, 35, 59) on rgb(255, 255, 255)"],
     error: ["rgb(22, 35, 59) on rgb(255, 255, 255)"],
   },
   dark: {
-    // The warning and Allow, besides the text.
+    // The warning and the main button, besides the text.
     consent: ["rgb(22, 35, 59) on rgb(255, 194, 51)", "rgb(238, 242, 249) on rgb(24, 36, 60)", "rgb(255, 227, 161) on rgb(58, 47, 18)"],
+    "command line": ["rgb(22, 35, 59) on rgb(255, 194, 51)", "rgb(238, 242, 249) on rgb(24, 36, 60)", "rgb(255, 227, 161) on rgb(58, 47, 18)"],
+    next: ["rgb(238, 242, 249) on rgb(24, 36, 60)"],
+    back: ["rgb(238, 242, 249) on rgb(24, 36, 60)"],
     error: ["rgb(238, 242, 249) on rgb(24, 36, 60)"],
   },
 };
@@ -192,7 +414,7 @@ for (const { name, open } of PAGES) {
         const requests: string[] = [];
         page.on("request", (r) => requests.push(new URL(r.url()).protocol === "data:" ? "data:" : r.resourceType()));
         await open(page);
-        expect(requests.filter((r) => r !== "data:")).toEqual(["document"]);
+        expect([...new Set(requests.filter((r) => r !== "data:"))]).toEqual(["document"]);
 
         // The page behind everything is light or dark, and so are the browser's own parts.
         const [background = 0] = await page.evaluate(() => (getComputedStyle(document.body).backgroundColor.match(/\d+/g) ?? []).map(Number));

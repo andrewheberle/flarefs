@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/andrewheberle/flarefs/client/internal/credential"
 	"github.com/andrewheberle/flarefs/client/internal/oauth"
+	"github.com/andrewheberle/flarefs/client/internal/oauth/oauthtest"
 )
 
 // recoveredLine is the one WARN an upgrade may log: that changes an earlier
@@ -211,6 +214,24 @@ func testUpgradeFrom(t *testing.T, old oldClient) {
 		return
 	}
 
+	t.Run("signs in through a browser", func(t *testing.T) {
+		if runtime.GOOS != "linux" {
+			t.Skip("only on Linux can a stand-in take the browser's place")
+		}
+		// It's signed in already, by pasting back the address.
+		u := newUpgrade(t, old)
+		pasted := u.signIn(t)
+		u.old.run(func() { logInByBrowser(t, u.environ, "http://"+env.server) })
+		if u.signIn(t).RefreshToken == pasted.RefreshToken {
+			t.Fatal("login stored no new sign-in")
+		}
+		m := u.mountNew(t)
+		if _, err := os.ReadDir(m.dir); err != nil {
+			t.Error(err)
+		}
+		logsNothing(t, m)
+	})
+
 	t.Run("renews a sign-in that has run out", func(t *testing.T) {
 		u := newUpgrade(t, old)
 		expired := u.expireSignIn(t)
@@ -282,6 +303,45 @@ func testUpgradeFrom(t *testing.T, old oldClient) {
 		}
 		logsNothing(t, after)
 	})
+}
+
+// logInByBrowser runs flarefs login for server on Linux with a browser, a
+// stand-in for xdg-open that hands the address to the test, which signs in
+// there, ending at the command's loopback address.
+func logInByBrowser(t *testing.T, environ []string, server string) {
+	t.Helper()
+	dir := t.TempDir()
+	opened := filepath.Join(dir, "address")
+	script := "#!/bin/sh\nprintf %s \"$1\" >'" + opened + ".new' && mv '" + opened + ".new' '" + opened + "'\n"
+	if err := os.WriteFile(filepath.Join(dir, "xdg-open"), []byte(script), 0o700); err != nil { //nolint:gosec // it has to be run.
+		t.Fatal(err)
+	}
+	cmd := exec.Command(env.bin, "login", "--no-default", server)
+	cmd.Env = append(slices.Clone(environ), "DISPLAY=:0", "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		// Only if the test failed before Wait.
+		if cmd.ProcessState == nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+	}()
+	var address []byte
+	eventually(t, 30*time.Second, "login opens the browser", func() bool {
+		var err error
+		address, err = os.ReadFile(opened)
+		return err == nil
+	})
+	if err := oauthtest.Browser(t.Context(), string(address)); err != nil {
+		t.Fatalf("signing in at %s: %v", address, err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("login: %v\n%s", err, &out)
+	}
 }
 
 // readsAll checks that the folder in m's root lists files, and that each has
