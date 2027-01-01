@@ -588,7 +588,7 @@ describe("revoking Grants", () => {
     expect(failed.status).toBe(503);
     expect(failed.headers.get("Retry-After")).toBe("30");
     expect(await failed.json()).toMatchObject({ error: "temporarily_unavailable" });
-    // Nothing was revoked: the first Grant, whose Session is open, is still there beside the failed sign-in's.
+    // No Grant was revoked: the first, whose Session is open, is still there beside the failed sign-in's.
     const { grants } = await (await admin(`grants?device=${device}`)).json<{ grants: unknown[] }>();
     expect(grants).toHaveLength(2);
     listSpy.mockRestore();

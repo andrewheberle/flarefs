@@ -1,3 +1,4 @@
+import { runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { authenticateToken, oauthServer, userIdOf } from "../src/oauth";
 import {
@@ -7,6 +8,7 @@ import {
   IDP,
   IDP_CLIENT_ID,
   IDP_CLIENT_SECRET,
+  OAUTH_VOLUMES,
   ORIGIN,
   authorize,
   authorizeUrl,
@@ -31,7 +33,7 @@ import {
   type Tokens,
 } from "./oidc";
 import { TEST_ADMIN_TOKEN } from "./token";
-import { send } from "./web";
+import { send, signInWeb, webEnv } from "./web";
 
 /** The page the command line's sign-in starts with, and when that sign-in replaces the Device's earlier Grant (ADR 0034). */
 
@@ -565,4 +567,106 @@ describe("a sign-in that's still to be exchanged", () => {
     const next = await signInCli(provider, DEVICE_A, { email });
     expect(await session(next.access_token)).toBe(101);
   });
+});
+
+describe("ending a Device's command line sign-ins together", () => {
+  /** Does `act` with the next look at the user's Grants finding none, as one by a sign-in at the same time would. */
+  async function missing<T>(environment: Env, act: () => Promise<T>): Promise<T> {
+    const kv = environment.OAUTH_KV;
+    const list = kv.list.bind(kv);
+    let missed = false;
+    const spy = vi.spyOn(kv, "list").mockImplementation((options?: KVNamespaceListOptions) => {
+      if (!missed && options?.prefix?.startsWith("grant:") === true) {
+        missed = true;
+        return Promise.resolve({ keys: [], list_complete: true, cacheStatus: null });
+      }
+      return list(options);
+    });
+    const done = await act();
+    spy.mockRestore();
+    expect(missed).toBe(true);
+    return done;
+  }
+
+  /** Ends a sign-in by `flarefs logout`, or by an operator revoking its Grant by its ID. */
+  async function end(by: "logout" | "operator", client: ClientRequest, email: string, tokens: Tokens, environment: Env): Promise<void> {
+    if (by === "operator") {
+      const [, grant = ""] = tokens.refresh_token.split(":");
+      expect((await grants(`principal=${email}&grant=${grant}`, "DELETE", environment)).status).toBe(200);
+      return;
+    }
+    const form = new URLSearchParams({ token: tokens.refresh_token, token_type_hint: "refresh_token", client_id: client.clientId });
+    const headers = { "Content-Type": "application/x-www-form-urlencoded" };
+    expect((await send(new Request(`${ORIGIN}/oauth/token`, { method: "POST", headers, body: form }), environment)).status).toBe(200);
+  }
+
+  it.each(["logout", "operator"] as const)("ends those with other keys too, still to be exchanged or not, by %s", async (by) => {
+    const email = `lea.${by}@example.com`;
+    const environment = oauthEnv();
+    const client = await cliClient(DEVICE_A, environment);
+    const first = await signInCli(provider, DEVICE_A, { email }, environment);
+    // Neither of these finds the first's Grant to take its key, and the second's exchange doesn't find it to replace.
+    const back = await missing(environment, () => codeFor(client, email, environment));
+    const second = await tokensFrom(await missing(environment, () => exchange(client, back, environment)));
+    const pending = await missing(environment, () => codeFor(client, email, environment));
+    expect(await session(second.access_token, environment)).toBe(101);
+    expect(await grantsOf(email)).toHaveLength(3);
+    const keys = new Set(
+      (await oauthServer(OAUTH_CONFIG).getOAuthApi(environment).listUserGrants(userIdOf(email))).items.map((g) => String(Reflect.get(Object(g.metadata), "key"))),
+    );
+    expect(keys.size).toBe(3);
+
+    await end(by, client, email, first, environment);
+    expect(await grantsOf(email)).toEqual([]);
+    expect((await exchange(client, pending, environment)).status).toBe(400);
+    // Every Volume refuses their keys, whatever KV still shows of their tokens.
+    for (const { id } of OAUTH_VOLUMES) {
+      const recorded = await runInDurableObject(environment.VOLUMES.get(environment.VOLUMES.idFromName(id)), (_, state) =>
+        state.storage.sql.exec<{ grant_key: string }>("SELECT grant_key FROM revoked_grants").toArray().map((row) => row.grant_key),
+      );
+      expect(recorded).toEqual(expect.arrayContaining([...keys]));
+    }
+  });
+
+  it.each(["logout", "operator"] as const)("keeps other Devices', other users' and other clients' Grants, by %s", async (by) => {
+    const email = `max.${by}@example.com`;
+    const other = `nia.${by}@example.com`;
+    const environment = webEnv();
+    const client = await cliClient(DEVICE_A, environment);
+    const mine = await signInCli(provider, DEVICE_A, { email }, environment);
+    await signInCli(provider, DEVICE_B, { email }, environment);
+    await signInCli(provider, DEVICE_A, { email: other }, environment);
+    await signInWeb(provider, { email }, "/", environment);
+    await signInMcp(email, environment);
+    const before = await grantsOf(email);
+    expect(before).toHaveLength(4);
+
+    await end(by, client, email, mine, environment);
+    const [, ended = ""] = mine.refresh_token.split(":");
+    expect((await grantsOf(email)).sort()).toEqual(before.filter((id) => id !== ended).sort());
+    expect(await grantsOf(other)).toHaveLength(1);
+  });
+
+  it("ends only the one Grant when it has no Device", async () => {
+    const email = "oda.page@example.com";
+    const environment = webEnv();
+    await signInWeb(provider, { email }, "/", environment);
+    const [web = ""] = await grantsOf(email);
+    const { client, tokens } = await signInMcp(email, environment);
+    await end("logout", client, email, tokens, environment);
+    expect(await grantsOf(email)).toEqual([web]);
+
+    const again = await signInMcp(email, environment);
+    await end("operator", again.client, email, again.tokens, environment);
+    expect(await grantsOf(email)).toEqual([web]);
+  });
+
+  /** Signs `email` in through a new MCP client. */
+  async function signInMcp(email: string, environment: Env): Promise<{ readonly client: ClientRequest; readonly tokens: Tokens }> {
+    const client = await registerMcpClient();
+    const browser = new Browser(environment);
+    const upstream = await goOn(browser, await decide(browser, formFields(await (await authorize(browser, client)).text())));
+    const back = location(await returnFromProvider(browser, provider, upstream, { email }));
+    return { client, tokens: await tokensFrom(await exchange(client, back, environment)) };
+  }
 });

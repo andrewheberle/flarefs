@@ -266,44 +266,50 @@ export function requestTokens(env: Env, ctx: ExecutionContext, config: OAuthConf
  * routes does, closing its Sessions and refusing uploads with their Chunk
  * passes (ADR 0046), which the Worker takes without reading KV. A public
  * client's Volumes record it first, so a failure leaves the Grant in place
- * for the client to try again.
+ * for the client to try again. For the command line, that goes for all the
+ * user's command line Grants on its Device, which end together.
  */
 async function tokenEndpoint(server: OAuthAuthorizationServer<Env>, request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   const revoking = await revocationOf(server, request, env);
   if (revoking?.publicClient === true) {
+    const oauth = server.getOAuthApi(env);
     await markRevoked(env, revoking.userId, revoking.grantId);
-    await closeRevokedSessions(env, revoking.key);
-    if (revoking.device !== null) {
-      await revokeSharingKey(env, server.getOAuthApi(env), revoking);
+    const others = await othersOnDevice(oauth, revoking);
+    await closeRevokedSessions(env, [revoking.key, ...others.map((other) => other.key)]);
+    for (const other of others) {
+      await revokeGrant(env, oauth, other.id, revoking.userId);
     }
   }
   const response = await server.fetch(request, env, ctx);
   if (revoking?.publicClient === false && response.ok) {
     await markRevoked(env, revoking.userId, revoking.grantId);
-    await closeRevokedSessions(env, revoking.key);
+    await closeRevokedSessions(env, [revoking.key]);
   }
   return response;
 }
 
 /**
- * Revokes the Device's other Grants with a revoked Grant's key, which a
- * sign-in there takes from the earlier Grant: one that's still to be
- * exchanged ends with it.
+ * The user's other command line Grants on a revoked one's Device, those
+ * still to be exchanged included, whatever their keys. None for a Grant
+ * without a Device, which isn't the command line's.
  */
-async function revokeSharingKey(env: Env, oauth: OAuthHelpers, revoked: Revocation): Promise<void> {
-  for (const grant of await listGrants(oauth, revoked.userId)) {
-    if (grant.id !== revoked.grantId && readMetadata(grant.metadata)?.key === revoked.key) {
-      await revokeGrant(env, oauth, grant.id, revoked.userId);
-    }
+async function othersOnDevice(oauth: OAuthHelpers, revoked: Revocation): Promise<{ readonly id: string; readonly key: string }[]> {
+  if (revoked.device === null) {
+    return [];
   }
+  return (await listGrants(oauth, revoked.userId)).flatMap(({ id, metadata }) => {
+    const meta = readMetadata(metadata);
+    return id !== revoked.grantId && meta?.device === revoked.device ? [{ id, key: meta.key }] : [];
+  });
 }
 
-/** Has every Volume record a revoked Grant's key, if it has one, and close the Sessions it opened. */
-async function closeRevokedSessions(env: Env, key: string | null): Promise<void> {
-  if (key === null) {
+/** Has every Volume record revoked Grants' keys, leaving out `null` for a Grant without one, and close the Sessions they opened. */
+async function closeRevokedSessions(env: Env, grantKeys: readonly (string | null)[]): Promise<void> {
+  const keys = grantKeys.filter((key) => key !== null);
+  if (keys.length === 0) {
     return;
   }
-  await Promise.all(parseVolumes(env.FLAREFS_VOLUMES).map((v) => volumeObject(env, v).closeSessions([key])));
+  await Promise.all(parseVolumes(env.FLAREFS_VOLUMES).map((v) => volumeObject(env, v).closeSessions(keys)));
 }
 
 /** A revocation of a Grant's own refresh token, by its own client. */
@@ -882,7 +888,7 @@ async function deviceGrantKey(oauth: OAuthHelpers, userId: string, client: strin
  * after. A code issued before {@link GrantState.signIn} was kept has already
  * replaced them, at the provider's callback.
  *
- * @throws OAuthError if a Volume can't be reached, with nothing revoked.
+ * @throws OAuthError if a Volume can't be reached, with no Grant revoked.
  */
 async function finishDeviceSignIn(
   grantType: string,
@@ -922,8 +928,9 @@ async function replaceDeviceGrants(
   // A Grant with another key comes from a sign-in at the same time as this
   // one, which found no Grant to take the key of. Nothing could reach its
   // Sessions once it's gone, so first every Volume refuses and closes them,
-  // as revoking does. If a Volume fails, nothing has been revoked, and the
-  // next sign-in tries again.
+  // as revoking does. If a Volume fails, no Grant is revoked, but one that
+  // answered may already have closed the earlier sign-in's Sessions, and
+  // refuses its key. Signing in again tries again, and replaces it.
   const lost = replaced.flatMap(({ meta }) => (meta === null || meta.key === key ? [] : [meta.key]));
   if (lost.length > 0) {
     const volumes = parseVolumes(env.FLAREFS_VOLUMES);
