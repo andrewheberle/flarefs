@@ -1,5 +1,60 @@
 # Changelog
 
+## [0.11.1](https://github.com/andrewheberle/flarefs/compare/v0.11.0...v0.11.1) (2027-01-01)
+
+
+### Bug Fixes
+
+* **client:** bring a mount the server refused back once it's let in ([#900](https://github.com/andrewheberle/flarefs/issues/900)) ([a013636](https://github.com/andrewheberle/flarefs/commit/a013636645d8f96c0017b7819156250741fb02f2))
+* **client:** count a deleted file's allocated space once while it's still open ([f77597d](https://github.com/andrewheberle/flarefs/commit/f77597d6a01133430eb4d973d315c374d90cc2a1))
+* **client:** count no older version's changes against the free space after a save ([#1008](https://github.com/andrewheberle/flarefs/issues/1008)) ([6ab5a99](https://github.com/andrewheberle/flarefs/commit/6ab5a99de2e59f7d16af9bdc6ae490a581f30bd4))
+* **client:** don't say a restore from history worked after a Rollback ([#901](https://github.com/andrewheberle/flarefs/issues/901)) ([e8aa5d2](https://github.com/andrewheberle/flarefs/commit/e8aa5d2dadcbfd7e7cb20eb22199f6fd3fbf32be))
+* **client:** follow the browser's dark setting on the page that flarefs login ends on ([#934](https://github.com/andrewheberle/flarefs/issues/934)) ([11a3933](https://github.com/andrewheberle/flarefs/commit/11a3933026d6deadb50375d013d2fe4e521e2b73))
+* **client:** give the size and times of a save that finishes as they're asked for ([#835](https://github.com/andrewheberle/flarefs/issues/835)) ([11bff38](https://github.com/andrewheberle/flarefs/commit/11bff385e2590a303fe8babb9c27e66eee9fce75))
+* **client:** keep a folder's listing when this Session renames it on Linux ([#936](https://github.com/andrewheberle/flarefs/issues/936)) ([4e13eb0](https://github.com/andrewheberle/flarefs/commit/4e13eb0e2cadd026129505d7dbf85f6cef95baab))
+* **client:** keep a Working copy committable when a failed write can't be cut back ([#894](https://github.com/andrewheberle/flarefs/issues/894)) ([1cbd794](https://github.com/andrewheberle/flarefs/commit/1cbd794a94b5b23f68e5157f254b8213f951e27b))
+* **client:** keep following the sign-in until a stopped mount is unmounted ([#1000](https://github.com/andrewheberle/flarefs/issues/1000)) ([20d503c](https://github.com/andrewheberle/flarefs/commit/20d503c687f0f55ff92f83c6422bb2cbeedf0552))
+* **client:** keep newer unsaved changes counted when an open of an older version closes ([f77597d](https://github.com/andrewheberle/flarefs/commit/f77597d6a01133430eb4d973d315c374d90cc2a1))
+* **client:** keep the free space right when another Device resizes a file held here ([#937](https://github.com/andrewheberle/flarefs/issues/937)) ([8cb831f](https://github.com/andrewheberle/flarefs/commit/8cb831f828bfa6573b1281d33ccb6b77e948a586))
+* **client:** keep unsealed Working copies unread, and warn of key files everyone can read ([#1018](https://github.com/andrewheberle/flarefs/issues/1018)) ([3c1edd9](https://github.com/andrewheberle/flarefs/commit/3c1edd91a0c2f6061ff3f4731ff1e7f0f2bca0ca))
+* **client:** log each new outage during a Backup, and the time left to retry ([#999](https://github.com/andrewheberle/flarefs/issues/999)) ([b2c0131](https://github.com/andrewheberle/flarefs/commit/b2c0131a1e615d25b247367f855b3dad566263d3))
+* **client:** log when requests to a Backup's bucket fail and are tried again ([#1006](https://github.com/andrewheberle/flarefs/issues/1006)) ([4289e28](https://github.com/andrewheberle/flarefs/commit/4289e28a9575ac1c9c915982573daf0b78b008a1))
+* **client:** publish what's in progress, so the scenario suite's counts miss no late reply ([#830](https://github.com/andrewheberle/flarefs/issues/830)) ([51a6687](https://github.com/andrewheberle/flarefs/commit/51a6687069f971aeb6b7ab7f35edf80b1254c39f))
+* **client:** refuse every call once a service key is refused ([#946](https://github.com/andrewheberle/flarefs/issues/946)) ([5735ae0](https://github.com/andrewheberle/flarefs/commit/5735ae06b4b1f4b78b6ae5bcd094aa95a15514f4))
+* **client:** show WinFsp's copyright notice in the Windows client, its installer and the docs ([#1017](https://github.com/andrewheberle/flarefs/issues/1017)) ([4c45245](https://github.com/andrewheberle/flarefs/commit/4c452450160b4a41ee8bfe88b2a9b346b07509e7))
+* **client:** trust less of what the server sends ([#978](https://github.com/andrewheberle/flarefs/issues/978)) ([b229944](https://github.com/andrewheberle/flarefs/commit/b2299445b4d8aca663a5df481a60b964ab48869d))
+* keep chunk hashes out of errors, logs and traces ([#963](https://github.com/andrewheberle/flarefs/issues/963)) ([86cb501](https://github.com/andrewheberle/flarefs/commit/86cb501b3760ca017f1fe7dfe625b877f76f1fb1))
+* **server:** ask before signing in the command line ([#1022](https://github.com/andrewheberle/flarefs/issues/1022)) ([a273db2](https://github.com/andrewheberle/flarefs/commit/a273db2e4a6eaa390facd20f1ced91acea661fb2))
+* **server:** follow the browser's dark setting on the sign-in, consent and error pages ([#899](https://github.com/andrewheberle/flarefs/issues/899)) ([4406e78](https://github.com/andrewheberle/flarefs/commit/4406e78745971f9f019b734596f041215ccb32da))
+* **server:** leave no record of a file deleted without ever being saved ([#892](https://github.com/andrewheberle/flarefs/issues/892)) ([2d995b8](https://github.com/andrewheberle/flarefs/commit/2d995b8c7f18cd57e208470868e52699009b648d))
+* **server:** make no new key while a Rollback is starting ([f974664](https://github.com/andrewheberle/flarefs/commit/f974664d6f131e8df49e06522dc427d6d3631338))
+* **server:** refuse an Open whose disposition is unknown ([#938](https://github.com/andrewheberle/flarefs/issues/938)) ([95eef4b](https://github.com/andrewheberle/flarefs/commit/95eef4b1c4333153c0b341bd4551ccc0019cd5fb))
+* **server:** refuse an oversized message before decoding it ([#957](https://github.com/andrewheberle/flarefs/issues/957)) ([1363235](https://github.com/andrewheberle/flarefs/commit/1363235e87317d5d52f4d27f6199af48598ac4d9))
+* **server:** refuse the next page of a file that changed while an agent was reading it ([#1015](https://github.com/andrewheberle/flarefs/issues/1015)) ([66dd774](https://github.com/andrewheberle/flarefs/commit/66dd774062937881057031585db67d45fe74544c))
+* **server:** reserve more device names, and refuse control characters in machine names ([#968](https://github.com/andrewheberle/flarefs/issues/968)) ([a190ca5](https://github.com/andrewheberle/flarefs/commit/a190ca5a7f2275c09d16ad088c17da675b3bcf95))
+* **server:** return only real images to agents, and mark files' text and names as data ([#980](https://github.com/andrewheberle/flarefs/issues/980)) ([380e83b](https://github.com/andrewheberle/flarefs/commit/380e83b0fe66fbf0384fedbc1bf29a88439c23c8))
+* **server:** sign a Rollback's marker, and check it before applying it ([f974664](https://github.com/andrewheberle/flarefs/commit/f974664d6f131e8df49e06522dc427d6d3631338))
+* **server:** stop web downloads of large files failing partway ([#1013](https://github.com/andrewheberle/flarefs/issues/1013)) ([2a49c34](https://github.com/andrewheberle/flarefs/commit/2a49c34236b324e7724e4dbbdc4a03508fdabb37))
+* **server:** tidy an MCP client's name before the consent page shows it ([#891](https://github.com/andrewheberle/flarefs/issues/891)) ([8976d88](https://github.com/andrewheberle/flarefs/commit/8976d88f4f57f85efa13282ce9d48913bf027ba2))
+* show a file's name in traces and logs only by what clearly is its extension ([#839](https://github.com/andrewheberle/flarefs/issues/839)) ([4836c55](https://github.com/andrewheberle/flarefs/commit/4836c55718f8c8229bb3dd0c03e255ad3057cadb))
+* **web:** add the missing response headers, and deploy no source maps ([#990](https://github.com/andrewheberle/flarefs/issues/990)) ([f2ac778](https://github.com/andrewheberle/flarefs/commit/f2ac7786925ed0a682dfa64216ed894e948c8a4b))
+* **web:** don't blame someone else when a rename that already worked is tried again ([#996](https://github.com/andrewheberle/flarefs/issues/996)) ([47e2186](https://github.com/andrewheberle/flarefs/commit/47e2186ac8c65cebdf4b697a5cb4d212a5d3a6e2))
+* **web:** give text fields an edge that can be seen, and keep Sign out beside the heading on a phone ([#970](https://github.com/andrewheberle/flarefs/issues/970)) ([c3fa028](https://github.com/andrewheberle/flarefs/commit/c3fa028dc2314e61fec578bdf438876d6ce7f71f))
+* **web:** keep the actions in view in a long folder, and the focus clear of the upload list ([#981](https://github.com/andrewheberle/flarefs/issues/981)) ([a7fb4ef](https://github.com/andrewheberle/flarefs/commit/a7fb4ef9eee6ed28aa8be03dcfe5ebe4cfeb2cc7))
+* **web:** keep the keyboard focus when moving between folders and after a delete ([#912](https://github.com/andrewheberle/flarefs/issues/912)) ([bbe83f7](https://github.com/andrewheberle/flarefs/commit/bbe83f7c5cdf5ae6db11f792f45042ab8530347b))
+* **web:** keep the listing, the selection and an open dialog when the connection drops ([#897](https://github.com/andrewheberle/flarefs/issues/897)) ([11d022e](https://github.com/andrewheberle/flarefs/commit/11d022eaf84eea5bd37f92484778111ae8653966))
+* **web:** offer Try again, in plain words, when the start page or a folder can't load ([#960](https://github.com/andrewheberle/flarefs/issues/960)) ([68d9b26](https://github.com/andrewheberle/flarefs/commit/68d9b26d0139f76bff0e453af4b91571ecc987a5))
+* **web:** reconnect when someone else signs in as the page reconnects ([#973](https://github.com/andrewheberle/flarefs/issues/973)) ([afbaca3](https://github.com/andrewheberle/flarefs/commit/afbaca35c30da9ba1d646e29b46248394bbdf02d))
+* **web:** tell screen readers about loading, the connection and how many are selected ([#941](https://github.com/andrewheberle/flarefs/issues/941)) ([d95f3bc](https://github.com/andrewheberle/flarefs/commit/d95f3bc3d45bbe43d67d518ea7b4be144f8a150a))
+
+
+### Performance Improvements
+
+* **client:** bound the prefetches that other machines' saves start ([#842](https://github.com/andrewheberle/flarefs/issues/842)) ([b61d5e1](https://github.com/andrewheberle/flarefs/commit/b61d5e10cfd98ccc19738b430b4d745cae5befc5))
+* empty the Working copy locally on a Windows overwrite ([#1014](https://github.com/andrewheberle/flarefs/issues/1014)) ([df8814e](https://github.com/andrewheberle/flarefs/commit/df8814ef914a987d9d2642a0bcf289a493bcfb5a))
+* return a file's extents with its Open ([#893](https://github.com/andrewheberle/flarefs/issues/893)) ([d019e36](https://github.com/andrewheberle/flarefs/commit/d019e36a2004f525ab77589b94e14a6046660eed))
+* **server:** stop each rename and delete reading every name left in the last hour ([#905](https://github.com/andrewheberle/flarefs/issues/905)) ([7ac6720](https://github.com/andrewheberle/flarefs/commit/7ac6720db0a5456701ad68fb1c8339ca1c718127))
+
 ## [0.11.0](https://github.com/andrewheberle/flarefs/compare/v0.10.0...v0.11.0) (2026-12-26)
 
 
