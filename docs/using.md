@@ -47,9 +47,9 @@ Sign in once on each machine:
 flarefs login https://flarefs.example.com
 ```
 
-Use the server's address, not the web app's hostname, which only browsers sign in on. `login` refuses a server that would have you sign in at another address. `login` opens your browser at the server's sign-in, which goes on to your organisation's identity provider. When the page says the sign-in is done, `login` stores it and makes that server your default. With `--no-default`, it isn't made the default.
+Use the server's address, not the web app's hostname, which only browsers sign in on. `login` refuses a server that would have you sign in at another address. `login` opens your browser at the server's sign-in, which asks you to confirm that you ran `flarefs login`, each time. **Continue** goes on to your organisation's identity provider, after a page that says so for 2 seconds, and **Cancel** ends the sign-in. When the page says the sign-in is done, `login` stores it and makes that server your default. With `--no-default`, it isn't made the default.
 
-- **No browser on this machine** (on Linux, no `DISPLAY` or `WAYLAND_DISPLAY`), or with `--no-browser`: `login` prints an address. Open it in a browser elsewhere, sign in, and paste back the address the browser ends on, even if that page says it can't connect. The same works if no browser appeared when one should have.
+- **No browser on this machine** (on Linux, no `DISPLAY` or `WAYLAND_DISPLAY`), or with `--no-browser`: `login` prints an address. Open it in a browser elsewhere, choose **Continue**, sign in, and paste the address the browser ends on into the `flarefs login` you started, even if that page says it can't connect. The same works if no browser appeared when one should have.
 - **Where it's kept:** in Windows Credential Manager, as `flarefs:<server-url>`. On Linux, it's in `credentials.json` in the config folder, readable only by you.
 - **It belongs to you on this machine:** sign in once for each server, and all your mounts of it use that sign-in, whatever their `--cache-dir`. It doesn't work if it's copied to another machine.
 
@@ -428,7 +428,7 @@ To go back to an earlier version, unmount, then copy `device-id` into the defaul
 
 Agents that can't mount a **Volume**, such as Claude in the browser or ChatGPT, can read it through the server's MCP server at `https://<server>/mcp`, the same address as `flarefs login` with `/mcp` after it. It's read-only: it changes nothing, and no tool can write. An agent sees the **Volumes** your email is on, as a mount does, and also what a mount doesn't show: earlier **Generations** and deleted files, unless you're a **Viewer**, and who has a file **Locked**.
 
-Connecting asks you to sign in through your organisation's identity provider, then shows a FlareFS page asking whether to let the agent read your files. The agent registers itself, so there's nothing to set up first. To stop an agent, remove the connector, or ask your operator to revoke its **Grant**.
+Connecting shows a FlareFS page asking whether to let the agent read your files. **Allow** goes on to sign in through your organisation's identity provider and **Deny** goes back to the agent, each after a page that says so for 2 seconds. The agent registers itself, so there's nothing to set up first. To stop an agent, remove the connector, or ask your operator to revoke its **Grant**.
 
 - **Claude (claude.ai and the desktop app):** in Settings, under Connectors, add a custom connector with the `/mcp` address, then connect it.
 - **Claude Code:** `claude mcp add --transport http flarefs https://<server>/mcp`, then run `/mcp` in Claude Code and choose to authenticate `flarefs`.

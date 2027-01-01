@@ -1,8 +1,10 @@
 // A stand-in for the identity provider (ADR 0034), for the end-to-end tests
 // only. It answers OIDC discovery, publishes its key, and signs whoever the
-// tests chose in at once: /authorize sends the browser straight back with a
-// code, and /token exchanges it for an ID token for that email, and renews
+// tests chose in at once: /authorize sends the browser back with a code, by way
+// of another origin, as a provider that signs people in elsewhere does, and /token exchanges it for an ID token for that email, and renews
 // refresh tokens. The tests choose who signs in next with /as?email=<email>.
+// It also stands in for an app that signs in, whose /app sends the browser on to
+// another origin.
 //
 // Node runs it as TypeScript, stripping the types.
 import { createHash, randomUUID } from "node:crypto";
@@ -10,10 +12,14 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 
 const PORT = 8790;
 const ISSUER = `http://127.0.0.1:${String(PORT)}`;
+/** Another origin, which this server answers too. */
+const ELSEWHERE = `http://localhost:${String(PORT)}`;
 /** The Worker's client at the provider, as playwright.config.ts gives it. */
 const CLIENT_ID = "flarefs-e2e";
 const CLIENT_SECRET = "e2e-provider-secret";
 const KID = "e2e";
+/** Where the Worker, on each of playwright.config.ts's two ports, takes a sign-in's answer. */
+const CALLBACKS = ["http://127.0.0.1:8788/oauth/callback", "http://127.0.0.1:8789/oauth/callback"];
 
 const { publicKey, privateKey } = await crypto.subtle.generateKey(
   { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
@@ -125,20 +131,35 @@ createServer((request, response) => {
       return;
     case "/authorize": {
       const params = url.searchParams;
-      if (params.get("client_id") !== CLIENT_ID || params.get("code_challenge_method") !== "S256" || params.get("nonce") === null) {
+      const redirect = CALLBACKS.find((callback) => callback === params.get("redirect_uri"));
+      if (redirect === undefined || params.get("client_id") !== CLIENT_ID || params.get("code_challenge_method") !== "S256" || params.get("nonce") === null) {
         json(response, 400, { error: "invalid_request" });
         return;
       }
       const code = randomUUID();
-      const redirect = params.get("redirect_uri") ?? "";
       codes.set(code, { email: user, nonce: params.get("nonce") ?? "", challenge: params.get("code_challenge") ?? "", redirect });
-      const back = new URL(redirect);
-      back.searchParams.set("code", code);
-      back.searchParams.set("state", params.get("state") ?? "");
-      response.writeHead(302, { Location: back.toString() });
+      response.writeHead(302, { Location: `${ELSEWHERE}/elsewhere?${new URLSearchParams({ code, state: params.get("state") ?? "" }).toString()}` });
       response.end();
       return;
     }
+    case "/elsewhere": {
+      const signedIn = codes.get(url.searchParams.get("code") ?? "");
+      if (signedIn === undefined) {
+        json(response, 400, { error: "invalid_request" });
+        return;
+      }
+      response.writeHead(302, { Location: `${signedIn.redirect}${url.search}` });
+      response.end();
+      return;
+    }
+    case "/app":
+      response.writeHead(302, { Location: `${ELSEWHERE}/app-home${url.search}` });
+      response.end();
+      return;
+    case "/app-home":
+      response.writeHead(200, { "Content-Type": "text/html" });
+      response.end("<h1>The app's own page</h1>");
+      return;
     case "/token":
       if (request.method === "POST") {
         void token(request, response);

@@ -4,12 +4,13 @@ import lockupReversed from "../../docs/brand/lockups/flarefs-horizontal-reversed
 
 /**
  * The pages FlareFS itself shows while someone signs in (ADR 0034): the
- * consent page and the error page. They carry the brand from `docs/brand/`,
+ * consent page, the command line's page, the pages that go on to the
+ * provider or back to the app, and the error page. They carry the brand from `docs/brand/`,
  * whose SVGs the build inlines, and run no script: their Content Security
  * Policy allows only their own style, images as data URIs, and forms
- * posted back to this origin, and forbids framing. The consent form's answer
- * redirects the browser on, and a browser holds those redirects to the
- * policy's form-action as well, so the consent page also allows where they go.
+ * posted back to this origin, and forbids framing. A browser holds the
+ * redirects after a form's post to the policy's form-action as well, so the
+ * command line's page, whose Cancel redirects, also allows where that goes.
  */
 
 /** Deep Ink and Flare Gold (`docs/brand/GUIDELINES.md`). */
@@ -34,8 +35,16 @@ const LOGO = `<picture><source media="(prefers-color-scheme: dark)" srcset="${da
 const COLOURS = `:root{color-scheme:light dark;--page:#f4f5f7;--raised:#fff;--ink:${INK};--edge:${INK};--action:${INK};--on-action:#fff;--focus:${GOLD};--warn-bg:transparent;--warn-ink:${INK};--warn-edge:${INK}}
 @media (prefers-color-scheme:dark){:root{--page:#0f1829;--raised:#18243c;--ink:#eef2f9;--edge:#7e8ba6;--action:${GOLD};--on-action:${INK};--warn-bg:#3a2f12;--warn-ink:#ffe3a1;--warn-edge:${GOLD}}}`;
 
+/** The form of a page that asks before a sign-in goes on. */
+export interface SignInForm {
+  /** The form's handle, which binds the answer to this browser. */
+  readonly handle: string;
+  /** Where the form posts. */
+  readonly action: string;
+}
+
 /** What a consent page shows: the facts ADR 0034 requires, from the request's client. */
-export interface ConsentPage {
+export interface ConsentPage extends SignInForm {
   /** The client's name, which it chose itself unless {@link ConsentPage.clientDomain} is set. */
   readonly clientName: string;
   /** For a client ID metadata document client, the domain its client ID is on. */
@@ -44,19 +53,13 @@ export interface ConsentPage {
   readonly redirectHost: string;
   /** Whether that's this machine, where any program could be listening. */
   readonly redirectIsLoopback: boolean;
-  /** The form's handle, which binds the approval to this browser. */
-  readonly handle: string;
-  /** Where the form posts. */
-  readonly action: string;
-  /**
-   * Where the form's answer sends the browser on: the provider's origin for
-   * Allow, and the client's redirect URI for Deny. Each becomes a form-action
-   * source, without which the browser stops at the redirect.
-   */
-  readonly onward: readonly string[];
 }
 
-/** Renders the consent page, with `headers` (the library's binding cookie and anti-framing headers) added to. */
+/**
+ * Renders the consent page, with `headers` (the library's binding cookie and
+ * anti-framing headers) added to. Its answers lead only to pages on this
+ * origin: {@link signInNextPage} and {@link backToAppPage}.
+ */
 export function consentPage(page: ConsentPage, headers: Headers): Response {
   const name = `<strong><bdi>${escape(shownClientName(page.clientName))}</bdi></strong>`;
   const domain = page.clientDomain === undefined ? "" : `<p class="small">Its address is <strong>${escape(page.clientDomain)}</strong>.</p>`;
@@ -73,7 +76,92 @@ ${loopback}
 <button type="submit" name="decision" value="allow" class="primary">Allow</button>
 <button type="submit" name="decision" value="deny">Deny</button>
 </form>`;
-  return render("Allow access to FlareFS?", body, 200, headers, page.onward.flatMap(formSource));
+  return render("Allow access to FlareFS?", body, 200, headers);
+}
+
+/**
+ * The words of the command line's page, in one place, as they're to change
+ * once a sign-in can also start outside the command line (ADR 0044).
+ */
+const COMMAND_LINE_WORDS = {
+  title: "Sign in to the FlareFS command line?",
+  /** HTML, for the commands' names. */
+  asks: "The <strong>flarefs</strong> command line is asking to sign in as you, and will be able to use your files.",
+  /** HTML, for the commands' names. */
+  onlyIf:
+    "Continue only if you've just run <strong>flarefs login</strong> yourself, on this computer or another. If you're asked to paste an address, paste it only into that command.",
+  goOn: "Continue",
+  cancel: "Cancel",
+} as const;
+
+/** What the command line's page needs: its form, and the Device that's signing in. */
+export interface CommandLinePage extends SignInForm {
+  /** The Device ID the sign-in gave, which the form sends back. */
+  readonly device: string;
+  /**
+   * The client's redirect URI, where the browser goes if the answer is no or
+   * the sign-in can't start. It becomes a form-action source, without which
+   * the browser stops at the redirect. If the answer is yes, the browser goes
+   * to {@link signInNextPage}, on this origin.
+   */
+  readonly redirectUri: string;
+}
+
+/**
+ * Renders the page that `flarefs login` opens, which asks whether to go on
+ * to the provider, with `headers` (the library's binding cookie and
+ * anti-framing headers) added to.
+ */
+export function commandLinePage(page: CommandLinePage, headers: Headers): Response {
+  const body = `<h1>${COMMAND_LINE_WORDS.title}</h1>
+<p>${COMMAND_LINE_WORDS.asks}</p>
+<p class="warn">${COMMAND_LINE_WORDS.onlyIf}</p>
+<form method="post" action="${escape(page.action)}">
+<input type="hidden" name="handle" value="${escape(page.handle)}">
+<input type="hidden" name="device_id" value="${escape(page.device)}">
+<button type="submit" name="decision" value="allow" class="primary">${COMMAND_LINE_WORDS.goOn}</button>
+<button type="submit" name="decision" value="deny">${COMMAND_LINE_WORDS.cancel}</button>
+</form>`;
+  return render(COMMAND_LINE_WORDS.title, body, 200, headers, formSource(page.redirectUri));
+}
+
+/** The words of a page that goes on by itself. */
+interface NextWords {
+  readonly title: string;
+  readonly link: string;
+}
+
+/** The words of the page that goes on to the provider. */
+const NEXT_WORDS: NextWords = { title: "Taking you to sign in…", link: "Go to sign-in" };
+
+/** The words of the page that goes back to the app. */
+const BACK_WORDS: NextWords = { title: "Taking you back…", link: "Go back to the app" };
+
+/** How long those pages stay up, so that they can be read. */
+const NEXT_SECONDS = 2;
+
+/** Renders the page that follows Continue or Allow, which goes on to the provider at `url`, with `headers` added to. */
+export function signInNextPage(url: string, headers: Headers = new Headers()): Response {
+  return nextPage(NEXT_WORDS, url, headers);
+}
+
+/**
+ * Renders the page that follows Deny, or an Allow whose sign-in can't start,
+ * which goes back to the app at `url`, with `headers` added to.
+ */
+export function backToAppPage(url: string, headers: Headers = new Headers()): Response {
+  return nextPage(BACK_WORDS, url, headers);
+}
+
+/**
+ * Renders a page that goes on to `url` by itself, with a link for a browser
+ * that doesn't. That's a navigation of its own, so the form-action of the page
+ * before doesn't apply to it, wherever `url` redirects.
+ */
+function nextPage(words: NextWords, url: string, headers: Headers): Response {
+  const body = `<h1>${words.title}</h1>
+<p><a href="${escape(url)}">${words.link}</a></p>`;
+  return render(words.title, body, 200, headers, [], `<meta http-equiv="refresh" content="${String(NEXT_SECONDS)};url=${escape(url)}">\n`);
 }
 
 /** The most characters of a client's name to show, counted as a reader would. */
@@ -154,7 +242,8 @@ function formSource(url: string): string[] {
   return [parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.origin : parsed.protocol];
 }
 
-function render(title: string, body: string, status: number, headers: Headers, formAction: readonly string[] = []): Response {
+/** Renders a page of `body`, which its form may only post to this origin and `formAction`, with the HTML `head` in its head. */
+function render(title: string, body: string, status: number, headers: Headers, formAction: readonly string[] = [], head = ""): Response {
   const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))));
   const html = `<!doctype html>
 <html lang="en">
@@ -163,7 +252,7 @@ function render(title: string, body: string, status: number, headers: Headers, f
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <title>${escape(title)} · FlareFS</title>
-<link rel="icon" type="image/svg+xml" href="${FAVICON}">
+${head}<link rel="icon" type="image/svg+xml" href="${FAVICON}">
 <style nonce="${nonce}">
 ${COLOURS}
 body{margin:0;background:var(--page);color:var(--ink);font-family:"Noto Sans",system-ui,-apple-system,"Segoe UI",sans-serif;line-height:1.5}

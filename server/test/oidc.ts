@@ -206,7 +206,12 @@ export async function standInForProvider(): Promise<Provider> {
 export class Browser {
   private readonly cookies = new Map<string, string>();
 
-  constructor(private readonly environment: Env = oauthEnv()) {}
+  constructor(private environment: Env = oauthEnv()) {}
+
+  /** Sends requests to a Worker with `environment` from now on. */
+  use(environment: Env): void {
+    this.environment = environment;
+  }
 
   async fetch(url: string, init: RequestInit = {}): Promise<Response> {
     const headers = new Headers(init.headers);
@@ -254,8 +259,8 @@ export function location(response: Response): URL {
 /** The PKCE verifier every test client uses. */
 const VERIFIER = "a-test-verifier-that-is-long-enough-for-pkce-0123456789";
 
-/** Starts a client's sign-in at /authorize, as its browser would. */
-export async function authorize(browser: Browser, client: ClientRequest, extra: Record<string, string> = {}): Promise<Response> {
+/** The address a client's sign-in starts at. */
+export async function authorizeUrl(client: ClientRequest, extra: Record<string, string> = {}): Promise<string> {
   const url = new URL(`${ORIGIN}/authorize`);
   url.searchParams.set("response_type", "code");
   url.searchParams.set("client_id", client.clientId);
@@ -270,7 +275,66 @@ export async function authorize(browser: Browser, client: ClientRequest, extra: 
   for (const [k, v] of Object.entries(extra)) {
     url.searchParams.set(k, v);
   }
-  return browser.fetch(url.toString());
+  return url.toString();
+}
+
+/** Starts a client's sign-in at /authorize, as its browser would. */
+export async function authorize(browser: Browser, client: ClientRequest, extra: Record<string, string> = {}): Promise<Response> {
+  return browser.fetch(await authorizeUrl(client, extra));
+}
+
+/** What a page's form posts: each hidden field by its name, as a browser would send them. */
+export function formFields(html: string): Record<string, string> {
+  return Object.fromEntries([...html.matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)">/g)].map(([, name = "", value = ""]) => [name, value]));
+}
+
+/** Answers the form of a page `/authorize` showed, as pressing one of its buttons would. */
+export function decide(browser: Browser, fields: Record<string, string>, decision: "allow" | "deny" = "allow"): Promise<Response> {
+  return browser.fetch(`${ORIGIN}/authorize`, {
+    method: "POST",
+    body: new URLSearchParams({ ...fields, decision }),
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+  });
+}
+
+/**
+ * Follows a form's answer to the page that goes on to the provider, and
+ * returns the address its link goes to, having checked that it goes on to the
+ * same one by itself.
+ */
+export function goOn(browser: Browser, answer: Response): Promise<URL> {
+  return follow(browser, answer, "Go to sign-in");
+}
+
+/** Follows a form's answer to the page that goes back to the app, as {@link goOn} does. */
+export function goBack(browser: Browser, answer: Response): Promise<URL> {
+  return follow(browser, answer, "Go back to the app");
+}
+
+async function follow(browser: Browser, answer: Response, text: string): Promise<URL> {
+  expect(answer.status).toBe(303);
+  const page = await browser.fetch(new URL(answer.headers.get("Location") ?? "", ORIGIN).toString());
+  expect(page.status).toBe(200);
+  return nextAddress(await page.text(), text);
+}
+
+/** Where a page that goes on by itself goes, having checked that its link, saying `text`, goes there too. */
+export function nextAddress(html: string, text: string): URL {
+  const link = new RegExp(`<a href="([^"]+)">${text}</a>`).exec(html)?.[1] ?? "";
+  expect(/<meta http-equiv="refresh" content="2;url=([^"]+)">/.exec(html)?.[1]).toBe(link);
+  return new URL(unescaped(link));
+}
+
+/** Text from a page's HTML, with its character references, which the Worker writes as numbers, as the characters they stand for. */
+export function unescaped(html: string): string {
+  return html.replace(/&#(\d+);/g, (_, code: string) => String.fromCharCode(Number(code)));
+}
+
+/** Starts a command line sign-in and presses Continue on its page, and returns where that goes: the provider. */
+export async function continueCli(browser: Browser, client: ClientRequest): Promise<URL> {
+  const page = await authorize(browser, client);
+  expect(page.status).toBe(200);
+  return goOn(browser, await decide(browser, formFields(await page.text())));
 }
 
 /** Comes back from the provider with a code for the sign-in `upstream` started. */
@@ -292,13 +356,13 @@ export interface Tokens {
 export type Credentials = { readonly secret: string } | { readonly assertion: string };
 
 /** Exchanges the client's code for tokens, authenticating with `credentials` if the client has any. */
-export async function exchange(client: ClientRequest, back: URL, environment: Env = oauthEnv(), credentials?: Credentials): Promise<Response> {
+export async function exchange(client: ClientRequest, back: URL, environment: Env = oauthEnv(), credentials?: Credentials, verifier = VERIFIER): Promise<Response> {
   expect(back.searchParams.get("state")).toBe("client-state");
   const form = new URLSearchParams({
     grant_type: "authorization_code",
     code: back.searchParams.get("code") ?? "",
     redirect_uri: client.redirectUri,
-    code_verifier: VERIFIER,
+    code_verifier: verifier,
     resource: client.resource,
   });
   const headers = new Headers({ "Content-Type": "application/x-www-form-urlencoded" });
@@ -334,7 +398,7 @@ export async function cliClient(device: string = DEVICE_A, environment: Env = oa
 export async function signInCli(provider: Provider, device: string = DEVICE_A, claims?: Claims, environment: Env = oauthEnv()): Promise<Tokens> {
   const browser = new Browser(environment);
   const client = await cliClient(device, environment);
-  const upstream = location(await authorize(browser, client));
+  const upstream = await continueCli(browser, client);
   const back = location(await returnFromProvider(browser, provider, upstream, claims));
   expect(back.searchParams.get("error")).toBeNull();
   const response = await exchange(client, back, environment);
@@ -389,14 +453,8 @@ export async function registerMcpClient(name = "An agent"): Promise<ClientReques
 export async function signInMcp(provider: Provider, claims?: Claims): Promise<Tokens> {
   const client = await registerMcpClient();
   const browser = new Browser();
-  const html = await (await authorize(browser, client)).text();
-  const handle = /name="handle" value="([^"]+)"/.exec(html)?.[1] ?? "";
-  const allow = await browser.fetch(`${ORIGIN}/authorize`, {
-    method: "POST",
-    body: new URLSearchParams({ handle, decision: "allow" }),
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-  });
-  const back = location(await returnFromProvider(browser, provider, location(allow), claims));
+  const allow = await decide(browser, formFields(await (await authorize(browser, client)).text()));
+  const back = location(await returnFromProvider(browser, provider, await goOn(browser, allow), claims));
   const response = await exchange(client, back);
   expect(response.status).toBe(200);
   return response.json<Tokens>();

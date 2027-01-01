@@ -129,7 +129,8 @@ export interface RevocationReport {
  *
  * `GET /v1/admin/grants` lists Grants (ADR 0034), given `principal` (an
  * email) or `device` (a Device ID). `DELETE` on the same route revokes
- * them: one, given `principal` and `grant`; all of a Principal's, given
+ * them: one, given `principal` and `grant`, and with a command line one the
+ * Principal's others on its Device; all of a Principal's, given
  * `principal`; or all made on a Device, given `device`. Revoking first
  * has every Volume refuse new Sessions with the Grants and close those they
  * opened, then revokes the Grants, and logs one line. Without `grant`, it
@@ -321,12 +322,17 @@ async function serveGrants(request: Request, volumes: readonly AdminVolume[], gr
   if ((principal === null) === (device === null) || (device !== null && (!DEVICE_ID.test(device) || grant !== null))) {
     return new Response("Give principal (an email), optionally with grant, or device (a Device ID)", { status: 400 });
   }
-  let chosen = principal !== null ? await grants.byPrincipal(principal) : await grants.byDevice(device ?? "");
-  if (grant !== null) {
-    chosen = chosen.filter((g) => g.id === grant);
-  }
+  const all = principal !== null ? await grants.byPrincipal(principal) : await grants.byDevice(device ?? "");
+  let chosen = grant === null ? all : all.filter((g) => g.id === grant);
   if (request.method === "GET") {
     return Response.json({ grants: chosen.map(listed) }, { headers: { "Cache-Control": "no-store" } });
+  }
+  if (grant !== null) {
+    // The Principal's command line Grants on a Device end together, one
+    // that's still to be exchanged included, whatever their keys. Any other
+    // Grant has no Device, and ends alone.
+    const on = chosen[0]?.device ?? null;
+    chosen = on === null ? chosen : all.filter((g) => g.device === on);
   }
   // A Session carries its Grant's key, not its ID, so one Grant that has gone can't be matched to its Sessions.
   let of: SessionsOf | null = null;

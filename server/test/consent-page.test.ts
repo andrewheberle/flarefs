@@ -4,7 +4,7 @@ import { consentPage } from "../src/pages";
 /** The consent page's HTML for a client that calls itself `clientName`. */
 function render(clientName: string, redirectHost = "agent.example"): Promise<string> {
   return consentPage(
-    { clientName, redirectHost, redirectIsLoopback: false, handle: "a-handle", action: "/authorize", onward: [] },
+    { clientName, redirectHost, redirectIsLoopback: false, handle: "a-handle", action: "/authorize" },
     new Headers(),
   ).text();
 }
