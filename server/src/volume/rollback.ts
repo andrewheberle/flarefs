@@ -2,6 +2,7 @@ import { toHex } from "./cipher";
 import { ChunkState } from "./chunks";
 import { GRACE_NS, MARGIN_NS } from "./gc";
 import { INCARNATION_LENGTH, incarnation } from "./incarnation";
+import { masterKeyFor, type MasterKey, type MasterKeys } from "./keys";
 import { closeSession } from "./sessions";
 
 /**
@@ -15,6 +16,11 @@ import { closeSession } from "./sessions";
  * and finishes the Rollback itself if nothing has. The marker also holds the
  * rows that mustn't go back with the rest: the Volume's key, each Device's
  * cache key, and the revoked Grants.
+ *
+ * The marker is signed with a key derived from the master key, as the
+ * storage may go back to before the Volume had a key of its own. Only a
+ * signed one, for this Volume and newer than the last Rollback it finished,
+ * is applied ({@link checkMarker}).
  */
 
 /**
@@ -79,13 +85,32 @@ export interface CarriedRows {
   readonly revokedGrants: readonly RevokedGrantRow[];
 }
 
-/** What a Rollback's first step leaves in R2, until the next Rollback's replaces it. */
+/** What a Rollback's first step leaves in R2, signed, until the next Rollback's replaces it. */
 export interface Marker {
-  /** Names the Rollback, so the storage can tell whether it went back, and whether the Rollback finished. */
+  /** Names the Rollback ({@link newAttempt}), so the storage can tell whether it went back, and whether the Rollback finished. */
   readonly attempt: string;
   /** Until when garbage collection deletes nothing, in nanoseconds since the epoch: see {@link holds}. */
   readonly keepUntil: bigint;
   readonly carried: CarriedRows;
+}
+
+/** Who signed a {@link Marker}, and its MAC. */
+export interface Signature {
+  /** The ID of the master key whose {@link MasterKey.markerSigningKey} made the MAC. */
+  readonly masterId: string;
+  /** The MAC of {@link signedBytes}, in lowercase hex. */
+  readonly mac: string;
+}
+
+/** A {@link Marker} as read from R2, not checked yet. */
+export interface StoredMarker extends Marker {
+  /** `null` for a marker without one, as those from before v0.11.1 are. */
+  readonly signed: Signature | null;
+}
+
+/** A marker that isn't applied, as it failed one of {@link checkMarker}'s checks. */
+export class MarkerError extends Error {
+  override readonly name = "MarkerError";
 }
 
 /** What a Rollback's first step returns. */
@@ -96,6 +121,26 @@ export interface Begun {
   readonly bookmark: string;
   /** The bookmark that undoes the Rollback. */
   readonly undo: string;
+}
+
+/**
+ * A name for a Rollback beginning at `now`, in milliseconds since the epoch.
+ * It starts with that time, or a later one if the last Rollback finished on
+ * this storage has it, so a clock that went back can't make it seem older.
+ */
+export function newAttempt(sql: SqlStorage, now: number): string {
+  const { finished } = states(sql);
+  const began = finished === null ? now : Math.max(now, beganAt(finished) + 1);
+  return `${began.toString().padStart(13, "0")}-${crypto.randomUUID()}`;
+}
+
+/**
+ * When the Rollback `attempt` began, in milliseconds since the epoch, or -1
+ * if its name doesn't say, as from before v0.11.1, when it was a UUID alone.
+ */
+function beganAt(attempt: string): number {
+  const time = /^([0-9]{13})-/.exec(attempt)?.[1];
+  return time === undefined ? -1 : Number(time);
 }
 
 /** The marker for a Rollback beginning at `now`, with the rows as they are. */
@@ -122,17 +167,68 @@ export function markerKey(volume: string): string {
   return `rollback/${volume}`;
 }
 
-/** Writes `volume`'s marker, replacing the last Rollback's. */
-export async function writeMarker(bucket: R2Bucket, volume: string, marker: Marker): Promise<void> {
-  await bucket.put(markerKey(volume), JSON.stringify({ ...marker, keepUntil: marker.keepUntil.toString() }));
+/** Signs `volume`'s marker with `master` and writes it, replacing the last Rollback's. */
+export async function writeMarker(bucket: R2Bucket, volume: string, marker: Marker, master: MasterKey): Promise<void> {
+  const mac = toHex(await crypto.subtle.sign("HMAC", master.markerSigningKey, signedBytes(volume, marker)));
+  const signed: Signature = { masterId: master.id, mac };
+  await bucket.put(markerKey(volume), JSON.stringify({ ...marker, keepUntil: marker.keepUntil.toString(), signed }));
+}
+
+/**
+ * What a marker's MAC covers: `volume`'s ID and everything in the marker but
+ * the signature. Lists in a fixed order, as JSON, so that no two markers
+ * share an encoding.
+ */
+function signedBytes(volume: string, { attempt, keepUntil, carried }: Marker): Uint8Array {
+  const { volumeKey: key, deviceKeys, revokedGrants } = carried;
+  return new TextEncoder().encode(
+    JSON.stringify([
+      volume,
+      attempt,
+      keepUntil.toString(),
+      key === null ? null : [key.keyId, key.wrapped, key.masterId, key.created],
+      deviceKeys.map((row) => [row.device, row.volumeKeyId, row.wrapped, row.created]),
+      revokedGrants.map((row) => [row.grant, row.until]),
+    ]),
+  );
+}
+
+/** Reports whether `marker`'s Rollback has yet to finish on this storage, which went back for it. */
+export function unfinished(sql: SqlStorage, { attempt }: Marker): boolean {
+  const { begun, finished } = states(sql);
+  return begun !== attempt && finished !== attempt;
+}
+
+/**
+ * Checks that `marker`, whose Rollback is {@link unfinished}, may be applied
+ * to `volume`: that one of the bound master keys signed it, for this Volume,
+ * and that it's newer than the last Rollback finished on this storage.
+ *
+ * @throws MarkerError if it isn't.
+ * @throws MasterKeyError if the master key that signed it isn't bound, or can't be read.
+ */
+export async function checkMarker(sql: SqlStorage, volume: string, marker: StoredMarker, masters: () => Promise<MasterKeys>): Promise<void> {
+  const { signed } = marker;
+  if (signed === null) {
+    throw new MarkerError("the Rollback marker has no MAC");
+  }
+  const master = await masterKeyFor(await masters(), signed.masterId, "the Rollback marker is signed under");
+  if (!(await crypto.subtle.verify("HMAC", master.markerSigningKey, fromHex(signed.mac), signedBytes(volume, marker)))) {
+    throw new MarkerError("the Rollback marker's MAC is wrong");
+  }
+  const { finished } = states(sql);
+  if (finished !== null && beganAt(marker.attempt) <= beganAt(finished)) {
+    throw new MarkerError("the Rollback marker is from an older Rollback than the last one finished");
+  }
 }
 
 /**
  * Reads `volume`'s marker, or returns `null` if it was never rolled back.
+ * It checks only its shape: see {@link checkMarker}.
  *
  * @throws Error if R2 fails, or the marker is malformed.
  */
-export async function readMarker(bucket: R2Bucket, volume: string): Promise<Marker | null> {
+export async function readMarker(bucket: R2Bucket, volume: string): Promise<StoredMarker | null> {
   const stored = await bucket.get(markerKey(volume));
   if (stored === null) {
     return null;
@@ -144,13 +240,14 @@ export async function readMarker(bucket: R2Bucket, volume: string): Promise<Mark
   return marker;
 }
 
-function parseMarker(value: unknown): Marker | null {
+function parseMarker(value: unknown): StoredMarker | null {
   const attempt = field(value, "attempt");
   const keepUntil = field(value, "keepUntil");
   const carried = field(value, "carried");
   const volumeKey = field(carried, "volumeKey");
   const deviceKeys = field(carried, "deviceKeys");
   const revokedGrants = field(carried, "revokedGrants");
+  const signed = field(value, "signed");
   if (
     typeof attempt !== "string" ||
     !isInteger(keepUntil) ||
@@ -158,11 +255,12 @@ function parseMarker(value: unknown): Marker | null {
     !Array.isArray(deviceKeys) ||
     !deviceKeys.every(isDeviceKeyRow) ||
     !Array.isArray(revokedGrants) ||
-    !revokedGrants.every(isRevokedGrantRow)
+    !revokedGrants.every(isRevokedGrantRow) ||
+    !(signed === undefined || isSignature(signed))
   ) {
     return null;
   }
-  return { attempt, keepUntil: BigInt(keepUntil), carried: { volumeKey, deviceKeys, revokedGrants } };
+  return { attempt, keepUntil: BigInt(keepUntil), carried: { volumeKey, deviceKeys, revokedGrants }, signed: signed ?? null };
 }
 
 function field(value: unknown, name: string): unknown {
@@ -176,6 +274,12 @@ function isInteger(value: unknown): value is string {
 
 function isHex(value: unknown): value is string {
   return typeof value === "string" && /^([0-9a-f]{2})+$/.test(value);
+}
+
+function isSignature(value: unknown): value is Signature {
+  const masterId = field(value, "masterId");
+  const mac = field(value, "mac");
+  return typeof masterId === "string" && /^[0-9a-f]{16}$/.test(masterId) && typeof mac === "string" && /^[0-9a-f]{64}$/.test(mac);
 }
 
 function isVolumeKeyRow(value: unknown): value is VolumeKeyRow {
@@ -230,25 +334,30 @@ export function carriedRows(sql: SqlStorage): CarriedRows {
   };
 }
 
+/** The Rollback about to restore this storage, and the last that finished on it, each `null` if there's none. */
+function states(sql: SqlStorage): { begun: string | null; finished: string | null } {
+  return sql.exec<{ begun: string | null; finished: string | null }>("SELECT begun, finished FROM rollback").one();
+}
+
 /** The new Incarnation, in hex, of the Rollback `attempt`, if it was the last to finish on this storage, or `null`. */
 export function finishedAs(sql: SqlStorage, attempt: string): string | null {
-  const { finished } = sql.exec<{ finished: string | null }>("SELECT finished FROM rollback").one();
-  return finished === attempt ? toHex(incarnation(sql)) : null;
+  return states(sql).finished === attempt ? toHex(incarnation(sql)) : null;
 }
 
 /**
  * A Rollback's second step, if the storage needs it: if it went back for
- * `marker`'s Rollback, which hasn't finished. It puts the carried rows in
+ * `marker`'s Rollback, which hasn't finished. The caller has checked the
+ * marker ({@link checkMarker}). It puts the carried rows in
  * place, ends every Session the restore brought back, and gives the Volume a
  * new Incarnation, all in one transaction.
  *
  * @returns Whether the storage needed it.
  */
-export function finishRollback(storage: DurableObjectStorage, { attempt, carried }: Marker, now: bigint): boolean {
+export function finishRollback(storage: DurableObjectStorage, marker: Marker, now: bigint): boolean {
   const { sql } = storage;
+  const { attempt, carried } = marker;
   return storage.transactionSync(() => {
-    const { begun, finished } = sql.exec<{ begun: string | null; finished: string | null }>("SELECT begun, finished FROM rollback").one();
-    if (begun === attempt || finished === attempt) {
+    if (!unfinished(sql, marker)) {
       return false;
     }
     const { volumeKey, deviceKeys, revokedGrants } = carried;

@@ -37,12 +37,19 @@ interface Row {
  * {@link isDeviceId}: the one stored, unwrapped with `volumeKey`, or a new
  * one, wrapped and stored, if the Device has none. Two Hellos may run at
  * once, so the row is read again, in the same synchronous step as the
- * write, before a new key is stored.
+ * write, before a new key is stored. `beforeStoring` is called in that step
+ * too, and throws if none may be.
  *
  * @throws Error if the stored key was wrapped under another Volume key, or
  * doesn't unwrap.
  */
-export async function deviceKey(sql: SqlStorage, volumeKey: VolumeKey, device: string, now: bigint): Promise<Uint8Array<ArrayBuffer>> {
+export async function deviceKey(
+  sql: SqlStorage,
+  volumeKey: VolumeKey,
+  device: string,
+  now: bigint,
+  beforeStoring: () => void = () => undefined,
+): Promise<Uint8Array<ArrayBuffer>> {
   const wrapping = await wrappingKey(volumeKey);
   const stored = readRow(sql, device);
   if (stored !== null) {
@@ -60,6 +67,7 @@ export async function deviceKey(sql: SqlStorage, volumeKey: VolumeKey, device: s
   if (raced !== null) {
     return unwrap(raced, wrapping, volumeKey, device);
   }
+  beforeStoring();
   sql.exec(
     "INSERT INTO device_keys (device, volume_key_id, wrapped, created_ns) VALUES (?, ?, ?, CAST(? AS INTEGER))",
     device,

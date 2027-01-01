@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Code, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
-import { CACHE_KEY_LENGTH, isDeviceId } from "../src/volume/devices";
+import { CACHE_KEY_LENGTH, deviceKey, isDeviceId } from "../src/volume/devices";
 import type { VolumeObject } from "../src/volume/object";
 import { connect, toVolume } from "./client";
 
@@ -46,6 +46,27 @@ describe("a Device's cache key", () => {
   it("differs from Device to Device", async () => {
     const [a, b] = [newDevice(), newDevice()];
     expect(cacheKeyOf(await helloAs(a))).not.toEqual(cacheKeyOf(await helloAs(b)));
+  });
+
+  it("isn't stored if that's refused while it's being made, and one that's stored is still read", async () => {
+    const volumeKey = { id: "1".repeat(32), key: crypto.getRandomValues(new Uint8Array(32)).buffer };
+    const device = newDevice();
+    await runInDurableObject(env.VOLUMES.get(env.VOLUMES.newUniqueId()), async (_, { storage: { sql } }) => {
+      let refuse = false;
+      const beforeStoring = (): void => {
+        if (refuse) {
+          throw new Error("not now");
+        }
+      };
+      const making = deviceKey(sql, volumeKey, device, 1n, beforeStoring);
+      refuse = true;
+      await expect(making).rejects.toThrow("not now");
+      expect(sql.exec("SELECT device FROM device_keys").toArray()).toEqual([]);
+      refuse = false;
+      const made = await deviceKey(sql, volumeKey, device, 2n, beforeStoring);
+      refuse = true;
+      expect(await deviceKey(sql, volumeKey, device, 3n, beforeStoring)).toEqual(made);
+    });
   });
 
   it("is given to two Hellos from one Device at once as one key", async () => {

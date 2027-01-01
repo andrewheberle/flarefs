@@ -191,9 +191,9 @@ Rotating the master key re-wraps each **Volume**'s key with a new master key. It
    It wakes each **Volume** the Worker serves, which re-wraps its key if it needs to, and answers with each one's state:
    - `current`: wrapped by the current master key. `rewrappedFrom` names the old key if this call re-wrapped it.
    - `none`: the **Volume** has no key yet. Its first chunk will make one, under the current master key.
-   - `error`: neither bound master key wraps it, or its object couldn't be reached. `master` is the ID of the master key that wraps it, or empty if the object couldn't be reached, and `error` says what went wrong. Nothing about it is changed.
+   - `error`: neither bound master key wraps it, its last **Rollback** can't be finished, or its object couldn't be reached. `master` is the ID of the master key that wraps it, or empty if the object couldn't be reached or a **Rollback** is waiting, and `error` says what went wrong. Nothing about it is changed.
 
-   `remaining` counts the errors. Run it again until it's 0. A master key's ID is the first 8 bytes of an HMAC under it, in hex, so a `master` that matches neither bound key means a **Volume** was wrapped by an older key still. Bind that one as `FLAREFS_MASTER_KEY_PREVIOUS` and run the report again. An empty `master` says nothing about keys: run the report again once the object can be reached.
+   `remaining` counts the errors. Run it again until it's 0. A master key's ID is the first 8 bytes of an HMAC under it, in hex, so a `master` that matches neither bound key means a **Volume** was wrapped by an older key still. Bind that one as `FLAREFS_MASTER_KEY_PREVIOUS` and run the report again. An empty `master` says nothing about the **Volume**'s key. If `error` names a **Rollback** marker, see "A Volume kept shut by its Rollback's marker", below. Otherwise run the report again once the object can be reached.
 5. Once `remaining` is 0, remove the `FLAREFS_MASTER_KEY_PREVIOUS` binding and deploy. Then delete the old secret:
    ```sh
    npx wrangler secrets-store secret list <store ID> --remote      # for the old secret's ID
@@ -274,6 +274,7 @@ To see the edge's spans in the client's trace, send both to the same OpenTelemet
 - `chunk migration`: chunks stored before encryption (v0.2.0) being sealed, with how many remain.
 - `extent list migration`: files' extent lists stored before they were shared (ADR 0039) being moved to the new format, with how many of their pages remain. An `extent list migration batch` error ends the pass, and the next run's goes on from there.
 - `re-wrapped the Volume's key`: a rotation reaching a **Volume**.
+- `checking for a Rollback` errors: the **Volume** can't tell whether its last **Rollback** has finished, so it opens no **Session**. Each names the **Volume** and what went wrong. If `error` names a **Rollback** marker, see "A Volume kept shut by its Rollback's marker", below.
 - `restored a Generation`: one for each file `flarefs history` restored, whether an earlier **Generation** or a deleted file. It covers only those: files put back from a **Backup** with `flarefs restore --to-volume` look like any other save. To keep these lines past seven days, export the logs (Sending them elsewhere, above). It has:
   - **Who:** the **Principal**, the **Device** (`null` for a sign-in without one) and the machine's name, as the client reported it.
   - **Which file:** `file` is the ID of the file restored into, as `flarefs history` shows it, and `extension` is its name's extension, such as `*.docx`, or `*` if it has none. The rest of the name, and the path, are left out on purpose, as a name that's been logged or exported can't be taken back. Only what clearly is an extension counts, by the same rule as the client's logs ([using.md](using.md#diagnostics)): up to 10 letters (A to Z) and digits after the name's last dot, a few longer ones such as `.webmanifest` and `.c++`, and one of those short ones followed by `-wal`, `-shm`, `-journal`, `~` or `#`, as in `*.sqlite-wal`. So `Dr. Smith payroll` is logged as `*`. A short part of a name can still show: `payroll.smith` is logged as `*.smith`.
@@ -309,10 +310,33 @@ curl -X POST -H "$ADMIN" "https://$API_HOST/v1/admin/volumes/<volume ID>/rollbac
 - **What clients do:** every **Session** closes, and mounts reconnect by themselves. Files open at the time have to be opened again, and unsaved changes become **Recovered copies** ([using.md](using.md#saving-conflicts-and-recovered-copies)).
 - **What doesn't go back:** the **Volume**'s encryption key, each **Device**'s cache key, and revoked **Grants** and keys, so someone offboarded since stays out. The `users` and `viewers` lists are the Worker's config, which a **Rollback** doesn't touch. **Device settings** do go back with the rest, so set them again if you changed them since the time you go back to.
 - **Storage:** for 31 days after a **Rollback**, garbage collection deletes none of the **Volume**'s chunks, so that the undo finds every one. Replaced content takes up storage for that much longer.
-- **A 502** means the **Rollback** didn't begin, such as for a time before the **Volume** existed.
+- **A 502** means the **Rollback** didn't begin, such as for a time before the **Volume** existed, or when the master key can't be read. If the master key can't be read, nothing has changed. If the logs have a `rolling back a Volume` line for it, it did begin, and the line has its `undo` bookmark.
 - **A 500 with an `undo` bookmark** means the route couldn't confirm the **Rollback**. The **Volume** finishes it by itself within seconds, or when it's next used, and opens no **Session** until it has. Look for the log line `gave a rolled back Volume its new Incarnation`, and check the files.
 
 Each **Rollback** logs `rolling back a Volume` with its undo bookmark before it restores, then `rolled back a Volume` with everything the answer has, or the error `a Rollback isn't confirmed`. If `curl` fails without an answer, the undo bookmark is in those lines.
+
+### A Volume kept shut by its Rollback's marker
+
+A **Rollback** leaves a marker in the chunk bucket, at `rollback/<volume ID>`, signed with a key derived from the master key. The **Volume** finishes the **Rollback** from it, and applies only a marker that's signed, made for this **Volume**, and newer than the last **Rollback** it finished. One that fails a check changes nothing, but the **Volume** stays shut until you deal with it: no **Session** opens, and uploads, **Backups** and new **Rollbacks** fail. Downloads that are already allowed, such as from the web app, can go on. Each attempt logs an error that says which check failed, such as `checking for a Rollback` for a mount:
+
+| The error says | What it means |
+|---|---|
+| `is signed under master key <ID>, but ...` | The master key that signed it isn't bound |
+| `has no MAC` | It isn't signed, such as one from before v0.11.1 |
+| `MAC is wrong` | It was changed, or belongs to another **Volume** |
+| `is from an older Rollback than the last one finished` | A later **Rollback** has finished since |
+
+1. **If the master key isn't bound,** bind the one the error names as `FLAREFS_MASTER_KEY_PREVIOUS`, and deploy. The **Volume** then finishes by itself. If another key is bound there already, first finish that rotation for the other **Volumes** with the master key report, as their keys may still need it. Run the master key report until `remaining` is 0 before you remove the binding (Rotating the master key, above).
+2. **Otherwise, look in the logs** for the **Volume**'s last `rolling back a Volume`. If `rolled back a Volume` or `gave a rolled back Volume its new Incarnation` follows it, or there was never a **Rollback**, keep a copy of the marker and delete it from the bucket. The **Volume** opens at the next try. Two things to check first:
+   - **The logs may not go back far enough,** as Workers Logs are kept for seven days. If the **Volume** was rolled back before the oldest line you have, and you can't tell that it finished, go to step 3, with the `bookmark` from the route's answer.
+   - **The marker also keeps the chunks that an undo needs.** If the last **Rollback** was less than 31 days ago and you may still want to undo it, do that right after deleting the marker, as garbage collection can delete them from then on.
+   ```sh
+   npx wrangler r2 object get "<bucket>/rollback/<volume ID>" --file marker.json --remote
+   npx wrangler r2 object delete "<bucket>/rollback/<volume ID>" --remote
+   ```
+3. **If neither line follows it,** the **Rollback** may not have finished. Ask people to stop saving to the **Volume** until this is done, as the second **Rollback** undoes anything saved before it. If you've rotated the master key since the time gone back to, the restored **Volume**'s key is still wrapped by the old one. So first bind the old master key as `FLAREFS_MASTER_KEY_PREVIOUS`, as in step 1, making its secret again from your copy if you deleted it. Without a copy of it, stop here and keep the marker, as only the marker has the **Volume**'s key under a master key you still have. Copy and delete the marker as in step 2, then at once roll back again, to the `bookmark` in that `rolling back a Volume` line. Then revoke again any **Grants** and keys you revoked shortly before the first **Rollback**. If you bound an old master key, run the master key report until `remaining` is 0 before you remove it. This loses:
+   - the cache keys of **Devices** first seen since the time gone back to, and with them any unsaved changes on those **Devices**;
+   - the **Volume**'s own key, if it was made after that time, and with it the content saved under it. The marker holds that key, wrapped by the master key, so keep the copy.
 
 ## Device settings
 
@@ -359,7 +383,7 @@ A **Backup** holds each file's history as the **Volume** has it, with who saved 
 
 1. Issue a **Service account** with the `backup` scope (above), and add `svc:<name>` to the **Volume**'s `viewers` list, or `users`. As a Viewer it can take a **Backup**, and never change the **Volume** (Editors and Viewers, above).
 2. On a machine outside Cloudflare, make a folder for this **Volume** alone. On a disk of its own, use a folder on the disk rather than where it's mounted: if the disk isn't mounted, the folder isn't there, and the run fails instead of filling the system disk.
-3. Run it, with the key in a file:
+3. Run it, with the key in a file that only the account running it can read, as the client logs a warning if everyone on the machine can:
    ```sh
    flarefs backup run --service-key-file /etc/flarefs/backup-key "https://$API_HOST" <volume ID> /mnt/backups/<volume ID>
    ```
@@ -775,6 +799,7 @@ What a deployment does before it deploys a release newer than the one it runs, o
   - **Optional:** to let agents read PDF, Word, Excel and OpenDocument text files through the MCP server, add the `ai` block ([deploying.md](deploying.md#12-optional-agents-read-documents), which says what's then sent to Workers AI).
 - **To v0.11.1:** add the `limits` line below to the Worker's config.
   - **You can't go back to v0.11.0 afterwards.** Each **Volume**'s database is upgraded, and older releases can't open it. Back up first if you want a way back (Backups, above).
+  - **Finish every Rollback before you deploy,** and begin none until the deploy has settled, as a **Volume**'s object can run the old release for some minutes after it. The marker a **Rollback** leaves is signed from this release on, and one from before it that hasn't been finished isn't accepted. If you rolled a **Volume** back lately, look in the logs for `rolled back a Volume`, or `gave a rolled back Volume its new Incarnation`, after its last `rolling back a Volume`. If neither is there, or the logs don't go back that far and the route never confirmed it, mount the **Volume** or open it in the web app, which finishes the **Rollback**, and look again. Otherwise the **Volume** stays shut after the upgrade (A Volume kept shut by its Rollback's marker, above).
   - **Large files download whole from the web app.** Before you deploy, add this to `wrangler.production.jsonc`, beside `main`, as in `wrangler.production.example.jsonc`:
 
     ```jsonc
@@ -794,4 +819,6 @@ What a deployment does before it deploys a release newer than the one it runs, o
 
     A deleted file or folder can't be restored after the upgrade to a path that holds such a name, so restore and rename any you still need before it. Restoring a **Backup** into a **Volume** skips files at such a path, and lists them.
   - **A computer can't connect if its name holds a control character, a line or paragraph separator, or a character that changes the direction of text.** That's rare. Rename the computer before you deploy.
+  - **A client that last mounted a Volume with v0.1.0** has to mount it once with v0.11.0 before it's upgraded to v0.11.1, with the same `--cache-dir`, to have any unsaved changes left there recovered. Later clients don't open what v0.1.0 left. They keep it where it is, and log a warning that a **Working copy** can't be read ([using.md](using.md#troubleshooting)).
+  - **The client warns of a key file that everyone on its machine can read,** for `--service-key-file`, `--master-key-file` and `flarefs repair --admin-token-file`. It still uses the file, so nothing stops working. The warning says how to fix it, and so does [using.md](using.md#scripts-ci-and-servers-a-service-key).
 - **Any version:** a deployment made before the bucket lock was documented adds it as in deploying.md step 2.

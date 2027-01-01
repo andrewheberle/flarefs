@@ -43,7 +43,7 @@ export function itemsIn(path: readonly string[], entries: readonly Entry[]): Ite
 }
 
 /** Whether the connection dropped before the **Volume** answered a call, which it may have carried out. */
-function unanswered(err: unknown): boolean {
+export function unanswered(err: unknown): boolean {
   return err instanceof Disconnected && !(err instanceof NotRenewed);
 }
 

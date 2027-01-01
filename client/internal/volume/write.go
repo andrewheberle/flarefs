@@ -1813,7 +1813,7 @@ func (f *FS) holdsAt(ctx context.Context, path []string, size int64, pieces []wo
 // its last complete save. It removes them locally once that's done, and
 // removes those with nothing to commit. A failure is logged, and the copy
 // kept for the next start. Leftovers sealed under another key than this
-// Device's are kept as they are, unread (ADR 0024). Call it once the
+// Device's, or not sealed, are kept as they are, unread (ADR 0024). Call it once the
 // Working copies have the key.
 func (f *FS) Recover(ctx context.Context) error {
 	return f.recoverCrashed(ctx, f.work)
@@ -1828,7 +1828,7 @@ func (f *FS) recoverCrashed(ctx context.Context, d *work.Dir) error {
 		return err
 	}
 	if unreadable > 0 {
-		f.log.Warn("kept Working copies left by a crash that can't be read: sealed with another key than this Device's, or damaged", slog.Int("count", unreadable))
+		f.log.Warn("kept Working copies left by a crash that can't be read: sealed with another key than this Device's, not sealed, or damaged", slog.Int("count", unreadable))
 	}
 	for _, st := range leftovers {
 		if f.holdsLeftover(ctx, d, st) {
