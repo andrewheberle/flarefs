@@ -18,6 +18,8 @@ const ELSEWHERE = `http://localhost:${String(PORT)}`;
 const CLIENT_ID = "flarefs-e2e";
 const CLIENT_SECRET = "e2e-provider-secret";
 const KID = "e2e";
+/** Where the Worker, on each of playwright.config.ts's two ports, takes a sign-in's answer. */
+const CALLBACKS = ["http://127.0.0.1:8788/oauth/callback", "http://127.0.0.1:8789/oauth/callback"];
 
 const { publicKey, privateKey } = await crypto.subtle.generateKey(
   { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
@@ -129,24 +131,27 @@ createServer((request, response) => {
       return;
     case "/authorize": {
       const params = url.searchParams;
-      if (params.get("client_id") !== CLIENT_ID || params.get("code_challenge_method") !== "S256" || params.get("nonce") === null) {
+      const redirect = CALLBACKS.find((callback) => callback === params.get("redirect_uri"));
+      if (redirect === undefined || params.get("client_id") !== CLIENT_ID || params.get("code_challenge_method") !== "S256" || params.get("nonce") === null) {
         json(response, 400, { error: "invalid_request" });
         return;
       }
       const code = randomUUID();
-      const redirect = params.get("redirect_uri") ?? "";
       codes.set(code, { email: user, nonce: params.get("nonce") ?? "", challenge: params.get("code_challenge") ?? "", redirect });
-      const back = new URL(redirect);
-      back.searchParams.set("code", code);
-      back.searchParams.set("state", params.get("state") ?? "");
-      response.writeHead(302, { Location: `${ELSEWHERE}/elsewhere?back=${encodeURIComponent(back.toString())}` });
+      response.writeHead(302, { Location: `${ELSEWHERE}/elsewhere?${new URLSearchParams({ code, state: params.get("state") ?? "" }).toString()}` });
       response.end();
       return;
     }
-    case "/elsewhere":
-      response.writeHead(302, { Location: url.searchParams.get("back") ?? "" });
+    case "/elsewhere": {
+      const signedIn = codes.get(url.searchParams.get("code") ?? "");
+      if (signedIn === undefined) {
+        json(response, 400, { error: "invalid_request" });
+        return;
+      }
+      response.writeHead(302, { Location: `${signedIn.redirect}${url.search}` });
       response.end();
       return;
+    }
     case "/app":
       response.writeHead(302, { Location: `${ELSEWHERE}/app-home${url.search}` });
       response.end();

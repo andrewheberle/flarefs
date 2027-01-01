@@ -120,6 +120,42 @@ async function hold(page: Page): Promise<void> {
   await page.route(`${PROVIDER}/authorize*`, (route) => route.fulfill({ status: 204 }));
 }
 
+/**
+ * Waits for the page that goes on to the provider to try that by itself, as
+ * it does only once, while {@link hold} keeps the browser on it, having done
+ * `act`. Until then, its own going on can take the place of a Back that the
+ * server is slow to answer.
+ */
+async function triedToGoOn(page: Page, act: () => Promise<unknown>): Promise<void> {
+  const tried = page.waitForResponse((r) => r.url().startsWith(`${PROVIDER}/authorize`));
+  await act();
+  await tried;
+}
+
+/**
+ * Goes back from a page that goes on by itself, which shows `heading`. The end
+ * of its own going on can be reported as Back's, though Back carries on, and
+ * so can the end of a Back that leads on to a client, where nothing listens.
+ * So it's whether the browser leaves the page that counts, and only if it
+ * doesn't is Back pressed again.
+ */
+async function goBackFrom(page: Page, heading: string): Promise<void> {
+  await page.goBack().catch((err: unknown) => {
+    if (!/net::ERR_(ABORTED|NAME_NOT_RESOLVED)/.test(String(err))) {
+      throw err;
+    }
+  });
+  const left = await expect(page.getByRole("heading", { name: heading }))
+    .toBeHidden()
+    .then(
+      () => true,
+      () => false,
+    );
+  if (!left) {
+    await page.goBack();
+  }
+}
+
 /** Where an MCP client takes its answer that sends the browser on to another site, {@link APP_HOME}. */
 const APP = `${PROVIDER}/app`;
 
@@ -157,12 +193,12 @@ for (const javaScriptEnabled of [true, false]) {
       /** Goes back to the page that asked, on a page {@link hold} holds, and says yes again. */
       const startAgain = async (page: Page): Promise<void> => {
         if (yes === "Continue") {
-          await page.goBack();
+          await goBackFrom(page, "Taking you to sign in…");
           await release(page);
           await sayYes(page);
         } else {
           // This browser approved the MCP client, so it isn't asked again, and goes on to the client, where nothing listens.
-          await page.goBack().catch(() => undefined);
+          await goBackFrom(page, "Taking you to sign in…");
         }
       };
 
@@ -183,12 +219,12 @@ for (const javaScriptEnabled of [true, false]) {
       test(`${name} goes on with the next page's link, by keyboard`, async ({ page }) => {
         await hold(page);
         await open(page);
-        const byItself = page.waitForResponse((r) => r.url().startsWith(`${PROVIDER}/authorize`));
-        await page.getByRole("button", { name: yes }).focus();
-        await page.keyboard.press("Enter");
-        await expect(page.getByRole("heading", { name: "Taking you to sign in…" })).toBeVisible();
-        // The page goes on by itself only once, so from here only the link can.
-        await byItself;
+        // The page goes on by itself only once, so after this only the link can.
+        await triedToGoOn(page, async () => {
+          await page.getByRole("button", { name: yes }).focus();
+          await page.keyboard.press("Enter");
+          await expect(page.getByRole("heading", { name: "Taking you to sign in…" })).toBeVisible();
+        });
         await release(page);
         await page.keyboard.press("Tab");
         await expect(page.getByRole("link", { name: "Go to sign-in" })).toBeFocused();
@@ -199,7 +235,7 @@ for (const javaScriptEnabled of [true, false]) {
       test(`${name} works again after Back on the next page`, async ({ page }) => {
         await hold(page);
         await open(page);
-        await sayYes(page);
+        await triedToGoOn(page, () => sayYes(page));
         const back = await answered(page, () => startAgain(page));
         expect(back.searchParams.get("code")).not.toBeNull();
       });
@@ -213,8 +249,10 @@ for (const javaScriptEnabled of [true, false]) {
         await expect(page.getByRole("heading", { name: "The provider's own page" })).toBeVisible();
         await release(page);
         await hold(page);
-        await page.goBack();
-        await expect(page.getByRole("heading", { name: "Taking you to sign in…" })).toBeVisible();
+        await triedToGoOn(page, async () => {
+          await page.goBack();
+          await expect(page.getByRole("heading", { name: "Taking you to sign in…" })).toBeVisible();
+        });
         const back = await answered(page, () => startAgain(page));
         expect(back.searchParams.get("code")).not.toBeNull();
       });
@@ -262,9 +300,12 @@ for (const javaScriptEnabled of [true, false]) {
       await page.getByRole("button", { name: "Deny" }).click();
       await refused(page);
       await page.route(`${APP}?*`, (route) => route.fulfill({ status: 204 }));
+      // As in triedToGoOn, the page goes on once more before Back is pressed again.
+      const tried = page.waitForResponse((r) => r.url().startsWith(`${APP}?`));
       await page.goBack();
       await expect(goingBack(page)).toBeVisible();
-      await page.goBack();
+      await tried;
+      await goBackFrom(page, "Taking you back…");
       await expect(page.getByRole("heading", { name: "Allow An agent to read your files?" })).toBeVisible();
       await page.unroute(`${APP}?*`);
       await page.getByRole("button", { name: "Allow" }).click();

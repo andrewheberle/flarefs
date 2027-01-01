@@ -25,6 +25,7 @@ import {
   returnFromProvider,
   signInCli,
   standInForProvider,
+  unescaped,
   type ClientRequest,
   type Provider,
   type Tokens,
@@ -84,11 +85,9 @@ async function tokensFrom(response: Response): Promise<Tokens> {
 
 /** The page's words, without its markup. */
 function wordsOf(html: string): string {
-  return (/<main>([^]*)<\/main>/.exec(html)?.[1] ?? "")
-    .replace(/<[^>]+>/g, "")
-    .replace(/&#39;/g, "'")
-    .replace(/\s+/g, " ")
-    .trim();
+  const main = /<main>([^]*)<\/main>/.exec(html)?.[1] ?? "";
+  const text = [...main.matchAll(/(?:^|>)([^<]+)/g)].map(([, words = ""]) => words).join("");
+  return unescaped(text).replace(/\s+/g, " ").trim();
 }
 
 describe("the page a command line sign-in starts with", () => {
@@ -264,7 +263,7 @@ describe("the page between a form and the provider", () => {
   it("has ended once the provider has sent the browser back", async () => {
     const { browser, next } = await answered(await cliClient());
     const link = /<a href="([^"]+)">/.exec(await (await browser.fetch(next)).text())?.[1] ?? "";
-    await returnFromProvider(browser, provider, new URL(link.replace(/&#38;/g, "&")));
+    await returnFromProvider(browser, provider, new URL(unescaped(link)));
     expect(browser.cookie(`__Host-flarefs-sign-in-${new URL(next).searchParams.get("sign_in") ?? ""}`)).toBe("");
     expect((await browser.fetch(next)).status).toBe(400);
   });

@@ -322,7 +322,12 @@ async function follow(browser: Browser, answer: Response, text: string): Promise
 export function nextAddress(html: string, text: string): URL {
   const link = new RegExp(`<a href="([^"]+)">${text}</a>`).exec(html)?.[1] ?? "";
   expect(/<meta http-equiv="refresh" content="2;url=([^"]+)">/.exec(html)?.[1]).toBe(link);
-  return new URL(link.replace(/&#38;/g, "&").replace(/&#39;/g, "'"));
+  return new URL(unescaped(link));
+}
+
+/** Text from a page's HTML, with its character references, which the Worker writes as numbers, as the characters they stand for. */
+export function unescaped(html: string): string {
+  return html.replace(/&#(\d+);/g, (_, code: string) => String.fromCharCode(Number(code)));
 }
 
 /** Starts a command line sign-in and presses Continue on its page, and returns where that goes: the provider. */
