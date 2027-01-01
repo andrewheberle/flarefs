@@ -376,7 +376,7 @@ So the Windows client uses **WinFsp's native API through `go-winfsp`** (§4.5). 
 | Metadata backup and rollback | DO point-in-time recovery (30 days) | ✅ Built in |
 | Push to clients, Sessions, Handles | Hibernatable WebSockets (32 MiB messages; no duration charge while idle) | ✅ Good fit |
 | Bulk data | R2: no egress fees, atomic `If-None-Match: *`, `sha256`-verified puts, range reads | ✅ Good fit |
-| Stateless auth, routing and chunk proxy | Workers (CPU up to 5 min; 10,000 subrequests by default on paid plans) | ✅ |
+| Stateless auth, routing and chunk proxy | Workers (on paid plans, 30 s of CPU and 10,000 subrequests a request by default, which FlareFS's config raises to 5 min and 1,000,000 for large web downloads) | ✅ |
 | Hot-chunk caching near users | Workers Cache API (immutable, content-addressed keys) | ✅ Nice bonus |
 | Control plane (if ever needed beyond a config file) | D1 | ✅ |
 | Durable background jobs (GC, restores) | DO alarms, Workflows, Queues | ✅ |

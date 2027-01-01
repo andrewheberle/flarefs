@@ -1,4 +1,5 @@
-import type { Download } from "./volume/content";
+import { toHex } from "./volume/cipher";
+import { SHA256_LENGTH, type Download } from "./volume/content";
 
 /** What {@link serveDownload} needs from the Worker's environment. */
 export interface DownloadSource {
@@ -95,6 +96,14 @@ export async function serveDownload(
     return new Response("No such file", { status: 404, headers: { "Cache-Control": "no-store" } });
   }
 
+  if (!isReadable(file)) {
+    console.warn({ message: "a Volume's object runs another release, so a download was refused", volume });
+    return new Response("FlareFS is being updated; try again shortly", {
+      status: 503,
+      headers: { "Retry-After": "30", "Cache-Control": "no-store" },
+    });
+  }
+
   const type = INLINE_TYPES.get(extensionOf(file.name));
   const etag = `"${String(id)}.${String(file.generation)}"`;
   const headers = new Headers({
@@ -146,9 +155,18 @@ export async function serveDownload(
 }
 
 /**
- * Streams bytes `start` to `end` of `file`, reading each extent's chunk as
- * the reader asks for it. A sealed chunk is opened whole, so each chunk is
- * read whole and the part the range needs is sent.
+ * Reports whether `file` has the form this release reads. For some minutes
+ * after a deploy, a Volume's object can still run the release before, whose
+ * answer may have another (see {@link Download}).
+ */
+function isReadable({ hashes, lengths }: Download): boolean {
+  return hashes instanceof Uint8Array && lengths instanceof Uint32Array && hashes.byteLength === lengths.length * SHA256_LENGTH;
+}
+
+/**
+ * Streams bytes `start` to `end` of `file`, reading each chunk as the
+ * reader asks for it. A sealed chunk is opened whole, so each chunk is read
+ * whole and the part the range needs is sent.
  */
 function streamRange(
   read: (hash: string) => Promise<Uint8Array | null>,
@@ -156,35 +174,36 @@ function streamRange(
   start: number,
   end: number,
 ): ReadableStream<Uint8Array> {
+  const { hashes, lengths } = file;
   let index = 0;
   let offset = 0;
-  while (index < file.extents.length && offset + (file.extents[index]?.length ?? 0) <= start) {
-    offset += file.extents[index]?.length ?? 0;
+  for (let length = lengths[0]; length !== undefined && offset + length <= start; length = lengths[index]) {
+    offset += length;
     index++;
   }
   let at = start;
   return new ReadableStream<Uint8Array>({
     async pull(controller): Promise<void> {
-      const extent = file.extents[index];
-      if (at > end || extent === undefined) {
+      const length = lengths[index];
+      if (at > end || length === undefined) {
         controller.close();
         return;
       }
       const from = at - offset;
-      const to = Math.min(extent.length, end - offset + 1);
-      const chunk = await read(extent.hash);
+      const to = Math.min(length, end - offset + 1);
+      const chunk = await read(toHex(hashes.subarray(index * SHA256_LENGTH, (index + 1) * SHA256_LENGTH)));
       // By its place, as the error is logged, and its hash would confirm a known file.
-      const which = `chunk ${String(index + 1)} of ${String(file.extents.length)}`;
+      const which = `chunk ${String(index + 1)} of ${String(lengths.length)}`;
       if (chunk === null) {
         throw new Error(`${which} is missing`);
       }
-      if (chunk.byteLength !== extent.length) {
-        throw new Error(`${which} is ${String(chunk.byteLength)} bytes, not ${String(extent.length)}`);
+      if (chunk.byteLength !== length) {
+        throw new Error(`${which} is ${String(chunk.byteLength)} bytes, not ${String(length)}`);
       }
       const bytes = chunk.subarray(from, to);
       controller.enqueue(bytes);
       at += bytes.byteLength;
-      offset += extent.length;
+      offset += length;
       index++;
     },
   });

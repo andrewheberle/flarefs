@@ -8,6 +8,7 @@ import {
   cutPages,
   readExtents,
   readHeldChunks,
+  readPackedExtents,
   removeExtents,
   writeExtents,
   type Extent,
@@ -140,6 +141,22 @@ describe("extent lists", () => {
       const read = readExtents(sql, 10, 1);
       expect(read).toHaveLength(zeros.length);
       expect(plain(read.slice(-1))).toEqual(plain(zeros.slice(-1)));
+    });
+  });
+
+  it("packs a Generation's list in either format, across its pages", async () => {
+    await inVolume((sql) => {
+      const list = listOf(0, 5000);
+      writeExtents(sql, 10, 1, list);
+      writeOldExtents(sql, 10, 2, list);
+      writeExtents(sql, 10, 3, listOf(0, 3)); // In its own row.
+      expect(count(sql, "pages")).toBeGreaterThan(1);
+      for (const [generation, want] of [[1, list], [2, list], [3, listOf(0, 3)], [4, []]] as const) {
+        const { hashes, lengths } = readPackedExtents(sql, 10, generation);
+        expect(hashes.byteLength).toBe(lengths.length * 32);
+        const read = Array.from(lengths, (length, i) => ({ sha256: hashes.subarray(i * 32, (i + 1) * 32), length }));
+        expect(plain(read)).toEqual(plain(want));
+      }
     });
   });
 

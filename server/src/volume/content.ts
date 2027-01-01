@@ -6,6 +6,7 @@ import {
   pageReader,
   readExtents,
   readHeldChunks,
+  readPackedExtents,
   spliceExtents,
   splicesBetween,
   splicedChunks,
@@ -14,6 +15,7 @@ import {
   writeSpliced,
   type Extent,
   type HeldChunks,
+  type PackedExtents,
   type Splice,
   type SplicedList,
 } from "./extents";
@@ -63,7 +65,7 @@ import { ARCHIVE, SETTABLE_ATTRIBUTES, entriesById, entryById, namedEntry, open,
 export const MAX_EXTENTS = 400_000;
 
 /** A SHA-256's length in bytes. */
-const SHA256_LENGTH = 32;
+export const SHA256_LENGTH = 32;
 
 /** A file's content, as {@link getExtents} returns it. */
 export interface Content {
@@ -254,13 +256,19 @@ function historyOf(sql: SqlStorage, id: number): { lineage: number; deletedPathK
   return { lineage, deletedPathKey: deletedPathKey(sql, lineage) };
 }
 
-/** A file's name and current content, as {@link download} returns them. */
-export interface Download {
+/**
+ * A file's name and current content, as {@link download} returns them.
+ *
+ * The Volume's object answers the Worker with it over RPC, which takes at
+ * most 32 MiB, so the chunks are packed: a file of {@link MAX_EXTENTS} takes
+ * 14.4 MB. For some minutes after a deploy the two can run different
+ * releases, so a later form of the chunks needs names of its own, as this one
+ * has: up to v0.11.0 they were a list named `extents`.
+ */
+export interface Download extends PackedExtents {
   readonly name: string;
   readonly generation: number;
   readonly size: number;
-  /** In order, each chunk named by its SHA-256 in lowercase hex. */
-  readonly extents: readonly { readonly hash: string; readonly length: number }[];
 }
 
 /**
@@ -279,7 +287,7 @@ export function download(sql: SqlStorage, id: number): Download | null {
     name: entry.name,
     generation: entry.generation,
     size: entry.size,
-    extents: readExtents(sql, entry.id, entry.generation).map((e) => ({ hash: toHex(e.sha256), length: e.length })),
+    ...readPackedExtents(sql, entry.id, entry.generation),
   };
 }
 

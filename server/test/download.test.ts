@@ -1,8 +1,9 @@
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { disposition, parseRange } from "../src/download";
-import { Disposition, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
+import { disposition, parseRange, serveDownload } from "../src/download";
+import { Disposition, type Entry, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
+import { MAX_EXTENTS, type Download } from "../src/volume/content";
 import { connect, hello, type TestClient } from "./client";
 import { cipherOf, sealOf, sealedKeyOf } from "./sealed";
 import { devAuth } from "./key";
@@ -52,7 +53,7 @@ function resultOf<C extends NonNullable<Reply["result"]["case"]>>(reply: Reply, 
 interface Written {
   readonly id: bigint;
   readonly generation: bigint;
-  readonly content: Uint8Array;
+  readonly content: Uint8Array<ArrayBuffer>;
   /** The chunks' hashes, in order. */
   readonly hashes: readonly string[];
 }
@@ -75,28 +76,8 @@ async function write(client: TestClient, name: string, lengths: readonly number[
     );
     expect(response.ok).toBe(true);
   }
-  const opened = resultOf(
-    await client.call({
-      case: "open",
-      value: { path: [name], disposition: Disposition.CREATE, access: { read: true, write: true }, share: { read: true, write: true, delete: true } },
-    }),
-    "open",
-  );
+  const committed = await commitNew(client, name, hashes.map((sha256, i) => ({ sha256, length: lengths[i] ?? 0 })));
   const size = lengths.reduce((a, b) => a + b, 0);
-  const committed = resultOf(
-    await client.call({
-      case: "commit",
-      value: {
-        id: opened.entry?.id ?? 0n,
-        handle: opened.handle,
-        baseGeneration: opened.entry?.generation ?? 0n,
-        size: BigInt(size),
-        extents: hashes.map((sha256, i) => ({ sha256, length: lengths[i] ?? 0 })),
-      },
-    }),
-    "commit",
-  );
-  await client.call({ case: "release", value: { handle: opened.handle } });
   const content = new Uint8Array(size);
   let at = 0;
   for (const chunk of chunks) {
@@ -104,6 +85,32 @@ async function write(client: TestClient, name: string, lengths: readonly number[
     at += chunk.byteLength;
   }
   return { id: committed.id, generation: committed.generation, content, hashes: hashes.map(toHex) };
+}
+
+/** Makes a file named `name` in the dev Volume's root, of chunks it already has. */
+async function commitNew(client: TestClient, name: string, extents: readonly { sha256: Uint8Array; length: number }[]): Promise<Pick<Entry, "id" | "generation">> {
+  const opened = resultOf(
+    await client.call({
+      case: "open",
+      value: { path: [name], disposition: Disposition.CREATE, access: { read: true, write: true }, share: { read: true, write: true, delete: true } },
+    }),
+    "open",
+  );
+  const committed = resultOf(
+    await client.call({
+      case: "commit",
+      value: {
+        id: opened.entry?.id ?? 0n,
+        handle: opened.handle,
+        baseGeneration: opened.entry?.generation ?? 0n,
+        size: BigInt(extents.reduce((n, e) => n + e.length, 0)),
+        extents: [...extents],
+      },
+    }),
+    "commit",
+  );
+  await client.call({ case: "release", value: { handle: opened.handle } });
+  return committed;
 }
 
 function fileUrl(id: bigint | string): string {
@@ -342,6 +349,54 @@ describe("the download route", () => {
     });
     expect(JSON.stringify(error.mock.calls)).not.toContain(hash);
     vi.restoreAllMocks();
+  });
+
+  // The local tests don't apply Cloudflare's limits on a request's calls and
+  // CPU time, but they do apply the 32 MiB one on what the Volume's object
+  // may answer the Worker with, so a HEAD is enough to test that.
+  it("finds a file of the most chunks a file can have", { timeout: 120_000 }, async () => {
+    const chunk = await write(client, `chunk-${crypto.randomUUID()}.bin`, [10]);
+    const extent = { sha256: await sha256(chunk.content), length: 10 };
+    const file = await commitNew(client, `largest-${crypto.randomUUID()}.bin`, new Array<typeof extent>(MAX_EXTENTS).fill(extent));
+    const response = await web(fileUrl(file.id), { method: "HEAD" });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Content-Length")).toBe(String(MAX_EXTENTS * 10));
+  });
+
+  // For some minutes after a deploy, the Worker and a Volume's object can run
+  // different releases. A download may fail then, but never sends wrong bytes.
+  describe("while the Worker and the Volume's object run different releases", () => {
+    it.each<{ method: string; headers: Record<string, string> }>([
+      { method: "GET", headers: {} },
+      { method: "GET", headers: { Range: "bytes=2-3" } },
+      { method: "HEAD", headers: {} },
+    ])("answers 503 to a $method with $headers if the object is of v0.11.0 or before", async ({ method, headers }) => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const read = vi.fn(() => Promise.resolve(new Uint8Array(10)));
+      // What such an object answers: each chunk as an object of its own.
+      const old = { name: "old.bin", generation: 1, size: 10, extents: [{ hash: "00".repeat(32), length: 10 }] };
+      const response = await serveDownload(
+        new Request("https://flarefs.test/", { method, headers }),
+        // Not a Download, which is the point of the test.
+        { read, lookup: () => Promise.resolve(old as unknown as Download) },
+        "dev",
+        "2",
+      );
+      expect(response.status).toBe(503);
+      expect(response.headers.get("Retry-After")).toBe("30");
+      expect(response.headers.get("Content-Length")).not.toBe("10");
+      expect(read).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledOnce();
+      vi.restoreAllMocks();
+    });
+
+    it("gives a Worker of v0.11.0 or before no list of extents, so it fails before it sends any content", async () => {
+      const file = await env.VOLUMES.get(env.VOLUMES.idFromName("dev")).download(Number(pdf.id));
+      // That Worker reads `extents.length` before it answers with content, and
+      // throws if there's no `extents`. An `extents` of another form could be misread.
+      expect(file).toMatchObject({ size: 350 });
+      expect(file).not.toHaveProperty("extents");
+    });
   });
 
   /** The name of file `id` in the dev Volume's root, from a listing. */
