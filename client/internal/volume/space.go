@@ -3,6 +3,7 @@ package volume
 import (
 	"context"
 	"fmt"
+	"math"
 	"sync"
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
@@ -350,8 +351,12 @@ func (s *space) droppedLocked(id uint64) {
 // if what that adds past its committed size would take the Volume's Used
 // space and this machine's unsaved growth past its size. The largest size
 // allocated is kept until Deallocate. An unlimited Volume allocates
-// nothing, so it asks nothing.
+// nothing, so it asks nothing. A size that no file can have is refused with
+// vfs.ErrTooLarge.
 func (f *FS) Allocate(ctx context.Context, id, size uint64) error {
+	if err := work.CheckSize(int64(min(size, math.MaxInt64)), f.maxChunks()); err != nil {
+		return fmt.Errorf("allocating %d bytes to file %d: %w", size, id, err)
+	}
 	s := &f.space
 	s.mu.Lock()
 	defer s.mu.Unlock()

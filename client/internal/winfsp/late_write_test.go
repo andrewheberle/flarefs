@@ -146,6 +146,7 @@ func TestFailedSavesAreLogged(t *testing.T) {
 		{"at Cleanup", local, nil, "level=WARN"},
 		{"at Close", nil, local, "level=ERROR"},
 		{"no space at Close", nil, fmt.Errorf("x: %w", vfs.ErrNoSpace), ""},
+		{"a file too large at Close", nil, fmt.Errorf("x: %w", vfs.ErrTooLarge), ""},
 		{"a Conflicted copy at Close", nil, fmt.Errorf("x: %w", vfs.ErrChangedElsewhere), ""},
 	}
 	for _, tt := range tests {

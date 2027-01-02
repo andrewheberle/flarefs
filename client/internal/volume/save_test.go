@@ -93,7 +93,7 @@ func newSaver(t *testing.T) (*saver, *server, *saveCalls, *saveNotes) {
 		t.Fatal(err)
 	}
 	calls, notes := &saveCalls{s: s}, &saveNotes{}
-	return &saver{
+	return &saver{maxChunks: work.MaxChunks,
 		call: calls, chunks: store, extents: data.NewExtentCache(calls, nil), upload: s, caches: notes, counts: &counts{},
 		log: slog.New(slog.DiscardHandler), takesAttributes: s.takesAttributes,
 		deltaOf: func(_, _ uint64, _ []work.Piece) *flarefsv1.Delta { return nil },

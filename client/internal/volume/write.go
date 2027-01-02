@@ -1091,6 +1091,14 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 		// failed, there's nothing left to save.
 		return 0, nil
 	}
+	if big := (*work.TooLargeError)(nil); errors.As(err, &big) {
+		path, perr := f.Path(ctx, id)
+		if perr != nil {
+			path = c.State().Path
+		}
+		f.log.WarnContext(ctx, "the file has too many chunks for a Volume: can't save this machine's changes to it, which are kept on this machine. Before the mount stops, make the file smaller or copy it elsewhere, as it can't be read after that",
+			tracing.LogPath("file", path), slog.Int("chunks", big.Chunks), slog.Int("max_chunks", big.Max))
+	}
 	if err != nil {
 		return 0, err
 	}
@@ -1347,7 +1355,9 @@ func (f *FS) holdsAt(ctx context.Context, path []string, b body) (bool, error) {
 // its last complete save. It removes them locally once that's done, and
 // removes those with nothing to commit. A failure is logged, and the copy
 // kept for the next start. Leftovers sealed under another key than this
-// Device's, or not sealed, are kept as they are, unread (ADR 0024). Call it once the
+// Device's, or not sealed, are kept as they are, unread (ADR 0024). So are
+// those with more chunks than a file can have, which are logged at every start,
+// and read only at the first, if a save hadn't found that out. Call it once the
 // Working copies have the key.
 func (f *FS) Recover(ctx context.Context) error {
 	return f.recoverCrashed(ctx, f.work)
@@ -1365,7 +1375,7 @@ func (f *FS) recoverCrashed(ctx context.Context, d *work.Dir) error {
 		f.log.Warn("kept Working copies left by a crash that can't be read: sealed with another key than this Device's, not sealed, or damaged", slog.Int("count", unreadable))
 	}
 	for _, st := range leftovers {
-		if f.holdsLeftover(ctx, d, st) {
+		if f.holdsLeftover(ctx, d, &st) {
 			if err := d.RemoveLeftover(st); err != nil {
 				f.log.Warn("can't remove a leftover Working copy", tracing.LogPath("file", st.Path), slog.Any("err", err))
 			}
@@ -1383,8 +1393,9 @@ func (f *FS) recoverCrashed(ctx context.Context, d *work.Dir) error {
 // st, a leftover of d with changes, whoever saved it: as when the client
 // stopped after a save landed and before it heard so (#605). It's logged if
 // so. If the file differs or is gone, or that can't be read, it reports
-// false.
-func (f *FS) holdsLeftover(ctx context.Context, d *work.Dir, st work.State) bool {
+// false. So it does if st has more chunks than a file can have, and if it's
+// this that finds out, it notes that in st.
+func (f *FS) holdsLeftover(ctx context.Context, d *work.Dir, st *work.State) bool {
 	if !st.Dirty || len(st.Path) == 0 {
 		return false
 	}
@@ -1393,12 +1404,15 @@ func (f *FS) holdsLeftover(ctx context.Context, d *work.Dir, st work.State) bool
 	if e, err := f.Cache.Resolve(ctx, st.Path); err != nil || e.ID != st.ID {
 		return false
 	}
-	content, err := d.OpenLeftover(ctx, st)
+	content, err := d.OpenLeftover(ctx, *st)
 	if err != nil {
 		f.log.Debug("opening changes left by a crash to compare them with their file", tracing.LogPath("file", st.Path), slog.Any("err", err))
 		return false
 	}
 	defer func() { _ = content.Close() }()
+	if d.TooLarge(*st, content.Size()) != nil {
+		return false
+	}
 	reply, err := f.call.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_GetExtents{GetExtents: &flarefsv1.GetExtents{Id: st.ID}}})
 	r := reply.GetGetExtents()
 	if err != nil || r == nil || r.GetSize() != uint64(content.Size()) {
@@ -1408,6 +1422,7 @@ func (f *FS) holdsLeftover(ctx context.Context, d *work.Dir, st work.State) bool
 		return false
 	}
 	pieces, err := f.chunk(ctx, content, content.Size())
+	noteTooLarge(st, content.Size(), err)
 	if err != nil || content.Lost() > 0 || !holds(r, content.Size(), pieces) {
 		return false
 	}
@@ -1416,11 +1431,42 @@ func (f *FS) holdsLeftover(ctx context.Context, d *work.Dir, st work.State) bool
 	return true
 }
 
+// noteTooLarge notes in st, a leftover of size bytes, that it has too many
+// chunks to be saved, if that's what err says.
+func noteTooLarge(st *work.State, size int64, err error) {
+	if big := (*work.TooLargeError)(nil); errors.As(err, &big) {
+		st.TooMany = &work.TooMany{Chunks: big.Chunks, Size: size}
+	}
+}
+
+// errKept says a leftover can't be recovered, and is kept.
+var errKept = errors.New("kept on this machine, as it can't be saved")
+
+// keepTooLarge keeps the leftover st of d, which big says has too many chunks
+// to be saved, and logs that, once a run. It returns errKept.
+func (f *FS) keepTooLarge(d *work.Dir, st work.State, big *work.TooLargeError) error {
+	already, err := d.KeepLeftover(st)
+	if err != nil {
+		f.log.Warn("can't note that changes left by an earlier run have too many chunks to be saved: the next start reads them again to find out",
+			tracing.LogPath("file", st.Path), logattr.Local("err", err))
+	}
+	if !already {
+		f.log.Warn("changes an earlier run left unsaved can't be recovered, as they make a file with too many chunks for a Volume: they're kept on this machine, and take up its disk",
+			tracing.LogPath("file", st.Path), slog.Int("chunks", big.Chunks), slog.Int("max_chunks", big.Max))
+	}
+	return errKept
+}
+
 // recoverOne saves one leftover of d as a Recovered copy, if it has
-// anything to commit, logging why, and removes it.
+// anything to commit, logging why, and removes it. One with too many chunks
+// to be saved is kept instead, which isn't an error.
 func (f *FS) recoverOne(ctx context.Context, d *work.Dir, st work.State, why string) error {
 	if st.Dirty {
-		if err := f.recover(ctx, d, st, why); err != nil {
+		err := f.recover(ctx, d, st, why)
+		if errors.Is(err, errKept) {
+			return nil
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -1432,14 +1478,22 @@ func (f *FS) recoverOne(ctx context.Context, d *work.Dir, st work.State, why str
 
 // recover saves the leftover st of d beside its file: as a Recovered copy,
 // unless an earlier try began it as a Conflicted copy. Where it's saved is
-// kept in the leftover's State as it goes, for the next try.
+// kept in the leftover's State as it goes, for the next try. It returns
+// errKept if it kept the leftover, as it has too many chunks to be saved.
 func (f *FS) recover(ctx context.Context, d *work.Dir, st work.State, why string) error {
 	content, err := d.OpenLeftover(ctx, st)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = content.Close() }()
-	pieces, err := f.chunk(ctx, content, content.Size())
+	var pieces []work.Piece
+	if err = d.TooLarge(st, content.Size()); err == nil {
+		pieces, err = f.chunk(ctx, content, content.Size())
+		noteTooLarge(&st, content.Size(), err)
+	}
+	if big := (*work.TooLargeError)(nil); errors.As(err, &big) {
+		return f.keepTooLarge(d, st, big)
+	}
 	if err != nil {
 		return err
 	}
@@ -1461,7 +1515,8 @@ func (f *FS) recover(ctx context.Context, d *work.Dir, st work.State, why string
 }
 
 // chunk cuts the first size bytes of content into chunks, and tells the
-// Observer how long that took.
+// Observer how long that took. It stops, with a *work.TooLargeError, once
+// there are more than a file can have.
 func (f *FS) chunk(ctx context.Context, content io.ReaderAt, size int64) (pieces []work.Piece, err error) {
 	ctx, span := tracing.Start(ctx, "chunking")
 	start := time.Now()
@@ -1471,7 +1526,7 @@ func (f *FS) chunk(ctx context.Context, content io.ReaderAt, size int64) (pieces
 		}
 		tracing.End(span, &err)
 	}()
-	pieces, err = work.Chunk(io.NewSectionReader(content, 0, size))
+	pieces, err = work.ChunkWithin(io.NewSectionReader(content, 0, size), size, f.maxChunks())
 	if span.IsRecording() {
 		span.SetAttributes(attribute.Int64("flarefs.bytes", size), attribute.Int("flarefs.pieces", len(pieces)))
 	}

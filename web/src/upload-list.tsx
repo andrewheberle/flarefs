@@ -1,6 +1,6 @@
 import type { JSX } from "preact";
 import type { Conflict, UploadAs } from "./upload";
-import { stoppable, type UploadItem, type UploadState, type Uploads } from "./uploads";
+import { retryable, stoppable, type UploadItem, type UploadState, type Uploads } from "./uploads";
 
 /** The page's uploads, each with its progress, or what the user can do about it. */
 export function UploadList({ uploads, items }: { readonly uploads: Uploads; readonly items: readonly UploadItem[] }): JSX.Element | null {
@@ -164,7 +164,7 @@ function choicesFor(state: UploadState): readonly Choice[] {
         }
       }
     case "failed":
-      return [{ label: "Try again" }];
+      return retryable(state) ? [{ label: "Try again" }] : [];
     case "waiting":
     case "running":
     case "checking":

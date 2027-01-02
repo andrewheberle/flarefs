@@ -1,5 +1,5 @@
 import { SignedOut } from "./api";
-import { chunk, type Piece } from "./chunker";
+import { CHUNK_MAX, chunk, type Piece } from "./chunker";
 import type { ChunkStore } from "./chunkstore";
 import { Code, Kind, type Entry } from "./gen/flarefs/v1/flarefs_pb";
 import { hex } from "./hex";
@@ -17,6 +17,22 @@ const COPY_NAMES = 100;
 
 /** The longest name, in UTF-16 code units (ADR 0011). */
 const MAX_NAME = 255;
+
+/**
+ * The most chunks a file in a Volume can have. It matches the server's
+ * `MAX_EXTENTS` and the Go client's `MaxChunks`. A file over 390 GiB always
+ * has more, and one of up to 24 GiB never does.
+ */
+export const MAX_CHUNKS = 400_000;
+
+/** The file has more chunks than a Volume allows, so no upload of it can work. */
+export class TooLarge extends Error {
+  override readonly name = "TooLarge";
+
+  constructor() {
+    super("the file has more chunks than a Volume allows");
+  }
+}
 
 /**
  * What an upload does about a file already at its name: as a new file it
@@ -90,16 +106,39 @@ export interface UploadProgress {
 export class Content {
   private pieces: readonly Piece[] | null = null;
 
-  constructor(readonly file: Blob) {}
+  /** @param maxChunks - The most chunks it can have, which tests lower. */
+  constructor(
+    readonly file: Blob,
+    private readonly maxChunks = MAX_CHUNKS,
+  ) {}
 
-  /** The file's chunks. Rejects with `signal`'s reason once it aborts. */
+  /**
+   * Checks the file's size, without reading it.
+   *
+   * @throws {@link TooLarge} if it's too large however it's cut.
+   */
+  checkSize(): void {
+    if (this.file.size > this.maxChunks * CHUNK_MAX) {
+      throw new TooLarge();
+    }
+  }
+
+  /**
+   * The file's chunks. Rejects with `signal`'s reason once it aborts, and
+   * with {@link TooLarge}, reading no further, once it has cut as many as a
+   * file can have and there's more.
+   */
   async cut(signal: AbortSignal, onRead: (done: number) => void): Promise<readonly Piece[]> {
     if (this.pieces === null) {
       const pieces: Piece[] = [];
       for await (const piece of chunk(this.file)) {
         signal.throwIfAborted();
         pieces.push(piece);
-        onRead(piece.offset + piece.length);
+        const done = piece.offset + piece.length;
+        if (pieces.length >= this.maxChunks && done < this.file.size) {
+          throw new TooLarge();
+        }
+        onRead(done);
       }
       this.pieces = pieces;
     }
@@ -132,12 +171,15 @@ export interface UploadRequest {
  * never there empty, however the upload ends.
  *
  * It rejects with `signal`'s reason if it aborts before that call, with
- * {@link Unconfirmed} if the connection drops during it, and otherwise with
+ * {@link Unconfirmed} if the connection drops during it, with
+ * {@link TooLarge} if the file can't be uploaded at all, and otherwise with
  * what went wrong, for {@link uploadProblem}.
  */
 export async function upload(request: UploadRequest, signal: AbortSignal, onProgress: (progress: UploadProgress) => void): Promise<UploadOutcome> {
   const { session, folder, name, as } = request;
   const path = [...folder, name];
+  // Before the user is asked about a name that's taken.
+  request.content.checkSize();
   switch (as) {
     case "new": {
       // Asked first, so that the user needn't wait for a large file to be
@@ -396,6 +438,9 @@ export function uploadProblem(name: string, err: unknown): string {
   const what = `"${name}" wasn't uploaded`;
   if (err instanceof Disconnected) {
     return `${what}, as the connection dropped. Trying again sends only what's left.`;
+  }
+  if (err instanceof TooLarge) {
+    return `${what}, as it's too large for a Volume.`;
   }
   if (err instanceof SignedOut) {
     return `${what}, as your sign-in has ended.`;

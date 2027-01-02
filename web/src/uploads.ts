@@ -1,6 +1,6 @@
 import type { ChunkStore } from "./chunkstore";
 import { Disconnected, type VolumeSession } from "./session";
-import { Content, Unconfirmed, settle, upload, uploadProblem, type Asked, type Conflict, type UploadAs, type UploadProgress } from "./upload";
+import { Content, TooLarge, Unconfirmed, settle, upload, uploadProblem, type Asked, type Conflict, type UploadAs, type UploadProgress } from "./upload";
 
 /** How many files upload at once. */
 const FILES_IN_FLIGHT = 2;
@@ -19,6 +19,8 @@ export type UploadState =
   | {
       readonly status: "failed";
       readonly message: string;
+      /** Set if trying again can't work, as the file is too large. */
+      readonly final?: true;
       /** Who the browser has been signed in as since, if that's changed. */
       readonly nowAs?: string;
     };
@@ -95,7 +97,7 @@ export class Uploads {
   /** Tries upload `id` again, as before or, once it has asked, as the user chose. */
   retry(id: number, as?: UploadAs): void {
     const job = this.jobs.find((j) => j.item.id === id);
-    if (job === undefined || (job.item.state.status !== "asking" && job.item.state.status !== "failed")) {
+    if (job === undefined || (job.item.state.status !== "asking" && !retryable(job.item.state))) {
       return;
     }
     job.as = as ?? job.as;
@@ -104,14 +106,14 @@ export class Uploads {
   }
 
   /**
-   * Fails every upload that isn't done, as the browser is now signed in as
+   * Fails every upload that isn't done and could yet work, as the browser is now signed in as
    * `email`, who didn't choose the files. Trying one again uploads it as
    * them, as a new file, so that it asks them about a name that's taken.
    */
   changeAccount(email: string): void {
     this.jobs = this.jobs.map((job): Job => {
       const { item, content, unconfirmed, abort } = job;
-      if (item.state.status === "done") {
+      if (item.state.status === "done" || (item.state.status === "failed" && !retryable(item.state))) {
         return job;
       }
       abort?.abort(new Error("the browser signed in as someone else"));
@@ -196,7 +198,7 @@ export class Uploads {
         job.unconfirmed = err;
         state = { status: "checking" };
       } else {
-        state = { status: "failed", message: uploadProblem(name, err) };
+        state = { status: "failed", message: uploadProblem(name, err), ...(err instanceof TooLarge ? { final: true } : {}) };
       }
     }
     job.abort = null;
@@ -258,6 +260,11 @@ export class Uploads {
 /** Whether an upload can still be stopped, or taken off the list: not while the Volume is saving it. */
 export function stoppable(state: UploadState): boolean {
   return state.status !== "running" || state.phase !== "saving";
+}
+
+/** Whether an upload has failed in a way that trying again could put right. */
+export function retryable(state: UploadState): boolean {
+  return state.status === "failed" && state.final !== true;
 }
 
 /** Whether any of `items` would be lost by leaving the page. */

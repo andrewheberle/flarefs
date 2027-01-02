@@ -38,6 +38,10 @@ var ErrDeletePending = errors.New("delete pending")
 // reason wraps it too.
 var ErrNoSpace = errors.New("the Volume is full")
 
+// ErrTooLarge is returned for a write or size change that would give a file
+// more chunks than a Volume allows, and for a save of one that has more.
+var ErrTooLarge = errors.New("the file is too large for a Volume")
+
 // ErrNameTooLong is returned for a name longer than a Volume allows: 255
 // UTF-16 code units (ADR 0011), checked before any call.
 var ErrNameTooLong = errors.New("the name is longer than 255 UTF-16 code units")
