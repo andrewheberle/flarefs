@@ -24,8 +24,8 @@ const dev = (): DurableObjectStub<VolumeObject> => env.VOLUMES.get(env.VOLUMES.i
 /** Sets the dev Volume's hold time and extent cap, which the tests shorten. */
 function tune(holdMs: number, maxHeldExtents = MAX_HELD_EXTENTS): Promise<void> {
   return runInDurableObject(dev(), (instance) => {
-    instance.holdMs = holdMs;
-    instance.maxHeldExtents = maxHeldExtents;
+    instance.held.holdMs = holdMs;
+    instance.held.maxExtents = maxHeldExtents;
   });
 }
 
@@ -548,6 +548,8 @@ describe("a held delta Commit", () => {
     await Promise.all(base.map(upload));
     resultOf(await commitOf(client, file, base), "commit");
 
+    // Room for one extent more than the delta counts: its splice, and the extent it inserts.
+    await tune(COMMIT_HOLD_MS, 3);
     const added = await newChunk();
     const landing = client.call({
       case: "commit",
@@ -564,14 +566,18 @@ describe("a held delta Commit", () => {
     // Answered while the Commit, sent first, is held.
     const during = resultOf(await client.call({ case: "getExtents", value: { id: file.id } }), "getExtents").value;
     expect(during.generation).toBe(1n);
-    // One splice, and the extent it inserts.
-    expect(await runInDurableObject(dev(), (instance) => Reflect.get(instance, "heldExtents") as unknown)).toBe(2);
+    const another = await create(client);
+    const two = [await newChunk(), await newChunk()];
+    expect(resultOf(await commitOf(client, another, two), "error").value.code).toBe(Code.MISSING_CHUNK);
+    const one = commitOf(client, another, two.slice(0, 1));
+    expect(await settled(one, client)).toBe(false);
     await upload(added);
     expect(resultOf(await landing, "commit").value).toMatchObject({ generation: 2n, size: 400n });
     const after = resultOf(await client.call({ case: "getExtents", value: { id: file.id } }), "getExtents").value;
     const [first, ...rest] = base;
     expect(after.extents.map((e) => e.sha256)).toEqual([first, added, ...rest].map((c) => c.sha256));
-    expect(await runInDurableObject(dev(), (instance) => Reflect.get(instance, "heldExtents") as unknown)).toBe(0);
+    // The delta's room is free again.
+    expect(await settled(commitOf(client, await create(client), two), client)).toBe(false);
     client.close();
   });
 
@@ -602,16 +608,16 @@ describe("a held delta Commit", () => {
           uploading: lost.map((c) => c.sha256),
         },
       });
-    const held = (): Promise<unknown> => runInDurableObject(dev(), (instance) => Reflect.get(instance, "heldExtents") as unknown);
     await tune(COMMIT_HOLD_MS, 3);
     const landing = same();
-    await client.call({ case: "getExtents", value: { id: file.id } });
-    expect(await held()).toBe(2);
+    expect(await settled(landing, client)).toBe(false);
     // There's no room to hold another, so it's refused at once.
     expect(resultOf(await same(), "error").value.code).toBe(Code.MISSING_CHUNK);
     await Promise.all(lost.map(upload));
     expect(resultOf(await landing, "commit").value.generation).toBe(2n);
-    expect(await held()).toBe(0);
+    // All the room is free again.
+    const three = [await newChunk(), await newChunk(), await newChunk()];
+    expect(await settled(commitOf(client, await create(client), three), client)).toBe(false);
     client.close();
   });
 });

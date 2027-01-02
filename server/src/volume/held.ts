@@ -1,16 +1,4 @@
-import { create } from "@bufbuild/protobuf";
-import { Code, type Reply, ReplySchema } from "../gen/flarefs/v1/flarefs_pb";
-import { annotate } from "../tracing";
-import { nowNs } from "./alarms";
-import { expired, readAttachment } from "./attachment";
-import { editorOnly, refusal, sendReply, SIGN_IN_EXPIRED_DETAIL } from "./calls";
-import { lastSeq } from "./changes";
-import { EXPIRED_CLOSE, shut } from "./connect";
-import { awaitedChunks, carriedBy, checkCommit, commit, type CommitRequest, givenBy, MAX_EXTENTS } from "./content";
-import type { VolumeObject } from "./object";
-import { push, toMessage } from "./push";
-import { Refusal } from "./refusal";
-import { withinSize } from "./usage";
+import { MAX_EXTENTS } from "./content";
 
 /**
  * How long the object holds a Commit for its chunks before refusing it
@@ -25,192 +13,135 @@ export const COMMIT_HOLD_MS = 60_000;
  */
 export const MAX_HELD_EXTENTS = MAX_EXTENTS;
 
-/** A Commit held until the chunks it names are recorded (ADR 0021). */
-export interface HeldCommit {
-  readonly ws: WebSocket;
-  /** The call's ID, for its Reply. */
-  readonly id: bigint;
+/**
+ * How a held Commit left the queue: every chunk it waited for is recorded,
+ * or it was held for {@link HeldQueue.holdMs} and is still `lacking` that
+ * many, or its Session ended or lost its connection.
+ */
+export type Left = { readonly kind: "ready" } | { readonly kind: "expired"; readonly lacking: number } | { readonly kind: "dropped" };
+
+/** What {@link HeldQueue.hold} is asked to hold. */
+export interface ToHold {
   readonly session: string;
-  readonly request: CommitRequest;
-  /** What it counts towards {@link MAX_HELD_EXTENTS}: the extents and splices it carries, or the chunks it waits for if they're more. */
-  readonly charge: number;
-  /** The chunks it still waits for, as lowercase hex. */
+  /** The chunks it waits for, as lowercase hex. The queue takes the set over, and removes each as it's recorded. */
   readonly waiting: Set<string>;
+  /** How many extents and splices it carries. */
+  readonly carries: number;
+  /** Called once, as it leaves the queue, which by then no longer counts it. */
+  readonly left: (how: Left) => void;
+}
+
+/** A Commit in the queue. */
+interface Held extends ToHold {
+  /** What it counts towards {@link HeldQueue.maxExtents}: what it carries, or the chunks it waits for if they're more. */
+  readonly charge: number;
   readonly timer: ReturnType<typeof setTimeout>;
-  /**
-   * Settles the webSocketMessage call that holds it, with the code the
-   * Commit was refused with, if it was, for that call's span: another call
-   * lands or refuses it.
-   */
-  readonly settle: (refused: Code | null) => void;
 }
 
 /**
- * Holds the Commit `request` until its chunks are recorded, unless it
- * names none the Volume lacks, it names one the Volume lacks that isn't
- * among the chunks uploaded alongside it ({@link awaitedChunks}), or
- * holding it would pass {@link VolumeObject.maxHeldExtents}. Either way
- * it's first checked as far as nothing the Volume does can change.
- *
- * @returns a promise that settles once the Commit has been answered or
- * dropped, or `null` if it isn't held, so it's to be answered at once.
- * @throws {@link Refusal} if the Commit is malformed.
+ * The Commits held until the chunks they name are recorded (ADR 0021). It
+ * knows only which chunks each waits for, and tells it how it left: what a
+ * Commit then does is up to commit.ts. Nothing here awaits, so a Commit
+ * lands in the same step as its last chunk is recorded.
  */
-export function hold(object: VolumeObject, ws: WebSocket, id: bigint, request: CommitRequest): Promise<void> | null {
-  checkCommit(request);
-  const waiting = awaitedChunks(object.ctx.storage.sql, request);
-  // A whole list names every chunk it waits for, but a delta can wait for
-  // lost chunks its base holds, which it doesn't carry.
-  const charge = Math.max(carriedBy(request), waiting.size);
-  if (waiting.size === 0 || object.heldExtents + charge > object.maxHeldExtents) {
-    return null;
-  }
-  // Set now, not when the wait ends: the call's span lasts as long as it does.
-  annotate({ chunks: waiting.size });
-  const settled = new Promise<Code | null>((settle) => {
-    const held: HeldCommit = {
-      ws,
-      id,
-      session: request.session,
-      request,
-      waiting,
+export class HeldQueue {
+  /** In the order they arrived. */
+  private readonly held = new Set<Held>();
+
+  /**
+   * Those waiting for each chunk (lowercase hex), in the order they
+   * arrived, so an upload visits only those waiting for it.
+   */
+  private readonly waiters = new Map<string, Held[]>();
+
+  /** Their {@link Held.charge}s between them. */
+  private extents = 0;
+
+  /** How long a Commit is held: {@link COMMIT_HOLD_MS}. Tests shorten it. */
+  holdMs = COMMIT_HOLD_MS;
+
+  /** The most extents held at once: {@link MAX_HELD_EXTENTS}. Tests lower it. */
+  maxExtents = MAX_HELD_EXTENTS;
+
+  /**
+   * Holds a Commit until its chunks are recorded.
+   *
+   * @returns whether it's held: `false` if it waits for no chunk, or holding
+   * it would pass {@link maxExtents}.
+   */
+  hold(commit: ToHold): boolean {
+    const { waiting, carries } = commit;
+    // A whole list names every chunk it waits for, but a delta can wait for
+    // lost chunks its base holds, which it doesn't carry.
+    const charge = Math.max(carries, waiting.size);
+    if (waiting.size === 0 || this.extents + charge > this.maxExtents) {
+      return false;
+    }
+    const held: Held = {
+      ...commit,
       charge,
-      settle,
       timer: setTimeout(() => {
-        expire(object, held);
-      }, object.holdMs),
+        this.remove(held);
+        held.left({ kind: "expired", lacking: waiting.size });
+      }, this.holdMs),
     };
-    object.held.add(held);
-    object.heldExtents += charge;
+    this.held.add(held);
+    this.extents += charge;
     for (const hash of waiting) {
-      const list = object.waiters.get(hash);
+      const list = this.waiters.get(hash);
       if (list === undefined) {
-        object.waiters.set(hash, [held]);
+        this.waiters.set(hash, [held]);
       } else {
         list.push(held);
       }
     }
-  });
-  return settled.then((refused) => {
-    if (refused !== null) {
-      annotate({ refusal: refused });
-    }
-  });
-}
-
-/**
- * Lands each held Commit that was waiting only for the chunk `hash`, in
- * the order they arrived.
- */
-export function recorded(object: VolumeObject, hash: string): void {
-  const list = object.waiters.get(hash);
-  if (list === undefined) {
-    return;
+    return true;
   }
-  object.waiters.delete(hash);
-  for (const held of list) {
-    held.waiting.delete(hash);
-    if (held.waiting.size === 0) {
-      land(object, held);
+
+  /**
+   * Lets each Commit go that was waiting only for the chunk `hash`, in the
+   * order they arrived, each before the next.
+   */
+  recorded(hash: string): void {
+    const list = this.waiters.get(hash);
+    if (list === undefined) {
+      return;
+    }
+    this.waiters.delete(hash);
+    for (const held of list) {
+      held.waiting.delete(hash);
+      // One before it can have ended this one's Session as it landed.
+      if (held.waiting.size === 0 && this.held.has(held)) {
+        this.remove(held);
+        held.left({ kind: "ready" });
+      }
     }
   }
-}
 
-/**
- * Runs a held Commit whose chunks are all recorded, exactly as an unheld
- * one, answers it, and pushes its change to the other Sessions.
- */
-function land(object: VolumeObject, held: HeldCommit): void {
-  unhold(object, held);
-  let refused: Code | null = null;
-  try {
-    refused = landUnheld(object, held);
-  } finally {
-    held.settle(refused);
-  }
-}
-
-/** {@link land}, once `held` is no longer held. Returns the code the Commit was refused with, or `null`. */
-function landUnheld(object: VolumeObject, held: HeldCommit): Code | null {
-  // A Commit held past its Session's token lands no more than a new call would.
-  const attachment = readAttachment(held.ws);
-  if (attachment !== null && expired(attachment)) {
-    if (attachment.renews) {
-      sendReply(held.ws, refusal(held.id, Code.SIGN_IN_EXPIRED, SIGN_IN_EXPIRED_DETAIL));
-      return Code.SIGN_IN_EXPIRED;
-    }
-    shut(object, held.ws, attachment, EXPIRED_CLOSE, "the sign-in's token expired: reconnect with a renewed one");
-    return null;
-  }
-  // Nor does one whose Principal has been made a Viewer meanwhile.
-  const role = attachment === null ? null : object.roleNow(attachment);
-  if (role !== "editor") {
-    sendReply(held.ws, refusal(held.id, Code.ACCESS_DENIED, editorOnly(role)));
-    return Code.ACCESS_DENIED;
-  }
-  const { sql } = object.ctx.storage;
-  const since = lastSeq(sql);
-  let reply: Reply;
-  let refused: Code | null = null;
-  try {
-    const entry = object.ctx.storage.transactionSync(() => withinSize(sql, attachment?.size ?? null, () => commit(sql, held.request, nowNs())));
-    object.gcMark?.note(givenBy(held.request));
-    reply = create(ReplySchema, { id: held.id, result: { case: "commit", value: toMessage(entry) } });
-  } catch (err) {
-    if (!(err instanceof Refusal)) {
-      // There's no code for the object's own failure. Closing the
-      // WebSocket ends the Session, and the client commits again.
-      console.error({ message: "landing a held Commit", error: err instanceof Error ? err.message : String(err) });
-      held.ws.close(1011, "the Commit failed");
-      return null;
-    }
-    refused = err.code;
-    reply = refusal(held.id, err.code, err.message);
-  }
-  sendReply(held.ws, reply);
-  push(object, since, held.session);
-  return refused;
-}
-
-/** Refuses a held Commit whose chunks haven't all arrived in time. */
-function expire(object: VolumeObject, held: HeldCommit): void {
-  unhold(object, held);
-  sendReply(
-    held.ws,
-    refusal(
-      held.id,
-      Code.MISSING_CHUNK,
-      `the Volume lacks ${String(held.waiting.size)} of the chunks after holding the Commit ${String(object.holdMs / 1000)} s for them`,
-    ),
-  );
-  held.settle(Code.MISSING_CHUNK);
-}
-
-/** Stops holding `held`. The caller settles the call that holds it. */
-function unhold(object: VolumeObject, held: HeldCommit): void {
-  if (!object.held.delete(held)) {
-    return;
-  }
-  clearTimeout(held.timer);
-  object.heldExtents -= held.charge;
-  for (const hash of held.waiting) {
-    const list = object.waiters.get(hash)?.filter((h) => h !== held) ?? [];
-    if (list.length === 0) {
-      object.waiters.delete(hash);
-    } else {
-      object.waiters.set(hash, list);
+  /**
+   * Drops Session `session`'s Commits, when it ends or its connection goes:
+   * their replies have nowhere to go, and the client commits again once it
+   * has reconnected.
+   */
+  drop(session: string): void {
+    for (const held of [...this.held].filter((h) => h.session === session)) {
+      this.remove(held);
+      held.left({ kind: "dropped" });
     }
   }
-}
 
-/**
- * Un-holds Session `session`'s held Commits (ADR 0021), when it ends or
- * its connection goes: their replies have nowhere to go, and the client
- * commits again once it has reconnected.
- */
-export function unholdSession(object: VolumeObject, session: string): void {
-  for (const held of [...object.held].filter((h) => h.session === session)) {
-    unhold(object, held);
-    held.settle(null);
+  /** Stops holding `held`. */
+  private remove(held: Held): void {
+    this.held.delete(held);
+    clearTimeout(held.timer);
+    this.extents -= held.charge;
+    for (const hash of held.waiting) {
+      const list = this.waiters.get(hash)?.filter((h) => h !== held) ?? [];
+      if (list.length === 0) {
+        this.waiters.delete(hash);
+      } else {
+        this.waiters.set(hash, list);
+      }
+    }
   }
 }
