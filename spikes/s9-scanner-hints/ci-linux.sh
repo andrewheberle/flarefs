@@ -9,7 +9,7 @@
 set -euo pipefail
 bin=$1
 
-export DEBIAN_FRONTEND=noninteractive
+export DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 LC_ALL=C.UTF-8
 apt-get update -qq
 apt-get install -qq -y --no-install-recommends baloo6 dbus dbus-user-session fuse3 plocate procps >/dev/null
 echo "## Linux"
@@ -45,12 +45,16 @@ baloo() {
 	exe=$(dpkg -L baloo6 | grep '/baloo_file$')
 	runuser -u "$user" -- env HOME="$home" XDG_CONFIG_HOME="$home/.config" QT_QPA_PLATFORM=offscreen \
 		dbus-run-session -- bash -c '
-			"$1" >/dev/null 2>&1 &
+			QT_LOGGING_RULES="kf.baloo*=true" "$1" >"$HOME/baloo.log" 2>&1 &
 			for _ in $(seq 45); do sleep 2; baloosearch6 s9local 2>/dev/null | grep -q local.txt && break; done
 			sleep 25
 			echo "- finds the local control file: $(baloosearch6 s9local | grep -c local.txt)"
 			echo "- finds a file on the mount by its content: $(baloosearch6 s9word01 | grep -c FlareFS)"
+			balooctl6 status >"$HOME/baloo-status.log" 2>&1
+			balooctl6 config list includeFolders >>"$HOME/baloo-status.log" 2>&1
 			kill %1' _ "$exe"
+	cp "$home/baloo.log" "${OUT:-/tmp}/baloo-$user.log"
+	cp "$home/baloo-status.log" "${OUT:-/tmp}/baloo-status-$user.log"
 	echo
 }
 
