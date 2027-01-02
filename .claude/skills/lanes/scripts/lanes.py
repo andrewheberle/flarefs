@@ -38,9 +38,15 @@ SKILL = HERE.parent / "SKILL.md"  # what a loop follows, from the copy its sessi
 # Labels that carry state GitHub doesn't have. docs/agents/triage-labels.md describes them.
 NEXT, GRILL, MERGE, DECIDE, REVIEW = "next", "ready-to-grill", "ready-to-merge", "needs-decision", "review-ready"
 NOTE = "lanes-note"  # in the private repo, on an issue that's a note between sessions and not a finding
+FIXES = "fixes-only"  # on the release pull request, while features wait for the release
+RELEASE = "release-please--branches--main"  # the branch of the pull request that release-please keeps open
+WHY_HELD = "a release is taking only fixes"
 
 # Stages of a PR that keep a builder busy. In the others it waits for CI, CodeRabbit or the user.
 ACTIVE = {"building", "fix", "loop", "update"}
+
+# Stages of a PR whose build and checks are finished. A feature waits there for a release that takes only fixes.
+FINISHED = {"queue", "unqueued", "stacked", "update", "merge"}
 
 # The account's limits a PC watches, by the kind of row /usage gives: a name, and the setting past which it starts
 # nothing new. Rows for one model are left out, as they could hold a PC back for a model it doesn't use.
@@ -350,10 +356,25 @@ def stage(pr):
     return "update" if pr["conflicts"] or overlap(pr["files"], pr["behind"]) else "merge"
 
 
+def fixes_only(prs):
+    """Whether the next release takes only fixes, by the label on release-please's open pull request."""
+    return any(p["bot"] and p["branch"] == RELEASE and FIXES in p["labels"] for p in prs)
+
+
+def feature(pr):
+    """Whether merging a PR would make the release more than a fix: a feature, or a breaking change of any type."""
+    return bool(re.match(r"feat(\([^()]*\))?:|\w+(\([^()]*\))?!:", pr["title"]))
+
+
+def may_start(issue):
+    """Whether an issue with a Touches list may start while a release takes only fixes."""
+    return bool(issue["labels"] & {NEXT, "bug"}) or not any(shipped(path) for path in issue["touches"])
+
+
 def rank(issue, issues, family=()):
-    """Sort key: 'next' first, then what unblocks most issues that are ready to build, then bugs, then the oldest."""
+    """Sort key: 'next' first, then bugs, then what unblocks most issues that are ready to build, then the oldest."""
     unblocks = sum(issue["number"] in other["blockers"] and "ready-for-agent" in other["labels"] for n, other in issues.items() if n not in family)
-    return (NEXT not in issue["labels"], -unblocks, "bug" not in issue["labels"], issue["number"])
+    return (NEXT not in issue["labels"], "bug" not in issue["labels"], -unblocks, issue["number"])
 
 
 def clock(time, now):
@@ -408,6 +429,11 @@ def plan(snap, cfg, now, here=(), preparing=(), unpushed=None, usage=None):
     people = [p for p in prs if not p["bot"]]
     for p in prs:
         p["stage"] = stage(p)
+    only_fixes = fixes_only(prs)
+    later = [p for p in people if only_fixes and feature(p)]
+    for p in later:
+        if p["stage"] in FINISHED:
+            p["stage"] = "release"
     by_issue = {n: p for p in people for n in p["issues"]}
     mine = {n: by_issue.get(n) for n in here if n in snap["claims"]}
     out = {"do": [], "held": [], "queue": [], "yours": [], "underway": [], "notes": []}
@@ -432,6 +458,7 @@ def plan(snap, cfg, now, here=(), preparing=(), unpushed=None, usage=None):
     out["underway"] = [{**ref(p), "stage": p["stage"], "issues": sorted(p["issues"]), "by_hand": not managed(p)} for p in people if p not in waiting]
 
     # New issues
+    counted = sum(p not in later for p in waiting)  # a feature that has to wait holds back no fix
     taken = {f"#{p['number']}": p["files"] | set().union(*((issues[n]["touches"] or set()) for n in p["issues"] if n in issues and p["draft"])) for p in people}
     taken.update({f"#{n}": issues[n]["touches"] or set() for n in snap["claims"] if n not in by_issue and n in issues})
     taken.update({f"unpushed {branch}": files for branch, files in (unpushed or {}).items()})
@@ -451,12 +478,14 @@ def plan(snap, cfg, now, here=(), preparing=(), unpushed=None, usage=None):
             why = "blocked by " + ", ".join(f"#{b}" for b in sorted(i["blockers"]))
         elif i["touches"] is None:
             why = "its brief has no Touches list"
+        elif only_fixes and not may_start(i):
+            why = WHY_HELD
         else:
             hits = {k: h for k, files in taken.items() if (h := overlap(i["touches"], files))}
             if hits:
                 why = "overlaps " + "; ".join(f"{k} on {', '.join(h[:2])}{' and more' if len(h) > 2 else ''}" for k, h in hits.items())
-            elif len(waiting) >= cfg["max_waiting"]:
-                why = f"{len(waiting)} PRs are waiting on you"
+            elif counted >= cfg["max_waiting"]:
+                why = f"{counted} PRs are waiting on you"
             elif free <= 0:
                 why = "no builder is free" if cfg["builders"] else "this PC is set to start nothing new"
         if why:
@@ -471,7 +500,7 @@ def plan(snap, cfg, now, here=(), preparing=(), unpushed=None, usage=None):
 
     # Reviews
     def best(p):
-        return min((rank(issues[n], issues) for n in p["issues"] if n in issues), default=(True, 0, True, p["number"]))
+        return min((rank(issues[n], issues) for n in p["issues"] if n in issues), default=(True, True, 0, p["number"]))
     queue = sorted((p for p in people if p["stage"] == "queue"), key=best)
     slot = max((t for t in (snap["used"] and snap["used"] + REVIEW_EVERY, snap["due"]) if t), default=now)
     out["queue"], out["slot"] = [ref(p) for p in queue], max(slot, now)
@@ -747,7 +776,8 @@ def show(p, cfg, now):
     section("Reviews:", [f"next slot: {'free now' if wait <= 0 else f'in {wait} min, at ' + p['slot'].astimezone().strftime('%H:%M %Z')}",
                          *(f"queued: PR #{q['pr']} {q['title']}" for q in p["queue"])])
     said = {"building": "being built", "checks": "waiting for CI", "fix": "checks failing", "queue": "queued for review", "unqueued": "not queued for review",
-            "reviewing": "CodeRabbit is reviewing", "loop": "working through its review", "update": "needs main merged in", "stacked": "ready, once the PR it's stacked on has merged"}
+            "reviewing": "CodeRabbit is reviewing", "loop": "working through its review", "update": "needs main merged in", "stacked": "ready, once the PR it's stacked on has merged",
+            "release": f"waiting, as {WHY_HELD}"}
     section("Under way:", [f"PR #{u['pr']} {u['title']}: {said[u['stage']]}{' (by hand)' if u['by_hand'] else ''}" for u in p["underway"]])
     section("Held back:", [f"#{h['issue']} {h['title']}: {h['why']}" for h in p["held"]])
     section("Triage:", [f"{p['to_prepare']} still to prepare, counting a parent and its sub-issues as one"] if p["to_prepare"] else [])

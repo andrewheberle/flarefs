@@ -14,6 +14,7 @@ const STEPS = ["Build", "Checks", "Queue", "Review", "Merge"];
 const STAGE = {
   building: [0, "Being built"], checks: [1, "Waiting for CI"], fix: [1, "Checks failing", true],
   queue: [2, "Queued for CodeRabbit"], unqueued: [2, "Not queued for review"],
+  release: [2, "Waiting, as a release is taking only fixes"],
   reviewing: [3, "CodeRabbit is reviewing"], loop: [3, "Working through its review"],
   update: [4, "Taking in main"], stacked: [4, "Waits for the PR it's stacked on"],
 };

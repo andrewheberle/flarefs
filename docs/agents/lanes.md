@@ -15,7 +15,17 @@ GitHub holds all the state, so any session or PC can stop and another can carry 
 7. The builder works through the review with `coderabbit-loop`, then labels the PR `ready-to-merge` or `needs-decision`.
 8. The user merges. Open PRs that changed the same files take in `main` and run CI again.
 
-Issues go in this order: labelled `next`, then those blocking the most issues that are otherwise ready, then bugs, then the oldest. Nothing new starts while 5 PRs wait on the user, and triage stays at most 5 issues ahead of them.
+Issues go in this order: labelled `next`, then bugs, then those blocking the most issues that are otherwise ready, then the oldest. The review queue and triage follow the same order. Nothing new starts while 5 PRs wait on the user, and triage stays at most 5 issues ahead of them.
+
+### A release that takes only fixes
+
+To hold features back until a release is out, add the label `fixes-only` to release-please's open pull request, `chore(release): vX.Y.Z`. Every PC follows it from its next round:
+
+- **Only these issues start:** ones labelled `next`, bugs, and ones whose **Touches** list has only tests, docs, CI or tooling. Everything else waits, performance work included. Label an issue `next` to let it start, which also puts it at the front. A builder with nothing else to do waits too.
+- **A feature already being built gets finished,** its checks included, as does a review that CodeRabbit has already given. Then its PR waits: no review is asked for, `main` isn't taken in, and it doesn't count towards the 5 that wait on the user. A PR counts as a feature if its title starts with `feat` or marks a breaking change (`!`). Its files still hold back other issues.
+- **Triage goes on,** and a feature's PR that's labelled `needs-decision` still shows as waiting for an answer.
+
+The plan and the board give the reason as "a release is taking only fixes". It ends when the label is removed or the release merges, so add it again for the next release that needs it. It does nothing on any other PR, and there's no release PR to label until something releasable has merged since the last release.
 
 ### Trial: CodeRabbit's CLI
 
@@ -47,6 +57,7 @@ Besides the triage labels (`triage-labels.md`):
 | `review-ready` | PR | CodeRabbit may review it | the lead, or the user for a PR made by hand |
 | `ready-to-merge` | PR | Its review loop has ended with nothing left | builder |
 | `needs-decision` | PR | Waits for an answer to the comment that asks | builder |
+| `fixes-only` | release-please's PR | Features wait until it merges or the label is removed (**A release that takes only fixes**) | the user |
 
 Only the lead's session may suggest `next`, or a change to an existing issue's labels, so that you're asked in one place. A session on another PC that thinks an issue is urgent writes a shared note for the lead instead (**Shared notes**).
 
