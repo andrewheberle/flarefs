@@ -1,4 +1,4 @@
-import { create as message, toBinary } from "@bufbuild/protobuf";
+import { create as createMessage, toBinary } from "@bufbuild/protobuf";
 import { env } from "cloudflare:workers";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -391,9 +391,9 @@ describe("renewing a Session's sign-in (ADR 0041)", () => {
   });
 });
 
-/** The Open that creates a file named `name`, for writing, sharing reads only. */
-function creating(name: string): Call {
-  return { case: "open", value: { path: [name], disposition: Disposition.CREATE, access: { read: true, write: true }, share: { read: true } } };
+/** The Open that creates a file named `name`, or as `disposition` says, for writing, sharing reads only. */
+function opening(name: string, disposition = Disposition.CREATE): Call {
+  return { case: "open", value: { path: [name], disposition, access: { read: true, write: true }, share: { read: true } } };
 }
 
 /** Undoes {@link holdRenews}. */
@@ -405,6 +405,7 @@ let restoreKv = (): void => undefined;
  */
 function holdRenews(fails: boolean): () => void {
   let held = true;
+  // KV's get has an overload for each type, which a stand-in for them all can't match without the casts.
   const get = env.OAUTH_KV.get.bind(env.OAUTH_KV) as (...args: unknown[]) => Promise<unknown>;
   const waits = async (...args: unknown[]): Promise<unknown> => {
     while (held) {
@@ -415,7 +416,6 @@ function holdRenews(fails: boolean): () => void {
     }
     return get(...args);
   };
-  // KV's get has an overload for each type, which a stand-in for them all can't match.
   const spy = vi.spyOn(env.OAUTH_KV, "get").mockImplementation(waits as unknown as typeof env.OAUTH_KV.get);
   restoreKv = (): void => {
     held = false;
@@ -454,6 +454,11 @@ function socketOf(sockets: WebSocket[], device: string): WebSocket {
   return found;
 }
 
+/** Gives `object` the message that makes `call`, as the runtime does when it arrives on `ws`. */
+function deliver(object: VolumeObject, ws: WebSocket, call: Call): Promise<void> {
+  return object.webSocketMessage(ws, toBinary(ClientMessageSchema, createMessage(ClientMessageSchema, { id: 9n, call })).slice().buffer);
+}
+
 describe("a call whose WebSocket has closed (#1061)", () => {
   afterEach(() => {
     // Only this one, as the identity provider's stand-in is a mock too.
@@ -468,7 +473,7 @@ describe("a call whose WebSocket has closed (#1061)", () => {
     const name = `unchecked-${device}`;
     const release = holdRenews(true);
     void a.call({ case: "renew", value: { credential: tokens.access_token } });
-    void a.call(creating(name));
+    void a.call(opening(name));
     await renewsInProgress(true);
     release();
     expect(await a.closed).toBe(1011);
@@ -488,11 +493,11 @@ describe("a call whose WebSocket has closed (#1061)", () => {
     const a = await mount(tokens, device);
     const b = await other();
     const name = `left-${device}`;
-    const made = await b.call(creating(name));
+    const made = await b.call(opening(name));
     expect(made.result.case === "open" && codeOf(await b.call({ case: "release", value: { handle: made.result.value.handle } }))).toBe("ok");
     const release = holdRenews(fails);
     void a.call({ case: "renew", value: { credential: tokens.access_token } });
-    void a.call({ case: "open", value: { path: [name], disposition: Disposition.OPEN, access: { read: true, write: true }, share: { read: true } } });
+    void a.call(opening(name, Disposition.OPEN));
     await renewsInProgress(true);
     if (how === "closes") {
       a.close();
@@ -505,10 +510,7 @@ describe("a call whose WebSocket has closed (#1061)", () => {
     });
     release();
     await renewsInProgress(false);
-    const opened = await b.call({
-      case: "open",
-      value: { path: [name], disposition: Disposition.OPEN, access: { read: true, write: true }, share: { read: true } },
-    });
+    const opened = await b.call(opening(name, Disposition.OPEN));
     expect(codeOf(opened)).toBe("ok");
     expect(await ownerless()).toBe(0);
     b.close();
@@ -523,8 +525,8 @@ describe("a call whose WebSocket has closed (#1061)", () => {
     await runInDurableObject(dev(), async (object, state) => {
       const ws = socketOf(state.getWebSockets(), device);
       ws.close(1011, "the server couldn't check the sign-in; try again");
-      // The runtime still delivers what was on its way, which a test's client can't send once it's told of the close.
-      await object.webSocketMessage(ws, toBinary(ClientMessageSchema, message(ClientMessageSchema, { id: 9n, call: creating(name) })).slice().buffer);
+      // workerd still delivers what was on its way, as a raw socket to `wrangler dev` showed. A test's client can't send once it's told of the close.
+      await deliver(object, ws, opening(name));
     });
     expect(codeOf(await b.call({ case: "lookup", value: { path: [name] } }))).toBe(Code.NOT_FOUND);
     a.close();
@@ -542,7 +544,7 @@ describe("a call whose WebSocket has closed (#1061)", () => {
       ws.send = (): void => {
         throw new TypeError("Can't call WebSocket send() after close().");
       };
-      await object.webSocketMessage(ws, toBinary(ClientMessageSchema, message(ClientMessageSchema, { id: 9n, call: creating(name) })).slice().buffer);
+      await deliver(object, ws, opening(name));
     });
     const saved = await b.call({ case: "lookup", value: { path: [name] } });
     const id = saved.result.case === "lookup" ? saved.result.value.entry?.id : undefined;

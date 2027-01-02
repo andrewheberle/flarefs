@@ -234,16 +234,16 @@ export class VolumeObject extends DurableObject<Env> {
       }
     }
     const since = lastSeq(ctx.storage.sql);
-    const ownerless = ctx.storage.transactionSync(() => {
+    const released = ctx.storage.transactionSync(() => {
       graceSessionsExcept(ctx.storage.sql, live, Date.now() + this.graceMs, nowNs());
       return releaseOwnerless(ctx.storage.sql, nowNs());
     });
-    for (const file of ownerless) {
+    // Handles going can remove files that were waiting for them.
+    push(this, since, null);
+    for (const file of released) {
       // A fault of the object's own, which releasing it hides from people (#1061).
       console.warn({ message: "released a Handle whose Session no longer exists", volume: ctx.id.name, file });
     }
-    // Their Handles going can remove files that were waiting for them.
-    push(this, since, null);
     const graceEnd = nextGraceEnd(ctx.storage.sql);
     if (graceEnd !== null) {
       void ctx.blockConcurrencyWhile(() => this.background.graceStarted(graceEnd));
