@@ -782,6 +782,57 @@ Register-ScheduledTask -TaskName 'FlareFS backup builds' -Action $action -Trigge
 
 The Windows client uses WinFsp. WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos, https://github.com/winfsp/winfsp
 
+## Limits
+
+### Fixed limits
+
+None of these can be changed in the config.
+
+| What | Limit |
+|---|---|
+| A file's or folder's name | 255 characters |
+| A path | 32,767 characters from the **Volume**'s root, with one for each name's separator |
+| A file | 400,000 chunks: about 100 GiB for most content |
+| A download from the web app | about 65 GiB, an estimate |
+
+- **Names and paths** are counted in UTF-16 code units, as Windows does, so an emoji usually counts as two or more.
+- **The largest file depends on how its content cuts into chunks.** They average 256 KiB, and each is from 64 KiB to 1 MiB, except that a file's last can be smaller. So a file of up to 24 GiB always fits, and one over 390.625 GiB never does. [using.md](using.md#files-too-large-for-a-volume) says what users see when a file is too large.
+- **A larger web download may stop partway** ([#1020](https://github.com/andrewheberle/flarefs/issues/1020)), and a file with smaller chunks stops sooner. Copy it from a mount instead. Without the `limits` line in the Worker's config, a download stops at about 2.4 GiB ("To v0.11.1" in [Upgrading from older versions](#upgrading-from-older-versions)).
+
+Other limits are described with what they apply to:
+
+- how long earlier versions and deleted files are kept: [using.md](using.md#history-and-restoring-files)
+- what an agent can read in one call: [using.md](using.md#agents-the-mcp-server)
+- a **Service account**'s keys, and how long they last: [Service accounts](#service-accounts)
+- a **Volume size**, which you can set: [deploying.md](deploying.md#6-write-the-config)
+
+### How much a Volume holds
+
+File content is in R2, which has no limit that matters here. But each **Volume**'s names, lists of chunks and history are in the database of one Durable Object, and Cloudflare limits that to [10 GB](https://developers.cloudflare.com/durable-objects/platform/limits/). So what fits depends on how many files and chunks there are, and on how much history.
+
+These totals are estimates, for a database of 9 GB, which leaves some room below the limit:
+
+| Kind of **Volume** | Roughly holds |
+|---|---|
+| Mostly small files, of one chunk each | 24 million files with no history, or 13 million with one earlier version of each |
+| A mix of about 550 KB a file, like the office in the README's [cost model](../README.md#estimated-running-cost) | 7 to 9 TiB, in 14 to 18 million files |
+| Mostly very large files | 21 TiB, and less as their content is replaced |
+
+They're worked out from these sizes, which were measured on a local **Volume** in January 2027, with names of about 23 characters. A deployed one should store the same rows, but wasn't measured.
+
+| What | Bytes in the database |
+|---|---|
+| A file, besides its chunks | about 270 |
+| A chunk, with its place in the file's list | about 100 |
+| So a file of one chunk | about 370 |
+| An earlier version of a small file, with one new chunk | about 310 |
+| An earlier version of a file of 100,000 chunks, with one chunk changed | about 90,000 |
+| A change, in the log that's kept for 30 days | about 55 |
+
+Longer names, more history and many changes each leave less room.
+
+**Nothing warns you yet as a database fills,** or stops it short of the limit ([#1067](https://github.com/andrewheberle/flarefs/issues/1067)). At the limit, files can't be saved or deleted, as both add rows. Deleting files earlier doesn't help at once either, as their history is kept for 30 days. So split files over several **Volumes** well before one gets near these totals.
+
 ## Which versions work together
 
 **Upgrade the server first, then the clients.** They don't have to change at the same moment, and a client that goes first still works, without whatever the server doesn't have yet.

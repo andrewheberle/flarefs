@@ -355,7 +355,7 @@ Dotfiles, files and folders whose names start with `.`, show as hidden on Window
 
 ## When the Volume is full
 
-An operator can give a **Volume** a size (ADR 0037). It counts the bytes of the files on the **Volume** now, not their history. `df` on Linux and Explorer on Windows show it as the disk's size, with what's left free less this machine's unsaved changes. A **Volume** without a size shows as 1 PiB.
+An operator can give a **Volume** a size (ADR 0037). It counts the bytes of the files on the **Volume** now, not their history. `df` on Linux and Explorer on Windows show it as the disk's size, with what's left free less this machine's unsaved changes. A **Volume** without a size shows as 1 PiB, but can't hold that much: [operating.md](operating.md#how-much-a-volume-holds) has estimates of what fits.
 
 - **A write that would pass the size** fails at once as a full disk: ENOSPC on Linux, `STATUS_DISK_FULL` on Windows, which applications report as not enough disk space. Nothing is lost: what was written before it stays.
 - **Deleting, truncating and overwriting with less** always work, even on a **Volume** over its size, so you can free space. The figures update when the server says so, within a moment.
@@ -363,7 +363,7 @@ An operator can give a **Volume** a size (ADR 0037). It counts the bytes of the 
 
 ## Files too large for a Volume
 
-A file is stored in chunks, and can have at most 400,000. That's about 100 GiB at the usual 256 KiB a chunk, but it depends on the content: a file of up to 24 GiB always fits, and one over 390.625 GiB never does.
+A file is stored in chunks, and can have at most 400,000. That's about 100 GiB at the usual 256 KiB a chunk, but it depends on the content: a file of up to 24 GiB always fits, and one over 390.625 GiB never does. [operating.md](operating.md#limits) has FlareFS's other limits, such as the longest name.
 
 - **Copying a file that's too large** to a mount fails partway, at the write that passes the limit, or at once if it's over 390.625 GiB. Programs see it as a file too large: `EFBIG` ("File too large") on Linux, and `STATUS_FILE_TOO_LARGE` on Windows. What was written before that stays, so delete the part copied.
 - **A file that grows too large in another way**, as when it's opened again and added to, or changed in the middle as a disk image is, is mostly checked only when it's saved. The save fails with the same error, nothing is uploaded, and the log says the file has too many chunks. Windows can't report an error when a program closes a file, so a program that doesn't flush it isn't told: check the log. The **Volume** keeps the last version that was saved.
