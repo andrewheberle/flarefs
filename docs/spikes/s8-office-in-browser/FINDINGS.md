@@ -6,7 +6,7 @@ Spike S8 (#602) asked whether Word and Excel files can be edited in the browser,
 
 That rests on comparing each file's contents before and after, and on the maintainer's checks in desktop Office on Windows, in a desktop browser and on a phone (stage 3). **No real tablet was tried.** The brief's limit of 15 seconds to open a 1 MB document was set for a tablet, and was only met on a phone, where a file opened in well under 15 seconds. Route B (WOPI) doesn't need a spike of its own.
 
-The spike's code was removed once it had served its purpose; it's in git history up to commit 7877645, under `spikes/s8-office-in-browser/`, with a README that says how to run it. The files named below, such as `pins.json`, are there. Its raw results are the tables here. ADR 0054 has what was decided from them.
+The spike's code was removed once it had served its purpose; it's in git history up to commit 7877645, under `spikes/s8-office-in-browser/`, with a README that says how to run it. The files named below, such as `pins.json`, are there. The CI runs it mentions went with the code. Its raw results are the tables here. ADR 0054 has what was decided from them.
 
 **Corrected since, in triage (#800 and #833):** more kinds of files lose something than the spike found, and the editor's policy doesn't stop WebRTC. See **Found in triage**, and the note under **Content Security Policy and origins**.
 
