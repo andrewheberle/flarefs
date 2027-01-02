@@ -242,8 +242,8 @@ func TestKeepSignedInWithAKey(t *testing.T) {
 }
 
 // TestKeepSignedInWhileDown checks that with the connection down, calls wait
-// for no more than one try to reconnect until the sign-in lapses, and then as
-// long as a call to the server would. Without a limit it never lapses.
+// for no more than one try to reconnect, before the sign-in lapses and once it
+// has. Without a limit it never lapses.
 func TestKeepSignedInWhileDown(t *testing.T) {
 	for _, limit := range []time.Duration{0, 24 * time.Hour} {
 		t.Run(limit.String(), func(t *testing.T) {
@@ -257,8 +257,11 @@ func TestKeepSignedInWhileDown(t *testing.T) {
 					t.Errorf("a call after the drop took %v, lapsed %t; want neither", took, s.Lapsed())
 				}
 				time.Sleep(24 * time.Hour)
-				if took := keep(t, s); took != 0 || s.Lapsed() != (limit != 0) {
-					t.Errorf("a call a day later took %v, lapsed %t; want no wait, and lapsed %t", took, s.Lapsed(), limit != 0)
+				if took := keep(t, s); took > time.Second || limit == 0 && took != 0 || s.Lapsed() != (limit != 0) {
+					t.Errorf("a call a day later took %v, lapsed %t; want it to wait for no more than the next try, and lapsed %t", took, s.Lapsed(), limit != 0)
+				}
+				if took := keep(t, s); took != 0 {
+					t.Errorf("the call after took %v, want no wait", took)
 				}
 				f.setDialErr(nil)
 				time.Sleep(time.Second)
@@ -305,4 +308,68 @@ func TestKeepSignedInEndsWithItsContext(t *testing.T) {
 			t.Errorf("a call the server never answers took %v, want the reconnect timeout", took)
 		}
 	})
+}
+
+// TestKeepSignedInLongAfterTheDrop checks that the first call after the sign-in
+// lapsed, on a connection that was down for longer than a call waits, waits for
+// the next try to reconnect, which finds the server back.
+func TestKeepSignedInLongAfterTheDrop(t *testing.T) {
+	expiring(t, func(cfg *Config) { cfg.MinBackoff, cfg.MaxBackoff = 10*time.Second, 10*time.Second }, func(t *testing.T, s *Session, _ *settableTokens, f *fakeServer, _ *renewServer) {
+		conn := nextConn(t, f)
+		f.setDialErr(errors.New("network is unreachable"))
+		conn.drop()
+		time.Sleep(48 * time.Hour)
+		f.setDialErr(nil)
+		if took := keep(t, s); took > 10*time.Second || s.Lapsed() {
+			t.Errorf("took %v, lapsed %t; want it renewed by the next try", took, s.Lapsed())
+		}
+	})
+}
+
+// TestConnectionDropsBeforeItsLive checks that a connection that drops before
+// the Session's calls go to it, with the server then away, is one that's down:
+// calls wait for the next, and get through on it.
+func TestConnectionDropsBeforeItsLive(t *testing.T) {
+	for _, first := range []bool{true, false} {
+		name := "a reconnect's"
+		if first {
+			name = "the first"
+		}
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newFakeServer()
+				f.onCall = answerLookups
+				cfg := testConfig(f)
+				cfg.ReconnectTimeout = DefaultReconnectTimeout
+				away := func() {
+					f.setDialErr(errors.New("network is unreachable"))
+					(<-f.conns).drop()
+					time.AfterFunc(5*time.Second, func() { f.setDialErr(nil) })
+				}
+				times := 0
+				if first {
+					cfg.OnHello = func(Info) {
+						if times++; times == 1 {
+							away()
+						}
+					}
+				} else {
+					cfg.OnReconnect = func(bool) {
+						if times++; times == 1 {
+							away()
+							synctest.Wait() // for the connection to have failed
+						}
+					}
+				}
+				s := open(t, cfg)
+				if !first {
+					(<-f.conns).drop()
+					time.Sleep(time.Second)
+				}
+				if _, err := s.Call(t.Context(), lookup("a")); err != nil {
+					t.Errorf("a call = %v, want it to wait for the next connection", err)
+				}
+			})
+		})
+	}
 }

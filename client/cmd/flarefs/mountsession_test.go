@@ -840,7 +840,7 @@ func TestMountSignInExpires(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			limit := signInExpiredLimit
-			signInExpiredLimit = time.Second
+			signInExpiredLimit = 5 * time.Second
 			t.Cleanup(func() { signInExpiredLimit = limit })
 			m := newSignedInMount(t, time.Hour)
 			m.d.file, m.d.ttl = content, 500*time.Millisecond
@@ -896,7 +896,11 @@ func TestMountSignInExpires(t *testing.T) {
 					return nil
 				}
 				all("after the expiry, with the server away", nil)
-				time.Sleep(time.Second)
+				if tt.want != nil {
+					becomes(ctx, t, v, tt.want)
+				} else {
+					time.Sleep(5 * time.Second)
+				}
 				all("after the limit", tt.want)
 				m.d.ttl = time.Hour
 				m.refuse(nil)

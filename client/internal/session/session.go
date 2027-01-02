@@ -316,8 +316,9 @@ type Session struct {
 	up chan struct{}
 	// downSince is when the last connection dropped.
 	downSince time.Time
-	// reconnectFailed is closed once a try to reconnect after that has
-	// failed.
+	// reconnectTried is set once a try to reconnect after that has failed,
+	// and reconnectFailed is closed, and replaced, as the next one does.
+	reconnectTried  bool
 	reconnectFailed chan struct{}
 	// err ends the Session: ErrClosed, or a permanent failure.
 	err error
@@ -361,6 +362,8 @@ func Open(ctx context.Context, cfg Config) (*Session, error) {
 		up:     make(chan struct{}),
 		closed: make(chan struct{}),
 		done:   make(chan struct{}),
+
+		reconnectFailed: make(chan struct{}),
 	}
 	if s.log == nil {
 		s.log = slog.New(slog.DiscardHandler)
@@ -393,8 +396,7 @@ func Open(ctx context.Context, cfg Config) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.conn, s.info = conn, info
-	close(s.up)
+	s.goLive(conn, info)
 	if cfg.OnOpen != nil {
 		cfg.OnOpen(s)
 	}
@@ -891,6 +893,18 @@ func jitter(backoff time.Duration) time.Duration {
 	return backoff - time.Duration(rand.Int64N(int64(backoff)/5+1))
 }
 
+// goLive makes conn the live connection. If it has failed meanwhile, which
+// markDown ignored, it's down again at once.
+func (s *Session) goLive(conn *connection, info Info) {
+	s.mu.Lock()
+	s.conn, s.info = conn, info
+	close(s.up)
+	s.mu.Unlock()
+	if conn.err() != nil {
+		s.markDown(conn)
+	}
+}
+
 // markDown records that conn, if it's the live connection, has failed.
 func (s *Session) markDown(conn *connection) {
 	s.mu.Lock()
@@ -901,7 +915,7 @@ func (s *Session) markDown(conn *connection) {
 	s.conn = nil
 	s.up = make(chan struct{})
 	s.downSince = time.Now()
-	s.reconnectFailed = make(chan struct{})
+	s.reconnectTried = false
 }
 
 // supervise waits for each connection to drop and replaces it, until the
@@ -951,10 +965,7 @@ func (s *Session) supervise(conn *connection) {
 		if s.cfg.OnReconnect != nil {
 			s.cfg.OnReconnect(info.Resumed)
 		}
-		s.mu.Lock()
-		s.conn, s.info = next, info
-		close(s.up)
-		s.mu.Unlock()
+		s.goLive(next, info)
 		conn = next
 	}
 }
@@ -964,7 +975,7 @@ func (s *Session) supervise(conn *connection) {
 // last connection had, if it can (ADR 0040).
 func (s *Session) reconnect() (*connection, Info, error) {
 	s.mu.Lock()
-	prev, failed := s.info, s.reconnectFailed
+	prev := s.info
 	s.mu.Unlock()
 	backoff := s.cfg.MinBackoff
 	for attempt := 1; ; attempt++ {
@@ -993,9 +1004,11 @@ func (s *Session) reconnect() (*connection, Info, error) {
 		if Permanent(err) {
 			return nil, Info{}, err
 		}
-		if attempt == 1 {
-			close(failed)
-		}
+		s.mu.Lock()
+		s.reconnectTried = true
+		close(s.reconnectFailed)
+		s.reconnectFailed = make(chan struct{})
+		s.mu.Unlock()
 		s.log.Warn("reconnect failed", slog.Int("attempt", attempt), slog.Any("err", err))
 		select {
 		case <-time.After(jitter(backoff)):

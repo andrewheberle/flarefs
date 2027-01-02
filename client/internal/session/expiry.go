@@ -10,6 +10,7 @@ import (
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/logattr"
+	"github.com/andrewheberle/flarefs/client/internal/tracing"
 )
 
 const (
@@ -91,7 +92,7 @@ func (s *Session) Lapsed() bool {
 //
 // The only error is ctx's. Lapsed says whether the caches may still be used,
 // and OnEnd and the TokenSource whether the sign-in has ended.
-func (s *Session) KeepSignedIn(ctx context.Context) error {
+func (s *Session) KeepSignedIn(ctx context.Context) (err error) {
 	if s.cfg.Tokens == nil || !s.expired() {
 		return nil
 	}
@@ -107,9 +108,10 @@ func (s *Session) KeepSignedIn(ctx context.Context) error {
 	if done == nil {
 		done = make(chan struct{})
 		x.trying = done
+		tryCtx := context.WithoutCancel(ctx) // other calls may wait for it too
 		go func() {
 			defer close(done)
-			err := s.renewExpired(context.WithoutCancel(ctx), !recent && s.Lapsed())
+			err := s.renewExpired(tryCtx, !recent && s.Lapsed())
 			if err != nil && !recent && !errors.Is(err, errStillDown) && !errors.Is(err, ErrClosed) && !Permanent(err) {
 				s.log.Warn("can't renew the expired sign-in yet: will try again while the mount is used", logattr.Local("err", err))
 			}
@@ -122,6 +124,8 @@ func (s *Session) KeepSignedIn(ctx context.Context) error {
 		}()
 	}
 	x.mu.Unlock()
+	ctx, span := tracing.Start(ctx, "renew expired sign-in")
+	defer func() { tracing.End(span, &err) }()
 	timeout := time.NewTimer(s.cfg.ReconnectTimeout)
 	defer timeout.Stop()
 	select {
@@ -159,7 +163,7 @@ func (s *Session) renewExpired(ctx context.Context, patient bool) error {
 			return err
 		}
 		if conn == nil {
-			if !s.awaitReconnect(ctx) {
+			if !s.awaitReconnect(ctx, patient) {
 				return errStillDown
 			}
 			continue
@@ -183,21 +187,32 @@ func (s *Session) renewExpired(ctx context.Context, patient bool) error {
 // awaitReconnect waits for a connection that's down to come back, or for the
 // Session to end, which it reports. While the caches may still be used, it
 // gives up once one try to reconnect has failed, and otherwise when a call
-// would.
-func (s *Session) awaitReconnect(ctx context.Context) bool {
+// would. By then patient has it wait for one more try, as the connection may
+// have been down since before the machine slept.
+func (s *Session) awaitReconnect(ctx context.Context, patient bool) bool {
+	lapsed := s.Lapsed()
 	s.mu.Lock()
-	up, failed := s.up, s.reconnectFailed
-	timeout := time.NewTimer(time.Until(s.downSince.Add(s.cfg.ReconnectTimeout)))
+	up, failed, tried := s.up, s.reconnectFailed, s.reconnectTried
+	wait := time.Until(s.downSince.Add(s.cfg.ReconnectTimeout))
 	s.mu.Unlock()
-	defer timeout.Stop()
-	if s.Lapsed() {
+	var timeout <-chan time.Time
+	switch {
+	case lapsed && wait > 0:
 		failed = nil
+		timer := time.NewTimer(wait)
+		defer timer.Stop()
+		timeout = timer.C
+	case lapsed && !patient, !lapsed && tried:
+		failed = nil
+		now := make(chan time.Time)
+		close(now)
+		timeout = now
 	}
 	select {
 	case <-up:
 		return true
 	case <-failed:
-	case <-timeout.C:
+	case <-timeout:
 	case <-ctx.Done():
 	}
 	return false
@@ -215,15 +230,16 @@ func (s *Session) renewExpiredOn(ctx context.Context, conn *connection) error {
 	if err := s.renewAhead(ctx, conn); err != nil {
 		return err
 	}
-	if waited, err := s.awaitRenewal(ctx, conn); waited || err != nil {
+	if settled, err := s.awaitRenewal(ctx, conn); settled || err != nil {
 		return err
 	}
 	_, err := s.callOn(ctx, conn, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Lookup{Lookup: &flarefsv1.Lookup{}}}, nil)
 	if expiredRefusal(err) {
+		// Not counted in Renewals.Expired, as no call was sent again.
 		if err := s.renewAfterExpiry(ctx, conn); err != nil {
 			return err
 		}
-		if waited, err := s.awaitRenewal(ctx, conn); waited || err != nil {
+		if settled, err := s.awaitRenewal(ctx, conn); settled || err != nil {
 			return err
 		}
 		return fmt.Errorf("%w: the sign-in wasn't renewed", ErrDisconnected)
@@ -239,12 +255,13 @@ func (s *Session) renewExpiredOn(ctx context.Context, conn *connection) error {
 }
 
 // awaitRenewal waits for the answer to the last Renew sent on conn, if it
-// hasn't come, which it reports. It fails if the sign-in is still expired
-// then.
-func (s *Session) awaitRenewal(ctx context.Context, conn *connection) (waited bool, err error) {
+// hasn't come. settled says the sign-in is renewed, or won't be by that Renew,
+// with err. It's false if there was none to wait for.
+func (s *Session) awaitRenewal(ctx context.Context, conn *connection) (settled bool, err error) {
 	conn.renewMu.Lock()
 	answered := conn.renewAnswered
 	conn.renewMu.Unlock()
+	waited := false
 	if answered != nil {
 		select {
 		case <-answered:

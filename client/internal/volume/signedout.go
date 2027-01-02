@@ -19,14 +19,14 @@ import (
 	"github.com/andrewheberle/flarefs/client/internal/work"
 )
 
-// signIn is whether the server lets the mount in. It's shut out once its
+// signIn is whether the mount answers calls. It's shut out once its
 // sign-in ends, Signed out, or the server refuses it for another reason, with
 // No access (ADR 0044): every call fails with vfs.ErrSignedOut or
 // vfs.ErrNoAccess, those under way included, until SignIn. Once its service
 // key is refused, they fail with vfs.ErrKeyRefused for good. A sign-in that
 // lapsed, as it expired too long ago and couldn't be renewed, shuts the mount
-// out in the same way, with vfs.ErrSignInLapsed, until it's renewed. Two exceptions
-// keep the mount itself usable: the root's attributes are answered, so a
+// out in the same way, with vfs.ErrSignInLapsed, until it's renewed. Two
+// exceptions keep the mount itself usable: the root's attributes are answered, so a
 // drive can still be mapped, and so is the Volume's size and free space, as
 // last known.
 type signIn struct {
@@ -189,7 +189,7 @@ func (v *Volume) checkLapse() error {
 	lapsed, was := v.opts.SignInLapsed(), v.shutOutBy()
 	switch {
 	case lapsed && was == nil:
-		v.log.Error("offline: the sign-in expired more than a day ago and couldn't be renewed: the mount stays, and refuses every call until it is")
+		v.log.Error(vfs.ErrSignInLapsed.Error() + ": the mount stays, and refuses every call until it is")
 		v.shutOutLocked(vfs.ErrSignInLapsed)
 	case !lapsed && errors.Is(was, vfs.ErrSignInLapsed):
 		v.log.Info("the sign-in was renewed: the mount goes on")
