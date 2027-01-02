@@ -280,6 +280,7 @@ export function changedFolders(sql: SqlStorage, since: number): EntryMessage[] {
   });
 }
 
+/** Converts a file or folder's {@link Entry} to its message. */
 export function toMessage(entry: Entry): EntryMessage {
   return create(EntrySchema, {
     id: BigInt(entry.id),

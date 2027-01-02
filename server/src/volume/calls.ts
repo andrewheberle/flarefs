@@ -73,6 +73,12 @@ import {
  */
 export const TOO_BIG_CLOSE = 1009;
 
+/**
+ * Answers the call in `message`, a binary {@link ClientMessage}.
+ *
+ * @returns the Reply, for the caller to send, or a promise that settles once
+ * the call has been answered, or its WebSocket closed, without the caller.
+ */
 export function answerCall(object: VolumeObject, ws: WebSocket, message: string | ArrayBuffer): Reply | Promise<void> {
   if (typeof message === "string") {
     return refusal(0n, Code.BAD_MESSAGE, "messages must be binary");
@@ -514,6 +520,7 @@ export function sendReply(ws: WebSocket, reply: Reply): void {
   }
 }
 
+/** The Reply that refuses call `id` with `code`, and `detail` for people to read. */
 export function refusal(id: bigint, code: Code, detail: string): Reply {
   return create(ReplySchema, { id, result: { case: "error", value: { code, detail } } });
 }

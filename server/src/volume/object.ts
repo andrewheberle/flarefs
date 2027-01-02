@@ -1,69 +1,70 @@
-import { create, type MessageInitShape, toBinary } from "@bufbuild/protobuf";
+import { create, toBinary } from "@bufbuild/protobuf";
 import { DurableObject } from "cloudflare:workers";
+import { ServerMessageSchema, type RenewResultSchema } from "../gen/flarefs/v1/flarefs_pb";
+import type { MessageInitShape } from "@bufbuild/protobuf";
 import type { Principal } from "../auth";
-import { ConfigError, parseSessionGrace, parseVolumes, type Role, roleOf } from "../config";
-import { type RenewResultSchema, ServerMessageSchema } from "../gen/flarefs/v1/flarefs_pb";
-import { revocationKeysOf } from "../service";
-import { annotate } from "../tracing";
-import { batchesPending, collect, GC_START_MS, nowNs, runAlarm, toMs, wake } from "./alarms";
-import { type Attachment, expired, isOf, parseExpiry, parseRole, parseSize, readAttachment, type SessionsOf } from "./attachment";
-import { annotateRefusal, answerCall, NAMING_CALLS, toRoleMessage } from "./calls";
+import { ConfigError, parseSessionGrace, parseVolumes, roleOf, type Role } from "../config";
 import { lastSeq } from "./changes";
-import { isChunkHash, markLost, repairChunk, type Repaired, storeChunk, type UploadAnswer } from "./chunks";
 import { chunkCipher, type ChunkCipher, type VolumeKey } from "./cipher";
-import { answerClose, catchUp, drop, EXPIRED_CLOSE, NORMAL_CLOSE, renewRefusal, revoked, REVOKED_KEEP_MS, sendBack, shut } from "./connect";
+import { isChunkHash, markLost, repairChunk, storeChunk, type Repaired, type UploadAnswer } from "./chunks";
 import { download, type Download } from "./content";
-import { EXPORT_LIMITS, type Exported, type ExportFrom, type ExportLimits, exportPage } from "./export";
-import { LIMITS, type Limits, type Mark } from "./gc";
-import { COMMIT_HOLD_MS, type HeldCommit, MAX_HELD_EXTENTS, recorded } from "./held";
+import { EXPORT_LIMITS, exportPage, type ExportFrom, type ExportLimits, type Exported } from "./export";
 import { hasTunnels, tunnelsClearNs } from "./history";
+import { LIMITS, type Limits, type Mark } from "./gc";
 import {
-  type KeyStatus,
-  type MasterKeys,
   PREVIOUS_MASTER_KEY_BINDING,
   readMasterKey,
   readPreviousMasterKey,
   volumeKey,
   wrappedVolumeKey,
-  type WrappedVolumeKey,
   wrappingMasterId,
+  type KeyStatus,
+  type MasterKeys,
+  type WrappedVolumeKey,
 } from "./keys";
 import { MIGRATION_LIMITS, type MigrationLimits } from "./migrate";
 import { MOVE_LIMITS, type MoveLimits } from "./move";
-import type { PageSweep } from "./pages";
-import { changedFolders, push, usage } from "./push";
+import { MIGRATIONS, migrate } from "./schema";
 import {
-  type Begun,
+  SettingsError,
+  changedFields,
+  deleteSettings,
+  hasSettings,
+  devicesSeen,
+  putSettings,
+  readSettings,
+  viewOf,
+  type DeviceSeen,
+  type SettingsView,
+} from "./settings";
+import { graceSessionsExcept, nextGraceEnd, confirmResume } from "./sessions";
+import {
   checkMarker,
-  finishedAs,
   finishRollback,
-  type Marker,
+  finishedAs,
   newAttempt,
   newMarker,
   noteAttempt,
   pointInTime,
   readMarker,
-  type Recovery,
-  type RollbackTarget,
   unfinished,
   writeMarker,
+  type Begun,
+  type Marker,
+  type Recovery,
+  type RollbackTarget,
 } from "./rollback";
-import { migrate, MIGRATIONS } from "./schema";
-import { confirmResume, graceSessionsExcept, nextGraceEnd } from "./sessions";
-import {
-  changedFields,
-  deleteSettings,
-  type DeviceSeen,
-  devicesSeen,
-  hasSettings,
-  putSettings,
-  readSettings,
-  SettingsError,
-  type SettingsView,
-  viewOf,
-} from "./settings";
-import { type Listing, lostPage, type LostPosition, SWEEP_LIMITS, type SweepLimits } from "./sweep";
 import { usedSpace } from "./usage";
+import type { PageSweep } from "./pages";
+import { revocationKeysOf } from "../service";
+import { annotate } from "../tracing";
+import { SWEEP_LIMITS, lostPage, type Listing, type LostPosition, type SweepLimits } from "./sweep";
+import { batchesPending, collect, GC_START_MS, nowNs, runAlarm, toMs, wake } from "./alarms";
+import { type Attachment, expired, isOf, parseExpiry, parseRole, parseSize, readAttachment, type SessionsOf } from "./attachment";
+import { annotateRefusal, answerCall, NAMING_CALLS, toRoleMessage } from "./calls";
+import { answerClose, catchUp, drop, EXPIRED_CLOSE, NORMAL_CLOSE, renewRefusal, revoked, REVOKED_KEEP_MS, sendBack, shut } from "./connect";
+import { COMMIT_HOLD_MS, type HeldCommit, MAX_HELD_EXTENTS, recorded } from "./held";
+import { changedFolders, push, usage } from "./push";
 
 /**
  * How long a dropped Session keeps its Handles, for its client to resume it
@@ -943,7 +944,7 @@ export class VolumeObject extends DurableObject<Env> {
    * It must be for the Session's Principal and Device, and, for a token,
    * its Grant, and none of them revoked. The Session's expiry moves to the
    * credential's, and it's pushed the changes withheld while it was expired,
-   * up to {@link MAX_CATCH_UP}. Otherwise the WebSocket is closed with
+   * up to `MAX_CATCH_UP`. Otherwise the WebSocket is closed with
    * {@link EXPIRED_CLOSE} and the Session ended at once, releasing its
    * Handles.
    *
@@ -1005,7 +1006,6 @@ export class VolumeObject extends DurableObject<Env> {
       role: this.roleNow(attachment),
     };
   }
-
 }
 
 /** What {@link VolumeObject.renewWebSession} did. */
@@ -1026,7 +1026,6 @@ export type WebRenewal =
 
 /** Gives a Principal's {@link Role} on the Volume by one reading of the config, or `null` if it lists them nowhere. */
 type Roles = (principal: string) => Role | null;
-
 
 /** What putting a set of Device settings did: see {@link VolumeObject.putDeviceSettings}. */
 export type SettingsChange =
