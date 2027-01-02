@@ -786,7 +786,7 @@ The Windows client uses WinFsp. WinFsp - Windows File System Proxy, Copyright (C
 
 ### Fixed limits
 
-None of these can be changed in the config.
+No setting raises these.
 
 | What | Limit |
 |---|---|
@@ -801,21 +801,21 @@ None of these can be changed in the config.
 
 Other limits are described with what they apply to:
 
-- how long earlier versions and deleted files are kept: [using.md](using.md#history-and-restoring-files)
+- how long a file's **Generations**, its earlier versions, and deleted files are kept: [using.md](using.md#history-and-restoring-files)
 - what an agent can read in one call: [using.md](using.md#agents-the-mcp-server)
 - a **Service account**'s keys, and how long they last: [Service accounts](#service-accounts)
 - a **Volume size**, which you can set: [deploying.md](deploying.md#6-write-the-config)
 
 ### How much a Volume holds
 
-File content is in R2, which has no limit that matters here. But each **Volume**'s names, lists of chunks and history are in the database of one Durable Object, and Cloudflare limits that to [10 GB](https://developers.cloudflare.com/durable-objects/platform/limits/). So what fits depends on how many files and chunks there are, and on how much history.
+File content is in R2, which has no limit that matters here. But each **Volume**'s names, lists of chunks and history are in the database of one Durable Object, and Cloudflare limits that to [10 GB](https://developers.cloudflare.com/durable-objects/platform/limits/) on Workers Paid, or 1 GB on the Free plan. So what fits depends on how many files and chunks there are, and on how much history.
 
 These totals are estimates, for a database of 9 GB, which leaves some room below the limit:
 
 | Kind of **Volume** | Roughly holds |
 |---|---|
-| Mostly small files, of one chunk each | 24 million files with no history, or 13 million with one earlier version of each |
-| A mix of about 550 KB a file, like the office in the README's [cost model](../README.md#estimated-running-cost) | 7 to 9 TiB, in 14 to 18 million files |
+| Mostly small files, of one chunk each | 24 million files with no history, or 13 million with one earlier **Generation** of each |
+| A mix of about 550 KB a file, like the office in the README's [cost model](../README.md#estimated-running-cost) | 7 TiB in 14 million files with the history that model has, to 9 TiB in 18 million with none |
 | Mostly very large files | 21 TiB, and less as their content is replaced |
 
 They're worked out from these sizes, which were measured on a local **Volume** in January 2027, with names of about 23 characters. A deployed one should store the same rows, but wasn't measured.
@@ -825,13 +825,13 @@ They're worked out from these sizes, which were measured on a local **Volume** i
 | A file, besides its chunks | about 270 |
 | A chunk, with its place in the file's list | about 100 |
 | So a file of one chunk | about 370 |
-| An earlier version of a small file, with one new chunk | about 310 |
-| An earlier version of a file of 100,000 chunks, with one chunk changed | about 90,000 |
+| An earlier **Generation** of a small file, with one new chunk | about 310 |
+| An earlier **Generation** of a file of 100,000 chunks, with one chunk changed | about 90,000 |
 | A change, in the log that's kept for 30 days | about 55 |
 
 Longer names, more history and many changes each leave less room.
 
-**Nothing warns you yet as a database fills,** or stops it short of the limit ([#1067](https://github.com/andrewheberle/flarefs/issues/1067)). At the limit, files can't be saved or deleted, as both add rows. Deleting files earlier doesn't help at once either, as their history is kept for 30 days. So split files over several **Volumes** well before one gets near these totals.
+**Nothing warns you yet as a database fills,** or stops it short of the limit ([#1067](https://github.com/andrewheberle/flarefs/issues/1067)). At the limit, saving and deleting files are both expected to fail, as both add rows, which Cloudflare then refuses. That's from a local test that refused such writes, as the real limit can't be reached in one. Deleting files before then doesn't help at once either, as their history is kept for 30 days, and their chunks' rows for longer. So split files over several **Volumes** well before one gets near these totals.
 
 ## Which versions work together
 

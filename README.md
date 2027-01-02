@@ -136,7 +136,7 @@ Each archive has an SBOM beside it, as `<archive>.sbom.json`. To report a vulner
   - macOS.
 
   Databases and disk images used from one machine at a time work, though not fast.
-- **Sizes are limited:** a file to about 100 GiB for most content, and a **Volume** by its database, which can hold 10 GB. [docs/operating.md](docs/operating.md#limits) has all the limits, and estimates of how much fits.
+- **Sizes are limited:** a file to about 100 GiB for most content, and a **Volume** by its database, which can hold 10 GB. [docs/operating.md](docs/operating.md#limits) has the other limits, and estimates of how much fits.
 - **Windows packaging:** WinFsp is installed separately, and the MSI is for amd64 only, so Windows on ARM uses the zip (ADR 0033).
 
 ## How it works
