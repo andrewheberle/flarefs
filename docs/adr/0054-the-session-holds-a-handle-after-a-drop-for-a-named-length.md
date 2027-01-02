@@ -1,8 +1,8 @@
 # A Session holds its Handles after a drop for a named length, and 90 seconds is the only one
 
-Status: the 90 seconds are built (ADR 0040), and nothing else here is. Decided 2 January 2027.
+Status: not built yet, except the 90 seconds (ADR 0040) and the rules that exist already. Decided 2 January 2027.
 
-When a connection drops, its **Session** keeps its **Handles** for 90 seconds (ADR 0040), so the files they're on stay **Locked** to everyone else. Editing in the browser on a phone that puts the tab to sleep (#801), or working through a long outage, could ask for more. ADR 0040 turned down a longer or adjustable time, because a machine that crashed would keep its files **Locked** for longer. That still holds. So this ADR says what has to be true before any **Handle** is held for longer, who pays for it, and what the 90 seconds become: the simplest case of the same rules (#1033).
+When a connection drops, its **Session** keeps its **Handles** for 90 seconds (ADR 0040), so the files they're on stay **Locked** to everyone else. Editing in the browser on a phone that puts the tab to sleep, or working through a long outage, could ask for more. ADR 0040 turned down a longer or adjustable time, because a machine that crashed would keep its files **Locked** for longer. That still holds. So this ADR says what has to be true before any **Handle** is held for longer, who pays for it, and what the 90 seconds become: the simplest case of the same rules (#1033).
 
 **It adds no length, and builds nothing.** A dropped connection keeps its **Handles** for 90 seconds, as now. Keeping a file through a drop in the web app (#1002) needs no more than that.
 
@@ -24,18 +24,21 @@ In this ADR, a **Hold** is the time a **Volume** keeps a **Handle** after its **
 
 ## What a longer Hold has to bring with it
 
-The first feature to add a length over 90 seconds builds all of this first, or with it, and measures its cost (see **Cost**). None of it is worth building for 90 seconds, as waiting is quicker, except showing that a holder is disconnected, which #457 already plans.
+The first feature to add a length over 90 seconds builds all of this first, or with it, and measures its cost (see **Cost**). At 90 seconds, waiting is quicker than ending a **Hold** by hand, so only #457's part is worth building now.
 
 - **Three ways to end a Hold early, and no others.** They're besides the client giving up the **Handle** itself.
   1. **The same person ends it from anywhere,** such as from home for a laptop left at work.
   2. **An operator ends it,** for that one file.
   3. **Revoking the sign-in, or taking the person off the Volume, ends it at once,** even when they're already disconnected. Today that frees a disconnected **Session**'s files only when its 90 seconds run out.
   - *Why:* a **Hold** of hours is too long to wait out. Other users can't end one: they see who has the file, and ask them or an operator.
-  - *No work is lost.* The client finds out when it comes back, and saves through the same check as after working offline. If the person can't come back, because their access has ended, a mount keeps the changes on the **Device** (ADR 0044).
+  - *Ending one loses no work.* The client finds out when it comes back, and saves through the same check as after working offline. If the person's access has ended, they can't come back, and what was saved to a mount stays on the **Device** (ADR 0044).
   - *The catch:* if the person is away and no operator answers, a colleague waits until the **Hold** ends by itself.
-- **Everywhere that shows who has a file also shows that the holder is disconnected,** since when, and until when at the latest. That's the MCP server's `list_holders`, `flarefs holders`, the client's log and the web app. #457 is the first part.
+- **Everywhere that shows who has a file also shows that the holder is disconnected,** since when, and until when at the latest. That's the MCP server's `get_info`, `flarefs holders`, the client's log, and the web app if it comes to name holders, which it doesn't today. #457 is the first part: it shows that the holder is disconnected, and how long is left or until when. "Since when" comes with the first longer length, as the server doesn't store it today.
   - *Why:* "**Locked** by Kim, disconnected 10 minutes ago, until 14:30 at the latest" tells a colleague whether to wait or to call.
   - *The catch:* everyone on the **Volume**, **Viewers** included, can see roughly when someone's machine went offline.
+
+## What a longer Hold may use
+
 - **For the longer lengths only, a client may keep its proof on disk.** The proof is the resume secret of ADR 0040. It's kept where the client keeps its sign-in (ADR 0031), and works only with the same **Principal** and **Device**. For the 90 seconds it stays in memory.
   - *Why:* over hours, a restart or an update is likely, and a client that lost its proof would be refused its own files until the **Hold** ended.
   - *A browser doesn't keep one,* as it has no such place. A page that's reloaded opens the file again.
@@ -43,23 +46,23 @@ The first feature to add a length over 90 seconds builds all of this first, or w
 
 ## What follows from rules there already are
 
-These hold for the 90 seconds today, and for any length added later.
+The first three hold for the 90 seconds today, and all four for any length added later.
 
 - **After a Rollback, no Hold from before it counts.** Finishing the **Rollback** removes every **Session** and **Handle** (ADR 0027).
-- **Coming back needs a sign-in that's valid then,** and the person has the **Role** they have then. Someone made a **Viewer** meanwhile gets the **Handle** back, but can't **Commit** through it (ADR 0053).
-- **Closing the file, signing out or closing the tab ends the Hold at once.** *The catch:* the server has to hear of it. If the client is cut off when that happens, the **Hold** goes on until the client comes back without the **Handle**, or it ends some other way.
+- **Coming back needs a sign-in that's valid then,** and the person has the **Role** they have then. Someone made a **Viewer** meanwhile gets a mount's **Handle** back, but can't **Commit** through it (ADR 0053).
+- **Closing the file, signing out or closing the tab releases the Handle at once,** so no **Hold** starts, or one that's running ends. *The catch:* the server has to hear of it. If the client is cut off when that happens, the **Hold** goes on until the client comes back without the **Handle**, or it ends some other way.
 - **Older clients and servers keep the 90 seconds.** A client asks for another length only from a server that says it has it.
 
 ## Left for later
 
 - Which feature gets the first longer length, and how long it is. The likeliest is the browser editor on a phone, after #801's test.
 - How an operator ends a **Hold**: a command, the web app or both.
-- How a **Volume** tells someone taken off it from someone just added. For some minutes after a deploy its object can have an older config than the Worker, so ADR 0041 lets a **Session** it doesn't know keep its **Handles** for the 90 seconds while the Worker decides. A longer **Hold** has to end at once for the first person without ending for the second.
+- How a **Volume** tells someone taken off it from someone just added. For some minutes after a deploy its object can have an older config than the Worker, so ADR 0041 lets the **Session** of someone its list doesn't have keep its **Handles** for the 90 seconds while the Worker decides. A longer **Hold** has to end at once for the first person without ending for the second.
 
 ## Considered options
 
 - **The person as the holder, on any Device.** They could carry on from another machine, but two of their own machines could then both think that they have the file.
-- **A longer time for the whole Session.** It's simpler, but it keeps every open file **Locked**, and not only the one that matters. This is what ADR 0040 turned down, and its reason stands.
+- **A longer time for the whole Session.** It's simpler, but it keeps every open file **Locked**, and not only the one that matters. ADR 0040's reason against a longer time applies to it in full.
 - **Holding files for someone working offline.** A report would stay **Locked** to the whole office for the length of a flight, and as long for each laptop that was only shut.
 
 ## Cost
