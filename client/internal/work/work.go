@@ -178,7 +178,8 @@ type Dir struct {
 	// Session has replaced since (AcquireAt), until the last lets go. One
 	// that has unsaved changes by then stays, for recovery at the next start.
 	older map[uint64][]*Copy
-	// kept are the names of the leftovers KeepLeftover keeps.
+	// kept are the names of the leftovers KeepLeftover keeps, and whether
+	// that's noted in their States.
 	kept map[string]bool
 	// maxChunks is the most chunks a file can have.
 	maxChunks int
@@ -595,7 +596,7 @@ func (d *Dir) claim(c *Copy) (string, error) {
 		return "", ErrClosed
 	}
 	name := idName(c.id)
-	for n := 1; d.namedLocked(c.id, name) != nil || d.kept[name] || n > 1 && d.leftoverAt(name); n++ {
+	for n := 1; d.namedLocked(c.id, name) != nil || d.keptLocked(name) || n > 1 && d.leftoverAt(name); n++ {
 		name = fmt.Sprintf("%d-%d", c.id, n)
 	}
 	c.name = name
@@ -1783,6 +1784,11 @@ func (c *Copy) Commit(ctx context.Context, obs Observer, commit func(content io.
 		}
 	}
 	defer snap.close()
+	tooLarge, isTooLarge := errors.AsType[*TooLargeError](err)
+	var unsynced error
+	if isTooLarge {
+		unsynced = c.syncContent()
+	}
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1821,8 +1827,12 @@ func (c *Copy) Commit(ctx context.Context, obs Observer, commit func(content io.
 		}
 		return err
 	case err != nil:
-		if big, ok := errors.AsType[*TooLargeError](err); ok && c.content != nil && c.writes == snap.writes {
-			if serr := c.markTooManyLocked(big.Chunks); serr != nil {
+		if isTooLarge && c.content != nil && c.writes == snap.writes {
+			serr := unsynced
+			if serr == nil {
+				serr = c.markTooManyLocked(tooLarge.Chunks)
+			}
+			if serr != nil {
 				_, log := c.dir.sources()
 				log.WarnContext(ctx, "can't note that a Working copy has too many chunks to be saved: the next start reads it to find out", logattr.Local("err", serr))
 			}
@@ -2314,7 +2324,11 @@ func (d *Dir) saveStateWith(ctx context.Context, k *keys, st State, sync func(*o
 	if err := writeFile(ctx, tmp, k.sealState(st.ID, b), sync); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, d.statePath(st.Name())); err != nil {
+	rename := os.Rename
+	if sync != nil {
+		rename = renameDurably
+	}
+	if err := rename(tmp, d.statePath(st.Name())); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}

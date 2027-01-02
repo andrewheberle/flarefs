@@ -3,8 +3,10 @@ package work
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"os"
 
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
@@ -103,28 +105,66 @@ func (d *Dir) TooLarge(st State, size int64) error {
 // where they are, rather than set them aside, so that every start finds it.
 // It reports whether the Dir was keeping it already.
 func (d *Dir) KeepLeftover(ctx context.Context, st State) (already bool, err error) {
+	name := st.Name()
 	d.mu.Lock()
-	already = d.kept[st.Name()]
+	noted, already := d.kept[name]
 	if d.kept == nil {
 		d.kept = map[string]bool{}
 	}
-	d.kept[st.Name()] = true
+	d.kept[name] = noted
 	d.mu.Unlock()
-	if already {
+	if noted {
 		return true, nil
 	}
 	k, err := d.key()
 	if err != nil {
-		return false, err
+		return already, err
+	}
+	if err := d.syncLeftover(name); err != nil {
+		return already, fmt.Errorf("saving Working copy %d's content: %w", st.ID, err)
 	}
 	if err := d.saveStateWith(ctx, k, st, d.syncFile); err != nil {
-		return false, fmt.Errorf("saving Working copy %d's state: %w", st.ID, err)
+		return already, fmt.Errorf("saving Working copy %d's state: %w", st.ID, err)
 	}
-	return false, nil
+	d.mu.Lock()
+	d.kept[name] = true
+	d.mu.Unlock()
+	return already, nil
+}
+
+// keptLocked reports whether KeepLeftover keeps the leftover by the name.
+// d.mu is held.
+func (d *Dir) keptLocked(name string) bool {
+	_, ok := d.kept[name]
+	return ok
+}
+
+// syncLeftover forces a leftover's content to disk. An earlier run may have
+// written it just before it stopped.
+func (d *Dir) syncLeftover(name string) error {
+	// Windows syncs only a file that's open for writing.
+	f, err := os.OpenFile(d.contentPath(name), os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	return errors.Join(d.syncFile(f), f.Close())
+}
+
+// syncContent forces the content to disk. It's called before that's noted to
+// have too many chunks (markTooManyLocked): otherwise a power cut could leave
+// the note with earlier content of the same size, which may fit, and the next
+// start wouldn't recover it. Reads go on meanwhile.
+func (c *Copy) syncContent() error {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.content == nil {
+		return nil
+	}
+	return c.dir.syncFile(c.content.f)
 }
 
 // markTooManyLocked notes, and saves, that the content has chunks chunks,
-// too many to be saved, for the next start. If that can't be saved, the next
+// too many to be saved, for the next start, once it's on disk (syncContent). If that can't be saved, the next
 // start reads the content to find out. c.mu is held.
 func (c *Copy) markTooManyLocked(chunks int) error {
 	c.state.TooMany = &TooMany{Chunks: chunks, Size: c.content.Size()}

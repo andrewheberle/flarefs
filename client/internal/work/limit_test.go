@@ -447,6 +447,92 @@ func TestKeptLeftoverStaysWhereItIs(t *testing.T) {
 	}
 }
 
+// TestTooLargeIsNotedOnlyOfContentOnDisk fails to force the content to disk:
+// a power cut could then leave earlier content, which may fit, so it's not
+// noted as too large. Once it can be, it's forced there before the note is.
+func TestTooLargeIsNotedOnlyOfContentOnDisk(t *testing.T) {
+	c, crash := leftAsTooLarge(t)
+	// A change clears the note.
+	if _, err := c.WriteAt(t.Context(), noise(2, 4<<20), 0); err != nil {
+		t.Fatal(err)
+	}
+	content := c.dir.contentPath("1")
+	var synced []string
+	var fail error
+	hook := func(f *os.File) error {
+		synced = append(synced, f.Name())
+		if f.Name() == content {
+			return fail
+		}
+		return nil
+	}
+	c.dir.syncHook.Store(&hook)
+	for _, fail = range []error{errors.New("the disk failed"), nil} {
+		synced = nil
+		err := c.Commit(t.Context(), nil, func(_ io.ReaderAt, _ int64, pieces []Piece, _ State) (uint64, error) {
+			return 0, &TooLargeError{Chunks: len(pieces), Max: 16}
+		})
+		wantTooLarge(t, "the Commit", err)
+		if len(synced) == 0 || synced[0] != content {
+			t.Errorf("forced %q to disk, want the content first", synced)
+		}
+		d, st, l := crash()
+		if got := d.TooLarge(st, l.Size()) != nil; got != (fail == nil) {
+			t.Errorf("with the disk's error %v, noted as too large: %t", fail, got)
+		}
+	}
+}
+
+// TestKeptLeftoverThatCantBeNoted has the disk fail as a leftover is to be
+// noted as too large. It's kept all the same, where a new Working copy leaves
+// it, and it's noted at the next try.
+func TestKeptLeftoverThatCantBeNoted(t *testing.T) {
+	_, crash := leftAsTooLarge(t)
+	d, st, l := crash()
+	size := l.Size()
+	_ = l.Close()
+	// As an earlier release left it.
+	note := st.TooMany
+	st.TooMany = nil
+	k, err := d.key()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.saveState(k, st); err != nil {
+		t.Fatal(err)
+	}
+	st.TooMany = note
+	full := errors.New("the disk is full")
+	fail := func(*os.File) error { return full }
+	d.syncHook.Store(&fail)
+	if already, err := d.KeepLeftover(t.Context(), st); already || !errors.Is(err, full) {
+		t.Errorf("KeepLeftover = %t, %v, want the disk's error", already, err)
+	}
+	c := d.Acquire(1)
+	if err := c.Fill(State{Generation: 4}, nil); err != nil {
+		t.Fatal(err)
+	}
+	d.syncHook.Store(nil)
+	for range 2 {
+		if already, err := d.KeepLeftover(t.Context(), st); !already || err != nil {
+			t.Errorf("KeepLeftover, again = %t, %v", already, err)
+		}
+	}
+	d.Close()
+	again, err := openKeyed(d.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again.SetMaxChunks(16)
+	states, _, err := again.Leftovers(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(states, func(st State) bool { return again.TooLarge(st, size) != nil }) {
+		t.Errorf("the next start finds %+v, want the leftover, noted as too large", states)
+	}
+}
+
 // reads counts the bytes read.
 type reads struct {
 	r io.Reader
