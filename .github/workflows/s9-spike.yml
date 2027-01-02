@@ -47,6 +47,14 @@ jobs:
           go test -race ./...
           mkdir -p "$RUNNER_TEMP/out"
           CGO_ENABLED=0 go build -o "$RUNNER_TEMP/out/s9" .
+          # What the maintainer runs on the Windows 11 VM.
+          mkdir "$RUNNER_TEMP/program"
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o "$RUNNER_TEMP/program/s9.exe" .
+          cp setup.ps1 "$RUNNER_TEMP/program/"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: s9-program
+          path: ${{ runner.temp }}/program/*
       - name: Run in a Debian container
         # Privileged, as mounting FUSE and reading other users' mounts as the
         # real root are what's tested.

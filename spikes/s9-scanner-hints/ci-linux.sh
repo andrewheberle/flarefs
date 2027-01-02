@@ -11,11 +11,11 @@ bin=$1
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -qq -y --no-install-recommends baloo-kf6 dbus dbus-user-session fuse3 plocate procps >/dev/null
+apt-get install -qq -y --no-install-recommends baloo6 dbus dbus-user-session fuse3 plocate procps >/dev/null
 echo "## Linux"
 echo
 echo "$(. /etc/os-release && echo "$PRETTY_NAME"), kernel $(uname -r)"
-dpkg-query -W -f '- ${Package} ${Version}\n' baloo-kf6 plocate fuse3 libkf6solid6
+dpkg-query -W -f '- ${Package} ${Version}\n' baloo6 plocate fuse3 libkf6solid6
 echo
 
 # start NAME TYPE: a new user, with a mount in the home folder and a local
@@ -42,7 +42,7 @@ stop() {
 # baloo: runs the indexer as the user for a while.
 baloo() {
 	local exe
-	exe=$(dpkg -L baloo-kf6 | grep '/baloo_file$')
+	exe=$(dpkg -L baloo6 | grep '/baloo_file$')
 	runuser -u "$user" -- env HOME="$home" XDG_CONFIG_HOME="$home/.config" QT_QPA_PLATFORM=offscreen \
 		dbus-run-session -- bash -c '
 			"$1" >/dev/null 2>&1 &
