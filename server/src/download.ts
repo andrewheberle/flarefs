@@ -1,5 +1,6 @@
 import { toHex } from "./volume/cipher";
 import { SHA256_LENGTH, type Download } from "./volume/content";
+import type { PackedExtents } from "./volume/extents";
 
 /** What {@link serveDownload} needs from the Worker's environment. */
 export interface DownloadSource {
@@ -8,9 +9,41 @@ export interface DownloadSource {
    * or returns `null` if it's missing.
    */
   readonly read: (hash: string) => Promise<Uint8Array | null>;
+  /** Calls the Worker itself to send a part of a large download, with {@link sendPart}. */
+  readonly callForPart: (part: DownloadPart) => Promise<PartCall>;
   /** Looks a file up by ID in the Volume's object, through {@link Download}'s rules. */
   readonly lookup: (id: number) => Promise<Download | null>;
 }
+
+/**
+ * Consecutive chunks of a file, and the bytes of them to send. One of a large
+ * download goes to a call in the same Worker, which runs the same release, and
+ * over RPC, which takes at most 32 MiB, so it has only its own chunks.
+ */
+export interface DownloadPart extends PackedExtents {
+  /** The first byte to send, counted from the start of the part's first chunk. */
+  readonly start: number;
+  /** The last byte to send, counted likewise. */
+  readonly end: number;
+  /** How many of the file's chunks come before the part's. */
+  readonly before: number;
+  /** How many chunks the file has. */
+  readonly of: number;
+}
+
+/** A call that's sending a part, which lasts until it's disposed of. */
+export interface PartCall extends Disposable {
+  /** The part's bytes, which fail if a chunk can't be read. */
+  readonly bytes: ReadableStream<Uint8Array>;
+}
+
+/**
+ * The most bytes one call sends: 25 GiB. Cloudflare allows each call 5 minutes
+ * of CPU time, which is enough for about 65 GiB at the average chunk, and
+ * allows one request 32 calls. The largest file, 400,000 chunks of 1 MiB,
+ * takes 16.
+ */
+const PART_BYTES = 25 * 1024 ** 3;
 
 /** A file ID in a URL: a positive decimal number, without leading zeros. */
 const FILE_ID = /^[1-9][0-9]{0,15}$/;
@@ -88,12 +121,17 @@ interface ByteRange {
  * naming the Generation, and headers that keep the browser from caching it
  * or running it, and other sites from embedding it. The caller has already
  * authenticated the request and checked the user may use the Volume.
+ *
+ * A download of more than `partBytes` is split over calls to the Worker
+ * itself, as one request hasn't the CPU time for the largest files (#1020).
+ * A smaller one is sent from here, which saves a call and its log line.
  */
 export async function serveDownload(
   request: Request,
   source: DownloadSource,
   volume: string,
   fileId: string,
+  partBytes = PART_BYTES,
 ): Promise<Response> {
   if (request.method !== "GET" && request.method !== "HEAD") {
     return new Response("Method not allowed", { status: 405, headers: { Allow: "GET, HEAD" } });
@@ -154,7 +192,10 @@ export async function serveDownload(
   // A fixed-length stream sends the Content-Length, so a download cut short
   // by a missing chunk shows as incomplete rather than ending early.
   const { readable, writable } = new FixedLengthStream(length);
-  sendRange(source.read, file, start, end, writable).catch((err: unknown) => {
+  const parts = [...partsOf(file, start, end, partBytes)];
+  const [only] = parts;
+  const sent = only !== undefined && parts.length === 1 ? sendPart(source.read, only, writable) : sendParts(source.callForPart, parts, writable);
+  sent.catch((err: unknown) => {
     console.error({ message: "streaming a download", volume, error: err instanceof Error ? err.message : String(err) });
   });
   return new Response(readable, { status, headers });
@@ -170,20 +211,80 @@ function isReadable({ hashes, lengths }: Download): boolean {
 }
 
 /**
- * Sends bytes `start` to `end` of `file` to `writable` and closes it, or
- * aborts it and throws if a chunk can't be read or the reader is gone. It
- * holds at most {@link CHUNKS_HELD} chunks, however slow the reader is, and
- * starts no more reads once a write has failed. A sealed chunk is opened
- * whole, so each chunk is read whole and the part the range needs is sent.
+ * Cuts bytes `start` to `end` of `file` into parts of at most `partBytes`
+ * each, between chunks, so that no chunk is read twice. A part has at least
+ * one chunk, whatever its length.
  */
-async function sendRange(
-  read: (hash: string) => Promise<Uint8Array | null>,
-  file: Download,
-  start: number,
-  end: number,
+export function* partsOf(file: Download, start: number, end: number, partBytes = PART_BYTES): Generator<DownloadPart> {
+  const { hashes, lengths } = file;
+  let first = 0;
+  // Where the part's first chunk starts in the file.
+  let offset = 0;
+  for (let length = lengths[0]; length !== undefined && offset + length <= start; length = lengths[first]) {
+    offset += length;
+    first++;
+  }
+  while (first < lengths.length && offset <= end) {
+    let last = first;
+    let bytes = lengths[first] ?? 0;
+    for (let next = lengths[last + 1]; next !== undefined && offset + bytes <= end && bytes + next <= partBytes; next = lengths[last + 1]) {
+      bytes += next;
+      last++;
+    }
+    yield {
+      // Copies, as RPC would send the whole list with a view of it.
+      hashes: hashes.slice(first * SHA256_LENGTH, (last + 1) * SHA256_LENGTH),
+      lengths: lengths.slice(first, last + 1),
+      start: Math.max(0, start - offset),
+      end: Math.min(bytes, end - offset + 1) - 1,
+      before: first,
+      of: lengths.length,
+    };
+    offset += bytes;
+    first = last + 1;
+  }
+}
+
+/**
+ * Sends `parts` to `writable`, one after the other, and closes it, or aborts
+ * it and throws if one fails or the reader is gone. Each part's bytes pass
+ * from stream to stream without script touching them, to keep
+ * down the CPU time of this request, which every part goes through.
+ */
+async function sendParts(
+  callForPart: DownloadSource["callForPart"],
+  parts: readonly DownloadPart[],
   writable: WritableStream<Uint8Array>,
 ): Promise<void> {
-  const { lengths } = file;
+  try {
+    for (const part of parts) {
+      // A part sends all its bytes or fails: the call's own fixed-length
+      // stream fails if it's closed early, and a stream over RPC fails if the
+      // call ends without closing it. So the next part's bytes never follow
+      // a part that was cut short.
+      using call = await callForPart(part);
+      await call.bytes.pipeTo(writable, { preventClose: true });
+    }
+    await writable.close();
+  } catch (err) {
+    await writable.abort(err).catch(() => undefined);
+    throw err;
+  }
+}
+
+/**
+ * Sends `part` to `writable` and closes it, or aborts it and throws if a
+ * chunk can't be read or the reader is gone. It holds at most
+ * {@link CHUNKS_HELD} chunks, however slow the reader is, and starts no more
+ * reads once a write has failed. A sealed chunk is opened whole, so each
+ * chunk is read whole and the bytes the part needs are sent.
+ */
+export async function sendPart(
+  read: (hash: string) => Promise<Uint8Array | null>,
+  part: DownloadPart,
+  writable: WritableStream<Uint8Array>,
+): Promise<void> {
+  const { start, end, lengths } = part;
   const writer = writable.getWriter();
   // Its failure reaches the write or the close below as well.
   writer.closed.catch(() => undefined);
@@ -191,20 +292,14 @@ async function sendRange(
     // The next chunk to read, and where the next one to send starts.
     let next = 0;
     let offset = 0;
-    for (let length = lengths[0]; length !== undefined && offset + length <= start; length = lengths[next]) {
-      offset += length;
-      next++;
-    }
-    let readTo = offset;
     // The chunks being read, or read and not yet sent, in order.
     const reads: Promise<Uint8Array>[] = [];
     for (;;) {
-      for (let length = lengths[next]; length !== undefined && readTo <= end && reads.length < CHUNKS_HELD; length = lengths[next]) {
-        const reading = readWhole(read, file, next);
+      while (next < lengths.length && reads.length < CHUNKS_HELD) {
+        const reading = readWhole(read, part, next);
         // Met when its turn comes, unless the download ends first.
         reading.catch(() => undefined);
         reads.push(reading);
-        readTo += length;
         next++;
       }
       const chunk = await reads.shift();
@@ -222,12 +317,12 @@ async function sendRange(
   }
 }
 
-/** Reads chunk `index` of `file`, and throws if it's missing or isn't of the length it should be. */
-async function readWhole(read: (hash: string) => Promise<Uint8Array | null>, file: Download, index: number): Promise<Uint8Array> {
-  const { hashes, lengths } = file;
+/** Reads chunk `index` of `part`, and throws if it's missing or isn't of the length it should be. */
+async function readWhole(read: (hash: string) => Promise<Uint8Array | null>, part: DownloadPart, index: number): Promise<Uint8Array> {
+  const { hashes, lengths, before, of } = part;
   const chunk = await read(toHex(hashes.subarray(index * SHA256_LENGTH, (index + 1) * SHA256_LENGTH)));
   // By its place, as the error is logged, and its hash would confirm a known file.
-  const which = `chunk ${String(index + 1)} of ${String(lengths.length)}`;
+  const which = `chunk ${String(before + index + 1)} of ${String(of)}`;
   if (chunk === null) {
     throw new Error(`${which} is missing`);
   }

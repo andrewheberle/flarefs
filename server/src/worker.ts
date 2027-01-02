@@ -1,3 +1,4 @@
+import { WorkerEntrypoint } from "cloudflare:workers";
 import { ADMIN_PREFIX, serveAdmin } from "./admin";
 import { bearerToken, type Principal } from "./auth";
 import { serveExport, serveSealedChunk } from "./backup";
@@ -16,7 +17,7 @@ import {
   type VolumeConfig,
   type WebConfig,
 } from "./config";
-import { serveDownload } from "./download";
+import { sendPart, serveDownload, type DownloadPart } from "./download";
 import { keyring, type Keyring } from "./keyring";
 import { converterOf } from "./mcp/documents/convert";
 import { MCP_PATH, serveMcp } from "./mcp/server";
@@ -115,6 +116,30 @@ export default {
     return serveNative(request, env, ctx, config);
   },
 } satisfies ExportedHandler<Env>;
+
+/**
+ * Sends the parts of a large web download, each in a call of its own, which
+ * has CPU time of its own (ADR 0025, #1020). Only the Worker itself calls it,
+ * through `ctx.exports`: it has no `fetch` handler, and a request from outside
+ * only ever reaches the default export's. So it checks no sign-in, which the
+ * request that calls it has done.
+ */
+export class DownloadParts extends WorkerEntrypoint<Env> {
+  /**
+   * Starts sending `part` of a file on `volume`, and returns its bytes, which
+   * fail if a chunk can't be read. The caller disposes of the result once it
+   * has them all: Cloudflare ends a call when it returns, unless the caller
+   * still holds a function or object of its, which `held` is there for.
+   */
+  send(volume: VolumeConfig, part: DownloadPart): { bytes: ReadableStream<Uint8Array>; held: () => void } {
+    const { readable, writable } = new FixedLengthStream(part.end - part.start + 1);
+    sendPart((hash) => readForDownload(this.env, this.ctx, volume, hash), part, writable).catch((err: unknown) => {
+      // Logged here, as the caller learns only that the part was cut short.
+      console.error({ message: "streaming part of a download", volume: volume.id, error: err instanceof Error ? err.message : String(err) });
+    });
+    return { bytes: readable, held: () => undefined };
+  }
+}
 
 /**
  * Serves the OAuth server's routes (ADR 0034), then authenticates a native
@@ -348,6 +373,7 @@ async function serveSignedIn(
         {
           read: (hash) => readForDownload(env, ctx, volume, hash),
           lookup: (id) => volumeObject(env, volume).download(id),
+          callForPart: (part) => ctx.exports.DownloadParts.send(volume, part),
         },
         volume.id,
         route.file,

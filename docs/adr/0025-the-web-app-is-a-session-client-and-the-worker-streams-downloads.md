@@ -24,3 +24,14 @@ Web access to a **Volume** (#209) is a file manager in the browser: browsing, do
 - **An HTTP API in the Worker** for listings, operations, downloads and uploads. It's simpler for the browser, but it's a second protocol whose **Share mode**, **Generation** and push behaviour would have to match the **Session**'s, uploads would be chunked in the Worker within its limits, and listings wouldn't update live without more machinery.
 - **Downloads through the Session as well,** reassembling chunks in the browser. It keeps one path, but loses resumable downloads, the browser's download manager and opening files in a tab, and holds large files in memory.
 - **The Go chunker compiled to WebAssembly.** It can't drift from the Go client, but it adds about 2 MB to the page and a Go step to the web build. Shared test files keep a TypeScript port from drifting just as well.
+
+## Amended 2027-01-02, splitting a large download (#1020)
+
+One request couldn't send the largest files. Cloudflare allows each call 5 minutes of CPU time, which is enough for about 65 to 90 GiB (estimated), and a file can be about 390 GiB. Most of that time goes on moving the bytes, so using less for each chunk wouldn't have been enough.
+
+- **The Worker calls itself for each part.** The browser's request checks the sign-in, looks the file up once and sends the headers, as before. A download of over 25 GiB is then cut between chunks into parts of up to 25 GiB, and each is sent by a call to the Worker's `DownloadParts` entrypoint, one after the other. The first request passes their bytes on without script touching them, to keep down its own CPU time, as every part goes through it. It holds a stub from each call until the part has been sent, as Cloudflare otherwise ends a call once it has returned. The largest file takes 16 calls, and Cloudflare allows 32 for one request.
+- **It's still one download of one Generation.** Each call is given its own chunks from the list the download began with, so a **Commit** meanwhile changes nothing. A part that fails fails the whole download, and the browser can carry on from there with a `Range`.
+- **The entrypoint is only for the Worker itself.** It's reached through `ctx.exports`, has no `fetch` handler, and needs nothing in an operator's config. It trusts its caller to have checked the sign-in.
+- **A download of up to 25 GiB makes no such call,** which saves a log line for each.
+
+Having the browser ask for each part itself was the alternative. It would have needed script in the page to join the parts, and lost the browser's own download manager.
