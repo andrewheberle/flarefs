@@ -91,6 +91,7 @@ func TestWritePastTheLimitIsRefused(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			c := limited(t, t.TempDir(), max)
 			if tt.sized {
 				if err := c.Truncate(t.Context(), int64(len(tt.b))); err != nil {
@@ -305,6 +306,7 @@ func TestChangedContentIsntTakenForTooLarge(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			c, crash := leftAsTooLarge(t)
 			if err := tt.change(c); err != nil {
 				t.Fatal(err)
