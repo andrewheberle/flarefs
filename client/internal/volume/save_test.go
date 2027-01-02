@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"sync"
@@ -94,7 +95,8 @@ func newSaver(t *testing.T) (*saver, *server, *saveCalls, *saveNotes) {
 	calls, notes := &saveCalls{s: s}, &saveNotes{}
 	return &saver{
 		call: calls, chunks: store, extents: data.NewExtentCache(calls, nil), upload: s, caches: notes, counts: &counts{},
-		log: slog.New(slog.DiscardHandler),
+		log: slog.New(slog.DiscardHandler), takesAttributes: s.takesAttributes,
+		deltaOf: func(_, _ uint64, _ []work.Piece) *flarefsv1.Delta { return nil },
 	}, s, calls, notes
 }
 
@@ -114,7 +116,8 @@ func bodyOf(t *testing.T, content string) body {
 }
 
 // TestSaveLostReply checks what a save answers when the connection drops
-// before its Commit's reply arrives.
+// before its Commit's reply arrives, sent after the
+// uploads or alongside them.
 func TestSaveLostReply(t *testing.T) {
 	const content = "what was saved"
 	type answer struct {
@@ -185,50 +188,53 @@ func TestSaveLostReply(t *testing.T) {
 		},
 	}
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			sr, s, calls, notes := newSaver(t)
-			commits := 0
-			calls.during = func(m *flarefsv1.ClientMessage, call reach) (*flarefsv1.Reply, error) {
-				switch {
-				case m.GetCommit() != nil:
-					commits++
-					return tt.lose(s, commits, call)
-				case m.GetGetExtents() != nil && tt.checkFails:
-					return nil, session.ErrConnectionLost
+		for _, alongside := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, alongside=%t", tt.name, alongside), func(t *testing.T) {
+				sr, s, calls, notes := newSaver(t)
+				sr.holdsCommits = func() bool { return alongside }
+				commits := 0
+				calls.during = func(m *flarefsv1.ClientMessage, call reach) (*flarefsv1.Reply, error) {
+					switch {
+					case m.GetCommit() != nil:
+						commits++
+						return tt.lose(s, commits, call)
+					case m.GetGetExtents() != nil && tt.checkFails:
+						return nil, session.ErrConnectionLost
+					}
+					return call(false)
 				}
-				return call(false)
-			}
 
-			to, err := sr.save(t.Context(), saveOf(t, content, 1, notes))
+				to, err := sr.save(t.Context(), saveOf(t, content, 1, notes))
 
-			var doubt *work.InDoubtError
-			got := answer{landed: err == nil, inDoubt: errors.As(err, &doubt), refused: code(err)}
-			if got != tt.want {
-				t.Errorf("save answered %+v (%v), want %+v", got, err, tt.want)
-			}
-			if doubt != nil && doubt.Base != 1 {
-				t.Errorf("in doubt on top of Generation %d, want 1", doubt.Base)
-			}
-			if to.gen != tt.wantGen || to.base != 1 {
-				t.Errorf("saved as Generation %d on top of %d, want %d on top of 1", to.gen, to.base, tt.wantGen)
-			}
-			if now, _ := s.content(3); now != tt.wantContent {
-				t.Errorf("the file has %q, want %q", now, tt.wantContent)
-			}
-			if commits != tt.wantCommits {
-				t.Errorf("made %d Commits, want %d", commits, tt.wantCommits)
-			}
-			told, gen := notes.told()
-			if gen != tt.wantGen {
-				t.Errorf("the Working copy went on to Generation %d, want %d", gen, tt.wantGen)
-			}
-			if tt.want.landed && (len(told) < 2 || told[0] != "copy" || slices.Contains(told[1:], "copy")) {
-				t.Errorf("told %q of the new Generation, want the Working copy first and once", told)
-			}
-			if !tt.want.landed && len(told) > 0 {
-				t.Errorf("told %q of a save that isn't known to have landed", told)
-			}
-		})
+				var doubt *work.InDoubtError
+				got := answer{landed: err == nil, inDoubt: errors.As(err, &doubt), refused: code(err)}
+				if got != tt.want {
+					t.Errorf("save answered %+v (%v), want %+v", got, err, tt.want)
+				}
+				if doubt != nil && doubt.Base != 1 {
+					t.Errorf("in doubt on top of Generation %d, want 1", doubt.Base)
+				}
+				if to.gen != tt.wantGen || to.base != 1 {
+					t.Errorf("saved as Generation %d on top of %d, want %d on top of 1", to.gen, to.base, tt.wantGen)
+				}
+				if now, _ := s.content(3); now != tt.wantContent {
+					t.Errorf("the file has %q, want %q", now, tt.wantContent)
+				}
+				if commits != tt.wantCommits {
+					t.Errorf("made %d Commits, want %d", commits, tt.wantCommits)
+				}
+				told, gen := notes.told()
+				if gen != tt.wantGen {
+					t.Errorf("the Working copy went on to Generation %d, want %d", gen, tt.wantGen)
+				}
+				if tt.want.landed && (len(told) < 2 || told[0] != "copy" || slices.Contains(told[1:], "copy")) {
+					t.Errorf("told %q of the new Generation, want the Working copy first and once", told)
+				}
+				if !tt.want.landed && len(told) > 0 {
+					t.Errorf("told %q of a save that isn't known to have landed", told)
+				}
+			})
+		}
 	}
 }
 

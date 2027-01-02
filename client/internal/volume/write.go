@@ -1163,7 +1163,8 @@ func (f *FS) settleDoubts(ctx context.Context, id, gen uint64, c *work.Copy) (bo
 // recovered. It goes in the same folder, or at the root if that has gone,
 // and it returns the copy's path. A refusal, or a failure, leaves no file.
 // gone, if not nil, says whether the file's changes aren't to be saved
-// after all: if so once the content is uploaded, saveBeside makes no file,
+// after all: if so once the content is uploaded, or uploaded again for a
+// missing chunk, saveBeside makes no file,
 // and returns errAbandoned.
 //
 // Before each CreateFile, remember is given the copy's path, to save with
@@ -1189,11 +1190,13 @@ func (f *FS) saveBeside(ctx context.Context, st work.State, recovered bool, b bo
 		naming = work.RecoveredName
 	}
 	s := f.saver()
-	// tried says a try may have created the copy at where, and resent that
-	// this try has sent its call there again.
+	// where is the copy's path, t the time in its name, and names how many
+	// more names were tried. tried says a try may have created the copy at
+	// where, and resent that this try has sent its call there again. They
+	// outlast a retry for a missing chunk.
 	var where []string
 	var t time.Time
-	tried, resent, names := false, false, 0
+	names, tried, resent := 0, false, false
 	err = s.withChunks(ctx, 0, b.pieces, func(plan uploadPlan) error {
 		// What the Volume lacks is uploaded before the file is made, as
 		// CreateFile needs it there, and so that a read of the content that
@@ -1299,8 +1302,8 @@ func (f *FS) createFile(ctx context.Context, path []string, times work.Times, b 
 	return meta.EntryOf(r), nil
 }
 
-// holdsAt says whether the file at path holds the content b: whether a copy whose reply was lost is there, or another just
-// like it. The content must be of the Generation the file had at the path,
+// holdsAt says whether the file at path holds the content b: whether a copy
+// whose reply was lost is there, or another just like it. The content must be of the Generation the file had at the path,
 // so a file moved away and changed between the two calls doesn't count.
 // What the Lookup found is recorded as its reply arrives, so a push after
 // it isn't overwritten (#611).

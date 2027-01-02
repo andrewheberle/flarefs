@@ -35,9 +35,8 @@ type saver struct {
 	caches  saveCaches
 	counts  *counts
 	log     *slog.Logger
-	// holdsCommits and takesAttributes are Options.HoldsCommits and
-	// Options.AcceptsCommitAttributes, and deltaOf is FS.deltaOf. Any can be
-	// nil, for a server that doesn't.
+	// holdsCommits is Options.HoldsCommits, and can be nil. takesAttributes
+	// and deltaOf are FS's.
 	holdsCommits    func() bool
 	takesAttributes func() bool
 	deltaOf         func(id, base uint64, pieces []work.Piece) *flarefsv1.Delta
@@ -47,7 +46,7 @@ type saver struct {
 func (f *FS) saver() *saver {
 	return &saver{
 		call: f.call, chunks: f.chunks, extents: f.extents, upload: f.upload, caches: f, counts: f.counts, log: f.log,
-		holdsCommits: f.holdsCommits, takesAttributes: f.acceptsAttributes, deltaOf: f.deltaOf,
+		holdsCommits: f.holdsCommits, takesAttributes: f.takesAttributes, deltaOf: f.deltaOf,
 	}
 }
 
@@ -116,7 +115,8 @@ type saved struct {
 //   - nil: it landed. The file had exactly this content at saved.gen.
 //   - a *work.InDoubtError: it was sent, and may have landed.
 //   - any other: it was refused, as a *session.RefusalError says, or
-//     couldn't be sent. This content isn't in the file.
+//     couldn't be sent, so it changed nothing. Only an earlier Commit in
+//     doubt can have put this content in the file.
 //
 // A Commit that's refused as stale while earlier ones are in doubt may have
 // been refused for one of those (#605). If the file holds what one sent, its
@@ -152,9 +152,9 @@ func (s *saver) save(ctx context.Context, sv save) (saved, error) {
 
 // commitPieces uploads what the server lacks, and commits.
 func (s *saver) commitPieces(ctx context.Context, sv save) (saved, error) {
-	r := saved{base: sv.base}
+	r := saved{base: sv.base} // if no Commit is made
 	err := s.withChunks(ctx, sv.id, sv.pieces, func(plan uploadPlan) (err error) {
-		r.gen, r.attributes, err = s.uploadAndCommit(ctx, sv, plan)
+		r, err = s.uploadAndCommit(ctx, sv, plan)
 		return err
 	})
 	return r, err
@@ -183,25 +183,24 @@ func (s *saver) withChunks(ctx context.Context, id uint64, pieces []work.Piece, 
 	return send(plan)
 }
 
-// uploadAndCommit uploads plan's chunks and commits, and returns the new
-// Generation, and whether the file has sv's attributes, as commitCall does.
+// uploadAndCommit uploads plan's chunks and commits.
 // When there are chunks to upload and the server holds Commits, the Commit
 // goes alongside the uploads, marked await_chunks and listing them, and the
 // server holds it until they're recorded (ADR 0021). It refuses the Commit at
 // once if another chunk is missing, such as one the chunk cache wrongly said
 // it had (ADR 0022). Otherwise the Commit goes after the uploads.
-func (s *saver) uploadAndCommit(ctx context.Context, sv save, plan uploadPlan) (gen uint64, attributes bool, err error) {
+func (s *saver) uploadAndCommit(ctx context.Context, sv save, plan uploadPlan) (r saved, err error) {
 	var upErr error
 	if len(plan.upload) == 0 || s.holdsCommits == nil || !s.holdsCommits() {
 		if err := s.uploadChunks(ctx, sv.content, plan); err != nil {
-			return 0, false, err
+			return saved{base: sv.base}, err
 		}
-		gen, attributes, err = s.commitCall(ctx, sv, nil)
+		r, err = s.commitCall(ctx, sv, nil)
 	} else {
 		trace.SpanFromContext(ctx).SetAttributes(attribute.Bool("flarefs.alongside", true))
 		uploaded := make(chan error, 1)
 		go func() { uploaded <- s.uploadChunks(ctx, sv.content, plan) }()
-		gen, attributes, err = s.commitCall(ctx, sv, plan.upload)
+		r, err = s.commitCall(ctx, sv, plan.upload)
 		// Wait for both, and believe the Commit's reply over the uploads': an
 		// upload that reported failure may still have recorded its chunk, for
 		// instance when its response was lost, and the Commit can land on it.
@@ -209,15 +208,15 @@ func (s *saver) uploadAndCommit(ctx context.Context, sv save, plan uploadPlan) (
 	}
 	switch {
 	case err == nil:
-		return gen, attributes, nil
+		return r, nil
 	case errors.Is(err, session.ErrConnectionLost):
 		// The connection dropped before the Commit's reply arrived.
 		return s.afterLostReply(ctx, sv, upErr)
 	case upErr != nil && code(err) == flarefsv1.Code_CODE_MISSING_CHUNK:
 		// Refused for the chunk that failed to upload.
-		return 0, false, upErr
+		return saved{base: sv.base}, upErr
 	}
-	return 0, false, inDoubt(sv.base, err)
+	return saved{base: sv.base}, inDoubt(sv.base, err)
 }
 
 // inDoubt returns err, a Commit's on top of base, as a work.InDoubtError
@@ -244,18 +243,18 @@ func inDoubt(base uint64, err error) error {
 // refused with CODE_NO_HANDLE, and Flush commits through the Handle
 // registered in its place. If the check fails, or the Commit sent again
 // loses its reply too, the Commit is in doubt (inDoubt).
-func (s *saver) afterLostReply(ctx context.Context, sv save, upErr error) (gen uint64, attributes bool, err error) {
+func (s *saver) afterLostReply(ctx context.Context, sv save, upErr error) (r saved, err error) {
 	gen, _, landed, err := s.landed(ctx, sv.id, sv.copy, []work.Doubt{{Base: sv.base, Size: sv.size, Pieces: sv.pieces}})
 	switch {
 	case err != nil:
-		return 0, false, &work.InDoubtError{Base: sv.base, Err: err}
+		return saved{base: sv.base}, &work.InDoubtError{Base: sv.base, Err: err}
 	case landed:
-		return gen, false, nil
+		return saved{gen: gen, base: sv.base}, nil
 	case upErr != nil:
-		return 0, false, upErr
+		return saved{base: sv.base}, upErr
 	}
-	gen, attributes, err = s.commitCall(ctx, sv, nil)
-	return gen, attributes, inDoubt(sv.base, err)
+	r, err = s.commitCall(ctx, sv, nil)
+	return r, inDoubt(sv.base, err)
 }
 
 // landed asks for the file's extents, and whether it holds what one of
@@ -314,17 +313,16 @@ func (s *saver) landed(ctx context.Context, id uint64, c advancer, sent []work.D
 	return r.GetGeneration(), work.Doubt{}, false, nil
 }
 
-// commitCall makes the Commit, and records the new content. It returns the
-// new Generation, and whether the answer shows the file has sv's attributes.
-// The server sets the written and change times it isn't given to now. With
-// chunks uploading alongside it, the Commit is marked await_chunks and lists
-// them, and the server holds it until they're recorded. It carries only what
-// changed since sv.base if it can (deltaOf).
+// commitCall makes the Commit, and records the new content. The server sets
+// the written and change times it isn't given to now. With chunks uploading
+// alongside it, the Commit is marked await_chunks and lists them, and the
+// server holds it until they're recorded. It carries only what changed since
+// sv.base if it can (deltaOf).
 //
 // Once sv.copy and the caches have the answer, the Commit has landed, even if
 // the connection fails before the call returns: trying it again on top of
 // sv.base would make a Conflicted copy.
-func (s *saver) commitCall(ctx context.Context, sv save, uploading []work.Piece) (gen uint64, attributes bool, err error) {
+func (s *saver) commitCall(ctx context.Context, sv save, uploading []work.Piece) (saved, error) {
 	var hashes [][]byte
 	if len(uploading) > 0 {
 		hashes = make([][]byte, len(uploading))
@@ -354,19 +352,19 @@ func (s *saver) commitCall(ctx context.Context, sv save, uploading []work.Piece)
 		if delta == nil {
 			cm.Extents = extentsOf(sv.pieces)
 		}
-		if sv.attributes != nil && !sv.attributes.Sent && s.takesAttributes != nil && s.takesAttributes() {
+		if sv.attributes != nil && !sv.attributes.Sent && s.takesAttributes() {
 			cm.Attributes = &sv.attributes.Set
 		}
 		trace.SpanFromContext(ctx).SetAttributes(attribute.Bool("flarefs.delta", delta != nil))
 		return s.callRecording(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Commit{Commit: cm}}, record)
 	}
-	answer := func(e vfs.Entry) (uint64, bool, error) {
-		return e.Generation, sv.attributes != nil && sameAttributes(e.Attributes, sv.attributes.Set), nil
+	landed := func(e vfs.Entry) saved {
+		return saved{
+			gen: e.Generation, base: sv.base,
+			attributes: sv.attributes != nil && sameAttributes(e.Attributes, sv.attributes.Set),
+		}
 	}
-	var delta *flarefsv1.Delta
-	if s.deltaOf != nil {
-		delta = s.deltaOf(sv.id, sv.base, sv.pieces)
-	}
+	delta := s.deltaOf(sv.id, sv.base, sv.pieces)
 	reply, err := send(delta)
 	if delta != nil && code(err) == flarefsv1.Code_CODE_INVALID_ARGUMENT {
 		// Such as by an older server, reached by a reconnect since it was
@@ -377,15 +375,15 @@ func (s *saver) commitCall(ctx context.Context, sv save, uploading []work.Piece)
 	if err != nil {
 		if e := recorded.Load(); e != nil {
 			s.log.DebugContext(ctx, "a save's connection failed as its answer came: it landed", slog.Uint64("id", sv.id), slog.Any("err", err))
-			return answer(*e)
+			return landed(*e), nil
 		}
-		return 0, false, fmt.Errorf("committing %d: %w", sv.id, err)
+		return saved{base: sv.base}, fmt.Errorf("committing %d: %w", sv.id, err)
 	}
 	r := reply.GetCommit()
 	if r == nil {
-		return 0, false, errors.New("the server answered Commit with something else")
+		return saved{base: sv.base}, errors.New("the server answered Commit with something else")
 	}
-	return answer(meta.EntryOf(r))
+	return landed(meta.EntryOf(r)), nil
 }
 
 // callRecording is FS.callRecording.
