@@ -467,3 +467,81 @@ func TestBucketHostIsLost(t *testing.T) {
 		}
 	})
 }
+
+// TestBucketSlowAfterStartingAgain checks that a request that moves slowly, and
+// then fails, still has its 10 minutes in a later round, if none got past it.
+func TestBucketSlowAfterStartingAgain(t *testing.T) {
+	const size = 40 << 20 // 3 parts.
+	slow := 11 * time.Minute
+	upload := func() http.HandlerFunc {
+		var starts, parts atomic.Int32
+		return func(w http.ResponseWriter, r *http.Request) {
+			query := r.URL.Query()
+			switch {
+			case r.Method == http.MethodDelete:
+				w.WriteHeader(http.StatusNoContent)
+			case r.Method == http.MethodPost && query.Has("uploads"):
+				if starts.Add(1) <= 10 { // All of minio-go's tries.
+					answering503(w, r)
+					return
+				}
+				_, _ = io.WriteString(w, "<InitiateMultipartUploadResult><UploadId>one</UploadId></InitiateMultipartUploadResult>")
+			case r.Method == http.MethodPost:
+				_, _ = io.WriteString(w, `<CompleteMultipartUploadResult><Bucket>backups</Bucket><ETag>"x"</ETag></CompleteMultipartUploadResult>`)
+			default:
+				nth := parts.Add(1)
+				for nth == 1 {
+					if n, _ := io.CopyN(io.Discard, r.Body, 256<<10); n == 0 {
+						break
+					}
+					time.Sleep(slow / 64)
+				}
+				_, _ = io.Copy(io.Discard, r.Body)
+				if nth <= 15 {
+					answering503(w, r)
+					return
+				}
+				w.Header().Set("ETag", `"x"`)
+			}
+		}
+	}
+	list := func() http.HandlerFunc {
+		return pages(3, 0, func(w http.ResponseWriter, r *http.Request, page, asked int) bool {
+			switch {
+			case page == 1 && asked <= 10:
+				answering503(w, r)
+				return true
+			case page == 2 && asked == 1: // It's cut short.
+				w.Header().Set("Content-Length", "1000")
+				for range 22 {
+					_, _ = io.WriteString(w, " ")
+					_ = http.NewResponseController(w).Flush()
+					time.Sleep(slow / 22)
+				}
+				panic(http.ErrAbortHandler)
+			}
+			return false
+		}).ServeHTTP
+	}
+	for _, tt := range []struct {
+		name    string
+		handler func() http.HandlerFunc
+		do      func(context.Context, *bucket) error
+	}{
+		{"a part", upload, func(ctx context.Context, s *bucket) error {
+			return s.put(ctx, "a", io.NewSectionReader(zeros{}, 0, size), size)
+		}},
+		{"a page's answer", list, func(ctx context.Context, s *bucket) error { _, err := s.list(ctx, "."); return err }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s, _ := (&s3Network{handler: tt.handler()}).open(t, 1, slog.New(slog.DiscardHandler))
+				start := time.Now()
+				err := tt.do(t.Context(), s)
+				if took := time.Since(start); err != nil || took < 10*time.Minute {
+					t.Errorf("after %v: %v, want it to finish after over 10 minutes", took, err)
+				}
+			})
+		})
+	}
+}

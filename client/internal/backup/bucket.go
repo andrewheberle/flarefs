@@ -314,7 +314,7 @@ type call struct {
 	stopped *bucketError
 	// done counts the requests that have succeeded in this round. most is the
 	// most that any round had, and further when it was reached, or when a request
-	// first began to fail in the first round.
+	// that no round has got past first began to fail.
 	done, most int
 	further    time.Time
 	// failing has the requests whose last try failed.
@@ -358,6 +358,8 @@ type try struct {
 	tidies bool
 	// begun is whether its answer has, and failed whether it did.
 	begun, failed bool
+	// furthest is whether its success got the call further than any before.
+	furthest bool
 }
 
 // again starts a round, whose requests cancel ends.
@@ -504,7 +506,7 @@ func (c *call) succeeded(t *try) {
 	defer c.mu.Unlock()
 	delete(c.failing, t.key)
 	if c.done++; c.done > c.most {
-		c.most, c.further = c.done, time.Now()
+		c.most, c.further, t.furthest = c.done, time.Now(), true
 	}
 }
 
@@ -588,7 +590,7 @@ func (c *call) failed(ctx context.Context, t *try, e *bucketError) {
 	var left time.Duration
 	if t != nil && !t.tidies {
 		c.failure, t.failed = e, true
-		if !t.fixed && c.round == 1 && t.since.After(c.further) {
+		if !t.fixed && (t.furthest || t.key.after == c.most) && t.since.After(c.further) {
 			c.further = t.since
 		}
 		t.fixed = true
