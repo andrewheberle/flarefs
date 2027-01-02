@@ -1,5 +1,7 @@
 # The Windows client uses WinFsp's native API through go-winfsp
 
+Status: built. Decided 3 December 2026.
+
 Office shows "locked for editing" only when the filesystem sees each open's **Share mode** and returns exactly `STATUS_SHARING_VIOLATION`. So the Windows client is written in Go on WinFsp's native API, through `github.com/winfsp/go-winfsp` without cgo, and reads the **Share mode** from the raw create request, because it isn't among the callback's arguments. Spike S3 showed this works with Word, Excel and PowerPoint across machines.
 
 ## Considered Options

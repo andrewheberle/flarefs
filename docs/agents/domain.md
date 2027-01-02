@@ -25,6 +25,14 @@ If any of these files don't exist, **proceed silently**. Don't flag their absenc
 └── client/
 ```
 
+## Keep each ADR's status true
+
+Each ADR has a line under its title that says whether it's built, and when it was decided, such as `Status: not built yet (#684). Decided 24 December 2026.` Use the same form for a new one. When a decision changes:
+
+- **Reversed or replaced:** write a new ADR, and point the old one's status to it, such as `Status: replaced by ADR 0039.` or `Status: built, replaced in part by ADR 0043.`
+- **A smaller change:** add a dated amendment to the same ADR, with its issue.
+- **Built:** the pull request that builds an ADR, or part of one, updates its status.
+
 ## Use the glossary's vocabulary
 
 When your output names a domain concept (in an issue title, a refactor proposal, a hypothesis, a test name), use the term as defined in `GLOSSARY.md`. Don't drift to synonyms the glossary explicitly avoids.

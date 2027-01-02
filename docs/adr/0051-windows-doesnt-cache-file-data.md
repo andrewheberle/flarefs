@@ -1,5 +1,7 @@
 # Windows doesn't cache file data
 
+Status: built. Decided 24 December 2026.
+
 Every read on a Windows mount goes to the client, and `FileInfoTimeout` stays finite, so WinFsp caches metadata for 1 s (#128) but never file data. WinFsp turns Windows' Cache Manager on for an open only when `FileInfoTimeout` is infinite. So the mount refuses any timeout longer than a day, and `TestNewRefusesAFileInfoTimeout` checks that.
 
 - **Opens of two versions would read each other's pages.** WinFsp has Windows keep one set of cached pages and one size for each file name, shared by every open of it ([read.c](https://github.com/winfsp/winfsp/blob/ada6de157df4fa99f5a866b6ac7af66918d6d838/src/sys/read.c#L250-L257)). When another **Session** saves a file that's open here, a program that opens the new version could be given pages of the old one, and the program still on the old version could stop early if the new one is shorter. Neither sees an error, which [ADR 0006](0006-share-modes-checked-against-other-sessions.md)'s data integrity rule doesn't allow. Both happened on Linux, whose kernel caches file data, as [#619](https://github.com/andrewheberle/flarefs/issues/619) measured on a real mount. [ADR 0049](0049-on-linux-each-open-version-of-a-file-is-a-node-of-its-own.md) fixed it there with a node for each open version. WinFsp goes by name and has no equivalent.

@@ -1,5 +1,7 @@
 # Windows mounts through the WinFsp Launcher
 
+Status: built, replaced in part by ADR 0044. Decided 7 December 2026.
+
 On Linux, a systemd user unit keeps a **Volume** mounted (`contrib/systemd/`). Windows needs the same for a person signed in to their own machine: their **Volumes** at drive letters from sign-in, with no console window, restarted after a crash. FlareFS already serves each **Volume** at `\\flarefs\<volume-id>`, which is the `\\class\instance` form the WinFsp Launcher and its network provider use. So the client registers as a Launcher class, and users map **Volumes** with Windows' own "Map network drive", or `net use X: \\flarefs\<volume-id> /persistent:yes`, ticking "Reconnect at sign-in". Shared machines, with several people signed in at once, are out of scope.
 
 - **The registration** is `HKLM\SOFTWARE\WOW6432Node\WinFsp\Services\flarefs`:
@@ -12,7 +14,7 @@ On Linux, a systemd user unit keeps a **Volume** mounted (`contrib/systemd/`). W
 - **The client as a Launcher child:**
   - It finds the user's folders, for its cache, config and logs, with `KnownFolderPath`, from its token, as the Launcher gives it SYSTEM's environment.
   - It logs to a file, `logs\<volume>.log` under its cache folder, rotated by size, since session 0 has no console and the Launcher's `Stderr` value is one path for every user.
-  - At start, a network failure is retried for up to `--reconnect-timeout`, since "Reconnect at sign-in" can run before the network is up, and the Launcher doesn't restart a client that fails to start. A refusal of the credential, or an unknown **Volume**, fails at once. This applies however the client is started.
+  - At start, a network failure is retried for up to `--reconnect-timeout`, since "Reconnect at sign-in" can run before the network is up, and the Launcher doesn't restart a client that fails to start. A refusal of the credential, or an unknown **Volume**, fails at once. This applies however the client is started. (Note, January 2027: since ADR 0044, a person's sign-in that's refused at the start leaves the mount up, **Signed out**. A refused **Service account** key still fails.)
   - On a disconnect, or at shutdown, the Launcher sends Ctrl-Break, waits 5 s, then kills the client. A save still running then is lost to the **Volume**, and becomes a **Recovered copy** at the next mount (ADR 0014).
 - **A mount is reachable only by its user.** The UNC path is machine-wide while the mount runs, so the file system's security descriptor allows only the mounting user, SYSTEM and Administrators, rather than Everyone.
 - **Checked by spike S6 first** (#253). Four things here come from reading WinFsp's source, not its documentation, and need a real sign-in, which CI can't script:
@@ -28,7 +30,7 @@ On Linux, a systemd user unit keeps a **Volume** mounted (`contrib/systemd/`). W
 - **A Scheduled Task at sign-in,** running as the user. Microsoft's documentation conflicts on whether "restart on failure" covers a long-running process that exits, and a console program shows a window, unless it's built for Windows 11 24H2's `consoleAllocationPolicy`.
 - **The Run key or the Startup folder.** No restart, a visible console window, and Windows may delay the start.
 - **A Windows service,** native through x/sys's `svc` or wrapped by NSSM, WinSW or Shawl. It runs as LocalSystem, so its drive letter is global, every user shares its credential, cache and **Device**, and it can't read a user's Credential Manager entry. It might suit shared machines later.
-- **A tray app,** as sshfs-win-manager has. It's a project of its own, with a GUI in Go without cgo, and Explorer's dialogs already mount and unmount. It's left until the built-in route proves too awkward.
+- **A tray app,** as sshfs-win-manager has. It's a project of its own, with a GUI in Go without cgo, and Explorer's dialogs already mount and unmount. It's left until the built-in route proves too awkward. (Note, January 2027: ADR 0044 has since taken it up. It isn't built yet, #444.)
 
 ## Consequences
 

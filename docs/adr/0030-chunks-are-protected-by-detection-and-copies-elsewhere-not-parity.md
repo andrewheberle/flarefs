@@ -1,5 +1,7 @@
 # Chunks are protected by detection and copies elsewhere, not parity
 
+Status: built. Decided 7 December 2026.
+
 Each chunk is one object in R2, and nothing in FlareFS holds a second copy of it. We considered adding parity, such as PAR2 or Reed-Solomon, so that a damaged chunk could be rebuilt. We decided against it. R2 is designed for eleven nines of annual durability through redundancy inside it, so silent bit rot is R2's job, and is negligible for us. The losses that remain likely are ones parity stored beside the chunk can't survive:
 
 - **FlareFS's own bugs,** such as garbage collection deleting a chunk still referenced, or a migration writing the wrong bytes.
@@ -9,13 +11,13 @@ Each chunk is one object in R2, and nothing in FlareFS holds a second copy of it
 The first two delete or damage the parity along with the chunk. So FlareFS detects damage, which it already does on every read, finds lost objects without reading them, and repairs from copies held elsewhere.
 
 - **Detection on read, as today.** A sealed chunk's AES-GCM tag binds it to its hash (ADR 0023), the client hashes every download again, and the edge cache deletes a copy that fails. A damaged object reaches nobody as wrong bytes, only as an error.
-  - When a download fails its integrity check, the Worker answers so that the client fails at once with an I/O error, instead of retrying for `--reconnect-timeout`. The Worker has already read R2 again and asked for the key again before it answers.
+  - When a download fails its integrity check, the Worker answers so that the client fails at once with an I/O error, instead of retrying for `--reconnect-timeout`. Before it answers, the Worker has already asked for the key again, and read R2 again if the key had changed.
   - The Worker also tells the **Volume**'s object, which marks the chunk lost.
 - **Garbage collection's listing finds lost objects.** The sweep of objects without a row (ADR 0022, #182) already lists the **Volume**'s chunk prefix, at most once every 7 days. The same listing also reports the reverse: rows whose object is missing, and objects whose size doesn't match their row, which is the plaintext length plus the 29 bytes sealing adds. Those chunks are marked lost too. The listing gives each object's size, so neither check reads an object.
 - **No scrub.** A pass that reads and opens every object would catch damage that keeps an object's size. For the README's office, that's about 5M Class B reads a month, which would take the account's usage to 7-9M of the 10M included. Bugs and mistakes delete or truncate objects, which the listing sees, and anything else is caught the first time the chunk is read. We'll reconsider if the listing's reports ever show damage it can't see. *Revised in December 2026 (#516): a read answered from the edge cache doesn't reach R2. Since #516 an upload that stores a chunk caches it, so in that data centre the first read to reach R2 can come up to 30 days later (ADR 0023).*
 - **Lost chunks heal from clients, best effort.**
   - `MissingChunks` lists a lost chunk as missing, so a client committing a file that uses it uploads it again.
-  - After each garbage collection run, the **Volume** sends every connected **Session** the hashes of its lost chunks, at most 1,000. A client that holds one in its chunk cache uploads it. Nothing records which **Device** was asked, as the answer doesn't change; a **Device** that's offline gets the next run's list.
+  - After each garbage collection run, the **Volume** sends every connected **Session** of an Editor (ADR 0053) the hashes of its lost chunks, at most 1,000. A client that holds one in its chunk cache uploads it. Nothing records which **Device** was asked, as the answer doesn't change; a **Device** that's offline gets the next run's list.
   - Past 1,000 lost chunks, the **Volume** sends nothing, and logs that a restore from a **Backup** is needed: that many is a catastrophe that clients' caches won't fix.
   - An upload of a lost chunk writes its object even if one exists, which is the only time an upload overwrites. It then makes the chunk live again.
 - **Lost chunks are repaired from a Backup.** A **Backup** holds each chunk exactly as R2 stores it, ciphertext under its keyed name (ADR 0028), and the **Volume**'s key doesn't change. So putting a lost chunk back is a PUT of the **Backup**'s bytes. A repair writes only the objects of chunks marked lost, and never touches metadata or a healthy object. That keeps it safe against the mistake ADR 0028 guards against by restoring a whole **Backup** only into a new **Volume**: replacing live work with old.

@@ -1,6 +1,8 @@
 # A Commit can be sent alongside its chunks
 
-A client saving new chunks sends its **Commit** over the **Session** at the same time as the chunk `PUT`s, and marks it `await_chunks`. The **Volume**'s object holds it until every chunk it names has a `chunks` row, then runs the **Commit** exactly as before, in one transaction: the **Handle**, the **Generation**, the extents, and ADR 0013's rule that every chunk is already in R2. The object checks nothing before the wait, so nothing it checked can go stale while the **Commit** is held. The **Session**'s other calls are answered meanwhile.
+Status: built. Decided 5 December 2026.
+
+A client saving new chunks sends its **Commit** over the **Session** at the same time as the chunk `PUT`s, and marks it `await_chunks`. The **Volume**'s object holds it until every chunk it names has a `chunks` row, then runs the **Commit** exactly as before, in one transaction: the **Handle**, the **Generation**, the extents, and ADR 0013's rule that every chunk is already in R2. The object checks nothing before the wait, so nothing it checked can go stale while the **Commit** is held. The **Session**'s other calls are answered meanwhile. (Note, January 2027: the object now looks at the **Commit**'s form, **Handle** and base first, to find what to wait for, and checks them again as it lands. A client now lists the chunks it's uploading, and a **Commit** naming any other chunk the **Volume** lacks is refused at once, as ADR 0022 says.)
 
 Before, a save from Perth crossed to the object in Sydney once for the `PUT`s and then again for the **Commit**. Now the **Commit**'s crossing overlaps the `PUT`s'. In spike S5's run 6 (#156), a save of 20 KB to 1 MiB of new content took 166-394 ms, against 248-474 ms with the **Commit** after the `PUT`s.
 
@@ -23,4 +25,4 @@ Before, a save from Perth crossed to the object in Sydney once for the `PUT`s an
 - **A held Commit's reply can follow replies to calls the Session sent after it.** The client already sends the calls that depend on a **Commit**, such as its **Release**, only after the reply. Async commits (ADR 0017), when built, must keep to that.
 - **The object keeps each held Commit in memory** until it lands, is refused or its **Session** closes. That's its hashes and its place in the queue, not chunk bytes. Recording a chunk wakes the **Commits** waiting for it.
 - **The gain is one crossing between the client's edge and the object per save,** about 80 ms from Perth. A save over 1 MiB of unseen chunks still pays for its MissingChunks call first.
-- **It's built in two parts:** the protocol and the server first, which no current client asks for, then the client. The client's part is measured with the scenario suite (#162) before it ships.
+- **It's built in two parts:** the protocol and the server first, then the client, whose part was to be measured with the scenario suite (#162) before it shipped. Both are built.

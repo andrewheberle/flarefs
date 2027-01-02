@@ -1,5 +1,7 @@
 # Backups are pulled outside the account as ciphertext
 
+Status: built, except pruning a **Backup** in a bucket (#687). Decided 7 December 2026.
+
 A **Backup** is a copy of a **Volume** outside the Cloudflare account, for the threats nothing inside it survives: losing the account or the bucket, or an admin deleting the **Volume**. A **Rollback** (ADR 0027) and **Generation history** (ADR 0022) cover the rest. `flarefs backup` takes it, run on a schedule from a machine outside Cloudflare.
 
 - **Pulled from outside, not pushed from the account.**
@@ -12,8 +14,8 @@ A **Backup** is a copy of a **Volume** outside the Cloudflare account, for the t
 
   Nothing in a **Backup** is readable without the master key, which ADR 0023 already has the admin keep outside Cloudflare. That keeps file names and content out of the clear in a copy that leaves the account.
 - **The metadata is records the destination can manage without reading them** (`proto/flarefs/v1/export.proto`).
-  - A record is a file or folder, a file's **Generation history**, a **Generation**'s extent list, an extent page (ADR 0039), or the record of a deleted folder (ADR 0022). A long history takes several records, so that each is bounded. Each is sealed on its own with a key derived from the **Volume**'s, so a page that many lists share is stored once, and a run that follows another sends only what's new.
-  - Beside its sealed content, each record has an opaque key (an HMAC), the keys of the records it needs, and the keyed names of the chunks it needs. Files, folders, histories and deleted folders' records are the roots of a snapshot; the rest is there for as long as a root needs it. So `flarefs backup` can merge runs, find the chunks to copy, prune, and check a destination, all without the master key.
+  - A record is a file or folder, a file's **Generation history**, a **Generation**'s extent list, an extent page (ADR 0039), the record of a deleted folder (ADR 0022), the names files left in an hour, or the list of the hours whose names are kept (#366). A long history takes several records, so that each is bounded. Each is sealed on its own with a key derived from the **Volume**'s, so a page that many lists share is stored once, and a run that follows another sends only what's new.
+  - Beside its sealed content, each record has an opaque key (an HMAC), the keys of the records it needs, and the keyed names of the chunks it needs. Files, folders, histories, deleted folders' records and the list of hours are the roots of a snapshot; the rest is there for as long as a root needs it. So `flarefs backup` can merge runs, find the chunks to copy, prune, and check a destination, all without the master key.
   - It never gives names, paths, file times or content without the master key. But someone who holds a **Backup** can see more than a copy of the bucket shows (ADR 0023):
     - about how many files, folders and earlier **Generations** there are, and each file's size, from the sizes of its chunks;
     - roughly how long names are, from the sizes of records;

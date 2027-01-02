@@ -1,5 +1,7 @@
 # A Working copy is sparse over the content it was filled from
 
+Status: built. Decided 14 December 2026.
+
 When the last **Handle** on a file closes, its clean **Working copy** is deleted. The next first write then copied the whole file into a new one before it could go ahead: from the chunk cache if it held the file, from R2 if not. #369's scenarios measured that copy for a 256 MiB file at 11.6 s cold and 0.6 s warm on Linux, so a 20 GiB PST cost about 45 s each time Outlook started, even with every chunk cached, and a PST larger than the chunk cache came from R2 each time ([#371](https://github.com/andrewheberle/flarefs/issues/371)). #370 had already made each **Commit** read only around what changed. The first write's copy was the only part of saving still proportional to the file's size.
 
 A **Working copy** is now sparse.

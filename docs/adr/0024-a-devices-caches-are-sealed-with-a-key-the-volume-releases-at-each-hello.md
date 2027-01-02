@@ -1,5 +1,7 @@
 # A Device's caches are sealed with a key the Volume releases at each Hello
 
+Status: built, except a setting to refuse older clients (#1089). Decided 6 December 2026.
+
 A **Device** keeps a **Volume**'s content on its disk: up to 10 GiB of cached chunks named by their SHA-256, **Working copies** with their `.json` state holding full paths, and failed **Recovered copies**, which are kept until they succeed. A small document is often a single chunk, so a person who leaves with their laptop leaves with a trove of the **Volume**'s files. Encrypting with a key stored on the laptop doesn't help, and neither do DPAPI, EFS or a TPM: each stops someone who doesn't know the user's password or own the machine, and a departed person does. So the key comes from the **Volume** and stops coming once access is revoked.
 
 - **Each Device has a cache key per Volume.**
@@ -13,8 +15,8 @@ A **Device** keeps a **Volume**'s content on its disk: up to 10 GiB of cached ch
   - The key is released at every `Hello`, and the client holds it in memory only.
   - There's no offline lease, as Microsoft's Rights Management offers, because mounting already needs the server.
 - **Revoking access stops the key being released.**
-  - Today every client shares one token, so revoking means rotating it. Every client given the new token keeps its cache.
-  - Once Cloudflare Access gives each person their own credentials (Phase 3), one **Device** can be cut off on its own.
+  - When this was decided, every client shared one token, so revoking meant rotating it, and every client given the new token kept its cache.
+  - Each person and **Service account** now has credentials of their own (ADRs 0034 and 0036), so one **Device** can be cut off on its own.
   - *Amended by #791:* revoking is what cuts a **Device** off, and keys aren't deleted. This first said that deleting a **Device**'s key would make its caches unreadable, but nothing was built to delete one.
     - Revoking the **Grants** made on a **Device** (ADR 0034), or its **Service account**'s keys (ADR 0036), stops its key being given out. Its caches then stay sealed once its client has stopped. A client still running holds the key in memory.
       - *Amended 2027-01-02 (#943):* such a client goes on answering from its caches only while its sign-in can be renewed. If the server can be reached, a refused renewal ends that at the next call after the sign-in expires. If it can't, it ends 24 hours after the expiry (ADR 0041). That limits only the client as it ships: the key is still in memory, and someone who controls the machine can copy files beforehand, set the clock back or change the client. A mount with a **Service account**'s key has no limit while it's cut off.
@@ -30,7 +32,7 @@ A **Device** keeps a **Volume**'s content on its disk: up to 10 GiB of cached ch
   - The client never wipes its caches when it's refused. Encryption already makes them unreadable, and a wipe after a server mistake, or after a token rotated before the **Device** was given the new one, would destroy unsaved work.
 - **Logs and traces keep names out by default.**
   - Logs follow the rule spans already follow (`tracing.SetName`): a name appears only as its extension, unless the mount has `--trace-names`, one flag for both.
-  - Today, warnings about **Conflicted copies**, **Recovered copies** and leftover **Working copies** log full paths, and spans leak names in error text (#185).
+  - Warnings about **Conflicted copies**, **Recovered copies** and leftover **Working copies** follow it too, and so does error text in spans (#185).
   - Log and trace files themselves stay unencrypted, because they go to tools and system logs FlareFS doesn't control. An admin who turns names on accepts them in plaintext.
 - **Upgrading a Device that holds plaintext:**
   - The client deletes its plaintext chunk cache at its first start with encryption. Chunks are fetched again as needed.
@@ -38,7 +40,7 @@ A **Device** keeps a **Volume**'s content on its disk: up to 10 GiB of cached ch
   - *Amended 2026-12-29 (#924):* from v0.11.1, a leftover **Working copy** whose state or content isn't sealed is no longer sealed or recovered. It's kept as it is, with the warning for one that can't be read. Only v0.1.0 wrote them, and [operating.md](../operating.md#upgrading-from-older-versions) says how to recover one before the upgrade. Content that's missing or empty beside a sealed state, as a crash can leave it, is treated as before.
 - **Clients and servers on different versions:**
   - `Hello` gains the device ID, and `HelloResult` gains the cache key, which is sent only to a client that sends a device ID.
-  - An older client still mounts, with its caches unencrypted. A server setting to refuse older clients can follow. (Note: [ADR 0055](0055-client-and-server-work-with-each-others-last-two-releases.md) has since settled which clients a server works with. The setting is #1089, not built yet.)
+  - An older client still mounted, with its caches unencrypted, until the shared token was retired (#338). Every native sign-in now belongs to a **Device**, so a client that sends no device ID is refused. A server setting to refuse older clients can follow. (Note: [ADR 0055](0055-client-and-server-work-with-each-others-last-two-releases.md) has since settled which clients a server works with. The setting is #1089, not built yet.)
   - A new client refuses to mount when the server sends no key, so it fails closed.
 
 ## Considered options

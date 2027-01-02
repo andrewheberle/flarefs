@@ -1,5 +1,7 @@
 # On Linux, each open version of a file is a node of its own
 
+Status: built. Decided 23 December 2026.
+
 An open reads one version of its file throughout, even once another **Session** has saved the file (ADR 0043). On Linux the client's answers did, but what programs read didn't. The kernel keeps one set of cached pages and one size for each FUSE node, shared by every open of it, and a file's node was its ID, whichever version an open was on. So a program that opened the new version could read pages of the old one in the middle of it, with no error, and one still reading the old version stopped early if the new one was shorter (#619). Now a node is one version's while it's open: when another **Session** saves a file that's open here, the file gets a new node, as if it had been replaced.
 
 - **A file's node is its ID until then.** The new node has an ID the client makes up, counting down from the second largest there is, far from the server's: go-fuse answers requests for the largest itself. The older node is left to the opens it has. A file that isn't open keeps its node, as no open is on an older version.
@@ -9,7 +11,7 @@ An open reads one version of its file throughout, even once another **Session** 
 - **Programs see one file.** `st_ino` is the file's ID on every node.
 - **A file that has had a second node never goes back to its ID,** even once every open has closed, as the kernel may still have the older node cached. The client forgets a node it made up once the kernel has, if the file has moved on from it.
 
-Windows is unchanged. Opens of two versions there read the right ones, by the same test on a real mount. That test doesn't map the file: a newer version's mapped views on Windows are looked at with #615.
+Windows is unchanged. Opens of two versions there read the right ones, by the same test on a real mount. That test doesn't map the file: a newer version's mapped views on Windows were looked at with #615 and #630, and ADR 0047 says what they do.
 
 ## Considered Options
 

@@ -1,5 +1,7 @@
 # The Volume's object writes chunks to R2
 
+Status: built. Decided 5 December 2026.
+
 A chunk upload still reaches the Worker, which checks it at the edge:
 - the Content-Length;
 - the upload limit;

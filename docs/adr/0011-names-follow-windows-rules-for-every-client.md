@@ -1,5 +1,7 @@
 # Names follow Windows' rules for every client
 
+Status: built. Decided 3 December 2026.
+
 Windows and Linux clients share **Volumes**, so every client gets Windows' name rules, enforced by the server. Names are stored as typed, and two names in a folder are the same when their keys match: the name in Unicode NFC, then upper-cased one character at a time, keeping any character whose upper case is longer than one character, so that `Straße` and `STRASSE` stay different, as they do on NTFS. The server refuses names Windows can't open, from any client: `CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`, `COM¹`-`COM³`, `LPT¹`-`LPT³`, `CONIN$` and `CONOUT$` with or without an extension, a trailing dot or space, the characters `< > : " / \ | ? *` and the control characters U+0000-U+001F, and names longer than 255 UTF-16 code units.
 
 ## Considered Options

@@ -1,5 +1,7 @@
 # Async commits are opt-in, and name changes wait for them
 
+Status: not built, and on hold (#129). Decided 4 December 2026.
+
 > Not built, and on hold in [#129](https://github.com/andrewheberle/flarefs/issues/129) until someone has a real file on a mount whose saves are too slow. There is no `--async-commit` option today: every close and flush waits for its **Commit**. The design below predates ADRs 0040 and 0043, and leaves gaps that have to be settled before it's built: see [To settle before building this](#to-settle-before-building-this).
 
 By default a close or flush returns only once its **Commit** has landed (ADR 0009). A mount with `--async-commit` returns as soon as the saved state is on local disk, and leaves it as a **Pending commit**, committed in the background. It's for databases, PSTs and applications that save in place, whose every flush otherwise waits for a whole **Commit**. It doesn't speed up Office's saves, because Office writes a temp file and renames it over the document, and a rename or delete of a file waits for that file's **Pending commit** to land.

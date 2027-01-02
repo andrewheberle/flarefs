@@ -1,5 +1,7 @@
 # Writes through a mapping after the last close commit at the final Close
 
+Status: built. Decided 22 December 2026.
+
 A program can map a file into memory, close it, and go on writing through the mapping. The client commits at the close (FUSE's flush, or Windows' Cleanup), so those writes came after the last **Commit**. They stayed in the **Working copy**, with no error, and other **Sessions** never saw them, unless a later save of the file on the same machine or a **Recovered copy** at the next start picked them up (#585). They're now committed when the operating system lets go of the open, which it can do once its last mapping has gone. That's the last point at which the client hears of the open.
 
 - **Only if something was written after the last flush.** An open with no such writes makes no extra call, so an ordinary save costs what it did.

@@ -1,5 +1,7 @@
 # The web app is a client that opens a Session, and the Worker streams its downloads
 
+Status: built. Decided 7 December 2026.
+
 Web access to a **Volume** (#209) is a file manager in the browser: browsing, downloads, new folders, renames, moves, deletes and uploads, with no editing. The browser could have reached the **Volume** through a separate HTTP API in the Worker. Instead it's a client like the Go one, opening a **Session** over the WebSocket and speaking `flarefs.v1`, and only downloads go through a route of their own.
 
 - **One model for metadata and writes.**

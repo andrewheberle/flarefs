@@ -1,5 +1,7 @@
 # The Windows client builds against a fork of go-winfsp
 
+Status: built. Decided 5 December 2026.
+
 The Windows client needs four things `github.com/winfsp/go-winfsp` doesn't have:
 - **change notifications**, so Explorer shows other machines' changes;
 - **normalized names from Create and Open**, which notifications on a case-insensitive file system need;

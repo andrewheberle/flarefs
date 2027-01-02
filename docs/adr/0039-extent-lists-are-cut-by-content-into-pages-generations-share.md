@@ -1,5 +1,7 @@
 # Extent lists are cut by content into pages that Generations share
 
+Status: built. Decided 18 December 2026.
+
 ADR 0012 stores each **Generation**'s extent list whole, in pages of 1,024 extents, each extent with its offset. One inserted chunk changes every page after it, and **Generation history** (ADR 0022) keeps a full copy of the list for each **Generation**. For a 5 GiB file of 20,000 extents, a **Commit** that changed one chunk wrote 20 pages, 0.88 MB, and the README's five such files held about 0.5 GB of history's pages ([#372](https://github.com/andrewheberle/flarefs/issues/372)). What a **Commit** stores should grow with what it changed, not with the file. This supersedes ADR 0012, whose reason for packing extents rather than giving each a row still holds.
 
 - **Pages are cut by content.** A page ends after an extent whose SHA-256 has its low 10 bits zero, which is 1 in 1,024, or at 4,096 extents, about 147 KB. Where a page ends depends only on the extents since it began, so a change alters the page or two around it, and every later page is the same, byte for byte.

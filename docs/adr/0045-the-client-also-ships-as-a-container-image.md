@@ -1,5 +1,7 @@
 # The client also ships as a container image, on Chainguard's static base
 
+Status: built. Decided 19 December 2026.
+
 **Backups** (ADR 0028) are likely to run on an unattended server, where a container is often the easiest thing to deploy, so each release also pushes `ghcr.io/andrewheberle/flarefs` ([#223](https://github.com/andrewheberle/flarefs/issues/223)). GoReleaser builds it from the release's own Linux binaries, for amd64 and arm64.
 
 - **One image holds the whole client,** with `flarefs` as its entrypoint, rather than one for **Backups**. The office's shared cache ([#152](https://github.com/andrewheberle/flarefs/issues/152)) could run from it too. Mounting a **Volume** from it isn't supported: the base has no `fusermount3`, and a mount in a container needs extra privileges.

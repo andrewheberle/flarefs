@@ -1,5 +1,7 @@
 # A dropped Session keeps its Handles for a grace, and its client resumes it
 
+Status: built, replaced in part by ADRs 0048 and 0055. Decided 17 December 2026.
+
 A **Session**'s **Handles** are released as soon as its WebSocket closes, and the client registers them again when it reconnects (#85). A Wi-Fi blip, a laptop roaming between access points or a VPN re-dial therefore releases every document the client has open. Another machine can open one mid-edit, and the client loses any **Handle** another **Session** took meanwhile to a **Conflicted copy**. Since ADR 0043 a file has one writer at a time, so the lock that goes is the right to write the file at all. A Worker deploy restarts every **Volume**'s object, and drops every **Session** the same way. The design review planned a grace period for Phase 3 (§4.4), much like SMB's durable handles.
 
 - **A dropped Session keeps its Handles for 90 s.** That covers the client's ~10 s to notice a silent drop and its default 30 s `--reconnect-timeout`, with room for a Wi-Fi roam or a VPN re-dial. It's a fixed server constant. `FLAREFS_SESSION_GRACE`, from 1 to 90 seconds, can only shorten it, for tests. During the grace the **Session**'s **Handles** take part in **Share mode** checks, renames and deletes exactly as if it were connected, so a second machine still gets Office's "locked for editing", and a **Delete pending** file stays until the grace ends.
