@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -57,10 +59,12 @@ func (m memStore) Renew(_ context.Context, server string, renew func(string) (st
 	return nil
 }
 
-func (m memStore) Delete(server string) error {
-	if _, ok := m[server]; !ok {
+func (m memStore) Remove(_ context.Context, server string, revoke func(string)) error {
+	current, ok := m[server]
+	if !ok {
 		return credential.ErrNotFound
 	}
+	revoke(current)
 	delete(m, server)
 	return nil
 }
@@ -239,5 +243,83 @@ func TestLogout(t *testing.T) {
 	err := run(t.Context(), []string{"logout", server}, env)
 	if err == nil || !strings.Contains(err.Error(), "no token is stored for "+server) {
 		t.Errorf("a second logout = %v, want no token stored", err)
+	}
+}
+
+// TestLogoutCancelled checks that cancelling logout, as with Ctrl-C, ends its
+// wait for a renewal by another process, leaving the sign-in as it was, and
+// ends the requests it makes once it has the sign-in to itself, which is then
+// still removed.
+func TestLogoutCancelled(t *testing.T) {
+	tests := []struct {
+		name string
+		// renewing is whether a mount holds the sign-in's lock throughout.
+		renewing bool
+		wantErr  string
+		// wantStored is whether the sign-in is left stored.
+		wantStored bool
+	}{
+		{name: "waiting for a renewal", renewing: true, wantErr: "waiting for another process", wantStored: true},
+		{name: "asking the server", wantErr: "couldn't revoke"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := oauthtest.NewServer(t)
+			u, err := url.Parse(f.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			key := credential.Key(u)
+			signIn := memStore{}
+			storedSignIn(f, signIn, f.URL, time.Now().Add(time.Hour))
+			store := realStore(t, key)
+			if err := store.Set(key, signIn[key]); err != nil {
+				t.Fatal(err)
+			}
+			env := signInEnv(t, t.TempDir(), signIn, &bytes.Buffer{}, &bytes.Buffer{})
+			env.credentials = func(string) credentialStore { return store }
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			// The server doesn't answer before logout is cancelled.
+			onLoginRequest(t, func(r *http.Request) {
+				cancel()
+				<-r.Context().Done()
+			})
+			if tt.renewing {
+				inside, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+				go func() {
+					done <- store.Renew(context.Background(), key, func(current string) (string, error) {
+						close(inside)
+						<-release
+						return current, nil
+					})
+				}()
+				<-inside
+				defer func() {
+					close(release)
+					if err := <-done; err != nil {
+						t.Error(err)
+					}
+				}()
+				time.AfterFunc(100*time.Millisecond, cancel)
+			}
+
+			ended := make(chan error, 1)
+			go func() { ended <- run(ctx, []string{"logout", f.URL}, env) }()
+			select {
+			case err := <-ended:
+				if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Errorf("logout = %v, want context.Canceled, with %q", err, tt.wantErr)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("logout didn't return after its context was cancelled")
+			}
+			if _, err := store.Get(key); tt.wantStored != (err == nil) || err != nil && !errors.Is(err, credential.ErrNotFound) {
+				t.Errorf("Get after logout = %v, want it stored: %t", err, tt.wantStored)
+			}
+			if r := f.Revoked(); len(r) != 0 {
+				t.Errorf("revoked %v, want nothing", r)
+			}
+		})
 	}
 }
