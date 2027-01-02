@@ -1,5 +1,7 @@
 # Windows releases are signed as they're built, and installed by an MSI that needs WinFsp
 
+Status: built. Decided 12 December 2026.
+
 The Windows client ships as an unsigned zip, so SmartScreen warns about `flarefs.exe`, and each user installs WinFsp and registers the WinFsp Launcher class by hand (ADR 0032). So releases Authenticode-sign the client while it's built, before anything is archived or checksummed, and add an MSI that installs it, registers the class, and refuses to install without WinFsp. ssh-ca-client already builds and signs an MSI this way; this follows it, signing earlier and on Linux.
 
 - **Signing:**
@@ -8,7 +10,7 @@ The Windows client ships as an unsigned zip, so SmartScreen warns about `flarefs
   - Only jobs in the `release` environment, which deploys from `v*` tags alone, can reach the signing identity, through a federated credential for that environment. Pull requests build and test an unsigned MSI.
 - **The MSI:**
   - Built with wixl, from msitools, in the same pinned Debian container in CI and in releases. It's amd64 only, as wixl 0.106 can't target ARM64; Windows on ARM keeps the zip.
-  - Installs for the machine, into `C:\Program Files\FlareFS\`, which only administrators can change and which goes on the machine's `PATH`. It holds `flarefs.exe` and `LICENSE`, with no shortcuts and nothing to choose.
+  - Installs for the machine, into `C:\Program Files\FlareFS\`, which only administrators can change and which goes on the machine's `PATH`. It holds `flarefs.exe`, `LICENSE.txt` and `NOTICE.txt`, with no shortcuts and nothing to choose.
   - Registers the Launcher class with the values ADR 0032 lists, and removes it on uninstall. The script in `contrib/windows/` stays for the zip.
   - Refuses to install without WinFsp, naming `winget install WinFsp.WinFsp`.
   - Gives `flarefs.exe` its version explicitly, as wixl doesn't read a file's version, and an upgrade without one keeps the old exe. So the exe carries a version resource, made by `go-winres` at build time from the release's version, and the build checks the two match.

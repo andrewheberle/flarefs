@@ -1,5 +1,7 @@
 # Chunks are encrypted in the Worker with a key per Volume
 
+Status: built. Decided 6 December 2026.
+
 R2 holds every chunk ever uploaded, in plaintext, named by the SHA-256 of that plaintext (ADR 0015). Cloudflare encrypts R2's disks with its own keys, but anyone who gets the objects through R2 credentials, a copy of the bucket or a misconfigured binding can read every file a **Volume** ever held, and can confirm whether a known file is stored by hashing it. From now on the Worker encrypts chunks with keys kept out of R2, so a copy of the bucket alone is worth almost nothing. The defence is against someone who holds the bucket's objects but not the Worker's secrets. It doesn't defend against Cloudflare or against code running in the Worker: that would need client-side encryption, which stays in Phase 5.
 
 - **AES-256-GCM in the Worker and the Volume's object,** through Web Crypto.
@@ -11,10 +13,10 @@ R2 holds every chunk ever uploaded, in plaintext, named by the SHA-256 of that p
   - The edge cache stores ciphertext, so its copies hold nothing readable either, and every download is decrypted in the Worker, including cache hits.
 - **Envelope keys.**
   - **The master key** is a secret in the Secrets Store. The admin keeps a copy outside Cloudflare, because losing the master key loses every **Volume**.
-  - **Each Volume's key** is random, created once by the **Volume**'s object, wrapped by the master key and stored in the object. Only the object reads the master key, once each time it wakes.
+  - **Each Volume's key** is random, created once by the **Volume**'s object, wrapped by the master key and stored in the object. Only the object reads the master key: once each time it wakes, and for a **Rollback**'s marker (ADR 0027).
   - A **Volume**'s key is never rotated routinely, because that would mean re-encrypting every chunk. Deleting a **Volume**'s key shreds its content.
 - **The Worker gets the key from the Volume's object once per isolate.** The Worker serves downloads without the object (§3.2.6 of the design review), so the first download or upload of a **Volume** in an isolate asks the object for its unwrapped key. The isolate keeps it in memory as a non-extractable `CryptoKey`, and later ones pay nothing. The key never leaves Cloudflare.
-  - The key carries an ID. A download that can't find or open its chunk under a cached key asks the object again. That covers a point-in-time restore to before the key was created, which makes the object create a new one.
+  - The key carries an ID. A download that can't find or open its chunk under a cached key asks the object again. That covers a point-in-time restore to before the key was created, which makes the object create a new one. A **Rollback** (ADR 0027) brings the key with it, so it makes no new one.
   - An upload names the key its chunk was sealed under. The object refuses any other than its own, storing nothing, and the Worker asks for the key again and seals the chunk afresh. Without that check, a chunk sealed under a key from before a restore would be stored where nothing could open it.
 - **R2 objects are named by a keyed hash:** `vol/<id>/c/<HMAC(Volume's key, sha256)>`.
   - A bucket listing then confirms nothing about known files.
@@ -25,7 +27,7 @@ R2 holds every chunk ever uploaded, in plaintext, named by the SHA-256 of that p
   - A wrapped key records which master key wrapped it. Both secrets stay bound while each object re-wraps its key on its next wake.
   - An admin command or report lists the **Volumes** still on the old key, since one nobody wakes isn't re-wrapped. The old secret is removed once none remain.
   - FlareFS uses one of the account's 100 secrets, or two while a rotation runs.
-- **Existing chunks are migrated** by garbage collection's batched runs (ADR 0022), once #180 has built them.
+- **Existing chunks are migrated** in batches, in a pass that follows a garbage collection run (ADR 0022).
   - Each run re-encrypts a batch of plaintext objects under their keyed names and marks their rows as encrypted.
   - A plaintext object is kept 30 days after its chunk migrates, under ADR 0022's rule, so a point-in-time restore to before the migration still finds it, then it's deleted. Protection is complete 30 days after a **Volume** finishes migrating.
   - A download that finds no object under the keyed name falls back to the plaintext name while that object still exists.

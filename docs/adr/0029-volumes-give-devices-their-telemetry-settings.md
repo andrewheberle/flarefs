@@ -1,5 +1,7 @@
 # Volumes give Devices their telemetry settings
 
+Status: built, except an admin role for its routes (#813). Decided 7 December 2026.
+
 A **Device** sends traces, and soon metrics (#232) and logs (#233), over OTLP only when it's started with `--trace`, `--metrics` or `--logs` and the standard `OTEL_*` variables. Each machine of a fleet has to be set up by hand, and set up again to change where telemetry goes. So a **Volume** now holds **Device settings**: telemetry settings it gives each **Device** at `Hello`, the same for all unless one **Device** has its own. Nothing is sent until an operator sets something, so it's off by default, and a **Device** can refuse them.
 
 - **Where they live.** In the **Volume**'s object, in a `device_settings` table: one row for the **Volume**-wide settings, and one row for each **Device** with settings of its own, keyed by its **Device** ID.
@@ -22,7 +24,7 @@ A **Device** sends traces, and soon metrics (#232) and logs (#233), over OTLP on
   - a `PUT` replaces the whole set it names;
   - a `GET` returns every field but the header values: it gives each header's name, with `"<set>"` for its value. It also lists the **Device** IDs the **Volume** has seen, with when each first said `Hello`.
 
-  The routes move behind an admin role once identity exists, as ADR 0027's do.
+  The routes are to move behind an admin role, as ADR 0027's are, which isn't built yet (#813).
 - **Credentials are stored on the server.** Header values sit in the **Volume**'s object, and nowhere else. The admin routes never return them, and the client never logs them.
 - **Settings go back with a Rollback, and aren't in Backups.** A Rollback (ADR 0027) carries the **Volume**'s key, the cache keys and revoked sign-ins across the restore, through a marker in R2, but not the settings: carrying them would put header values, unsealed, in that marker. So a Rollback takes them back to what they were at its target. A **Backup**'s export (ADR 0028) holds files, not the object's tables, so a **Volume** made from a **Backup** starts with no settings, and its operator sets them again.
 

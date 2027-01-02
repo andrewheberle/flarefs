@@ -1,5 +1,7 @@
 # Volume objects are created without a location hint by default, from near their users
 
+Status: built. Decided 3 December 2026.
+
 A Durable Object is placed near its first request, or near a location hint, and never moves. From Perth, an object created with no hint landed in Melbourne, 51-58 ms away at p50 over a WebSocket, while the `oc` hint chose Sydney and `apac` Singapore, both slower (spike S1). So by default each **Volume**'s object is created with no hint, by a request from near the **Volume**'s users. Whoever creates a **Volume** can choose a location hint instead, for when they can't create it from near its users or want it somewhere else.
 
 *To be amended by ADR 0054, not built yet (#1082):* the hint will be kept in the **Deployment store** rather than in the Worker's config. It will still count only when the **Volume** is first made.

@@ -1,5 +1,7 @@
 # A client catches up from the changes log and keeps its caches
 
+Status: built. Decided 22 December 2026.
+
 A client clears its metadata and extent caches at every reconnect, resumed or not, because it missed the changes pushed while it was away. It also starts every mount with none. So after a Wi-Fi blip or a restart, each path walk lists every folder on the way again, one round trip after another: in the scenario suite, two or three `ReadDir`s before a cold read begins (#513). The **Volume** already has what a client missed. Its `changes` log is kept for 30 days (ADR 0022), and a `Renew` catches a **Session** up from it (ADR 0041). A `Hello` now does too, and a client keeps its folder listings on disk between mounts.
 
 It's built in two steps: catching up at a reconnect (#555), then keeping listings across restarts (#556).
@@ -65,7 +67,7 @@ How long the object is busy reading and encoding a catch-up, the median of five 
 | 23,000 | 1.0 s | 0.56 s | 4.2 s | 1.3 s |
 | 50,000 | 2.2 s | 0.93 s | 9.1 s | 2.9 s |
 
-`Renew` reads with a query an entry today, so its 10,000 changes can hold up the **Volume** for as long as that row says. In slices, no catch-up at `Hello` holds it for longer than the first row does.
+`Renew` read with a query an entry when this was measured, so its 10,000 changes could hold up the **Volume** for as long as that row says. It now reads with one query for each 1,000. In slices, no catch-up at `Hello` holds it for longer than the first row does.
 
 *Measured as built (#555):* on a deployment in December 2026, a reconnect that caught up on 49,048 or 49,049 changes took 1.22, 1.34 and 1.38 s, from dialling to caught up. The changes went round 1,000 files, each in a folder of its own, so nearly every change in a slice was to another file in another folder, as in "worst". The client logs the time as `took` on its `reconnected` line.
 

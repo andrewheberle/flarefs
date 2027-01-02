@@ -1,5 +1,7 @@
 # Chunk requests carry a Chunk pass from their Session
 
+Status: built. Decided 19 December 2026.
+
 A chunk request is authorized by its bearer token, which the Worker checks in KV unless the isolate checked it in the last 60 seconds (ADR 0034). From Perth that KV read takes about 240 ms at the median and up to about 390 ms, so a lone small upload after a minute's pause took 512-546 ms in the Worker, against 207-211 ms with the token cached (#519). That's the first save, open or read after a pause: the moment people notice. So a native client's **Session** now hands it a **Chunk pass**, which the Worker checks without KV.
 
 - **The Volume's object issues it** in `HelloResult` and in every `RenewResult`, to a **Session** whose sign-in expires. The pass names the **Volume**, the **Principal**, the **Grant** and the **Device**, and expires when the access token does. Each `Renew` (ADR 0041) hands out a new one, so it costs no messages of its own.

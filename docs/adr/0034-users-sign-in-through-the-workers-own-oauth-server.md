@@ -1,5 +1,7 @@
 # Users sign in through the Worker's own OAuth server, with one OIDC provider
 
+Status: built, replaced in part by ADRs 0041, 0046 and 0053. Decided 12 December 2026.
+
 Native clients share one bearer token, browsers sign in through Cloudflare Access (ADR 0026), and an MCP server (#275) needs an OAuth 2.1 server, as every remote MCP client signs in that way. Access could be that server, through its Managed OAuth, but it's free only up to 50 users, and then $7 a month for each user who has signed in. For an office of 60 that's $420 a month, against the README's $31 for everything else. So the Worker becomes its own OAuth server, and every client signs in through it, with identity coming from one OIDC provider the deployment names (#295).
 
 - **No passwords in FlareFS.**

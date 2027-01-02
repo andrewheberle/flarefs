@@ -1,5 +1,7 @@
 # Agents read Volumes through a read-only MCP server in the Worker
 
+Status: built. Decided 12 December 2026.
+
 Agents can reach a mounted **Volume** with any filesystem MCP server, but an agent with no mount, such as a claude.ai connector or a hosted agent, can't, and none can see what a mount doesn't show: **Generation history**, deleted files, or who has a file **Locked**. So the Worker serves an MCP server at `/mcp` on the API hostname, signed in through ADR 0034, and read-only to begin with.
 
 - **A client like the others.**
@@ -11,13 +13,13 @@ Agents can reach a mounted **Volume** with any filesystem MCP server, but an age
   - `list_volumes`, `list_folder`, `get_info` (including whether a file is **Locked**, and by whose email), `read_file`;
   - `list_history`, `read_generation`, `diff_generations` (a unified diff of two **Generations** of a file's text) and `list_deleted`.
 - **Bounded output.**
-  - Text, if it's valid UTF-8, up to 256 KiB a call, with an offset and length to page through more.
+  - Text, if it's valid UTF-8, or UTF-16 with a byte order mark, up to 256 KiB a call, with an offset and length to page through more.
   - Where `read_file` returns part of a file's text, or of a document's, the note gives a version, `<file ID>-<Generation>`, to send back with the next offset (#953). If the file has changed since, the call is refused before any content is read: the agent is told so, to start again from offset 0, and not to join the new text to what it has. Otherwise it could join pages of two versions into text no version held. The file's ID is part of it because a file renamed over another, as some programs save, can have the same **Generation** number. A **Rollback** between two pages isn't noticed if the same **Generation** number is used again after it. A call without a version returns the page as before. `read_generation` neither gives nor takes one, as an earlier **Generation** never changes.
   - PNG, JPEG, GIF and WebP as images, up to 5 MiB and 8,000 pixels wide or high, so a model can look at them. Claude's documentation gives [8000x8000 px](https://platform.claude.com/docs/en/build-with-claude/vision) as the maximum for an image. A GIF's screen and every image in it must fit. One is an image only if its header parses, and a note says its size in pixels (#926).
   - Documents' text, where the operator turns it on: see **Documents** below.
   - Anything else, such as archives, is refused with its type and size.
   - `diff_generations` compares sides of at most 1 MiB of text each, stops after 5,000 changed lines, and returns at most 256 KiB, cut at a hunk boundary with a count of the hunks left out. Sides whose chunks are the same are answered as identical without reading R2.
-  - Listings return at most 200 entries a call, with a cursor, and never recurse. The Worker pages a whole `ReadDir`, so the protocol doesn't change for it.
+  - Listings return at most 200 entries a call, with a cursor, and never recurse, except that `list_deleted` includes a folder's subfolders. The Worker pages a whole `ReadDir`, so the protocol doesn't change for it.
 - **Marked as data** (#926). The server's instructions, and the description of each tool that returns files' text or names, say that these are written by the **Volume**'s users, and are data, not instructions. A note says so after each file's text and each comparison, as an item of its own, so nothing in the text can pass for it.
 - **Documents** (#702), amended after this ADR was accepted. `read_file` and `read_generation` return the text of PDF, Word (`.docx`), Excel (`.xlsx`, `.xlsm`) and OpenDocument text (`.odt`) files as Markdown, converted by Workers AI's `toMarkdown`, where the Worker has an AI binding. Without one, every document is refused for that reason, whatever its size, format or password, with what it is, and nothing else changes.
   - The format is told in the Worker by content, never by name: a PDF's signature, the one main type a package's content types name, an OpenDocument file's `mimetype` entry, and the names of a compound file's top-level streams, leaving out those of documents embedded in it. Older Office formats, macro-enabled Word, PowerPoint, OpenDocument spreadsheets and presentations, templates, Office and OpenDocument text files protected by a password, and other archives are refused before anything is sent, naming the format to save as where there's one. Images still go to the agent as images, and text, CSV and HTML as text. A PDF protected by a password, or a damaged file, is sent, and refused when Workers AI can't convert it: telling those apart needs parsing the file, which this design leaves to Workers AI.

@@ -1,12 +1,14 @@
 # The client's Go toolchain is pinned in go.mod, with a release per update
 
+Status: built. Decided 3 December 2026.
+
 The client is built with `CGO_ENABLED=0`, so the Go standard library ships inside every binary, and its security fixes reach users only through a release. So builds, tests, lint and releases use the Go toolchain named by the `toolchain` line in `client/go.mod`, read by `actions/setup-go` through `go-version-file`, rather than whatever `stable` is when a workflow runs. Renovate updates the `toolchain` line as a `fix(deps)` commit, a type the shared preset `github>andrewheberle/renovate-config` sets, so every toolchain update ships as a release. Patch updates carry Go's security fixes. So `renovate.json` in this repo has them automerge once the required checks pass, without the minimum age it sets for most other updates ([#918](https://github.com/andrewheberle/flarefs/issues/918)). Minor updates are merged by hand, as they can bring new vet and lint findings. This is the decision in ssh-ca-client's ADR 0001 and onms-grpc-receiver's ADR 0005.
 
 The `go` line (`go 1.26.0`) is the minimum Go that builds the client. It moves only when a newer Go's language features or `GODEBUG` defaults are wanted, after reading that version's `GODEBUG` changes in its release notes. Renovate leaves it alone, as it treats `go 1.26.0` as `^1.26.0`. All of the client's packages are under `internal/`, so the `go` line sets no minimum for importers.
 
 Lint and vet run on the pinned toolchain only, on Linux and on Windows, because each platform adapter builds only for its own OS.
 
-Spikes are never shipped, so they have no `toolchain` line. Their workflows use the Go on their `go` line, and Renovate commits their updates as `chore`.
+Spikes are never shipped, so they have no `toolchain` line. None is a Go module today, and Renovate leaves their dependencies as pinned.
 
 ## Considered Options
 

@@ -1,6 +1,8 @@
 # The server's metrics go to Analytics Engine, in one fixed layout
 
-The only signals the server sends of its own are logs and traces, which Cloudflare keeps for seven days, and the example config traces a tenth of requests. So nobody can see whether refusals have been rising for a month, or how a **Volume**'s storage has grown. The client's metrics cover native clients whose metrics are collected, but not the web app or agents. So the server will record metrics of its own, as data points in Workers Analytics Engine, which keeps them for three months. This describes the result: #684 builds it.
+Status: not built yet (#684). Decided 24 December 2026.
+
+The only signals the server sends of its own are logs and traces, which Cloudflare keeps for seven days, and the example config traces a tenth of requests. So nobody can see whether refusals have been rising for a month, or how a **Volume**'s storage has grown. The client's metrics cover native clients whose metrics are collected, but not the web app or agents. So the server will record metrics of its own, as data points in Workers Analytics Engine, which keeps them for three months. This describes the result. None of it is built yet, including the module, the binding, and what `docs/operating.md` is to have: #684 is to build it.
 
 - **It records what nothing else keeps.** Cloudflare's own metrics already cover requests, errors, CPU time, R2 and KV, for about a month, so those aren't recorded again. These are:
   - calls, by kind and outcome, those from the web app and agents included;

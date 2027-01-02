@@ -1,5 +1,7 @@
 # Each Volume's config says who only reads it
 
+Status: built, except showing the **Role** in mounts and the web app (#772, #773). Decided 26 December 2026.
+
 Everyone on a **Volume**'s `users` list (ADR 0034) can read and change everything in it. An office also has people, and unattended machines, that should only read: an auditor, a display, a script that copies files out. ADRs 0034 and 0036 left roles for Phase 3. This is the first of them, for a whole **Volume**, and the server holds every client to it, older ones included (#666, #771).
 
 - **Two roles.** An **Editor** can do everything a listed user could before. A **Viewer** can read the current content of everything on the **Volume**, and changes nothing. Everyone on `users` is an Editor, so an existing config means what it did.

@@ -1,6 +1,8 @@
 # Browsers sign in through Cloudflare Access on a hostname of their own
 
-> Its use of Access is superseded by ADR 0034: browsers sign in through the Worker's own OAuth server. The hostname of their own, the `Origin` checks and the per-**Volume** lists stay.
+Status: built, replaced in part by ADR 0034. Decided 7 December 2026.
+
+> Its use of Access is superseded by ADR 0034: browsers sign in through the Worker's own OAuth server. The hostname of their own, the `Origin` checks and the per-**Volume** lists stay. The lists now cover every client, not only the web, and ADR 0053 adds `viewers` to them.
 
 Every client today authenticates with one shared bearer token, and Cloudflare Access is planned for Phase 3. A browser can't attach a bearer token to a link or a download, so web access (#209) needs another way in. It takes Cloudflare Access now, for browsers only, on a hostname of its own bound to the same Worker.
 
@@ -13,8 +15,8 @@ Every client today authenticates with one shared bearer token, and Cloudflare Ac
   - The Access policy decides who can sign in at all.
   - Each **Volume** in the Worker's config can list the emails allowed to use it from the web, and `"*"` allows everyone who signs in.
   - A **Volume** with no list isn't on the web, so exposing one through the browser is always a deliberate change, and a policy written for one **Volume** doesn't open the others.
-  - This is a small first version of Phase 3's per-**Volume** permissions, and it covers only the web for now.
-- **Requests from other sites are refused.** The browser sends Access's cookie with any request to the web hostname, so the Worker requires an `Origin` equal to the web hostname on every WebSocket upgrade and every request other than `GET`.
+  - This is a small first version of Phase 3's per-**Volume** permissions, and it covered only the web at first. Since ADR 0034 it covers every client.
+- **Requests from other sites are refused.** The browser sends Access's cookie with any request to the web hostname, so the Worker requires an `Origin` equal to the web hostname on every WebSocket upgrade and every request other than `GET` or `HEAD`.
 
 ## Considered options
 

@@ -1,5 +1,7 @@
 # Client and server work with each other's last two releases, and the server is upgraded first
 
+Status: partly built. The rule applies, and old clients are tested against the new server. What's still to come is #691, #812 and #1087 to #1090. Decided 2 January 2027.
+
 The client and the server are released together, under one version, but nobody upgrades them at the same moment. The operator deploys the Worker, each machine gets its client in its own time, and a running mount keeps the version it started with until it's restarted. The apt repository offers only the newest release, so a client can also be ahead of its server without anyone choosing that. Nothing said which pairs work, or which side to upgrade first, and ADR 0040 said that a mismatched pair isn't supported. This is the rule (#1069). [operating.md](../operating.md#which-versions-work-together) tells it to operators.
 
 - **Upgrade the server first, then the clients.** A client that goes first still works, without whatever its server doesn't have yet.

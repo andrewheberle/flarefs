@@ -1,5 +1,7 @@
 # A file has one name
 
+Status: built. Decided 16 December 2026.
+
 A file or folder has one name, in one folder, for as long as it exists. FlareFS refuses hard links, on Linux and Windows, and Windows junctions. Linux clients answer `link()` with `EPERM`, and the Windows client offers neither hard links nor reparse points.
 
 The tables would allow a second name, as folder entries map a name to an ID (ADR 0002). The rules built on them wouldn't:
@@ -22,4 +24,4 @@ Symbolic links are a separate question, as a link would be an entry of its own w
 ## Consequences
 
 - A program that tries to make a hard link gets an error, and has to copy instead. One that can't won't work on a **Volume**.
-- A file's link count is always 1.
+- A file's link count is 1, or 0 once its name has gone while it's still open.
