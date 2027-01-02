@@ -27,6 +27,7 @@ import (
 
 	"github.com/andrewheberle/flarefs/client/internal/logattr"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
+	"github.com/andrewheberle/flarefs/client/internal/vfs"
 	"go.opentelemetry.io/otel/attribute"
 )
 
@@ -1383,9 +1384,10 @@ func (c *Copy) writeLocked(ctx context.Context, p []byte, off int64, late bool) 
 	if c.content == nil {
 		return 0, ErrNoContent
 	}
-	// A late write isn't refused, as no program would be told, and what it
-	// wrote would be lost: it's kept, and the save checks it.
-	if late {
+	// What's written through a mapping, late or not, isn't refused, as no
+	// program may be told, and it would be lost: it's kept, and the save checks
+	// it. Nor is a write to a file that's gone, which is never saved.
+	if late || vfs.Mapped(ctx) || c.Gone() {
 		c.tally.stop()
 	} else {
 		if end := off + int64(len(p)); end > c.content.Size() {
@@ -1474,7 +1476,7 @@ func (c *Copy) truncateLocked(ctx context.Context, size int64) error {
 	if c.content == nil {
 		return ErrNoContent
 	}
-	if size > c.content.Size() {
+	if size > c.content.Size() && !c.Gone() {
 		if err := CheckSize(size, c.dir.maxChunks); err != nil {
 			return fmt.Errorf("truncating Working copy %d: %w", c.id, err)
 		}

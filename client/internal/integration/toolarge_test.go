@@ -14,12 +14,9 @@ import (
 	"time"
 )
 
-// TestFileTooLarge mounts with a client whose limit is 16 chunks a file, not
-// 400,000, so 1 MiB always fits and over 16 MiB never does. A program is told
-// with the system's own error for a file too large, whether it writes,
-// sets a size or flushes, and what it wrote is kept over two more starts. Then
-// a client with the usual limit recovers it.
-func TestFileTooLarge(t *testing.T) {
+// lowLimitClient builds a client whose limit is 16 chunks a file, not 400,000.
+func lowLimitClient(t *testing.T) oldClient {
+	t.Helper()
 	low := oldClient{version: "lowlimit", bin: filepath.Join(t.TempDir(), "flarefs"+exeSuffix)}
 	build := exec.Command("go", "build", "-tags", "lowlimit", "-o", low.bin, "./cmd/flarefs")
 	build.Dir = "../.."
@@ -27,6 +24,16 @@ func TestFileTooLarge(t *testing.T) {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("building the client: %v\n%s", err, out)
 	}
+	return low
+}
+
+// TestFileTooLarge mounts with a client whose limit is 16 chunks a file, so
+// 1 MiB always fits and over 16 MiB never does. A program is told
+// with the system's own error for a file too large, whether it writes,
+// sets a size or flushes, and what it wrote is kept over two more starts. Then
+// a client with the usual limit recovers it.
+func TestFileTooLarge(t *testing.T) {
+	low := lowLimitClient(t)
 	var m *mount
 	low.run(func() { m = startMount(t, "") })
 	dir := "toolarge"

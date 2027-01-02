@@ -2,6 +2,7 @@ package work
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -170,6 +171,54 @@ func TestFileThatAlwaysFitsIsntReadBack(t *testing.T) {
 	}
 	if c.tally.read == 0 || c.tally.read > int64(len(b))*5/4 {
 		t.Errorf("writing %d bytes read %d back, want it read about once", len(b), c.tally.read)
+	}
+}
+
+// TestJoinedPartsAreCountedABatchAtATime writes the second half of a file
+// before the first, as a download in parts does. The write that joins them
+// doesn't read back all of the second, as others wait for it. A file that fits
+// isn't refused, and one that doesn't is, as it's written on.
+func TestJoinedPartsAreCountedABatchAtATime(t *testing.T) {
+	b := noise(1, 50<<20)
+	all := chunkOf(t, b)
+	for _, max := range []int{len(all), len(all) * 2 / 3} {
+		c := limited(t, t.TempDir(), max)
+		steps := append(inOrder(24<<20, 1<<20), inOrder(50<<20, 1<<20)[24:]...)
+		steps = slices.Concat(steps[24:48], steps[:24], steps[48:])
+		var refused error
+		for _, s := range steps {
+			was := c.tally.read
+			_, err := c.WriteAt(t.Context(), b[s.start:s.end], int64(s.start))
+			if read := c.tally.read - was; read > tallyBatch {
+				t.Errorf("with a limit of %d, the write at %d read %d bytes back, want at most %d", max, s.start, read, tallyBatch)
+			}
+			refused = cmp.Or(refused, err)
+		}
+		if max == len(all) {
+			if refused != nil {
+				t.Errorf("a file that fits: %v", refused)
+			}
+			continue
+		}
+		wantTooLarge(t, "writing on past the limit", refused)
+	}
+}
+
+// TestGoneFileHasNoLimit writes on to a file deleted while it's open, as
+// programs do with scratch files. It's never saved, so nothing is refused.
+func TestGoneFileHasNoLimit(t *testing.T) {
+	c := limited(t, t.TempDir(), 16)
+	if err := c.dir.Abandon(t.Context(), 1); err != nil {
+		t.Fatal(err)
+	}
+	b := noise(1, 1<<20)
+	for at := range int64(20) {
+		if _, err := c.WriteAt(t.Context(), b, at<<20); err != nil {
+			t.Fatalf("the write at %d MiB: %v", at, err)
+		}
+	}
+	if err := c.Truncate(t.Context(), 30<<20); err != nil {
+		t.Errorf("growing it: %v", err)
 	}
 }
 

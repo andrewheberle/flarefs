@@ -273,6 +273,19 @@ type Info struct {
 	Changed    *time.Time
 }
 
+// mappedKey is the context key of WithMapped.
+type mappedKey struct{}
+
+// WithMapped returns ctx for a WriteAt of what a program wrote through a
+// mapping of the file, as the system writes it back. No program may hear of an
+// error then, and the system can drop what wasn't taken.
+func WithMapped(ctx context.Context) context.Context {
+	return context.WithValue(ctx, mappedKey{}, true)
+}
+
+// Mapped says whether ctx is from WithMapped.
+func Mapped(ctx context.Context) bool { return ctx.Value(mappedKey{}) != nil }
+
 // File is an open file. One opened only for reading refuses writes with
 // ErrNotWritable.
 type File interface {

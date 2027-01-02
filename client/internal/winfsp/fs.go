@@ -625,6 +625,7 @@ func (f *FS) Write(fc uintptr, buf []byte, off uint64, toEnd, constrained bool) 
 			info, err := f.infoAfterWrite(ctx, fl)
 			return len(buf), info, err
 		}
+		ctx = vfs.WithMapped(ctx)
 	}
 	if span.IsRecording() {
 		span.SetAttributes(attribute.Int64("flarefs.offset", int64(off)), attribute.Int("flarefs.length", len(buf)))

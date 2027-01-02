@@ -154,7 +154,8 @@ func (c *Copy) unmarkTooManyLocked(shrinking bool) error {
 }
 
 // tallyBatch is how much a tally reads at once: enough chunks that little is
-// read twice, for the last of them, whose end isn't known yet.
+// read twice, for the last of them, whose end isn't known yet. It's also the
+// most that one write reads back, as others wait for it.
 const tallyBatch = 16 * ChunkMax
 
 // tallyRuns is the most runs of bytes a tally keeps track of. A copy's writes
@@ -200,9 +201,12 @@ func (t *tally) reaches(start, end int64) int64 {
 }
 
 // admit returns a *TooLargeError if writing p at off to content takes what's
-// written from its start past limit chunks. Nothing is written yet. ctx is
-// only for tracing: a write on from the last reads about a batch back at most,
-// and stopping partway would fail a write that may fit.
+// written from its start past limit chunks. Nothing is written yet.
+//
+// One write reads back no more than tallyBatch. If that's not enough to tell,
+// as when it joins what's written to a large part further on, it's let through,
+// and the next go on from there. Should they end first, the save tells. So ctx
+// is only for tracing.
 func (t *tally) admit(ctx context.Context, content io.ReaderAt, p []byte, off int64, limit int) error {
 	if !t.on || len(p) == 0 {
 		return nil
@@ -225,14 +229,19 @@ func (t *tally) admit(ctx context.Context, content io.ReaderAt, p []byte, off in
 	}
 	_, span := tracing.Start(ctx, "counting chunks")
 	defer span.End()
-	for mayPass() {
+	for most := int64(tallyBatch); mayPass(); {
 		stop := min(at+tallyBatch, to)
+		back := max(min(stop, off)-at, 0) + max(stop-max(at, end), 0)
+		if back > most {
+			return nil
+		}
+		most -= back
+		t.read += back
 		r := io.MultiReader(
 			section(content, at, min(stop, off)),
 			bytes.NewReader(p[min(max(at-off, 0), int64(len(p))):max(min(stop, end)-off, 0)]),
 			section(content, max(at, end), stop),
 		)
-		t.read += max(min(stop, off)-at, 0) + max(stop-max(at, end), 0)
 		var starts []int64
 		next := at
 		err := cutLengths(r, make([]byte, chunkBuffer), func(b []byte) bool {

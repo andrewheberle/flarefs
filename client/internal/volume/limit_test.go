@@ -220,6 +220,49 @@ func TestCopyOnWindowsIsToldWithoutAFlush(t *testing.T) {
 	w.Close(fc)
 }
 
+// TestMappedWritesAreNeverRefused sets a file's size and fills it through a
+// view while it's open. No program hears if the system can't write a page back,
+// and it would read as zeros, which could even make the file fit. So each is
+// taken, and the save tells. Nothing is uploaded, and the content is whole.
+func TestMappedWritesAreNeverRefused(t *testing.T) {
+	s := newServer()
+	fsys := newLimitedFS(t, s, t.TempDir())
+	w := winfsp.NewFS(t.Context(), fsys, slog.New(slog.DiscardHandler), nil)
+	fc, _, err := w.Open(viewPath, ntOverwrite, ntRead|ntWrite, ntShareAll)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Overwrite(fc, 0, false, 0); err != nil {
+		t.Fatal(err)
+	}
+	b := noise(1, 5<<20)
+	if _, err := w.SetFileSize(fc, uint64(len(b)), false); err != nil {
+		t.Fatal(err)
+	}
+	const page = 64 << 10
+	for at := 0; at < len(b); at += page {
+		if _, _, err := w.Write(fc, b[at:at+page], uint64(at), false, true); err != nil {
+			t.Fatalf("the page at %d: %v", at, err)
+		}
+	}
+	if _, err := w.Flush(fc); winfsp.Status(err) != fserr.StatusFileTooLarge {
+		t.Errorf("saving it = %v, want STATUS_FILE_TOO_LARGE", err)
+	}
+	h, err := fsys.OpenWrite(t.Context(), 3, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if readAll(t, h) != string(b) {
+		t.Error("the file doesn't read as it was written")
+	}
+	_ = h.Close()
+	if _, uploads, _ := s.counts(); uploads != 0 {
+		t.Errorf("%d chunks uploaded, want none", uploads)
+	}
+	w.Cleanup(fc, viewPath, 0)
+	w.Close(fc)
+}
+
 // TestConflictedCopyTooLarge saves changes that another machine's save would
 // send to a Conflicted copy, once they have too many chunks: nothing is
 // uploaded, and they stay here.
