@@ -6,7 +6,7 @@ Spike S8 (#602) asked whether Word and Excel files can be edited in the browser,
 
 That rests on comparing each file's contents before and after, and on the maintainer's checks in desktop Office on Windows, in a desktop browser and on a phone (stage 3). **No real tablet was tried.** The brief's limit of 15 seconds to open a 1 MB document was set for a tablet, and was only met on a phone, where a file opened in well under 15 seconds. Route B (WOPI) doesn't need a spike of its own.
 
-The spike's code was removed once it had served its purpose; it's in git history up to commit 7877645, under `spikes/s8-office-in-browser/`, with a README that says how to run it. The files named below, such as `pins.json`, are there. The CI runs it mentions went with the code. Its raw results are the tables here. ADR 0054 has what was decided from them.
+The spike's code was removed once it had served its purpose; it's in git history up to commit 7877645, under `spikes/s8-office-in-browser/`, with a README that says how to run it. The files named below, such as `pins.json`, are there. The CI runs it mentions went with the code. Its raw results are the tables here. ADR 0057 has what was decided from them.
 
 **Corrected since, in triage (#800 and #833):** more kinds of files lose something than the spike found, and the editor's policy doesn't stop WebRTC. See **Found in triage**, and the note under **Content Security Policy and origins**.
 
@@ -224,7 +224,7 @@ base-uri 'none'; form-action 'none'; object-src 'none'
 - SuperDoc needed no more than the same policy. It would likely run with less, but the spike didn't narrow it.
 - The page's own policy is `default-src 'self'; frame-src <editor>`. It needs nothing of the editor's permissions, and talks to it only by `postMessage`, each side checking the other's origin. The harness tells the editor the page's origin in the frame's URL; a real editor would have it fixed in its config.
 - So the web app stays as strict as it is (`serveApp` in `server/src/worker.ts`), and the editor goes on a hostname of its own, as the brief's Q7 expected. `connect-src 'self'` keeps the editor's ordinary requests, such as `fetch` and WebSockets, to its own origin.
-- **Corrected in triage (#833): this policy doesn't keep a document in the editor.** This section first said that `connect-src 'self'` keeps the editor from sending a document anywhere but its own origin. It doesn't cover WebRTC. In a test in Chromium, a script on the editor's page could send data out over WebRTC, from a sandboxed frame too, and Chromium ignored the policy setting meant to block it, `webrtc 'block'`. ADR 0054 accepts this as a known gap.
+- **Corrected in triage (#833): this policy doesn't keep a document in the editor.** This section first said that `connect-src 'self'` keeps the editor from sending a document anywhere but its own origin. It doesn't cover WebRTC. In a test in Chromium, a script on the editor's page could send data out over WebRTC, from a sandboxed frame too, and Chromium ignored the policy setting meant to block it, `webrtc 'block'`. ADR 0057 accepts this as a known gap.
 
 ## Found in triage
 
