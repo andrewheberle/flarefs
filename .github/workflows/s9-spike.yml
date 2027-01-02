@@ -1,0 +1,127 @@
+name: S9 spike
+
+# Spike S9 (#704): mounts files in memory as FlareFS's client mounts a
+# Volume, and logs what Defender, Baloo and updatedb read of them by
+# themselves, with and without a file attribute that says they're remote.
+# It uses no FlareFS server, sign-in or secret. WinFsp is downloaded and
+# checked against a pinned hash.
+
+on:
+  pull_request:
+    paths:
+      - "spikes/s9-scanner-hints/**"
+      - ".github/workflows/s9-spike.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "spikes/s9-scanner-hints/**"
+      - ".github/workflows/s9-spike.yml"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  linux:
+    name: Baloo and updatedb
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: spikes/s9-scanner-hints
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: spikes/s9-scanner-hints/go.mod
+          cache-dependency-path: spikes/s9-scanner-hints/go.sum
+      - name: Check and build
+        run: |
+          test -z "$(gofmt -s -l .)"
+          go vet ./...
+          GOOS=windows go vet ./...
+          go test -race ./...
+          mkdir -p "$RUNNER_TEMP/out"
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/out/s9" .
+          # What the maintainer runs on the Windows 11 VM.
+          mkdir "$RUNNER_TEMP/program"
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o "$RUNNER_TEMP/program/s9.exe" .
+          cp setup.ps1 "$RUNNER_TEMP/program/"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: s9-program
+          path: ${{ runner.temp }}/program/*
+      - name: Run in a Debian container
+        # Privileged, as mounting FUSE and reading other users' mounts as the
+        # real root are what's tested.
+        run: |
+          set -o pipefail
+          docker run --rm --privileged -v "$PWD:/spike:ro" -v "$RUNNER_TEMP/out:/out" -e OUT=/out \
+            debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 \
+            bash /spike/ci-linux.sh /out/s9 | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: ${{ !cancelled() }}
+        with:
+          name: s9-logs-linux
+          path: ${{ runner.temp }}/out/*.log
+          if-no-files-found: ignore
+
+  windows:
+    name: Defender (${{ matrix.os }}, ${{ matrix.attr }})
+    needs: linux
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest]
+        attr: [none, recall, offline]
+        include:
+          - os: windows-11-arm
+            attr: none
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: spikes/s9-scanner-hints
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: spikes/s9-scanner-hints/go.mod
+          cache-dependency-path: spikes/s9-scanner-hints/go.sum
+      - name: Build
+        if: matrix.os == 'windows-11-arm'
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          New-Item -ItemType Directory "$env:RUNNER_TEMP/program" | Out-Null
+          go build -o "$env:RUNNER_TEMP/program/s9.exe" .
+          Copy-Item setup.ps1 "$env:RUNNER_TEMP/program/"
+      # On x64, the very files the maintainer downloads.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: matrix.os != 'windows-11-arm'
+        with:
+          name: s9-program
+          path: ${{ runner.temp }}/program
+      - name: Install WinFsp
+        # In Windows' own PowerShell, as on the VM.
+        shell: powershell
+        run: '& "$env:RUNNER_TEMP\program\setup.ps1"'
+      - name: Run
+        run: |
+          ./ci-windows.ps1 -Exe "$env:RUNNER_TEMP/program/s9.exe" -Attr ${{ matrix.attr }} -Out "$env:RUNNER_TEMP/out" *>&1 | Tee-Object -Variable out
+          $out | Out-String -Width 4000 | Add-Content $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: ${{ !cancelled() }}
+        with:
+          name: s9-logs-${{ matrix.os }}-${{ matrix.attr }}
+          path: ${{ runner.temp }}/out/*
+          if-no-files-found: ignore
