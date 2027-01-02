@@ -89,13 +89,18 @@ func (r *recorder) shown(n *node) string {
 		return "(other folder)"
 	}
 	ext := strings.ToLower(path.Ext(n.name))
-	if !shortExt.MatchString(ext) {
+	if !knownExt[ext] {
 		ext = ""
 	}
 	return "(other file)" + ext
 }
 
-var shortExt = regexp.MustCompile(`^\.[a-z0-9]{1,5}$`)
+// knownExt is the extensions the log may show. Anything else could be part of
+// somebody's name for a file, as in ".jane".
+var knownExt = map[string]bool{
+	".docx": true, ".xlsx": true, ".pdf": true, ".txt": true, ".jpg": true, ".png": true,
+	".exe": true, ".com": true, ".ini": true, ".db": true, ".inf": true, ".lnk": true, ".tmp": true,
+}
 
 // handle is an open file or folder.
 type handle struct {

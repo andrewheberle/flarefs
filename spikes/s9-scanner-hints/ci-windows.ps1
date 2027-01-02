@@ -55,18 +55,18 @@ New-Item -ItemType Directory -Force $c | Out-Null
 "| on the mount, by X: | $(& $Exe probe attrs X:\Probe\probe-01.txt) |"
 "| on the mount, by $unc | $(& $Exe probe attrs $unc\Probe\probe-01.txt) |"
 & $Exe probe copy X:\Probe\probe-01.txt "$c\probe-01.txt"
-"| on C:, by CopyFileEx | $(& $Exe probe attrs "$c\probe-01.txt") |"
+"| on a local drive, by CopyFileEx | $(& $Exe probe attrs "$c\probe-01.txt") |"
 robocopy X:\Probe $c probe-02.txt /r:0 /w:0 | Out-Null
-"| on C:, by robocopy | $(& $Exe probe attrs "$c\probe-02.txt") |"
+"| on a local drive, by robocopy | $(& $Exe probe attrs "$c\probe-02.txt") |"
 Copy-Item X:\Probe\probe-03.txt $c
-"| on C:, by Copy-Item | $(& $Exe probe attrs "$c\probe-03.txt") |"
+"| on a local drive, by Copy-Item | $(& $Exe probe attrs "$c\probe-03.txt") |"
 cmd /c copy X:\Probe\probe-04.txt $c | Out-Null
-"| on C:, by cmd's copy | $(& $Exe probe attrs "$c\probe-04.txt") |"
+"| on a local drive, by cmd's copy | $(& $Exe probe attrs "$c\probe-04.txt") |"
 & $Exe probe copy "$c\probe-01.txt" X:\back.txt
 "| copied back to the mount by CopyFileEx | $(& $Exe probe attrs X:\back.txt) |"
 robocopy X:\Probe "$c\xa" *.txt /xa:O /r:0 /w:0 | Out-Null
 ''
-"robocopy /xa:O copied $(@(Get-ChildItem "$c\xa" -ErrorAction SilentlyContinue).Count) of 21 text files."
+"robocopy /xa:O copied $(@(Get-ChildItem "$c\xa" -ErrorAction SilentlyContinue).Count) of 20 text files."
 ''
 
 '### Thumbnails'
@@ -93,7 +93,7 @@ public static class Thumb {
 '@
 Mark 'thumbnails'
 Copy-Item X:\Pictures\photo-02.jpg $c
-"- control, a copy on C:: $([Thumb]::Get("$c\photo-02.jpg"))"
+"- control, a copy on a local drive: $([Thumb]::Get("$c\photo-02.jpg"))"
 "- on the mount: $([Thumb]::Get('X:\Pictures\photo-01.jpg'))"
 ''
 
@@ -131,7 +131,7 @@ foreach ($on in $false, $true) {
     Mark "$name-run"
     & "X:\Probe\probe-$($f[3]).exe" report nothing 2>&1 | Out-Null
     Mark "$name-eicar"
-    "  - EICAR on C: $(Test-Eicar $c)"
+    "  - EICAR on a local drive $(Test-Eicar $c)"
     "  - EICAR on X: $(Test-Eicar 'X:\')"
     "  - EICAR on ${unc}: $(Test-Eicar "$unc\Probe")"
 }

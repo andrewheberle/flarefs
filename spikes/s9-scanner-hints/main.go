@@ -73,6 +73,9 @@ func mountCmd(args []string) error {
 	if fl.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", fl.Arg(0))
 	}
+	if o.attr != "none" && o.attr != "recall" && o.attr != "offline" {
+		return errors.New("--attr must be none, recall or offline")
+	}
 	f, err := os.Create(*logPath)
 	if err != nil {
 		return err

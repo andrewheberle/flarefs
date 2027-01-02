@@ -15,7 +15,7 @@ What CI has shown so far:
 |---|---|---|
 | Defender, real-time protection, on an open, a copy and a run | Nothing, **with network files left out of scanning, as GitHub's image has it**. On Windows 11 its service opened some files, and read none. | Run in CI, but not with Windows' own settings. Waits for the VM |
 | Defender, custom scan of the drive and of `\\flarefs\s9` | Nothing, with the same setting. `MpCmdRun.exe` opened the root. | The same |
-| Defender, full scan | Nothing, with the same setting, whether mapped drives were on or off for full scans | The same |
+| Defender, full scan | Nothing, with the same setting, whether mapped drives were on or off for full scans. The local drives were excluded, so that a scan took under a minute | The same |
 | Windows Search | Nothing in the minute the mount was left alone on Windows 11 Arm, where its service was running. The drive wasn't added to its list. | Run in CI. Adding the drive waits for the VM |
 | Explorer's thumbnails | The pictures it's asked for | Run in CI, through the shell's interface |
 | KDE's Baloo 6.13, as KDE sets it | **Opened all 85 files, and listed all 6 folders.** It read the first 32 KiB of each, or all of a smaller file | Run in CI, without its content plug-ins |
@@ -26,7 +26,7 @@ What CI has shown so far:
 | `updatedb` as the mounting user | The names, in all 6 folders, and no content. With `fuse.flarefs` in `PRUNEFS`, nothing | Run in CI |
 | GNOME's localsearch | Nothing, unless the mount or a folder in it is added to its list | Only read, in the source of 3.7.3, 3.8.2, 3.9.0 and `main` |
 
-Windows: Server 2025 (26100) on x64 and Windows 11 Enterprise (26200) on Arm, with WinFsp 2.2 and Defender's platform 4.18.26100.4. Linux: Debian 13 in a container, with kernel 7.0. The first and the last of four Windows runs gave the same results, except that a full scan failed once in the first, as Defender's service could not be reached.
+Windows: Server 2025 (26100) on x64 and Windows 11 Enterprise (26200) on Arm, with WinFsp 2.2 and Defender's platform 4.18.26100.4 (26110.10 in one run). Linux: Debian 13 in a container, with kernel 7.0. The first and the last of four Windows runs gave the same results, except that a full scan failed once in the first, as Defender's service could not be reached.
 
 ### Defender
 
@@ -34,7 +34,7 @@ GitHub's images turn most of Defender off ([the script](https://github.com/actio
 
 That doesn't mean a mount isn't scanned. The image also sets `DisableScanningNetworkFiles`, and CI left it set. [Microsoft's page](https://learn.microsoft.com/en-us/powershell/module/defender/set-mppreference) says that Defender scans network files unless it is. A mount is a network drive, so each of these zeros is what that setting alone would give.
 
-The custom scans ended in under a second with nothing read, and had no control to show that they could find anything.
+The custom scans ended in under a second with nothing read. Neither they nor the full scans had a control to show that they could find anything. On the Arm image real-time protection stayed on when it was asked to turn off, so only x64 compares on with off.
 
 ### Baloo
 
@@ -49,12 +49,14 @@ CI mounted the same files with each attribute.
 | | None | `RECALL_ON_DATA_ACCESS` | `OFFLINE` |
 |---|---|---|---|
 | Shown by a query by name, a query of an open file, and a folder listing | - | yes, in all three | yes, in all three |
-| A copy on `C:` by `CopyFileEx`, `Copy-Item` or `copy` has it | - | no | no |
-| A copy on `C:` by `robocopy` has it | - | no | **yes** |
+| A copy on a local drive by `CopyFileEx`, `Copy-Item` or `copy` has it | - | no | no |
+| A copy on a local drive by `robocopy` has it | - | no | **yes** |
 | `robocopy /xa:O` skips the files | no | no | yes, all of them |
 | The shell gives a picture's thumbnail | yes | **no**, error `0x8004b207` | **no**, error `0x8004b200` |
 
-In each run the shell gave the thumbnail of a picture on a local drive.
+In each run the shell gave the thumbnail of a picture on a local drive. The local drive was the runner's `D:`, where its temporary folder is.
+
+Asking for the thumbnail still read part of the picture with either attribute, so they don't stop that read entirely.
 
 Whether either attribute stops Defender isn't known, as Defender read nothing without one.
 

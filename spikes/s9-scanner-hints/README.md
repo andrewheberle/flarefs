@@ -8,7 +8,7 @@ What it found is in [FINDINGS.md](FINDINGS.md).
 
 - `main.go`, `mount_windows.go`, `mount_linux.go`: the program. On Windows it mounts with WinFsp at a drive letter and at `\\flarefs\s9`, with the client's options. On Linux it mounts read-only with go-fuse, with the type `fuse.flarefs`.
 - `tree.go`, `corpus.go`: the files in memory. About 210 MB: pictures, Word, Excel, PDF and text documents, programs, and two large files.
-- `record.go`: the log and its summary. The log names programs and the harness's own files. Any other file is `(other file)` and its extension, and no folder outside the mount is named, so a log can be posted in public.
+- `record.go`: the log and its summary. The log names programs and the harness's own files. Any other file is `(other file)` and its extension, and no folder outside the mount is named, so a log can be posted in public. It does name each program that opens something on the mount, by its file name, so look through it first if you have programs you would rather not name.
 - `probe_windows.go`: does one thing to a file and nothing else, such as opening it without reading, so that the log shows what something else read because of it.
 - `setup.ps1`: installs WinFsp 2.2, checked against a pinned hash.
 - `ci-windows.ps1`, `ci-linux.sh`: what CI runs. They change Defender's settings, and install packages and add users. Don't run them on a PC.

@@ -29,8 +29,14 @@ func TestLogHidesOtherNames(t *testing.T) {
 	}
 	r.open("explorer.exe", known, true).close()
 
+	dot, err := tr.create(`\Documents\.jane`, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.open("explorer.exe", dot, true).close()
+
 	log := buf.String()
-	for _, s := range []string{"salary", "Jane"} {
+	for _, s := range []string{"salary", "Jane", "jane"} {
 		if strings.Contains(log, s) {
 			t.Errorf("the log has %q:\n%s", s, log)
 		}
