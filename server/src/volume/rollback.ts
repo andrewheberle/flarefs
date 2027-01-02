@@ -129,7 +129,7 @@ export interface Begun {
  * this storage has it, so a clock that went back can't make it seem older.
  */
 export function newAttempt(sql: SqlStorage, now: number): string {
-  const finished = finishedLast(sql);
+  const finished = lastFinished(sql);
   const began = finished === null ? now : Math.max(now, beganAt(finished) + 1);
   return `${began.toString().padStart(13, "0")}-${crypto.randomUUID()}`;
 }
@@ -195,7 +195,7 @@ function signedBytes(volume: string, { attempt, keepUntil, carried }: Marker): U
 
 /** Reports whether `marker`'s Rollback has yet to finish on this storage, which went back for it. */
 export function unfinished(sql: SqlStorage, { attempt }: Marker): boolean {
-  return finishedLast(sql) !== attempt && sql.exec("SELECT 1 FROM rollbacks_begun WHERE attempt = ?", attempt).toArray().length === 0;
+  return lastFinished(sql) !== attempt && sql.exec("SELECT 1 FROM rollbacks_begun WHERE attempt = ?", attempt).toArray().length === 0;
 }
 
 /**
@@ -215,7 +215,7 @@ export async function checkMarker(sql: SqlStorage, volume: string, marker: Store
   if (!(await crypto.subtle.verify("HMAC", master.markerSigningKey, fromHex(signed.mac), signedBytes(volume, marker)))) {
     throw new MarkerError("the Rollback marker's MAC is wrong");
   }
-  const finished = finishedLast(sql);
+  const finished = lastFinished(sql);
   if (finished !== null && beganAt(marker.attempt) <= beganAt(finished)) {
     throw new MarkerError("the Rollback marker is from an older Rollback than the last one finished");
   }
@@ -336,13 +336,13 @@ export function carriedRows(sql: SqlStorage): CarriedRows {
 }
 
 /** The last Rollback that finished on this storage, or `null` if there's none. */
-function finishedLast(sql: SqlStorage): string | null {
+function lastFinished(sql: SqlStorage): string | null {
   return sql.exec<{ finished: string | null }>("SELECT finished FROM rollback").one().finished;
 }
 
 /** The new Incarnation, in hex, of the Rollback `attempt`, if it was the last to finish on this storage, or `null`. */
 export function finishedAs(sql: SqlStorage, attempt: string): string | null {
-  return finishedLast(sql) === attempt ? toHex(incarnation(sql)) : null;
+  return lastFinished(sql) === attempt ? toHex(incarnation(sql)) : null;
 }
 
 /**
