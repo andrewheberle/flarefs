@@ -10,6 +10,8 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -233,12 +235,12 @@ func TestBucketSlowUpload(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				log, logged := logOf()
 				fake := newFakeBucket(false)
-				puts := 0
+				var puts atomic.Int32
 				s, _ := (&s3Network{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if r.Method == http.MethodPut {
-						puts++
+						nth := int(puts.Add(1))
 						var body bytes.Buffer
-						for puts == 1 { // Only the first is slow.
+						for nth == 1 { // Only the first is slow.
 							n, err := io.CopyN(&body, r.Body, 64<<10)
 							if n == 0 || err != nil && err != io.EOF {
 								break
@@ -246,7 +248,7 @@ func TestBucketSlowUpload(t *testing.T) {
 							time.Sleep(20 * time.Second)
 						}
 						_, _ = io.Copy(&body, r.Body)
-						if puts <= failures {
+						if nth <= failures {
 							answering503(w, r)
 							return
 						}
@@ -260,8 +262,8 @@ func TestBucketSlowUpload(t *testing.T) {
 				const size = 45 * 64 << 10
 				start := time.Now()
 				err := s.put(t.Context(), "a", bytes.NewReader(make([]byte, size)), size)
-				if took := time.Since(start); err != nil || took < 12*time.Minute || puts != failures+1 {
-					t.Errorf("after %v and %d tries: %v, want it to finish after over 12 minutes", took, puts, err)
+				if took := time.Since(start); err != nil || took < 12*time.Minute || int(puts.Load()) != failures+1 {
+					t.Errorf("after %v and %d tries: %v, want it to finish after over 12 minutes", took, puts.Load(), err)
 				}
 				if failures > 0 && !strings.Contains(logged.String(), " for_up_to=") {
 					t.Errorf("the warning has no time:\n%s", logged)
@@ -277,19 +279,19 @@ func TestBucketSlowUpload(t *testing.T) {
 func TestBucketSaysWhenItStops(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		log, logged := logOf()
-		rounds := 0
+		var rounds atomic.Int32
 		s, _ := (&s3Network{handler: pages(45, 20*time.Second, func(w http.ResponseWriter, r *http.Request, page, asked int) bool {
 			if page == 1 {
-				rounds = asked
+				rounds.Store(int32(asked)) //nolint:gosec // it's small.
 			}
-			if rounds == 1 && page == 44 || rounds == 2 && page == 35 {
+			if rounds.Load() == 1 && page == 44 || rounds.Load() == 2 && page == 35 {
 				answering503(w, r)
 				return true
 			}
 			return false
 		})}).open(t, 1, log)
-		if _, err := s.list(t.Context(), "."); err == nil || rounds != 2 {
-			t.Errorf("err = %v after starting %d times, want it to fail after 2", err, rounds)
+		if _, err := s.list(t.Context(), "."); err == nil || rounds.Load() != 2 {
+			t.Errorf("err = %v after starting %d times, want it to fail after 2", err, rounds.Load())
 		}
 		lines := strings.Split(strings.TrimSpace(logged.String()), "\n")
 		if len(lines) != 2 || !strings.Contains(lines[0], "for_up_to=10m0s") || strings.Contains(lines[1], "for_up_to") {
@@ -301,12 +303,16 @@ func TestBucketSaysWhenItStops(t *testing.T) {
 // pages answers a list of count pages, each after wait. fault may answer a
 // page itself, and is given how often that page has been asked for.
 func pages(count int, wait time.Duration, fault func(w http.ResponseWriter, r *http.Request, page, asked int) bool) http.Handler {
+	var mu sync.Mutex
 	asked := map[int]int{}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		page := 1
 		_, _ = fmt.Sscanf(r.URL.Query().Get("continuation-token"), "%d", &page)
+		mu.Lock()
 		asked[page]++
-		if fault != nil && fault(w, r, page, asked[page]) {
+		times := asked[page]
+		mu.Unlock()
+		if fault != nil && fault(w, r, page, times) {
 			return
 		}
 		time.Sleep(wait)
