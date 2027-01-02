@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -760,28 +761,48 @@ func TestSavedElsewhereAtANewSize(t *testing.T) {
 
 // thenElsewhere runs elsewhere once, after the server has answered the next
 // call that is matches, before the caller has the reply. If lose is set, the
-// next Commit lands, but its call fails with that.
+// next Commit lands, but its call fails with that. A test sets these before it
+// makes the calls they're for.
 type thenElsewhere struct {
 	*server
-	is        func(*flarefsv1.ClientMessage) bool
 	elsewhere func()
-	lose      error
+
+	mu   sync.Mutex // guards is and lose once calls are made: prefetches make some too
+	is   func(*flarefsv1.ClientMessage) bool
+	lose error
 }
 
 func (c *thenElsewhere) Call(ctx context.Context, m *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
-	if lost := c.lose; lost != nil && m.GetCommit() != nil {
-		c.lose = nil
+	lost, matched := c.claim(m)
+	if lost != nil {
 		if _, err := c.server.Call(session.WithRecord(ctx, nil), m); err != nil {
 			return nil, err
 		}
 		return nil, lost
 	}
 	reply, err := c.server.Call(ctx, m)
-	if c.is != nil && c.is(m) {
-		c.is = nil
+	if matched {
 		c.elsewhere()
 	}
 	return reply, err
+}
+
+// claim returns what the call m is to fail with once it lands, if it's the one
+// to, or else whether elsewhere is to run after it. It's asked before the
+// server is: the server's answer can start a prefetch, whose own call is
+// could match, and elsewhere is to run after this one.
+func (c *thenElsewhere) claim(m *flarefsv1.ClientMessage) (lost error, matched bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.lose != nil && m.GetCommit() != nil {
+		lost, c.lose = c.lose, nil
+		return lost, false
+	}
+	if c.is != nil && c.is(m) {
+		c.is = nil
+		return nil, true
+	}
+	return nil, false
 }
 
 // TestNewerSaveHeardOfBeforeOwnIsNoted has another Session's save, and its
