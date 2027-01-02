@@ -2,13 +2,13 @@ import { fromBinary } from "@bufbuild/protobuf";
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ExportPageSchema, ExportedRecordSchema, type ExportPage, type ExportedHistory, type ExportedRecord } from "../src/gen/flarefs/v1/export_pb";
+import { ExportPageSchema, ExportedRecordSchema, type ExportPage, type ExportedRecord } from "../src/gen/flarefs/v1/export_pb";
 import { Disposition, Want } from "../src/gen/flarefs/v1/flarefs_pb";
 import { changesSince, lastSeq, reachesBack, recordHistoryChange } from "../src/volume/changes";
 import { chunkKey, recordChunk } from "../src/volume/chunks";
 import { restore } from "../src/volume/content";
 import { EXPORT_KEPT_NS, EXPORT_LIMITS, exportPage, type ExportFrom, type ExportLimits, type PlainRecord } from "../src/volume/export";
-import { moveExtents, pagesNamed, readExtents, removeExtents, type Extent } from "../src/volume/extents";
+import { moveExtents, readExtents, removeExtents, type Extent } from "../src/volume/extents";
 import { Phase } from "../src/volume/gc";
 import { DELETED_KEPT_NS, NAMES_LEFT_KEPT_NS, expireBatch, expireFolders, expireNamesLeft } from "../src/volume/history";
 import { VolumeObject } from "../src/volume/object";
@@ -20,8 +20,9 @@ import { sweepBatch, type SweepStore } from "../src/volume/sweep";
 import { ROOT, open, posixRename, release, restoreFolder, setDelete, setInfo, unlink, type OpenResult } from "../src/volume/volume";
 import { serveSealedChunk } from "../src/backup";
 import { issueKey } from "./key";
-import { listOf, plain, randomFrom, writeOldExtents } from "./lists";
+import { listOf, randomFrom, writeOldExtents } from "./lists";
 import { commit } from "./referencing";
+import { Destination, FULL, ONE_PAGE, exportAll, rebuild, tablesOf, type Tables } from "./rebuild";
 import { cipherOf, sealOf } from "./sealed";
 import { send } from "./web";
 
@@ -29,13 +30,12 @@ const NS_PER_SECOND = 1_000_000_000n;
 const HOUR = 3_600n * NS_PER_SECOND;
 const DAY = 24n * HOUR;
 const NOW = 1_800_000_000n * NS_PER_SECOND;
-const ONE_PAGE: ExportLimits = { records: 100_000, bytes: 1 << 30, changes: 100_000, generations: 100_000 };
 
 afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function inVolume<T>(fn: (sql: SqlStorage, storage: DurableObjectStorage) => T): Promise<T> {
+function inVolume<T>(fn: (sql: SqlStorage, storage: DurableObjectStorage) => T | Promise<T>): Promise<T> {
   const stub = env.VOLUMES.get(env.VOLUMES.newUniqueId());
   return runInDurableObject(stub, (_, { storage }) => fn(storage.sql, storage));
 }
@@ -66,231 +66,6 @@ function store(sql: SqlStorage, extents: readonly Extent[]): void {
   }
 }
 
-/** What a Backup does with an export: it keeps the newest of each record by its key, and looks inside none. */
-class Destination {
-  private readonly records = new Map<string, PlainRecord>();
-  /** The records each page had, by label. */
-  readonly pages: string[][] = [];
-
-  add(records: readonly PlainRecord[]): void {
-    this.pages.push(records.map((r) => r.label));
-    for (const record of records) {
-      if (record.value === null) {
-        this.records.delete(record.label);
-      } else {
-        this.records.set(record.label, record);
-      }
-    }
-  }
-
-  /** Drops every record no root needs, as pruning will, and returns the rest. */
-  prune(): PlainRecord[] {
-    const kept = new Set<string>();
-    const keep = (record: PlainRecord): void => {
-      if (!kept.has(record.label)) {
-        kept.add(record.label);
-        for (const label of record.needs) {
-          const needed = this.records.get(label);
-          if (needed === undefined) {
-            throw new Error(`${record.label} needs ${label}, which the export never gave`);
-          }
-          keep(needed);
-        }
-      }
-    };
-    [...this.records.values()].filter((r) => r.root).forEach(keep);
-    for (const label of this.records.keys()) {
-      if (!kept.has(label)) {
-        this.records.delete(label);
-      }
-    }
-    return [...this.records.values()];
-  }
-}
-
-/** A Volume's metadata as a restore would see it, to compare. Times are text, and so are extents. */
-interface Contents {
-  readonly entries: Record<string, unknown>;
-  readonly histories: Record<string, unknown>;
-  /** Each Generation that a file has or a history keeps. */
-  readonly lists: Record<string, readonly string[]>;
-  /** The SHA-256s of every chunk they name. */
-  readonly chunks: readonly string[];
-  /** The names files left, oldest first. */
-  readonly names: readonly (readonly string[])[];
-  /** The deleted folders, by ID. */
-  readonly folders: Record<string, readonly string[]>;
-}
-
-/** Reads what a Backup holds, opening its records. */
-function contentsOf(records: readonly PlainRecord[]): Contents {
-  const opened = records.map((r) => (r.value === null ? undefined : fromBinary(ExportedRecordSchema, r.value).kind));
-  const pages = new Map<string, Uint8Array>();
-  records.forEach(({ label }, i) => {
-    const kind = opened[i];
-    if (kind?.case === "page") {
-      pages.set(label.replace("page ", ""), kind.value.extents);
-    }
-  });
-  const entries: Contents["entries"] = {};
-  const histories: Contents["histories"] = {};
-  const parts = new Map<string, ExportedHistory[]>();
-  const lists: Record<string, readonly string[]> = {};
-  const names: string[][] = [];
-  const folders: Record<string, readonly string[]> = {};
-  for (const kind of opened) {
-    switch (kind?.case) {
-      case "entry": {
-        const e = kind.value;
-        entries[String(e.id)] = [
-          e.parent, e.name, e.kind, e.size, e.generation, e.attributes, e.createdNs, e.writtenNs, e.changedNs, e.lineage, e.machine ?? null,
-          e.becameNs ?? null, e.principal ?? null, e.device ?? null,
-        ].map(String);
-        break;
-      }
-      case "namesLeft":
-        names.push(...kind.value.names.map((n) => [n.leftNs, n.fileId, n.parent, n.name, n.principal ?? null, n.device ?? null, n.machine ?? null].map(String)));
-        break;
-      case "deletedFolder": {
-        const f = kind.value;
-        folders[String(f.id)] = [f.path, f.attributes, f.createdNs, f.writtenNs, f.deletedNs, f.principal ?? null, f.device ?? null, f.machine ?? null].map(String);
-        break;
-      }
-      case "history":
-        parts.set(String(kind.value.lineage), [...(parts.get(String(kind.value.lineage)) ?? []), kind.value]);
-        break;
-      case "extents": {
-        const { fileId, generation, list } = kind.value;
-        const packed = list.case === "index" ? pagesNamed(list.value.slice().buffer).map((h) => pages.get(h.toHex()) ?? new Uint8Array(0)) : [list.value ?? new Uint8Array(0)];
-        lists[`${String(fileId)} ${String(generation)}`] = packed.flatMap(unpack);
-        break;
-      }
-      case "page":
-      case "namesKept":
-      case undefined:
-        break;
-    }
-  }
-  for (const [lineage, held] of parts) {
-    held.sort((a, b) => a.part - b.part);
-    // Each says how many there are, and they're all there.
-    expect(held.map((r) => [r.part, r.parts])).toEqual(held.map((_, i) => [i, held.length]));
-    const deleted = held[0]?.deleted;
-    histories[lineage] = {
-      generations: held.flatMap((r) =>
-        r.generations.map((g) =>
-          [
-            g.fileId, g.generation, g.size, g.createdNs, g.writtenNs, g.changedNs, g.supersededNs, g.machine ?? null, g.parent, g.name, g.attributes ?? null,
-            g.becameNs ?? null, g.principal ?? null, g.device ?? null,
-          ].map(String),
-        ),
-      ),
-      deleted:
-        deleted === undefined
-          ? null
-          : [deleted.id, deleted.path, deleted.deletedNs, deleted.principal ?? null, deleted.device ?? null, deleted.machine ?? null].map(String),
-    };
-  }
-  const chunks = new Set(records.flatMap((r) => Array.from({ length: r.chunks.length / 32 }, (_, i) => r.chunks.slice(i * 32, i * 32 + 32).toHex())));
-  names.sort((a, b) => compareNames(a, b));
-  return { entries, histories, lists, chunks: [...chunks].sort(), names, folders };
-}
-
-/** Orders names left by when, then by file, as their table's key does. */
-function compareNames(a: readonly string[], b: readonly string[]): number {
-  const [x, y] = [BigInt(a[0] ?? "0") - BigInt(b[0] ?? "0"), BigInt(a[1] ?? "0") - BigInt(b[1] ?? "0")];
-  return x !== 0n ? (x < 0n ? -1 : 1) : y < 0n ? -1 : y > 0n ? 1 : 0;
-}
-
-/** Packed extents as {@link plain} gives them, by the format export.proto describes. */
-function unpack(packed: Uint8Array): string[] {
-  const view = new DataView(packed.buffer, packed.byteOffset, packed.byteLength);
-  return Array.from({ length: packed.length / 36 }, (_, i) => `${packed.slice(i * 36 + 4, i * 36 + 36).toHex()} ${String(view.getUint32(i * 36, true))}`);
-}
-
-/** A query's rows, each as its values in order. */
-function rowsOf(sql: SqlStorage, query: string): (string | number | null)[][] {
-  return [...sql.exec<Record<string, string | number | null>>(query).raw<(string | number | null)[]>()];
-}
-
-/** Reads the same from the Volume's own tables, with the names left that haven't expired by `now`, if given. */
-function contentsIn(sql: SqlStorage, now?: bigint): Contents {
-  const entries: Contents["entries"] = {};
-  const lists: Record<string, readonly string[]> = {};
-  const list = (ino: unknown, generation: unknown): void => {
-    lists[`${String(ino)} ${String(generation)}`] = plain(readExtents(sql, Number(ino), Number(generation)));
-  };
-  for (const row of rowsOf(
-    sql,
-    `SELECT i.ino, COALESCE(d.parent, 0), COALESCE(d.name, ''), i.type, i.size, i.generation, i.win_attrs, CAST(i.btime_ns AS TEXT), CAST(i.mtime_ns AS TEXT),
-       CAST(i.ctime_ns AS TEXT), CASE i.type WHEN 1 THEN COALESCE(i.lineage, i.ino) ELSE 0 END, i.machine,
-       CAST(i.became_ns AS TEXT), i.principal, i.device
-     FROM inodes i LEFT JOIN dirents d ON d.ino = i.ino`,
-  )) {
-    entries[String(row[0])] = row.slice(1).map(String);
-    if (row[3] === 1 && Number(row[4]) > 0) {
-      list(row[0], row[5]);
-    }
-  }
-  const generations = new Map<string, string[][]>();
-  for (const row of rowsOf(
-    sql,
-    `SELECT lineage, ino, generation, size, CAST(btime_ns AS TEXT), CAST(mtime_ns AS TEXT), CAST(ctime_ns AS TEXT), CAST(superseded_ns AS TEXT), machine,
-       COALESCE(parent, 0), COALESCE(name, ''), win_attrs, CAST(became_ns AS TEXT), principal, device
-     FROM history ORDER BY lineage, ino, generation`,
-  )) {
-    generations.set(String(row[0]), [...(generations.get(String(row[0])) ?? []), row.slice(1).map(String)]);
-    // An empty Generation has no extent list.
-    if (Number(row[3]) > 0) {
-      list(row[1], row[2]);
-    }
-  }
-  const deleted = new Map(
-    rowsOf(sql, "SELECT lineage, ino, path, CAST(deleted_ns AS TEXT), principal, device, machine FROM departed").map((row) => [
-      String(row[0]),
-      row.slice(1).map(String),
-    ]),
-  );
-  const histories: Contents["histories"] = {};
-  for (const lineage of new Set([...generations.keys(), ...deleted.keys()])) {
-    histories[lineage] = { generations: generations.get(lineage) ?? [], deleted: deleted.get(lineage) ?? null };
-  }
-  const chunks = new Set(Object.values(lists).flatMap((l) => l.map((e) => e.slice(0, 64))));
-  const kept = now === undefined ? 0n : now - NAMES_LEFT_KEPT_NS;
-  const names = rowsOf(
-    sql,
-    `SELECT CAST(left_ns AS TEXT), ino, parent, name, principal, device, machine FROM names_left
-     WHERE left_ns >= CAST(${kept.toString()} AS INTEGER) ORDER BY left_ns, ino`,
-  ).map((row) => row.map(String));
-  const folders = Object.fromEntries(
-    rowsOf(
-      sql,
-      `SELECT ino, path, win_attrs, CAST(btime_ns AS TEXT), CAST(mtime_ns AS TEXT), CAST(deleted_ns AS TEXT), principal, device, machine
-       FROM departed_folders`,
-    ).map((row) => [String(row[0]), row.slice(1).map(String)]),
-  );
-  return { entries, histories, lists, chunks: [...chunks].sort(), names, folders };
-}
-
-/** Runs an export to its end into `destination`, calling `between` after each page but the last, and returns what it ended with. */
-function exportAll(sql: SqlStorage, destination: Destination, from: ExportFrom, now: () => bigint, limits = ONE_PAGE, between: () => void = () => undefined): string {
-  let at = from;
-  for (;;) {
-    const page = exportPage(sql, at, now(), limits);
-    if (page.kind !== "page") {
-      throw new Error(`the export answered ${page.kind}`);
-    }
-    destination.add(page.records);
-    if (page.finished) {
-      return page.cursor;
-    }
-    between();
-    at = { kind: "cursor", cursor: page.cursor };
-  }
-}
-
-const FULL: ExportFrom = { kind: "full" };
-
 describe("an export", () => {
   it("gives a new Volume's root, and then nothing", async () => {
     await inVolume((sql) => {
@@ -315,7 +90,7 @@ describe("an export", () => {
   });
 
   it("gives only what changed since an earlier one, and the one page of a large file that did", async () => {
-    await inVolume((sql) => {
+    await inVolume(async (sql, storage) => {
       const list = listOf(0, 8_000);
       const changed = listOf(9_000, 9_001);
       store(sql, [...list, ...changed]);
@@ -338,12 +113,12 @@ describe("an export", () => {
       const pages = given.filter((l) => l.startsWith("page "));
       expect(pages.length).toBeGreaterThan(0);
       expect(pages.length).toBeLessThan(3);
-      expect(contentsOf(destination.prune())).toEqual(contentsIn(sql));
+      expect(await rebuild(destination.prune())).toEqual(tablesOf(storage));
     });
   });
 
   it("says when a file, and its history, are gone", async () => {
-    await inVolume((sql) => {
+    await inVolume(async (sql, storage) => {
       const list = listOf(0, 2);
       store(sql, list);
       const id = write(sql, ["doc"], list, NOW);
@@ -351,19 +126,19 @@ describe("an export", () => {
       const first = exportAll(sql, destination, FULL, () => NOW + HOUR);
       unlink(sql, { session: "a", folder: ROOT, name: "doc", isFolder: false }, NOW + 2n * HOUR);
       const second = exportAll(sql, destination, { kind: "since", finished: first }, () => NOW + 3n * HOUR);
-      expect(contentsOf(destination.prune())).toEqual(contentsIn(sql));
+      expect(await rebuild(destination.prune())).toEqual(tablesOf(storage));
       // Its history goes 30 days later, in a garbage collection run, which makes no other change.
       const later = NOW + 3n * HOUR + EXPORT_KEPT_NS;
       expireBatch(sql, 0, later + 48n * HOUR, { expiryLineages: 10, expiryRows: 10 });
       exportAll(sql, destination, { kind: "since", finished: second }, () => later);
       expect(destination.pages.at(-1)).toContain(`history ${String(id)}`);
       expect(destination.prune().map((r) => r.label)).toEqual(["entry 1", "names kept"]);
-      expect(contentsOf(destination.prune())).toEqual(contentsIn(sql));
+      expect(await rebuild(destination.prune())).toEqual(tablesOf(storage));
     });
   });
 
   it("gives a deleted empty file's history, which needs no extent list, with each Generation's attributes", async () => {
-    await inVolume((sql) => {
+    await inVolume(async (sql, storage) => {
       const list = listOf(0, 2);
       store(sql, list);
       const destination = new Destination();
@@ -376,25 +151,20 @@ describe("an export", () => {
       unlink(sql, { session: "a", folder: ROOT, name: "marker", isFolder: false }, NOW + 2n * HOUR);
       unlink(sql, { session: "a", folder: ROOT, name: "doc", isFolder: false }, NOW + 2n * HOUR);
       exportAll(sql, destination, { kind: "since", finished: first }, () => NOW + 3n * HOUR);
-      const since = contentsOf(destination.prune());
+      const since = await rebuild(destination.prune());
       const full = new Destination();
       exportAll(sql, full, FULL, () => NOW + 3n * HOUR);
-      expect(since).toEqual(contentsIn(sql));
-      expect(contentsOf(full.prune())).toEqual(contentsIn(sql));
-      // The ID, Generation and size, times, machine, parent and name, the attributes, and when it became the content and who made it.
-      // expect.any is typed any; as unknown keeps it from spreading.
-      const time = expect.any(String) as unknown;
-      expect(since.histories[String(empty.entry.id)]).toMatchObject({
-        generations: [[String(empty.entry.id), "0", "0", time, time, time, time, "null", time, "marker", "2", time, "null", "null"]],
-      });
-      expect(since.histories[String(doc)]).toMatchObject({
-        generations: [[String(doc), "1", "3", time, time, time, time, "null", time, "doc", "33", time, "null", "null"]],
-      });
+      expect(since).toEqual(tablesOf(storage));
+      expect(await rebuild(full.prune())).toEqual(tablesOf(storage));
+      expect(since.history).toMatchObject([
+        { ino: String(empty.entry.id), generation: "0", size: "0", name: "'marker'", win_attrs: "2" },
+        { ino: String(doc), generation: "1", size: "3", name: "'doc'", win_attrs: "33" },
+      ]);
     });
   });
 
   it("has nothing of a file deleted without being saved, nor once an earlier one took it while it was open", async () => {
-    await inVolume((sql) => {
+    await inVolume(async (sql, storage) => {
       const list = listOf(0, 1);
       store(sql, list);
       const doc = write(sql, ["doc"], list, NOW);
@@ -406,10 +176,10 @@ describe("an export", () => {
       unlink(sql, { session: "a", folder: ROOT, name: "temp2", isFolder: false }, NOW);
       const destination = new Destination();
       const finished = exportAll(sql, destination, FULL, () => NOW + 3n * HOUR);
-      const early = contentsOf(destination.prune());
-      expect(early).toEqual(contentsIn(sql));
-      expect(early.names).toHaveLength(1);
-      expect(early.histories).toHaveProperty(String(temp.entry.id));
+      const early = await rebuild(destination.prune());
+      expect(early).toEqual(tablesOf(storage));
+      expect(early.names_left).toHaveLength(1);
+      expect(early.departed?.map((d) => d.lineage)).toContain(String(temp.entry.id));
 
       setDelete(sql, { session: "a", id: taken.entry.id, handle: taken.handle, deletePending: true }, NOW + 4n * HOUR);
       release(sql, "a", taken.handle, NOW + 4n * HOUR);
@@ -419,17 +189,17 @@ describe("an export", () => {
       exportAll(sql, destination, { kind: "since", finished }, () => NOW + 5n * HOUR);
       const full = new Destination();
       exportAll(sql, full, FULL, () => NOW + 5n * HOUR);
-      for (const held of [contentsOf(destination.prune()), contentsOf(full.prune())]) {
-        expect(held).toEqual(contentsIn(sql));
-        expect(Object.keys(held.histories)).toEqual([String(doc)]);
-        expect(held.histories[String(doc)]).toMatchObject({ deleted: [String(doc), "doc", String(NOW), "null", "null", "null"] });
-        expect(held.names.map((n) => n[3])).toEqual(["other"]);
+      for (const held of [await rebuild(destination.prune()), await rebuild(full.prune())]) {
+        expect(held).toEqual(tablesOf(storage));
+        expect(new Set(held.history?.map((h) => h.lineage))).toEqual(new Set([String(doc)]));
+        expect(held.departed).toEqual([{ lineage: String(doc), ino: String(doc), path: "'doc'", deleted_ns: String(NOW), principal: "NULL", device: "NULL", machine: "NULL" }]);
+        expect(held.names_left?.map((n) => n.name)).toEqual(["'other'"]);
       }
     });
   });
 
   it("gives when and who for each Generation and delete, and the names files left, and only what changed of those since", async () => {
-    await inVolume((sql) => {
+    await inVolume(async (sql, storage) => {
       const list = listOf(0, 2);
       store(sql, list);
       sql.exec("INSERT INTO sessions (session, principal, machine, connected, device) VALUES ('a', 'ana@example.com', 'desk-1', 1, 'device-1')");
@@ -440,31 +210,25 @@ describe("an export", () => {
       unlink(sql, { session: "a", folder: ROOT, name: "gone", isFolder: false }, NOW + HOUR);
       const destination = new Destination();
       const finished = exportAll(sql, destination, FULL, () => NOW + 3n * HOUR);
-      const full = contentsOf(destination.prune());
-      expect(full).toEqual(contentsIn(sql));
-      expect(full.names).toEqual([[String(NOW + HOUR), "2", "1", "doc", "ana@example.com", "device-1", "desk-1"]]);
-      expect(Object.values(full.histories).map((h) => (h as { deleted: unknown }).deleted)).toContainEqual([
-        expect.any(String),
-        "gone",
-        String(NOW + HOUR),
-        "ana@example.com",
-        "device-1",
-        "desk-1",
-      ]);
+      const full = await rebuild(destination.prune());
+      expect(full).toEqual(tablesOf(storage));
+      const by = { principal: "'ana@example.com'", device: "'device-1'", machine: "'desk-1'" };
+      expect(full.names_left).toEqual([{ left_ns: String(NOW + HOUR), ino: "2", parent: "1", name: "'doc'", ...by }]);
+      expect(full.departed).toMatchObject([{ path: "'gone'", deleted_ns: String(NOW + HOUR), ...by }]);
 
       // Only the hour names were left in since is given again, then the first hour's expire.
       posixRename(sql, { session: "a", folder: ROOT, name: "renamed", toFolder: ROOT, toName: "again" }, NOW + 2n * HOUR);
       exportAll(sql, destination, { kind: "since", finished }, () => NOW + 4n * HOUR);
       expect(destination.pages.at(-1)?.filter((l) => l.startsWith("names"))).toEqual(["names left 500002 0", "names kept"]);
-      expect(contentsOf(destination.prune())).toEqual(contentsIn(sql));
+      expect(await rebuild(destination.prune())).toEqual(tablesOf(storage));
       // An export since one that old starts over, and the Backup's copy of an expired hour goes.
       exportAll(sql, destination, FULL, () => NOW + 2n * HOUR + NAMES_LEFT_KEPT_NS);
-      expect(contentsOf(destination.prune()).names.map((n) => n[3])).toEqual(["renamed"]);
+      expect((await rebuild(destination.prune())).names_left?.map((n) => n.name)).toEqual(["'renamed'"]);
     });
   });
 
   it("gives each deleted folder, and says when its record is replaced, or goes as the folder is restored or 30 days pass", async () => {
-    await inVolume((sql) => {
+    await inVolume(async (sql, storage) => {
       sql.exec("INSERT INTO sessions (session, principal, machine, connected, device) VALUES ('a', 'ana@example.com', 'desk-1', 1, 'device-1')");
       const makeAndDelete = (name: string, now: bigint): string => {
         const { entry } = open(
@@ -477,30 +241,34 @@ describe("an export", () => {
       };
       const [kept, replaced, restored] = [makeAndDelete("kept", NOW), makeAndDelete("again", NOW), makeAndDelete("back", NOW)];
       const destination = new Destination();
-      const foldersHeld = (): Contents["folders"] => contentsOf(destination.prune()).folders;
+      const foldersHeld = async (): Promise<Tables[string]> => (await rebuild(destination.prune())).departed_folders ?? [];
+      const idsHeld = async (): Promise<string[]> => (await foldersHeld()).map((f) => f.ino ?? "").sort();
       // A page at a time, so it goes on part way through the table.
       let finished = exportAll(sql, destination, FULL, () => NOW + HOUR, { ...ONE_PAGE, records: 1 });
-      expect(Object.keys(foldersHeld()).sort()).toEqual([kept, replaced, restored].sort());
-      expect(foldersHeld()[kept]).toEqual(["kept", "2", String(NOW), String(NOW), String(NOW + HOUR), "ana@example.com", "device-1", "desk-1"]);
+      expect(await idsHeld()).toEqual([kept, replaced, restored].sort());
+      expect((await foldersHeld()).find((f) => f.ino === kept)).toEqual({
+        ino: kept, path: "'kept'", win_attrs: "2", btime_ns: String(NOW), mtime_ns: String(NOW), deleted_ns: String(NOW + HOUR),
+        principal: "'ana@example.com'", device: "'device-1'", machine: "'desk-1'",
+      });
 
       const newer = makeAndDelete("AGAIN", NOW + DAY);
       restoreFolder(sql, "a", { kind: "deleted", id: Number(restored) }, NOW + DAY);
       finished = exportAll(sql, destination, { kind: "since", finished }, () => NOW + 2n * DAY);
-      expect(Object.keys(foldersHeld()).sort()).toEqual([kept, newer].sort());
+      expect(await idsHeld()).toEqual([kept, newer].sort());
 
       // One that old by the end would start over, so there's another in between.
       finished = exportAll(sql, destination, { kind: "since", finished }, () => NOW + 20n * DAY);
-      expect(Object.keys(foldersHeld())).toContain(kept);
+      expect(await idsHeld()).toContain(kept);
       const late = NOW + HOUR + DELETED_KEPT_NS;
       expect(expireFolders(sql, late, 100, late)).toBe(1);
       exportAll(sql, destination, { kind: "since", finished }, () => late);
-      expect(contentsOf(destination.prune())).toEqual(contentsIn(sql, late));
-      expect(Object.keys(foldersHeld())).toEqual([newer]);
+      expect(await rebuild(destination.prune())).toEqual(tablesOf(storage, late));
+      expect(await idsHeld()).toEqual([newer]);
     });
   });
 
   it("gives the oldest hour's names again at its end, once garbage collection has expired some of them part way", async () => {
-    await inVolume((sql) => {
+    await inVolume(async (sql, storage) => {
       // The oldest hour kept: 1,001 names, so two records.
       const start = NOW + NAMES_LEFT_KEPT_NS;
       sql.exec(
@@ -520,7 +288,7 @@ describe("an export", () => {
         }
       });
       expect(trimmed).toBe(true);
-      expect(contentsOf(destination.prune()).names).toEqual(contentsIn(sql, start).names);
+      expect((await rebuild(destination.prune())).names_left).toEqual(tablesOf(storage, start).names_left);
     });
   });
 
@@ -573,7 +341,7 @@ describe("an export", () => {
       { when: "long before it began", began: HOUR + HOUR / 2n },
       { when: "as it began", began: 60n * NS_PER_SECOND },
     ])("gives those that fit, and the next export the rest, if they were left $when", async ({ began }) => {
-      await inVolume((sql) => {
+      await inVolume(async (sql, storage) => {
         leaveNames(sql, NOW, 1n);
         const destination = new Destination();
         const first = lastPage(sql, destination, FULL, () => NOW + began);
@@ -582,19 +350,19 @@ describe("an export", () => {
         expect(first.needs).toEqual(first.names.map((r) => r.label));
         expect(first.hours).toEqual([500_000n]);
         expect(first.leftOut).toEqual({ parts: 3, names: 3_000 });
-        expect(contentsOf(destination.prune()).names).toEqual(contentsIn(sql).names.slice(0, 5_000));
+        expect((await rebuild(destination.prune())).names_left).toEqual(tablesOf(storage).names_left?.slice(0, 5_000));
 
         // While the hour is open the rest are still left out, and then they're given.
         const second = lastPage(sql, destination, { kind: "since", finished: first.cursor }, () => NOW + began + 1n);
         expect(second.leftOut).toEqual({ parts: 3, names: 3_000 });
         const third = lastPage(sql, destination, { kind: "since", finished: second.cursor }, () => NOW + DAY);
         expect(third.leftOut).toBeNull();
-        expect(contentsOf(destination.prune())).toEqual(contentsIn(sql));
+        expect(await rebuild(destination.prune())).toEqual(tablesOf(storage));
       });
     });
 
     it("leaves out an hour that none fit of, and gives it with the next export", async () => {
-      await inVolume((sql) => {
+      await inVolume(async (sql, storage) => {
         leaveNames(sql, NOW, 1n);
         leaveNames(sql, NOW + HOUR, 1n, 1_500);
         const destination = new Destination();
@@ -604,12 +372,12 @@ describe("an export", () => {
         destination.prune();
         // A page at a time, so it goes on part way through the hours.
         lastPage(sql, destination, { kind: "since", finished: first.cursor }, () => NOW + DAY, { ...ONE_PAGE, records: 1 });
-        expect(contentsOf(destination.prune())).toEqual(contentsIn(sql));
+        expect(await rebuild(destination.prune())).toEqual(tablesOf(storage));
       });
     });
 
     it("gives those that fit of an hour that's expiring, and the next export those still kept", async () => {
-      await inVolume((sql) => {
+      await inVolume(async (sql, storage) => {
         leaveNames(sql, NOW, HOUR / 8_000n);
         leaveNames(sql, NOW + NAMES_LEFT_KEPT_NS, 1n, 1);
         const start = NOW + NAMES_LEFT_KEPT_NS + 60n * NS_PER_SECOND;
@@ -627,19 +395,19 @@ describe("an export", () => {
 
         const next = now + 600n * NS_PER_SECOND;
         lastPage(sql, destination, { kind: "since", finished: first.cursor }, () => next);
-        expect(contentsOf(destination.prune())).toEqual(contentsIn(sql, next));
+        expect(await rebuild(destination.prune())).toEqual(tablesOf(storage, next));
       });
     });
 
     it("leaves none out of an ordinary one, and gives an hour that ended before the last export only once", async () => {
-      await inVolume((sql) => {
+      await inVolume(async (sql, storage) => {
         leaveNames(sql, NOW, 1n, 1_000);
         const destination = new Destination();
         const first = lastPage(sql, destination, FULL, () => NOW + HOUR + HOUR / 2n);
         expect(first.leftOut).toBeNull();
         lastPage(sql, destination, { kind: "since", finished: first.cursor }, () => NOW + DAY);
         expect(destination.pages).toEqual([["entry 1", "names left 500000 0", "names kept"], ["names kept"]]);
-        expect(contentsOf(destination.prune())).toEqual(contentsIn(sql));
+        expect(await rebuild(destination.prune())).toEqual(tablesOf(storage));
       });
     });
 
@@ -675,7 +443,7 @@ describe("an export", () => {
   });
 
   it.each([1, 2, 3, 4, 5, 6])("misses no extent list that moves to the new format after page %i", async (moveAfter) => {
-    await inVolume((sql) => {
+    await inVolume(async (sql, storage) => {
       const list = listOf(0, 4);
       store(sql, list);
       const old = write(sql, ["old"], list.slice(0, 2), NOW);
@@ -690,12 +458,12 @@ describe("an export", () => {
           moveExtents(sql, old, 1);
         }
       });
-      expect(contentsOf(destination.prune())).toEqual(contentsIn(sql));
+      expect(await rebuild(destination.prune())).toEqual(tablesOf(storage));
     });
   });
 
   it("gives Generations superseded since, though the object's clock has gone back", async () => {
-    await inVolume((sql) => {
+    await inVolume(async (sql, storage) => {
       const list = listOf(0, 3);
       store(sql, list);
       const { entry, handle } = openAt(sql, ["doc"], NOW);
@@ -706,7 +474,7 @@ describe("an export", () => {
         save(sql, file, [extent], NOW);
       }
       exportAll(sql, destination, { kind: "since", finished }, () => NOW + HOUR);
-      expect(contentsOf(destination.prune())).toEqual(contentsIn(sql));
+      expect(await rebuild(destination.prune())).toEqual(tablesOf(storage));
     });
   });
 
@@ -764,8 +532,8 @@ describe("an export", () => {
       // A later one trims what was logged by the first day.
       await run(NOW + 31n * DAY, NOW + 31n * DAY);
       exportAll(sql, destination, { kind: "since", finished }, () => NOW + 31n * DAY);
-      expect(contentsOf(destination.prune())).toEqual(contentsIn(sql));
-      expect(contentsOf(destination.prune()).histories).toEqual({});
+      expect(await rebuild(destination.prune())).toEqual(tablesOf(storage));
+      expect(await rebuild(destination.prune())).toMatchObject({ history: [], departed: [] });
     });
   });
 
@@ -843,7 +611,7 @@ describe("an export", () => {
   // lists between the pages of exports, each following the last, at page
   // sizes that stop in the middle of everything.
   it.each(Array.from({ length: 12 }, (_, seed) => ({ seed })))("is consistent while the Volume changes (seed $seed)", { timeout: 30_000 }, async ({ seed }) => {
-    await inVolume((sql, storage) => {
+    await inVolume(async (sql, storage) => {
       const random = randomFrom(seed);
       const pick = <T>(items: readonly T[]): T | undefined => items[random(items.length)];
       const pool = listOf(0, 7_000);
@@ -963,7 +731,7 @@ describe("an export", () => {
           }
         });
         // Names left before 30 days before it began have expired.
-        expect(contentsOf(destination.prune())).toEqual(contentsIn(sql, started));
+        expect(await rebuild(destination.prune())).toEqual(tablesOf(storage, started));
         for (let n = random(25); n > 0; n--) {
           act();
         }
