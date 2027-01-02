@@ -869,28 +869,81 @@ func TestPrefetchLimitAfterAnOpenDuringOne(t *testing.T) {
 	const saved = unrelated + 1
 	// The prefetch's last 4 chunks are downloading.
 	const lastStarted = slowCall + 7*slowDownload + slowDownload/2
-	t.Run("one save", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			f, s := newSlow(t, 1)
-			saveElsewhere(f, s, saved, slowChunks)
-			time.Sleep(lastStarted)
-			if got := s.of(saved, 2); got != slowChunks {
-				t.Fatalf("%d chunks had started to download at the open, want %d", got, slowChunks)
-			}
-			openSlow(t, f, saved)
-			saveElsewhere(f, s, saved, slowChunks)
-			f.refreshes.Wait()
-			if got := s.of(saved, 3); got != slowChunks {
-				t.Errorf("%d chunks of the next version were prefetched, want %d", got, slowChunks)
-			}
-			_, before := s.count()
-			saveElsewhere(f, s, saved, slowChunks)
-			f.refreshes.Wait()
-			if _, after := s.count(); after != before {
-				t.Errorf("a save with no open since made %d downloads", after-before)
-			}
+	// Each way the client learns of the save after the open. After a Reset, it
+	// doesn't know there was one, so the next it's told of is prefetched too.
+	tests := []struct {
+		name      string
+		tell      func(f *FS, saved []*flarefsv1.Change)
+		nextToo   bool
+		noOpening bool
+	}{
+		{name: "a push", tell: (*FS).Apply},
+		{name: "a catch-up", tell: (*FS).CatchUp},
+		{name: "a reset", tell: func(f *FS, _ []*flarefsv1.Change) { f.Reset() }, nextToo: true},
+		{name: "a push, with no open", tell: (*FS).Apply, noOpening: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f, s := newSlow(t, 1)
+				saveElsewhere(f, s, saved, slowChunks)
+				time.Sleep(lastStarted)
+				if got := s.of(saved, 2); got != slowChunks {
+					t.Fatalf("%d chunks had started to download at the open, want %d", got, slowChunks)
+				}
+				want := 0
+				if !tt.noOpening {
+					openSlow(t, f, saved)
+					want = slowChunks
+				}
+				tt.tell(f, s.save(saved, slowChunks))
+				f.refreshes.Wait()
+				if got := s.of(saved, 3); got != want {
+					t.Errorf("%d chunks of the next version were prefetched, want %d", got, want)
+				}
+				want = 0
+				if tt.nextToo {
+					want = slowChunks
+				}
+				saveElsewhere(f, s, saved, slowChunks)
+				f.refreshes.Wait()
+				if got := s.of(saved, 4); got != want {
+					t.Errorf("%d chunks of the version after that were prefetched, want %d", got, want)
+				}
+			})
 		})
-	})
+	}
+	// The push of a version that an open here has already comes late, while
+	// the one before is prefetched: the save after it has a full prefetch,
+	// whether the late one's has ended or not.
+	for _, ended := range []bool{true, false} {
+		t.Run(fmt.Sprintf("a late push, its prefetch ended %t", ended), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f, s := newSlow(t, 1)
+				saveElsewhere(f, s, saved, slowChunks)
+				time.Sleep(lastStarted)
+				late := s.save(saved, slowChunks)
+				// As an open that asks the server does, before the push.
+				f.extents.Apply([]*flarefsv1.Change{{Id: saved, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}})
+				openSlow(t, f, saved)
+				f.Apply(late)
+				if ended {
+					f.refreshes.Wait()
+				} else {
+					// Its last 4 chunks are downloading.
+					time.Sleep(slowDownload + 7*slowDownload)
+				}
+				if got := s.of(saved, 3); got != slowChunks {
+					t.Fatalf("%d chunks of the late version were prefetched, want %d", got, slowChunks)
+				}
+				saveElsewhere(f, s, saved, slowChunks)
+				f.refreshes.Wait()
+				if got := s.of(saved, 4); got != slowChunks {
+					t.Errorf("%d chunks of the version after it were prefetched, want %d", got, slowChunks)
+				}
+			})
+		})
+	}
 	t.Run("two saves", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			f, s := newSlow(t, 1)
@@ -905,18 +958,6 @@ func TestPrefetchLimitAfterAnOpenDuringOne(t *testing.T) {
 			f.refreshes.Wait()
 			if second, third := s.of(saved, 3), s.of(saved, 4); second != 4 || third != slowChunks-4 {
 				t.Errorf("%d and %d chunks of the versions after the open were prefetched, want 4 and %d", second, third, slowChunks-4)
-			}
-		})
-	})
-	t.Run("no open", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			f, s := newSlow(t, 1)
-			saveElsewhere(f, s, saved, slowChunks)
-			time.Sleep(lastStarted)
-			saveElsewhere(f, s, saved, slowChunks)
-			f.refreshes.Wait()
-			if got := s.of(saved, 3); got != 0 {
-				t.Errorf("%d chunks past prefetchLimit were prefetched", got)
 			}
 		})
 	})

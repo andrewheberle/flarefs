@@ -137,7 +137,7 @@ func (f *FS) addOpen(h *handle, e vfs.Entry, opened uint64) {
 	}
 	f.hmu.Lock()
 	defer f.hmu.Unlock()
-	f.openPrefetch(h.id)
+	f.noteOpened(h.id)
 	f.addHandleLocked(h, opened)
 }
 
@@ -464,7 +464,7 @@ func (h *handle) serverContent(ctx context.Context) (*data.File, error) {
 		// Another Session saved the file since the open, or its push is still
 		// on its way. The open goes on to read that version, as if opened
 		// since, so the next save is prefetched too.
-		h.fs.openPrefetch(h.id)
+		h.fs.noteOpened(h.id)
 	}
 	return content, nil
 }

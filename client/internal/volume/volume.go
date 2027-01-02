@@ -546,7 +546,7 @@ func (f *FS) noteVersions(changes []*flarefsv1.Change) {
 func (f *FS) Reset() {
 	f.extents.Reset()
 	f.Cache.Reset()
-	f.renewPrefetches()
+	f.wakePrefetches()
 }
 
 // addHandle and dropHandle keep track of the open handles. addHandle marks

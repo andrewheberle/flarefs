@@ -13,7 +13,8 @@ import (
 
 // prefetchLimit is the most bytes of new chunks one prefetch of a file open
 // here downloads ahead of a read, once another Session saves it (#508), and
-// whatever newer versions it goes on to. Past it, or past what the mount may
+// whatever newer versions it goes on to until a program here opens the file
+// again. Past it, or past what the mount may
 // prefetch at once (data.PrefetchQueue), the rest are fetched when they're
 // read.
 const prefetchLimit = 8 << 20
@@ -40,7 +41,7 @@ type prefetching struct {
 	// (data.Prefetching.Short), or has used up prefetchLimit, or the file is
 	// gone. If it stops short of that, the next push has it carry on.
 	running, done bool
-	// gone is set once another Session has deleted the file.
+	// gone is set once a push or a catch-up says the file was deleted.
 	gone bool
 	// opened is set once a program here opens the file while it runs, until
 	// the next save. That save then sets renew, which gives it all of
@@ -100,20 +101,25 @@ func (f *FS) catchUpPrefetches(changes []*flarefsv1.Change) {
 	}
 }
 
-// renewPrefetches has every prefetch that's running ask for the newest
-// version of its file, which may have changed.
-func (f *FS) renewPrefetches() {
+// wakePrefetches has every prefetch that's running ask for the newest version
+// of its file, which may have changed. One whose file was opened since the last
+// save known of gets all of prefetchLimit for that, and still does at the next
+// push, as there may have been no save before it.
+func (f *FS) wakePrefetches() {
 	f.hmu.Lock()
 	defer f.hmu.Unlock()
-	for _, p := range f.prefetches {
+	for id, p := range f.prefetches {
 		if p.running {
+			if p.opened && len(f.handles[id]) > 0 {
+				p.renew = true
+			}
 			p.wake()
 		}
 	}
 }
 
 // stopPrefetch has the file's prefetch, if it's running, drop the chunks still
-// waiting and stop, as another Session has deleted the file.
+// waiting and stop, as the file was deleted.
 func (f *FS) stopPrefetch(id uint64) {
 	f.hmu.Lock()
 	defer f.hmu.Unlock()
@@ -134,8 +140,8 @@ func (p *prefetching) wake() {
 	}
 }
 
-// updatePrefetch tells the file's prefetch, if it's running, that another
-// Session has changed the file, and reports whether it is. e is the entry the
+// updatePrefetch tells the file's prefetch, if it's running, that a push or a
+// catch-up says the file's content changed, and reports whether it is. e is the entry the
 // change gave, or nil. The caller holds f.hmu.
 func (f *FS) updatePrefetch(id uint64, e *flarefsv1.Entry) bool {
 	p := f.prefetches[id]
@@ -230,10 +236,10 @@ func (f *FS) leavePrefetch(id uint64, p *prefetching, done bool) {
 	}
 }
 
-// openPrefetch notes that a program here has opened the file, so that the next
+// noteOpened notes that a program here has opened the file, so that the next
 // save of it has a full prefetch: one that's running gets all of prefetchLimit
 // again then, and any other is forgotten. The caller holds f.hmu.
-func (f *FS) openPrefetch(id uint64) {
+func (f *FS) noteOpened(id uint64) {
 	f.forgetPrefetch(id)
 	if p := f.prefetches[id]; p != nil {
 		p.opened = true
