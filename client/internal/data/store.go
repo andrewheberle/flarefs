@@ -106,10 +106,15 @@ const roomBeyond = 8 << 10
 // disk: the smallest --cache-size.
 const roomFloor = 64 << 20
 
-// stuckTries is how many files that can't be removed are passed over to make
-// room under a shared limit, so a disk that removes nothing doesn't hold up
-// every Store while each file is tried.
+// stuckTries is how many files that can't be deleted are tried each time
+// chunks are dropped, so a disk that deletes nothing doesn't hold up every
+// read while each file is tried.
 const stuckTries = 16
+
+// stuckRest is how long a file that couldn't be deleted is left alone. Until
+// then it's passed over without counting towards stuckTries, so the next
+// chunks dropped are those past it (#956).
+const stuckRest = time.Minute
 
 // uncachedMessage is the warning docs/using.md tells users to look for.
 const uncachedMessage = "file content can't be cached on this machine, so it may be downloaded each time it's read: check the disk that holds the cache folder"
@@ -120,9 +125,9 @@ const uncachedWarningInterval = 10 * time.Minute
 
 // Store keeps chunks on disk, under dir/sealed/<first two hex digits>/<hex>,
 // and fetches the ones it doesn't have. It holds at most its limit in bytes,
-// dropping the least recently read chunks to stay under it. On a full disk it
-// drops them to make room, and a chunk it still can't write is kept only in
-// memory (#682).
+// dropping the least recently read chunks to stay under it, unless their files
+// can't be deleted (#956). On a full disk it drops them to make room, and a
+// chunk it still can't write is kept only in memory (#682).
 //
 // Each chunk is sealed with a key derived from the Device's cache key, and
 // its file is named by an HMAC of its SHA-256 (ADR 0024), so a Device
@@ -172,7 +177,7 @@ type Store struct {
 	flights map[[32]byte]*flight
 	// opened holds chunks opened lately, most recently read first, up to
 	// openedLimit bytes. One that isn't in byName is only in memory, as it
-	// couldn't be written to disk.
+	// couldn't be written to disk, or stuck files left no room for it.
 	opened       *list.List // of *openedChunk
 	openedByName map[[32]byte]*list.Element
 	openedUsed   int
@@ -247,6 +252,12 @@ type chunk struct {
 	touched time.Time
 	// verified is set once the file has been hashed since startup.
 	verified bool
+	// stuck is when its file last failed to be deleted, if it has. The chunk
+	// stays counted, as its file still takes up room, and can be read.
+	stuck time.Time
+	// unreadable is set if its file is stuck and couldn't be read either, so
+	// the chunk is downloaded again. It's never set with verified.
+	unreadable bool
 	// unseen is set by ForgetSeen: the chunk is cached, but the Volume may
 	// no longer have it.
 	unseen bool
@@ -264,8 +275,8 @@ type flight struct {
 	// downloading is closed once the chunk has to be downloaded.
 	downloading chan struct{}
 	err         error
-	// b is the chunk if it couldn't be cached, for the readers waiting on
-	// it: it may leave memory before they read it.
+	// b is the chunk if it was downloaded, for the readers waiting on it: it
+	// may leave the cache and memory before they read it.
 	b []byte
 	// downloaded is set if the chunk had to be downloaded.
 	downloaded bool
@@ -450,6 +461,9 @@ var readFile = readSealed
 
 // writeFile writes a chunk's temporary file; tests make it fail.
 var writeFile = os.WriteFile
+
+// deleteFile deletes a cached chunk's file; tests make it fail.
+var deleteFile = os.Remove
 
 // maxSealed is the largest file that can hold a sealed chunk.
 const maxSealed = MaxChunkLength + sealOverhead
@@ -670,6 +684,9 @@ func (s *Store) readAt(ctx context.Context, file fileKey, e Extent, p []byte, of
 			unsealed = unsealed || errors.Is(err, errUnsealed)
 			continue
 		}
+		if err != nil && s.markUnreadable(ctx, el, err) {
+			continue
+		}
 		if err != nil {
 			return 0, fmt.Errorf("reading a cached chunk: %w", err)
 		}
@@ -741,9 +758,10 @@ func (s *Store) forgetOpened(name [32]byte) {
 }
 
 // uncached returns the chunk named name if it's only in memory, as it couldn't
-// be cached. The caller holds s.mu.
+// be cached or there was no room for it, or if its file can't be read. The
+// caller holds s.mu.
 func (s *Store) uncached(name [32]byte) ([]byte, bool) {
-	if _, ok := s.byName[name]; ok {
+	if el, ok := s.byName[name]; ok && !el.Value.(*chunk).unreadable {
 		return nil, false
 	}
 	el, ok := s.openedByName[name]
@@ -754,13 +772,32 @@ func (s *Store) uncached(name [32]byte) ([]byte, bool) {
 }
 
 // ready says whether the chunk named name can be read without a fetch or a
-// check: it's on disk and checked, or only in memory. The caller holds s.mu.
+// check: it's on disk and checked, or uncached has it. The caller holds s.mu.
 func (s *Store) ready(name [32]byte) bool {
-	if el, ok := s.byName[name]; ok {
-		return el.Value.(*chunk).verified
+	if el, ok := s.byName[name]; ok && el.Value.(*chunk).verified {
+		return true
 	}
 	_, ok := s.uncached(name)
 	return ok
+}
+
+// markUnreadable notes that a stuck chunk's file couldn't be read, for the
+// reason err gives, so the chunk is downloaded, but stays counted. It reports
+// whether it did: not if el is no longer the chunk's entry or isn't stuck, if
+// ctx ended, which says nothing about the file, or if the file has gone or is
+// damaged, which drop is for.
+func (s *Store) markUnreadable(ctx context.Context, el *list.Element, err error) bool {
+	if el == nil || ctx.Err() != nil || errors.Is(err, fs.ErrNotExist) || errors.Is(err, errUnsealed) || errors.Is(err, errWrongBytes) {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := el.Value.(*chunk)
+	if s.byName[c.name] != el || c.stuck.IsZero() {
+		return false
+	}
+	c.verified, c.unreadable = false, true
+	return true
 }
 
 // drop removes a cached chunk whose file couldn't be used, for the reason
@@ -847,10 +884,10 @@ var errWrongBytes = errors.New("the cached file doesn't hold its chunk")
 
 // Cached returns a chunk the cache holds, opened and checked against its
 // hash, without fetching it: ErrNotCached if it isn't cached. One only in
-// memory, as it couldn't be written to disk, was checked when it was
-// downloaded. Nothing may change what Cached returns. A cached copy
+// memory, as uncached says, was checked when it was downloaded. Nothing may change what Cached returns. A cached copy
 // that no longer opens, or doesn't match its hash, is dropped, and counts
-// as not cached. It doesn't count as a read.
+// as not cached. So does one whose file can be neither read nor deleted,
+// though it's kept. It doesn't count as a read.
 func (s *Store) Cached(ctx context.Context, hash [32]byte) ([]byte, error) {
 	k, err := s.key()
 	if err != nil {
@@ -880,6 +917,8 @@ func (s *Store) cachedNamed(ctx context.Context, k *sealer, name, hash [32]byte)
 		return b, nil
 	case errors.Is(err, fs.ErrNotExist), errors.Is(err, errUnsealed), errors.Is(err, errWrongBytes):
 		s.drop(el, err)
+		return nil, ErrNotCached
+	case s.markUnreadable(ctx, el, err):
 		return nil, ErrNotCached
 	default:
 		return nil, fmt.Errorf("reading a cached chunk: %w", err)
@@ -1030,9 +1069,9 @@ func (s *Store) cached(name [32]byte) bool {
 }
 
 // ensure returns once the chunk, named name, can be read, and whether it had
-// to be downloaded, by this call or one it waited for. The chunk is then on
-// disk and checked, and b is nil; or, if it couldn't be cached, b is its
-// bytes, which nothing may change. Readers of the same chunk share one
+// to be downloaded, by this call or one it waited for. If it was, or it's only
+// in memory, b is its bytes, which nothing may change. Otherwise the chunk is
+// on disk and checked, and b is nil. Readers of the same chunk share one
 // fetch, which carries on if they give up. readahead says readahead is
 // asking, which a fetch it starts records. reader is the file a read is
 // waiting to read, or nil if none is: readahead for other files gives way
@@ -1108,9 +1147,9 @@ func (s *Store) run(ctx context.Context, k *sealer, name [32]byte, e Extent, fl 
 	close(fl.done)
 }
 
-// check opens and hashes a chunk cached before this run, and drops it if
-// its file has gone, doesn't open or is wrong. One sealed under another key
-// doesn't open.
+// check opens and hashes a chunk cached before this run, or whose file
+// couldn't be read, and drops it if its file has gone, doesn't open or is
+// wrong. One sealed under another key doesn't open.
 func (s *Store) check(ctx context.Context, k *sealer, name [32]byte, e Extent) error {
 	s.mu.Lock()
 	el, ok := s.byName[name]
@@ -1126,7 +1165,7 @@ func (s *Store) check(ctx context.Context, k *sealer, name [32]byte, e Extent) e
 		s.mu.Lock()
 		if s.byName[name] == el {
 			c := el.Value.(*chunk)
-			c.verified = true
+			c.verified, c.unreadable = true, false
 			c.read = time.Now()
 			s.lru.MoveToFront(el)
 			// The read that asked for the check needn't open it again.
@@ -1138,13 +1177,16 @@ func (s *Store) check(ctx context.Context, k *sealer, name [32]byte, e Extent) e
 	if ctx.Err() != nil {
 		return err // Cut short by Close, which says nothing about the file.
 	}
-	s.drop(el, err)
+	if !s.markUnreadable(ctx, el, err) {
+		s.drop(el, err)
+	}
 	return err
 }
 
-// download fetches a chunk, checks it and adds it to the cache. If it can't be
-// cached, download keeps it in memory instead, and returns it.
-func (s *Store) download(ctx context.Context, k *sealer, name [32]byte, e Extent) (uncached []byte, err error) {
+// download fetches a chunk, checks it and adds it to the cache. It keeps it in
+// memory too, which is the only place if it can't be cached, or if stuck files
+// leave no room for it and it's evicted at once. It returns the chunk.
+func (s *Store) download(ctx context.Context, k *sealer, name [32]byte, e Extent) (b []byte, err error) {
 	// Covers the wait for a transfer slot, which the fetch's own span
 	// doesn't.
 	ctx, span := tracing.Start(ctx, "chunk download")
@@ -1154,7 +1196,7 @@ func (s *Store) download(ctx context.Context, k *sealer, name [32]byte, e Extent
 	case <-ctx.Done():
 		return nil, fmt.Errorf("waiting to fetch a chunk: %w", ctx.Err())
 	}
-	b, err := s.fetch.Fetch(ctx, e.Hash)
+	b, err = s.fetch.Fetch(ctx, e.Hash)
 	<-s.slots
 	if errors.Is(err, ErrCorruptChunk) {
 		// Without the hash, which would confirm a known file; the
@@ -1170,27 +1212,24 @@ func (s *Store) download(ctx context.Context, k *sealer, name [32]byte, e Extent
 	size, werr := s.write(ctx, k, name, b)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if werr != nil {
-		// write has logged it, and the reads waiting for the chunk don't need
-		// it on disk. Under a key replaced meanwhile, nothing would read it
-		// from memory again.
-		if s.keys.Load() == k {
-			s.keepOpened(name, b)
+	// If it failed, write has logged it, and the reads waiting for the chunk
+	// don't need it on disk.
+	if werr == nil {
+		if el, ok := s.byName[name]; ok {
+			// An entry whose file was replaced from outside: forget it, but
+			// keep the file just written.
+			s.uncount(el)
 		}
-		return b, nil
+		s.add(name, size)
+		s.evict()
 	}
-	if el, ok := s.byName[name]; ok {
-		// An entry whose file was replaced from outside: forget it, but
-		// keep the file just written.
-		s.uncount(el)
-	}
-	s.add(name, size)
-	s.evict()
-	// The read that asked for it needn't open the file just written.
-	if _, ok := s.byName[name]; ok {
+	// The reads that follow needn't open the file just written, nor download
+	// the chunk again if it isn't there. Under a key replaced meanwhile,
+	// nothing would read it from memory again.
+	if s.keys.Load() == k {
 		s.keepOpened(name, b)
 	}
-	return nil, nil
+	return b, nil
 }
 
 // write seals a chunk into the file named name, and returns the file's
@@ -1219,45 +1258,19 @@ func (s *Store) write(ctx context.Context, k *sealer, name [32]byte, b []byte) (
 }
 
 // makeRoom drops the pool's least recently read chunks until at least need
-// bytes are freed, or dropping another would take it below roomFloor. It reports
-// whether it freed any. It stops at a file it can't remove, such as one that's
-// open on Windows, and returns why: that chunk stays cached. Under a shared
-// limit it passes over up to stuckTries of them first, so one Store's file
-// doesn't keep the others from making room.
+// bytes are freed, dropping another would take it below roomFloor, or
+// dropOldest gives up on files that can't be deleted. It reports whether it
+// freed any, and why not enough if files it tried couldn't be deleted.
 func (p *pool) makeRoom(need int64) (bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	var freed int64
-	var stuck int
-	var why error
-	for el := p.lru.Back(); el != nil && freed < need; {
-		c := el.Value.(*chunk)
-		if p.total-c.size < roomFloor {
-			break
-		}
-		err := os.Remove(c.store.path(c.name))
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			why = fmt.Errorf("making room for it: %w", err)
-			if stuck++; !p.shared || stuck > stuckTries {
-				break
-			}
-			el = el.Prev()
-			continue
-		}
-		// Before forget takes el out of the list.
-		next := el.Prev()
-		c.store.forget(el)
-		c.store.evictions.Add(1)
-		// A file that had already gone frees nothing.
-		if err == nil {
-			freed += c.size
-		}
-		el = next
+	freed, err := p.dropOldest(func(c *chunk, freed int64) bool {
+		return freed < need && p.total-c.size >= roomFloor
+	})
+	if freed < need && err != nil {
+		return freed > 0, fmt.Errorf("making room for it: %w", err)
 	}
-	if freed >= need {
-		why = nil
-	}
-	return freed > 0, why
+	return freed > 0, nil
 }
 
 // warnUncached logs that a chunk couldn't be cached, for the reason err gives,
@@ -1303,27 +1316,69 @@ func (s *Store) writeSealed(name [32]byte, sealed []byte) error {
 	return nil
 }
 
-// evict drops the pool's least recently read chunks until it fits its limit.
-// The caller holds p.mu.
+// evict drops the pool's least recently read chunks until it fits its limit,
+// or dropOldest gives up on files that can't be deleted. The caller holds p.mu.
 func (p *pool) evict() {
-	for p.total > p.limit {
-		el := p.lru.Back()
-		if el == nil {
-			return
-		}
-		owner := el.Value.(*chunk).store
-		owner.remove(el)
-		owner.evictions.Add(1)
-	}
+	_, _ = p.dropOldest(func(*chunk, int64) bool { return p.total > p.limit })
 }
 
-// remove drops one of the Store's chunks from the index and the disk. The
-// caller holds s.mu.
-func (s *Store) remove(el *list.Element) {
-	c := s.forget(el)
-	if err := os.Remove(s.path(c.name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		s.log.Warn("removing a cached chunk", logattr.Local("cache_entry", hex.EncodeToString(c.name[:])), logattr.Local("err", err))
+// dropOldest drops the pool's chunks from the least recently read on, while
+// more says to, given the next one and the bytes freed so far. It passes over
+// a chunk whose file can't be deleted, such as one that's open on Windows,
+// which stays cached and counted. It tries at most stuckTries of those, and
+// none that failed within stuckRest. It returns the bytes freed, and the last
+// failure to delete a file. The caller holds p.mu.
+func (p *pool) dropOldest(more func(c *chunk, freed int64) bool) (freed int64, err error) {
+	now := time.Now()
+	tries := 0
+	for el := p.lru.Back(); el != nil && tries < stuckTries; {
+		c := el.Value.(*chunk)
+		if !more(c, freed) {
+			break
+		}
+		// Before forget takes el out of the list.
+		next := el.Prev()
+		if c.stuck.IsZero() || now.Sub(c.stuck) >= stuckRest {
+			gone, derr := c.store.deleteChunk(c, now)
+			if derr != nil {
+				tries++
+				err = derr
+			} else {
+				c.store.forget(el)
+				c.store.evictions.Add(1)
+				// A file that had already gone frees nothing.
+				if !gone {
+					freed += c.size
+				}
+			}
+		}
+		el = next
 	}
+	return freed, err
+}
+
+// deleteChunk deletes c's file, and reports whether it had already gone. If it
+// can't, it notes that the file is stuck, and logs it the first time. The
+// caller holds s.mu.
+func (s *Store) deleteChunk(c *chunk, now time.Time) (gone bool, err error) {
+	err = deleteFile(s.path(c.name))
+	if errors.Is(err, fs.ErrNotExist) {
+		return true, nil
+	}
+	if err != nil {
+		if c.stuck.IsZero() {
+			s.log.Warn("removing a cached chunk", logattr.Local("cache_entry", hex.EncodeToString(c.name[:])), logattr.Local("err", err))
+		}
+		c.stuck = now
+	}
+	return false, err
+}
+
+// remove drops one of the Store's chunks from the index, and deletes its file
+// if it can. It's for a damaged chunk, which isn't kept if it can't: its next
+// download normally replaces the file. The caller holds s.mu.
+func (s *Store) remove(el *list.Element) {
+	_, _ = s.deleteChunk(s.forget(el), time.Now())
 }
 
 // forget drops one of the Store's chunks from the index, and from memory, but
