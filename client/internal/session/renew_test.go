@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"google.golang.org/protobuf/proto"
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 )
@@ -57,6 +58,8 @@ func (f *settableTokens) set(token string, err error) {
 // CODE_SIGN_IN_EXPIRED.
 type renewServer struct {
 	result *flarefsv1.RenewResult
+	// withheld, if set, is pushed ahead of each Renew's answer.
+	withheld *flarefsv1.Change
 	// expired is how many Lookups to refuse first.
 	expired atomic.Int32
 	// close4401, if set, closes the connection with 4401 instead of
@@ -77,7 +80,16 @@ func (r *renewServer) onCall(c *fakeConn, m *flarefsv1.ClientMessage) {
 			c.closeWith(websocket.CloseError{Code: signInEnded, Reason: "the sign-in has ended"})
 			return
 		}
-		c.reply(&flarefsv1.Reply{Id: m.GetId(), Result: &flarefsv1.Reply_Renew{Renew: r.result}})
+		if r.withheld != nil {
+			c.push(r.withheld)
+		}
+		result := proto.CloneOf(r.result)
+		r.server.mu.Lock()
+		if at := r.server.expiresLocked(); at != nil {
+			result.ExpiresMs = at
+		}
+		r.server.mu.Unlock()
+		c.reply(&flarefsv1.Reply{Id: m.GetId(), Result: &flarefsv1.Reply_Renew{Renew: result}})
 		r.repliedOnce.Do(func() { close(r.replied) })
 		return
 	}

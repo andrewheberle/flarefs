@@ -39,6 +39,11 @@ If the object can't read `FLAREFS_VOLUMES`, it logs an error and closes no **Ses
 
 Signing in gives each client a **Grant**. Access tokens last an hour and refresh tokens 30 days, renewed while in use. Each renewal asks the identity provider again, so a user the provider has disabled or removed loses access within the hour. A provider that gives no refresh token isn't asked again, and its users keep access until their **Grants** expire unused, 30 days after their last renewal.
 
+That goes for what a mount has cached too. Once its sign-in has expired, a mount has it renewed before it answers anything, and is **Signed out** if that's refused. Two kinds of mount go on answering from what they've cached for longer:
+
+- **A mount that can't renew its sign-in,** because it can't reach the server or the server can't reach the identity provider, goes on until 24 hours after its sign-in expired, so at most 25 hours after its last renewal. Then everything on it fails, as on a lost connection, until it can renew. This limits only the client as it ships: someone who controls the machine can copy files beforehand, set its clock back or change the client.
+- **A mount with a Service account's key** that can't reach the server goes on with no limit, so that unattended jobs get through an outage. If the machine may be in the wrong hands, revoking the key ends the mount only once it's back online. Once it can reach the server, an expired key is refused at the mount's next call.
+
 A mount renews its **Session**'s sign-in in place as its token is renewed (ADR 0041), so it keeps the files it has open, and their locks, through each hour. A **Session** whose token has expired can do nothing until it renews, but a **Device** left on, connected and idle, with a document open, keeps that document **Locked** after its user is disabled at the provider: until it sleeps or disconnects, or, once 30 days have passed since its token expired, until the **Volume** next pushes a change to its **Sessions**, which ends that one. Revoking by the user's email or the **Device**'s ID (step 2 below) frees those locks at once, even after the **Grant** has expired unused, 30 days after its last renewal.
 
 To offboard someone:

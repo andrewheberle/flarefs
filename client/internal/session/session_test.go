@@ -78,6 +78,9 @@ type fakeServer struct {
 	cachesStale bool
 	// dropAhead drops the connection once ahead is sent, that many times.
 	dropAhead int
+	// ttl, if set, is how long after it each Hello and Renew says the sign-in
+	// expires.
+	ttl time.Duration
 	// secrets holds the resume secret last given for each Session.
 	secrets map[string][]byte
 }
@@ -92,6 +95,15 @@ func (f *fakeServer) setIncarnation(inc string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.incarnation = []byte(inc)
+}
+
+// expiresLocked is when a sign-in given now expires. f.mu is held.
+func (f *fakeServer) expiresLocked() *uint64 {
+	if f.ttl == 0 {
+		return nil
+	}
+	ms := uint64(time.Now().Add(f.ttl).UnixMilli())
+	return &ms
 }
 
 // writtenKinds returns the kind of each call other than Hello written so
@@ -246,7 +258,7 @@ func (c *fakeConn) Write(ctx context.Context, b []byte) error {
 	}
 	if l := m.GetLookup(); l != nil {
 		c.server.mu.Lock()
-		c.server.written = append(c.server.written, l.GetPath()[0])
+		c.server.written = append(c.server.written, strings.Join(l.GetPath(), "/"))
 		c.server.mu.Unlock()
 	}
 	if r := m.GetRenew(); r != nil {
@@ -288,6 +300,7 @@ func (c *fakeConn) handle(m *flarefsv1.ClientMessage) {
 		}
 		f.mu.Lock()
 		result.Seq = f.log
+		result.ExpiresMs = f.expiresLocked()
 		ahead, drop := f.ahead, false
 		if h.SinceSeq == nil {
 			ahead = nil

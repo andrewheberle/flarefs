@@ -91,8 +91,8 @@ var codes = map[flarefsv1.Code]Status{
 // that doesn't exist or is Delete pending, give the Status of the refusal
 // the server would make. Writing a file open only for reading gives EBADF;
 // a file another machine changed while it was open for writing, a lost or
-// ended connection, or a chunk transfer that kept failing, EIO and
-// STATUS_UNEXPECTED_NETWORK_ERROR; a file from before the Volume was rolled
+// ended connection, a sign-in that lapsed meanwhile, or a chunk transfer that
+// kept failing, EIO and STATUS_UNEXPECTED_NETWORK_ERROR; a file from before the Volume was rolled
 // back, ESTALE and STATUS_FILE_INVALID; a mount that's Signed out, has No
 // access or had its service key refused, EACCES and STATUS_ACCESS_DENIED; this
 // machine's own disk being full, ENOSPC, or EDQUOT for a quota, and
@@ -105,6 +105,10 @@ func Of(err error) Status {
 		// On ESTALE, Linux looks a path up again from the root, and tries
 		// once more, so only what was already open fails (ADR 0027).
 		return Status{syscall.ESTALE, StatusFileInvalid}
+	}
+	if errors.Is(err, vfs.ErrSignInLapsed) {
+		// Before the rest of IsShutOut, as the mount is only offline.
+		return Status{syscall.EIO, StatusUnexpectedNetworkError}
 	}
 	if vfs.IsShutOut(err) {
 		return codes[flarefsv1.Code_CODE_ACCESS_DENIED]

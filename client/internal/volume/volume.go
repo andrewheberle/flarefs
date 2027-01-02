@@ -64,6 +64,14 @@ type Options struct {
 	// the mount in. With wait set it returns once it has the answer, or ctx
 	// ends; otherwise at once.
 	CheckSignIn func(ctx context.Context, wait bool)
+	// KeepSignedIn, if set, is called at each call while the mount isn't
+	// shut out, to have a sign-in that has expired renewed before the caches
+	// answer: see session.Session.KeepSignedIn. Its error fails the call.
+	KeepSignedIn func(context.Context) error
+	// SignInLapsed, if set, reports whether the sign-in expired too long ago,
+	// without being renewed, for the caches to go on answering: see
+	// session.Session.Lapsed. It's called with a lock held, and must not block.
+	SignInLapsed func() bool
 	// IncarnationFile is where a Volume remembers its Incarnation across
 	// restarts (ADR 0027), or empty to remember it only while it runs.
 	IncarnationFile string
