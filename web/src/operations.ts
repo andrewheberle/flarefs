@@ -1,6 +1,9 @@
+import { SignedOut } from "./api";
+import { faultOf, reasonFor, type Doing } from "./fault";
 import { Code, Kind, type Entry } from "./gen/flarefs/v1/flarefs_pb";
 import { isHidden } from "./hidden";
-import { Disconnected, NotRenewed, Refused, type VolumeSession } from "./session";
+import { nameProblem } from "./names";
+import { Disconnected, NotRenewed, Refused, Replaced, type VolumeSession } from "./session";
 
 /**
  * How many calls a deletion keeps in flight. The **Volume**'s object answers
@@ -47,6 +50,35 @@ export function unanswered(err: unknown): boolean {
   return err instanceof Disconnected && !(err instanceof NotRenewed);
 }
 
+/** What a failure's technical reason says was being done. */
+const DOING = { renamed: "renaming an item", moved: "moving an item", deleted: "deleting an item" } as const satisfies Record<Action, Doing>;
+
+/**
+ * Finishes the sentence `what`, which says that something wasn't done, with
+ * why: in the app's own words, and never an error's own text, which can hold
+ * anything.
+ *
+ * @param names - The names it was asked to use, of which a refusal can be about any.
+ */
+export function because(what: string, err: unknown, doing: Doing, names: readonly string[] = []): string {
+  if (err instanceof SignedOut) {
+    return `${what}, as your sign-in has ended.`;
+  }
+  if (err instanceof Replaced) {
+    return `${what}: another file or folder has taken its name since it was listed.`;
+  }
+  if (err instanceof Refused && err.code === Code.INVALID_NAME) {
+    const why = names.map(nameProblem).find((problem) => problem !== null);
+    if (why !== undefined) {
+      return `${what}, as ${why}.`;
+    }
+  }
+  return `${what}. ${reasonFor(faultOf(err), doing)}.`;
+}
+
+/** Why a change was refused with CODE_ACCESS_DENIED for no reason of the item's own: the user is a **Viewer**, or the server couldn't tell. */
+const NOT_ALLOWED = "as you may not be allowed to change this Volume";
+
 /** Says why creating folder `name` failed. */
 export function createProblem(name: string, err: unknown): string {
   if (unanswered(err)) {
@@ -56,8 +88,9 @@ export function createProblem(name: string, err: unknown): string {
     [Code.EXISTS]: `"${name}" already exists here.`,
     [Code.DELETE_PENDING]: `"${name}" can't be created, as something of that name, or this folder, is being deleted.`,
     [Code.PATH_NOT_FOUND]: "This folder has been moved or deleted.",
+    [Code.ACCESS_DENIED]: `"${name}" can't be created, ${NOT_ALLOWED}.`,
   };
-  return (err instanceof Refused ? known[err.code] : undefined) ?? `"${name}" can't be created: ${reason(err)}.`;
+  return (err instanceof Refused ? known[err.code] : undefined) ?? because(`"${name}" can't be created`, err, "creating a folder", [name]);
 }
 
 /**
@@ -75,7 +108,7 @@ export function changeProblem(action: Action, entry: Entry, err: unknown, target
     [Code.SHARING_VIOLATION]: `Locked: ${what}, as it's open elsewhere.`,
     // A folder's rename is refused so only for this, as it replaces nothing.
     [Code.ACCESS_DENIED]:
-      action !== "deleted" && entry.kind === Kind.FOLDER ? `Locked: ${what}, as something in it is open elsewhere.` : undefined,
+      action !== "deleted" && entry.kind === Kind.FOLDER ? `Locked: ${what}, as something in it is open elsewhere.` : `${what}, ${NOT_ALLOWED}.`,
     [Code.EXISTS]: `${what}, as "${target}" already exists there.`,
     [Code.NOT_FOUND]: `${what}, as it's no longer there: someone else has moved, renamed or deleted it.`,
     [Code.PATH_NOT_FOUND]: `${what}, as a folder on the way has been moved or deleted.`,
@@ -83,12 +116,12 @@ export function changeProblem(action: Action, entry: Entry, err: unknown, target
     [Code.CANNOT_DELETE]: `${what}, as it's read-only.`,
     [Code.NOT_EMPTY]: `${what}, as something is still in it: added since, or open elsewhere until it's closed.`,
   };
-  return (err instanceof Refused ? known[err.code] : undefined) ?? `${what}: ${reason(err)}.`;
+  return (err instanceof Refused ? known[err.code] : undefined) ?? because(what, err, DOING[action], [target, entry.name]);
 }
 
-/** What an error says, for the end of a sentence. */
-export function reason(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
+/** Says why what's inside the folders to delete couldn't be checked. */
+export function checkProblem(err: unknown): string {
+  return because("Couldn't check what's inside", err, "checking what to delete");
 }
 
 /**

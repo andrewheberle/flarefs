@@ -1,9 +1,9 @@
-import { SignedOut } from "./api";
 import { CHUNK_MAX, chunk, type Piece } from "./chunker";
 import type { ChunkStore } from "./chunkstore";
 import { Code, Kind, type Entry } from "./gen/flarefs/v1/flarefs_pb";
 import { hex } from "./hex";
-import { inParallel, reason } from "./operations";
+import { MAX_NAME } from "./names";
+import { because, inParallel } from "./operations";
 import { Disconnected, Refused, type OpenFile, type VolumeSession } from "./session";
 
 /** How many of a file's chunks are uploaded at once. Each is at most 1 MiB, held in memory meanwhile. */
@@ -14,9 +14,6 @@ const SAVE_RETRIES = 2;
 
 /** How many names to try for a copy, before giving up. */
 const COPY_NAMES = 100;
-
-/** The longest name, in UTF-16 code units (ADR 0011). */
-const MAX_NAME = 255;
 
 /**
  * The most chunks a file in a Volume can have. It matches the server's
@@ -31,6 +28,15 @@ export class TooLarge extends Error {
 
   constructor() {
     super("the file has more chunks than a Volume allows");
+  }
+}
+
+/** Every name tried for a copy is taken. */
+export class TooManyCopies extends Error {
+  override readonly name = "TooManyCopies";
+
+  constructor() {
+    super("too many copies of the file are there already");
   }
 }
 
@@ -231,7 +237,7 @@ export async function upload(request: UploadRequest, signal: AbortSignal, onProg
           return { kind: "done", entry };
         }
       }
-      throw new Error("too many copies of it are here already");
+      throw new TooManyCopies();
     }
     default: {
       const unhandled: never = as;
@@ -442,8 +448,8 @@ export function uploadProblem(name: string, err: unknown): string {
   if (err instanceof TooLarge) {
     return `${what}, as it's too large for a Volume.`;
   }
-  if (err instanceof SignedOut) {
-    return `${what}, as your sign-in has ended.`;
+  if (err instanceof TooManyCopies) {
+    return `${what}: too many copies of it are here already.`;
   }
   if (err instanceof DOMException && (err.name === "NotReadableError" || err.name === "NotFoundError")) {
     return `${what}, as your browser can't read it. It may have changed or moved since you chose it.`;
@@ -454,5 +460,5 @@ export function uploadProblem(name: string, err: unknown): string {
     [Code.DELETE_PENDING]: `${what}, as something of that name, or its folder, is being deleted.`,
     [Code.STALE_GENERATION]: `${what}, as someone else changed the file meanwhile.`,
   };
-  return (err instanceof Refused ? known[err.code] : undefined) ?? `${what}: ${reason(err)}.`;
+  return (err instanceof Refused ? known[err.code] : undefined) ?? because(what, err, "uploading a file", [name]);
 }

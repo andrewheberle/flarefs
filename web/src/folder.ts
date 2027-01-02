@@ -1,6 +1,6 @@
 import { faultOf, type Fault } from "./fault";
 import { ChangeKind, Code, Kind, type Change, type Entry } from "./gen/flarefs/v1/flarefs_pb";
-import { Refused, type VolumeSession } from "./session";
+import { Patience, Refused, type VolumeSession } from "./session";
 
 /** What a folder's page shows. */
 export type FolderState =
@@ -19,7 +19,9 @@ export type FolderState =
  * or moved, or whose path changes with a folder above it, shows as missing,
  * as the path the page was opened on no longer leads to it. If the connection
  * drops before the folder is read it reports nothing, so that the page keeps
- * what it shows until a Folder over the next Session reads it.
+ * what it shows until a Folder over the next Session reads it. Those share
+ * `patience`, which stops them asking once two Sessions in turn ended with no
+ * answer: the next then says that it failed, and the one after asks afresh.
  */
 export class Folder {
   private state: FolderState = { status: "loading" };
@@ -33,6 +35,7 @@ export class Folder {
     private readonly session: VolumeSession,
     private readonly path: readonly string[],
     private readonly onChange: (state: FolderState) => void,
+    private readonly patience = new Patience(),
   ) {}
 
   /** What the folder's page shows now. */
@@ -45,6 +48,10 @@ export class Folder {
    * the listing is read are applied after it, so none is missed.
    */
   async start(): Promise<void> {
+    if (this.patience.spent) {
+      this.end({ status: "failed", fault: { kind: "no-answer" } });
+      return;
+    }
     const pending: Change[] = [];
     let id: bigint | null = null;
     this.unsubscribe = this.session.subscribe((changes) => {
@@ -66,10 +73,12 @@ export class Folder {
           this.entries.set(e.id, e);
         }
       }
+      this.patience.renew();
       id = entry.id;
       this.publish(id);
       this.apply(id, pending);
     } catch (err) {
+      this.patience.note(this.session, err);
       if (this.session.ended) {
         this.stop();
         return;
@@ -84,6 +93,7 @@ export class Folder {
 
   /** Shows `state` for good, and stops following changes, which can't change it. */
   private end(state: FolderState): void {
+    this.patience.renew();
     this.unsubscribe?.();
     this.unsubscribe = null;
     this.set(state);

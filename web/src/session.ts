@@ -14,7 +14,7 @@ import {
   type LookupResult,
   type Reply,
 } from "./gen/flarefs/v1/flarefs_pb";
-import { SignedOut, type RequestFailed } from "./api";
+import { ANSWER_LIMIT_MS, SignedOut, type RequestFailed } from "./api";
 import type { Piece } from "./chunker";
 
 /** The protocol version the app speaks. */
@@ -126,6 +126,37 @@ export class Disconnected extends Error {
  */
 export class NotRenewed extends Disconnected {}
 
+/** The Session was closed, as none of the calls waiting had been answered for {@link ANSWER_LIMIT_MS}. */
+export class TimedOut extends Disconnected {}
+
+/** On how many connections something may get no answer before the app stops asking for it by itself. */
+const MAX_UNANSWERED = 2;
+
+/**
+ * Keeps something that's asked for again on each new **Session** from being
+ * asked for without end: each time it gets no answer, that ends the Session.
+ */
+export class Patience {
+  private readonly unanswered = new Set<VolumeSession>();
+
+  /** Notes how asking through `session` failed, which counts only if it got no answer. */
+  note(session: VolumeSession, err: unknown): void {
+    if (err instanceof TimedOut) {
+      this.unanswered.add(session);
+    }
+  }
+
+  /** Whether it has gone unanswered often enough to stop asking. */
+  get spent(): boolean {
+    return this.unanswered.size >= MAX_UNANSWERED;
+  }
+
+  /** Starts afresh, as it has been answered, or the user has been told that it wasn't. */
+  renew(): void {
+    this.unanswered.clear();
+  }
+}
+
 /** The parts of a browser WebSocket a {@link WebSocketSession} uses. */
 export interface Socket {
   binaryType: BinaryType;
@@ -185,6 +216,8 @@ export class WebSocketSession implements VolumeSession {
   private readonly listeners = new Set<(changes: readonly Change[]) => void>();
   private readonly closeListeners = new Set<() => void>();
   private closed = false;
+  /** Ends the Session unless a call is answered first. Set only while calls wait. */
+  private limit: ReturnType<typeof setTimeout> | undefined;
   /** How many Handles the server may hold for this Session, among them those of Opens not yet answered. */
   private handles = 0;
   /** How many files it has asked the server to create, and not been answered about. */
@@ -224,20 +257,24 @@ export class WebSocketSession implements VolumeSession {
    * drops the old connection, if it still thinks it open, so no call left on
    * it can take effect after the Hello (ADR 0050).
    *
-   * @throws {@link Disconnected} if the socket closes first, or
-   * {@link Refused} if the Hello is refused, having closed the socket.
+   * @throws {@link Disconnected} if the socket closes first, or the Session
+   * isn't open within {@link ANSWER_LIMIT_MS}, or {@link Refused} if the Hello is
+   * refused, having closed the socket.
    */
   static async open(socket: Socket, machine: string, renewer?: Renewer, dropped?: Resumable | null): Promise<WebSocketSession> {
     const session = new WebSocketSession(socket, renewer);
-    await new Promise<void>((resolve, reject) => {
-      socket.addEventListener("open", () => {
-        resolve();
-      });
-      session.onClose(() => {
-        reject(new Disconnected("the Session's connection couldn't be opened"));
-      });
-    });
+    const limit = setTimeout(() => {
+      session.giveUp();
+    }, ANSWER_LIMIT_MS);
     try {
+      await new Promise<void>((resolve, reject) => {
+        socket.addEventListener("open", () => {
+          resolve();
+        });
+        session.onClose(() => {
+          reject(new Disconnected("the Session's connection couldn't be opened"));
+        });
+      });
       const { result } = await session.send({
         case: "hello",
         value: {
@@ -260,6 +297,8 @@ export class WebSocketSession implements VolumeSession {
       // The server keeps the WebSocket open after refusing a Hello.
       session.close();
       throw err;
+    } finally {
+      clearTimeout(limit);
     }
   }
 
@@ -631,6 +670,9 @@ export class WebSocketSession implements VolumeSession {
     const reply = new Promise<Reply>((resolve, reject) => {
       this.waiting.set(id, { resolve, reject });
     });
+    if (this.waiting.size === 1) {
+      this.restartLimit();
+    }
     this.socket.send(toBinary(ClientMessageSchema, create(ClientMessageSchema, { id, call })));
     return reply.then((r) => {
       if (r.result.case === "error") {
@@ -648,8 +690,12 @@ export class WebSocketSession implements VolumeSession {
     switch (message.kind.case) {
       case "reply": {
         const { id } = message.kind.value;
-        this.waiting.get(id)?.resolve(message.kind.value);
-        this.waiting.delete(id);
+        const call = this.waiting.get(id);
+        if (call !== undefined) {
+          this.waiting.delete(id);
+          this.restartLimit();
+          call.resolve(message.kind.value);
+        }
         break;
       }
       case "changes":
@@ -672,13 +718,35 @@ export class WebSocketSession implements VolumeSession {
     }
   }
 
-  private end(): void {
+  /** Gives the calls waiting, if any, {@link ANSWER_LIMIT_MS} from now for one of them to be answered. */
+  private restartLimit(): void {
+    clearTimeout(this.limit);
+    this.limit =
+      this.waiting.size === 0
+        ? undefined
+        : setTimeout(() => {
+            this.giveUp();
+          }, ANSWER_LIMIT_MS);
+  }
+
+  /**
+   * Ends the Session as no answer has come, which starts the app's reconnect.
+   * A network that has gone quiet doesn't close the connection by itself.
+   */
+  private giveUp(): void {
+    this.end(new TimedOut("the Session's calls weren't answered in time"));
+    this.socket.close(NORMAL_CLOSE);
+  }
+
+  /** Fails the calls waiting with `why`, and tells the listeners. */
+  private end(why = new Disconnected("the Session's connection ended")): void {
     if (this.closed) {
       return;
     }
     this.closed = true;
+    clearTimeout(this.limit);
     for (const { reject } of this.waiting.values()) {
-      reject(new Disconnected("the Session's connection ended"));
+      reject(why);
     }
     this.waiting.clear();
     for (const listener of this.closeListeners) {

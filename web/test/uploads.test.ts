@@ -327,6 +327,24 @@ describe("Uploads", () => {
       });
     });
 
+    it("says it can't be told once two Sessions got no answer to its check, rather than check for ever", async () => {
+      const { uploads, item } = await unanswered(true);
+      const checkUnanswered = async (): Promise<void> => {
+        const session = new FakeSession();
+        session.hold();
+        uploads.connect(session);
+        expect(session.calls).toEqual(["lookup a"]);
+        // As the page does, before the calls waiting have failed.
+        session.timeOut();
+        uploads.connect(null);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      };
+      await checkUnanswered();
+      expect(item("a").state).toEqual({ status: "checking" });
+      await checkUnanswered();
+      expect(item("a").state).toEqual({ status: "failed", message: unknown });
+    });
+
     it.each([
       { why: "the Session can't make the call, but goes on", err: new Disconnected("the Session's sign-in couldn't be renewed") },
       { why: "the check goes wrong", err: new Error("the server answered Lookup with something else") },

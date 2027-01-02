@@ -2,7 +2,7 @@ import { RequestFailed, type RequestFault } from "./api";
 import { Code } from "./gen/flarefs/v1/flarefs_pb";
 import { Disconnected, NotRenewed, Refused } from "./session";
 
-/** Why something couldn't be loaded, as far as a page says it: never an error's own text, which can hold anything. */
+/** Why something failed, as far as a page says it: never an error's own text, which can hold anything. */
 export type Fault =
   | RequestFault
   /** The Volume refused a call. */
@@ -10,7 +10,16 @@ export type Fault =
   | { readonly kind: "unexpected-error" };
 
 /** What was being done when it failed. */
-export type Doing = "loading the Volumes" | "listing a folder" | "connecting to a Volume";
+export type Doing =
+  | "loading the Volumes"
+  | "listing a folder"
+  | "connecting to a Volume"
+  | "creating a folder"
+  | "renaming an item"
+  | "moving an item"
+  | "deleting an item"
+  | "checking what to delete"
+  | "uploading a file";
 
 /** What `err` comes to as a {@link Fault}. */
 export function faultOf(err: unknown): Fault {

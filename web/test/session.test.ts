@@ -1,6 +1,6 @@
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { RequestFailed, SignedOut } from "../src/api";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { RequestFailed, SignedOut, renewSession } from "../src/api";
 import {
   ChangeKind,
   ChangesSchema,
@@ -22,7 +22,7 @@ import {
   type Reply,
   type ServerMessage,
 } from "../src/gen/flarefs/v1/flarefs_pb";
-import { Disconnected, NotRenewed, RENEW_MARGIN_MS, Refused, Replaced, WebSocketSession, machineName, type Renewal, type Socket } from "../src/session";
+import { Disconnected, NotRenewed, RENEW_MARGIN_MS, Refused, Replaced, TimedOut, WebSocketSession, machineName, type Renewal, type Socket } from "../src/session";
 import { change, entry } from "./fake";
 
 /** A fake browser WebSocket: the test answers each message the Session sends. */
@@ -642,5 +642,108 @@ describe("renewing a WebSocketSession's sign-in (ADR 0041)", () => {
     answer({ kind: "renewed", expiresMs: Date.now() + 3_600_000, cachesStale: true });
     await expect(renewing).rejects.toBeInstanceOf(Disconnected);
     expect(told).toBe(0);
+  });
+});
+
+describe("a WebSocketSession that isn't answered", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** Answers each call only when the test does. */
+  async function silent(): Promise<{ readonly socket: FakeSocket; readonly session: WebSocketSession; readonly answer: (n: number) => void }> {
+    const socket = new FakeSocket(server());
+    const session = await opened(socket);
+    return {
+      socket,
+      session,
+      answer: (n) => {
+        const id = socket.sent[n]?.id;
+        socket.deliver({ case: "reply", value: create(ReplySchema, { id, result: { case: "readDir", value: { entries: [] } } }) });
+      },
+    };
+  }
+
+  it("ends after 30 seconds, as a dropped connection does", async () => {
+    const { socket, session } = await silent();
+    let closed = 0;
+    session.onClose(() => closed++);
+    const calls = Promise.allSettled([session.readDir(2n), session.createFolder(["a"])]);
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(session.ended).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await calls).toEqual([
+      { status: "rejected", reason: expect.any(TimedOut) as unknown },
+      { status: "rejected", reason: expect.any(TimedOut) as unknown },
+    ]);
+    expect(session.ended).toBe(true);
+    expect(socket.closed).toBe(true);
+    expect(closed).toBe(1);
+  });
+
+  it("goes on for as long as answers keep coming, however long the calls take in all", async () => {
+    const { session, answer } = await silent();
+    const calls = [session.readDir(2n), session.readDir(3n), session.readDir(4n)];
+    for (const n of [1, 2, 3]) {
+      await vi.advanceTimersByTimeAsync(29_000);
+      answer(n);
+    }
+    await Promise.all(calls);
+    expect(session.ended).toBe(false);
+  });
+
+  it("takes only an answer to one of its calls for an answer, not a pushed change", async () => {
+    const { socket, session } = await silent();
+    const call = expect(session.readDir(2n)).rejects.toBeInstanceOf(TimedOut);
+    await vi.advanceTimersByTimeAsync(20_000);
+    socket.deliver({ case: "changes", value: create(ChangesSchema, { changes: [change(ChangeKind.UNLINKED, 3, 2)] }) });
+    await vi.advanceTimersByTimeAsync(10_000);
+    await call;
+  });
+
+  it("stays open with no call waiting", async () => {
+    const { session, answer } = await silent();
+    const call = session.readDir(2n);
+    answer(1);
+    await call;
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect(session.ended).toBe(false);
+  });
+
+  it.each([
+    { name: "its socket never opens", opens: false },
+    { name: "its Hello isn't answered", opens: true },
+  ])("can't be opened if $name within 30 seconds", async ({ opens }) => {
+    const socket = new FakeSocket(() => null);
+    const outcomes: unknown[] = [];
+    void WebSocketSession.open(socket, "x").catch((err: unknown) => outcomes.push(err));
+    // The limit is for the whole of it.
+    await vi.advanceTimersByTimeAsync(10_000);
+    if (opens) {
+      socket.emit("open");
+    }
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(outcomes).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(outcomes).toEqual([expect.any(Disconnected)]);
+    expect(socket.closed).toBe(true);
+  });
+
+  it("fails a call that waits for a renewal that isn't answered, and stays open", async () => {
+    const silentFetch: typeof fetch = (_, init) =>
+      new Promise((_, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          reject(new DOMException("aborted", "AbortError"));
+        });
+      });
+    const socket = new FakeSocket(renewingServer(Date.now() - 1));
+    const session = await openedWith(socket, (id) => renewSession("dev", id, silentFetch));
+    const call = expect(session.createFolder(["a"])).rejects.toBeInstanceOf(NotRenewed);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await call;
+    expect(session.ended).toBe(false);
   });
 });

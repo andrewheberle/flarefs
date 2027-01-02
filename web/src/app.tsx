@@ -13,7 +13,7 @@ import { Kind, type Entry } from "./gen/flarefs/v1/flarefs_pb";
 import { isHidden, loadShowHidden, saveShowHidden } from "./hidden";
 import { itemsIn, type Item } from "./operations";
 import { fileHref, folderHref, routeOf, type Route } from "./routes";
-import type { VolumeSession } from "./session";
+import { Patience, type VolumeSession } from "./session";
 import { sortEntries, type Sort, type SortKey } from "./sort";
 import { CONNECTED, useBack, useLasting } from "./status";
 import { UploadList } from "./upload-list";
@@ -520,21 +520,27 @@ function FolderView({
     setOpened(null);
     setRefused(null);
   }, [key]);
+  const patience = useMemo(() => new Patience(), [key]);
   useLayoutEffect(() => {
     if (session === null) {
       return;
     }
     // What's shown stays until this one has read the folder.
     let read = false;
-    const folder = new Folder(session, path, (state) => {
-      setListing({ state, readOn: session });
-      if (!read && state.status === "ready") {
-        // What went meanwhile isn't selected if it comes back.
-        const here = new Set(state.entries.map((e) => e.id));
-        setSelected((before) => new Set([...before].filter((id) => here.has(id))));
-      }
-      read = true;
-    });
+    const folder = new Folder(
+      session,
+      path,
+      (state) => {
+        setListing({ state, readOn: session });
+        if (!read && state.status === "ready") {
+          // What went meanwhile isn't selected if it comes back.
+          const here = new Set(state.entries.map((e) => e.id));
+          setSelected((before) => new Set([...before].filter((id) => here.has(id))));
+        }
+        read = true;
+      },
+      patience,
+    );
     void folder.start();
     return () => {
       folder.stop();

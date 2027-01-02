@@ -1,5 +1,5 @@
 import type { ChunkStore } from "./chunkstore";
-import { Disconnected, type VolumeSession } from "./session";
+import { Disconnected, Patience, type VolumeSession } from "./session";
 import { Content, TooLarge, Unconfirmed, settle, upload, uploadProblem, type Asked, type Conflict, type UploadAs, type UploadProgress } from "./upload";
 
 /** How many files upload at once. */
@@ -43,6 +43,8 @@ interface Job {
   asked: Asked | null;
   /** While it's to be checked: what may have been uploaded. */
   unconfirmed: Unconfirmed | null;
+  /** Keeps it from being checked without end, if that gets no answer. */
+  readonly patience: Patience;
   /** Stops it while it runs, or is checked. */
   abort: AbortController | null;
 }
@@ -87,7 +89,7 @@ export class Uploads {
       ...this.jobs,
       ...files.map((file): Job => {
         const item: UploadItem = { id: this.nextId++, folder, name: file.name, state: { status: "waiting" } };
-        return { item, content: new Content(file), as: "new", asked: null, unconfirmed: null, abort: null };
+        return { item, content: new Content(file), as: "new", asked: null, unconfirmed: null, patience: new Patience(), abort: null };
       }),
     ];
     this.publish();
@@ -124,7 +126,7 @@ export class Uploads {
         message = uploadProblem(item.name, unconfirmed);
       }
       // A job of its own, so that one still stopping doesn't change it.
-      return { item: { ...item, state: { status: "failed", message, nowAs: email } }, content, as: "new", asked: null, unconfirmed: null, abort: null };
+      return { item: { ...item, state: { status: "failed", message, nowAs: email } }, content, as: "new", asked: null, unconfirmed: null, patience: new Patience(), abort: null };
     });
     this.publish();
   }
@@ -196,6 +198,7 @@ export class Uploads {
     } catch (err) {
       if (err instanceof Unconfirmed) {
         job.unconfirmed = err;
+        job.patience.renew();
         state = { status: "checking" };
       } else {
         state = { status: "failed", message: uploadProblem(name, err), ...(err instanceof TooLarge ? { final: true } : {}) };
@@ -209,7 +212,7 @@ export class Uploads {
   /**
    * Finds out through `session` whether the Volume saved `job`'s file before
    * the connection dropped. If this connection drops too, the next Session
-   * checks again.
+   * checks again, unless two in turn have now ended with no answer.
    */
   private async check(job: Job, unconfirmed: Unconfirmed, session: VolumeSession): Promise<void> {
     job.abort = new AbortController();
@@ -232,8 +235,9 @@ export class Uploads {
         }
       }
     } catch (err) {
+      job.patience.note(session, err);
       // Not while the Session goes on, as it would only fail again.
-      if (err instanceof Disconnected && this.session !== session) {
+      if (err instanceof Disconnected && this.session !== session && !job.patience.spent) {
         state = { status: "checking" };
       }
     }
