@@ -259,6 +259,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (err erro
 		}
 		return fmt.Errorf("making the working folder: %w", err)
 	}
+	if own != nil {
+		own.folder = cfg.folder
+	}
 	defer func() {
 		if own != nil {
 			err = errors.Join(err, own.removeFolder(cfg.folder))

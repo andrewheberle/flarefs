@@ -35,6 +35,11 @@ type ownMounts struct {
 	stderr                  io.Writer
 	root                    string
 	mounts                  []*ownMount
+	// folder is the run's working folder, relative to each mount's root, or ""
+	// until it's made.
+	folder string
+	// stopWithin is how long a mount has to end.
+	stopWithin time.Duration
 	// dirs and urls are the config's mounts and metrics, which hold each
 	// Session's while its mount is up.
 	dirs, urls map[string]string
@@ -70,7 +75,7 @@ func newOwnMounts(cfg *config, sessions []string, stderr io.Writer) (_ *ownMount
 	if err != nil {
 		return nil, fmt.Errorf("making a folder for the mounts: %w", err)
 	}
-	o := &ownMounts{flarefs: flarefs, server: cfg.server, volume: cfg.volume, stderr: stderr, root: root, dirs: cfg.mounts, urls: cfg.metrics}
+	o := &ownMounts{flarefs: flarefs, server: cfg.server, volume: cfg.volume, stderr: stderr, root: root, stopWithin: stopWithin, dirs: cfg.mounts, urls: cfg.metrics}
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, o.close())
@@ -105,22 +110,67 @@ func (o *ownMounts) ensure(ctx context.Context) error {
 // ensureOne starts m if it isn't running, and says why if it ended by itself.
 func (o *ownMounts) ensureOne(ctx context.Context, m *ownMount) error {
 	if p := m.proc; p != nil {
-		ended := p.ended()
-		if p.up && !ended {
+		if p.up && o.running(ctx, m) {
 			return nil
 		}
-		if ended {
+		ended := p.ended()
+		gone := p.up && !ended
+		switch {
+		case ended:
 			_, _ = fmt.Fprintf(o.stderr, "flarefs-bench: the mount of Session %s ended by itself: %s\n", m.session, p.out.why())
+		case gone:
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			_, _ = fmt.Fprintf(o.stderr, "flarefs-bench: the mount of Session %s stopped answering, so it's being replaced\n", m.session)
 		}
 		// One that ended, or never came up, may still have to be cleared.
 		if err := o.stop(m); err != nil {
-			return err
+			if !gone {
+				return err
+			}
+			// It has ended now, and how is no reason not to replace it.
+			_, _ = fmt.Fprintf(o.stderr, "flarefs-bench: %v\n", err)
 		}
 	}
 	if err := o.start(ctx, m); err != nil {
 		return fmt.Errorf("starting the mount of Session %s: %w", m.session, err)
 	}
 	return nil
+}
+
+// running reports whether m, which has been up, still is: its process is
+// running, and the working folder can be seen through it. A mount goes before
+// its process ends, so if the folder can't be seen, running waits for the
+// process to end, until stopWithin has passed or ctx is done.
+func (o *ownMounts) running(ctx context.Context, m *ownMount) bool {
+	p := m.proc
+	if o.folder == "" || p.ended() {
+		return !p.ended()
+	}
+	// On its own goroutine, as a mount that has stopped answering can hold
+	// the call up until its process ends.
+	seen := make(chan bool, 1)
+	folder := filepath.Join(m.point.dir, o.folder)
+	go func() {
+		_, err := os.Stat(folder)
+		seen <- err == nil
+	}()
+	timeout := time.After(o.stopWithin)
+	for {
+		select {
+		case ok := <-seen:
+			if ok {
+				return !p.ended()
+			}
+		case <-p.done:
+			return false
+		case <-ctx.Done():
+			return false
+		case <-timeout:
+			return false
+		}
+	}
 }
 
 // restart stops every mount, and starts it again with an empty cache, or the
@@ -206,7 +256,7 @@ func (o *ownMounts) stop(m *ownMount) error {
 	var err error
 	if !p.ended() {
 		// An interrupted flarefs unmounts cleanly, which releases its Handles.
-		wait := stopWithin
+		wait := o.stopWithin
 		asked := interrupt(p.cmd.Process)
 		if asked != nil {
 			wait = time.Second // as it may have just ended
