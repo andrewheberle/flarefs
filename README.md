@@ -136,6 +136,7 @@ Each archive has an SBOM beside it, as `<archive>.sbom.json`. To report a vulner
   - macOS.
 
   Databases and disk images used from one machine at a time work, though not fast.
+- **Sizes are limited:** a file to about 100 GiB for most content, and a **Volume** by its database, which can hold 10 GB. [docs/operating.md](docs/operating.md#limits) has the other limits, and estimates of how much fits.
 - **Windows packaging:** WinFsp is installed separately, and the MSI is for amd64 only, so Windows on ARM uses the zip (ADR 0033).
 
 ## How it works
@@ -297,7 +298,7 @@ Five spikes tested the riskiest parts of the design before and during the protot
 | Spike | Question | Answer |
 |---|---|---|
 | **S1** ([#30](https://github.com/andrewheberle/flarefs/issues/30)) | How long does a call from Perth to a **Volume**'s Durable Object take? | 51-58 ms at p50 and 54-80 ms at p99, over a WebSocket to Melbourne. |
-| **S2** ([#30](https://github.com/andrewheberle/flarefs/issues/30)) | Can one Durable Object hold a whole **Volume**? | Yes: at least 1,200 operations a second at 5M inodes. At about 300 bytes a file, a **Volume** holds roughly 20-30M files. |
+| **S2** ([#30](https://github.com/andrewheberle/flarefs/issues/30)) | Can one Durable Object hold a whole **Volume**? | Yes: at least 1,200 operations a second at 5M inodes. At about 300 bytes a file, a **Volume** holds roughly 20-30M files. That was the spike's schema: today's takes about 370 bytes for a file of one chunk ([how much a **Volume** holds](docs/operating.md#how-much-a-volume-holds)). |
 | **S3** ([#10](https://github.com/andrewheberle/flarefs/issues/10)) | Can a Windows client enforce Office's **Share modes** across machines? | Yes: no mismatches against NTFS in 12,288 pairs of opens, and Word, Excel and PowerPoint showed "locked for editing" on a second machine. |
 | **S4** ([#75](https://github.com/andrewheberle/flarefs/issues/75)) | Which chunk size makes saving quickest, through the deployed Worker? | A 256 KiB average: a Word save uploads in 0.3-1.1 s from an office uplink of about 1 MiB/s, against 1.7-3.3 s at 1 MiB. |
 | **S6** ([#253](https://github.com/andrewheberle/flarefs/issues/253)) | Does the WinFsp Launcher keep a **Volume** mounted from sign-in, as the signed-in user? | Yes: it mounted again after a sign-out and a reboot, stopped cleanly on a disconnect, sign-out and shutdown, restarted after a crash, and used the user's folders. Reading Credential Manager waits for `flarefs login`. |
