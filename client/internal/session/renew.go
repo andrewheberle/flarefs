@@ -16,7 +16,7 @@ import (
 // sends a Renew with it just ahead of the call, without waiting for the
 // reply. The server answers a WebSocket's messages in order, so the call
 // finds the Session renewed. There's no timer, so an idle Session sends
-// nothing.
+// nothing. KeepSignedIn does the same for what the caches answer with no call.
 
 // Renewals counts a Session's renewals of its sign-in, by outcome.
 type Renewals struct {
@@ -94,7 +94,10 @@ func (s *Session) renewWith(ctx context.Context, conn *connection, next func() (
 		return err
 	}
 	conn.sent = token
+	answered := make(chan struct{})
+	conn.renewAnswered = answered
 	go func() {
+		defer close(answered)
 		reply, err := await(context.WithoutCancel(ctx))
 		s.renewed(conn, reply, err)
 		tracing.End(span, &err)

@@ -67,10 +67,17 @@ var ErrNoAccess = errors.New("no access: the server refused this mount, and the 
 // its files are closed (ADR 0044).
 var ErrKeyRefused = errors.New("the server refused the mount's service key: it unmounts once its files are closed, and the operator may need to issue a new key")
 
+// ErrSignInLapsed is returned for every call once the mount's sign-in expired
+// too long ago without being renewed, as while it can't reach the server
+// (ADR 0041). To a program it's a lost connection, and it ends by itself once
+// the sign-in is renewed.
+var ErrSignInLapsed = errors.New("offline: the sign-in expired more than a day ago and couldn't be renewed")
+
 // IsShutOut reports whether err is a call refused because the mount is
-// Signed out, has No access or had its service key refused.
+// Signed out, has No access, had its service key refused or has a sign-in that
+// lapsed.
 func IsShutOut(err error) bool {
-	return errors.Is(err, ErrSignedOut) || errors.Is(err, ErrNoAccess) || errors.Is(err, ErrKeyRefused)
+	return errors.Is(err, ErrSignedOut) || errors.Is(err, ErrNoAccess) || errors.Is(err, ErrKeyRefused) || errors.Is(err, ErrSignInLapsed)
 }
 
 // Space is a mounted Volume's size and free space, in bytes, as the

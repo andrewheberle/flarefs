@@ -483,7 +483,9 @@ proto/              API schema, inode-based (buf → Go + TypeScript codegen)
 server/             TypeScript, deployed with wrangler
   src/worker.ts       auth, routing, the WebSocket upgrade; chunk proxy + edge cache (milestone 2)
   src/config.ts       the Volume list, validated (a static config at first)
-  src/volume/         the Volume DO: object.ts (Sessions, calls, pushes; thin),
+  src/volume/         the Volume DO: object.ts (the class; thin), its parts in
+                      connect.ts, attachment.ts, calls.ts, commit.ts,
+                      held.ts, push.ts, background.ts and logged-name.ts,
                       volume.ts (the rules, over SQLite), share.ts, names.ts, schema.ts
   src/gen/            generated from proto/
   test/               vitest + @cloudflare/vitest-plugin (real workerd, SQLite, R2)

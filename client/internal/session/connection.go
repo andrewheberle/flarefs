@@ -44,6 +44,10 @@ type pushes struct {
 	// pass receives the Chunk pass a Hello's or a Renew's answer gives,
 	// or "" for none (ADR 0046), before the answer is delivered.
 	pass func(string)
+	// expires receives when the sign-in expires, in milliseconds since the
+	// epoch or nil for never, from a Hello's answer, and renewed from a
+	// Renew's, before the answer is delivered.
+	expires, renewed func(ms *uint64)
 }
 
 // connection is one Transport, with the calls waiting for replies on it.
@@ -66,6 +70,9 @@ type connection struct {
 	// was opened with, or the last Renew's.
 	renewMu sync.Mutex
 	sent    string
+	// renewAnswered is closed once the last Renew sent has been answered, or
+	// won't be. It's nil before the first, and guarded by renewMu.
+	renewAnswered chan struct{}
 	// renews counts the Renews sent, each counted before it's written.
 	renews atomic.Int64
 	// replies counts the replies read, so a ping that times out can tell a
@@ -280,6 +287,9 @@ func (c *connection) read() {
 			if h := kind.Reply.GetHello(); h != nil && c.pushes.pass != nil {
 				c.pushes.pass(h.GetChunkPass())
 			}
+			if h := kind.Reply.GetHello(); h != nil && c.pushes.expires != nil {
+				c.pushes.expires(h.ExpiresMs)
+			}
 			// So are a Renew's, and its word that the caches are stale,
 			// before the calls sent behind it are answered.
 			if r := kind.Reply.GetRenew(); r != nil {
@@ -291,6 +301,9 @@ func (c *connection) read() {
 				}
 				if c.pushes.pass != nil {
 					c.pushes.pass(r.GetChunkPass())
+				}
+				if c.pushes.renewed != nil {
+					c.pushes.renewed(r.ExpiresMs)
 				}
 				renewed++
 				applied()

@@ -210,6 +210,52 @@ for (const width of [320, 390, 700, 1280]) {
   });
 }
 
+for (const width of [320, 390, 1280]) {
+  test(`a long name with no spaces wraps in the heading and the folders above, ${String(width)} px wide`, async ({ context, page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await signIn(page);
+    const expectFits = async (name: string): Promise<void> => {
+      const shown = page.getByRole("navigation", { name: "Folders" }).getByText(name, { exact: true });
+      await expect(shown).toBeInViewport({ ratio: 1 });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    };
+    const writerPage = await context.newPage();
+    await writerPage.goto("/");
+    const writer = await Writer.open(writerPage, "dev", NATIVE, await writerKey(NATIVE));
+    const folder = `${String(width)}${"m".repeat(197)}`;
+    const { id, parent } = await writer.mkdir([folder]);
+    await writer.mkdir([folder, "Inner"]);
+    await page.goto(`/v/dev/${folder}/`);
+    await expect(page.getByRole("link", { name: "Inner", exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText(folder);
+    await expectFits(folder);
+    await page.goto(`/v/dev/${folder}/Inner/`);
+    await expect(page.getByText("This folder is empty.")).toBeVisible();
+    await expectFits(folder);
+    // Gone again, as another test tabs past every folder at the top of the Volume.
+    await writer.rmdir(id, "Inner");
+    await writer.rmdir(parent, folder);
+  });
+
+  test(`a Volume's label of 32 wide letters wraps, ${String(width)} px wide`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await signIn(page);
+    const label = "W".repeat(32);
+    await page.route(/\/api\/volumes$/, (route) => route.fulfill({ json: { email: "alice@example.com", volumes: [{ id: "dev", label }] } }));
+    for (const [path, role] of [
+      ["/", "link"],
+      ["/v/dev/", "heading"],
+    ] as const) {
+      await page.goto(path);
+      if (role === "heading") {
+        await expect(page.getByRole("toolbar")).toBeVisible();
+      }
+      await expect(page.getByRole(role, { name: label })).toBeInViewport({ ratio: 1 });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth), path).toBeLessThanOrEqual(width);
+    }
+  });
+}
+
 /** The contrast of two opaque colours, as the browser computed them, rounded down to two decimal places. */
 function contrast(a: string, b: string): number {
   const luminance = (colour: string): number => {

@@ -9,7 +9,7 @@ GitHub holds all the state, so any session or PC can stop and another can carry 
 1. An issue arrives as `needs-triage`. An agent verifies it and posts the first round of grilling questions, and labels it `ready-to-grill`.
 2. The user runs `/triage N` and answers. That ends with an agent brief, its **Touches** list, and `ready-for-agent`.
 3. A PC with a free builder claims the next issue by creating the branch `issue/N` through GitHub's API, which only one PC can do. It opens a draft PR early.
-4. The builder reviews its own work. If the PR changes shipped code, a fresh agent then looks for bugs (`REVIEWER.md`), and the builder fixes the real ones. A small older problem in what the PR already changes is fixed there too, and a bigger one is put to the user as a decision. Unrelated ones become one new issue, labelled `needs-triage`. A security hole goes only to the user (**Private findings**). This adds to CodeRabbit's review and doesn't replace it.
+4. The builder reviews its own work. If the PR changes shipped code, a fresh agent (`REVIEWER.md`) and then CodeRabbit's CLI look for bugs, and the builder fixes the real ones. A small older problem in what the PR already changes is fixed there too, and a bigger one is put to the user as a decision. Unrelated ones become one new issue, labelled `needs-triage`. A security hole goes only to the user (**Private findings**). These reviews add to CodeRabbit's PR review and don't replace it.
 5. Once CI passes, a PR that changes shipped code queues for CodeRabbit. Others go straight to the user.
 6. The lead PC asks for one review an hour, the most CodeRabbit's open-source plan has given this repo. Both PCs share that allowance.
 7. The builder works through the review with `coderabbit-loop`, then labels the PR `ready-to-merge` or `needs-decision`.
@@ -27,11 +27,11 @@ To hold features back until a release is out, add the label `fixes-only` to rele
 
 The plan and the board give the reason as "a release is taking only fixes". It ends when the label is removed or the release merges, so add it again for the next release that needs it. It does nothing on any other PR, and there's no release PR to label until something releasable has merged since the last release.
 
-### Trial: CodeRabbit's CLI
+### CodeRabbit's CLI
 
-The CLI can review a branch before its PR is marked ready. The user's account gets [3 of these reviews an hour](https://docs.coderabbit.ai/management/plans#rate-limits) for this repo, across every PC, and `coderabbit usage` shows how many remain. PR reviews don't seem to count towards those 3. With `--deep` it uses the same review capability as a PR review, though it doesn't see the PR's description or discussion.
+A builder reviews a PR that changes shipped code with the CLI before marking it ready. This is an extra check: the PR still gets its PR review.
 
-For the first 5 PRs that have one, the usual PR review follows. The lead's session compares the two for the user, and keeps the results off this repo. The user then decides whether the CLI's review can take the place of the PR review for most PRs. Until then, every PR that changes shipped code still gets its PR review.
+The user's account gets [3 of these reviews an hour](https://docs.coderabbit.ai/management/plans#rate-limits) for this repo, across every PC, and `coderabbit usage` shows how many remain. PR reviews don't seem to count towards those 3. With `--deep` it uses the same review capability as a PR review, though it doesn't see the PR's description or discussion.
 
 ## Touches
 
@@ -56,10 +56,23 @@ Besides the triage labels (`triage-labels.md`):
 | `ready-to-grill` | issue | Triage notes and the first questions are posted | triage agent |
 | `review-ready` | PR | CodeRabbit may review it | the lead, or the user for a PR made by hand |
 | `ready-to-merge` | PR | Its review loop has ended with nothing left | builder |
-| `needs-decision` | PR | Waits for an answer to the comment that asks | builder |
+| `needs-decision` | PR | Waits for an answer to the comment that asks, or for what the comment says has to happen before it merges | builder |
 | `fixes-only` | release-please's PR | Features wait until it merges or the label is removed (**A release that takes only fixes**) | the user |
 
 Only the lead's session may suggest `next`, or a change to an existing issue's labels, so that you're asked in one place. A session on another PC that thinks an issue is urgent writes a shared note for the lead instead (**Shared notes**).
+
+## Only the lead asks you
+
+You need to watch only the lead's session. It has the context of the whole process, and a session on another PC often doesn't. So another PC's session puts its questions through the lead:
+
+- **About a PR:** a comment on the PR and the label `needs-decision`. The lead's plan lists it, whichever PC built it. The lead asks you, records your answer on the PR and removes the label, and the PC that built it carries on from there. You can also answer on the PR yourself.
+- **About anything else:** a shared note whose title starts "For the lead:". The lead reads it in its next round, asks you, does what you decided or comments it on the issue, and closes the note.
+
+A session asks you directly only about its own PC, such as pulling `main` or a sign-in, when it can't write a note, or when you've started on the subject there.
+
+A PR that's finished but has to wait, such as for a test by hand, has `needs-decision` too, with a comment that says what it waits for.
+
+The lead reads the notes once a round, so a question can take an hour to reach you. With no lead running, questions wait on the PRs and in the notes. Make another PC the lead, or tell its session to ask you itself.
 
 A PR the owner made by hand, on any other branch, keeps its files from other lanes, but nothing is done to it. Label it `review-ready` to have it queued. If its branch is named after its issue, as in `fix/615-late-writes`, or its description closes it, the plan knows what it's for. Unpushed work in a worktree is seen only by the PC it's on.
 
@@ -81,10 +94,11 @@ The board shows what waits on the user, each lane's progress, the review queue a
 
 The Lanes board workflow (`.github/workflows/lanes-board.yml`) runs `lanes.py board --public` and pushes the result, as `board.json`, to the branch `lanes-board`. That branch holds one commit, replaced each time. A static page, `.claude/skills/lanes/public-board/`, reads the file straight from GitHub in the browser, so an update needs no build of the site.
 
-- **When it runs:** when an issue is opened, closed, reopened or labelled, on a comment by the owner or CodeRabbit, when a CI workflow finishes, on a pull request's labels, closing or readiness (through the Lanes PR events workflow, which has no permissions), every 15 minutes, and by hand. Updates are about 5 minutes apart, and GitHub's file server caches for 5 minutes, so a change shows within about 10, or 25 if only the timer catches it.
+- **When it runs:** when an issue is opened, closed, reopened or labelled, on a comment by the owner or CodeRabbit, when a CI workflow finishes, on a pull request's labels, closing or readiness (through the Lanes PR events workflow, which has no permissions), on a timer, and by hand. Updates are about 5 minutes apart, and GitHub's file server caches for 5 minutes, so a change that starts one shows within about 10.
+- **The timer can be hours late.** It's set for every 15 minutes, but GitHub drops most of its runs. Some changes start no update, so without the timer they show only when something else starts one: a "blocked by" or parent link added or removed, an edit to an issue's title or description, a comment deleted, an issue claimed before its PR is open, a review thread resolved, and a check from outside GitHub Actions, such as Socket's. In a quiet spell, running the workflow by hand updates the board at once: **Actions**, **Lanes board**, **Run workflow**.
 - **What it costs GitHub:** a run uses about 34 of the 1,000 GraphQL points an hour that `GITHUB_TOKEN` has for the whole repo, and 2 REST requests, plus one for each PR ready to merge.
 - **What's public:** the whole picture, but an outside PR is only its number, in the file as on the page. It holds no PC's name, path or setting, as it's the same whoever writes it. The page asks search engines not to index it.
-- **When it's old:** after 45 minutes it says the workflow hasn't updated it. Look at the workflow's runs: a failed one leaves the last data in place.
+- **When it's old:** after 45 minutes the page says when the data is from, and that nothing on GitHub has started an update since. That's usually a quiet spell. It's a failure if the workflow's latest run failed, which leaves the last data in place. Pass over runs that were skipped or for a pull request, which update nothing, and cancelled ones, which GitHub drops when a newer run joins the queue.
 
 The maintainer sets it up once, after it reaches `main`:
 
@@ -108,7 +122,7 @@ The maintainer sets it up once, after it reaches `main`:
    ```
 
 3. In `~/.claude/settings.json`, keep merging for the user: `"permissions": {"deny": ["Bash(gh pr merge *)"]}`. It stops the usual command and not every way to merge, so it's a guardrail rather than a lock.
-4. For the CLI trial, install [CodeRabbit's CLI](https://docs.coderabbit.ai/cli) on a PC with builders, and sign in with `coderabbit auth login`. It signs in through a browser, as an API key needs a paid seat. Without it, builders skip that review.
+4. Install [CodeRabbit's CLI](https://docs.coderabbit.ai/cli) on a PC with builders, and sign in with `coderabbit auth login`. It signs in through a browser, as an API key needs a paid seat. Without it, builders skip the CLI's review.
 5. Say what the PC does, for example `python3 ~/.claude/skills/lanes/scripts/lanes.py config --builders 2`. A new PC does nothing, on a dry run. One PC should be the lead: `--lead yes`.
 6. If you keep private findings and shared notes in a private repo, name it here too, as **Private findings** describes.
 7. Run `/lanes` to see the plan. When it looks right, `config --dry-run no`, and `/loop /lanes`. A PC can't go live without steps 2 and 3, and goes back to a dry run if either stops being true.
@@ -143,8 +157,8 @@ A note is an issue in that repo with the label `lanes-note`, which keeps it out 
 | `lanes.py comment-note NUMBER FILE` | Adds to an open note |
 | `lanes.py close-private NUMBER` | Closes a note, or a finding |
 
-- **What goes in:** something for the lead that can't or shouldn't be public, why an issue seems urgent, for the lead to put to you, informal design work before a decision, your lasting preferences with the date and why, and private background for planned work.
-- **What doesn't:** keys, tokens and passwords, facts about one PC such as its settings and paths, and anything the plan already reads from this repo, such as claims, the queue and decisions. A security weakness is a private finding, so it goes in with `file-private`. A preference that can be public goes in this repo's own instructions, through a pull request.
+- **What goes in:** something for the lead that can't or shouldn't be public, a question for the lead to put to you that isn't about a PR, such as whether an issue is urgent (**Only the lead asks you**), informal design work before a decision, your lasting preferences with the date and why, and private background for planned work.
+- **What doesn't:** keys, tokens and passwords, facts about one PC such as its settings and paths, and anything the plan already reads from this repo, such as claims, the queue and decisions on a PR. A security weakness is a private finding, so it goes in with `file-private`. A preference that can be public goes in this repo's own instructions, through a pull request.
 - **Who writes:** a session on any PC with the repo set, one that only builds included, as soon as it has something lasting to say. It doesn't ask first, and tells you in one line what it wrote. On a dry run it can't write, so it tells you instead.
 - **Who reads:** only a session on a PC with the lead or triage role, when its loop starts and when it's given either role, or one that's taking over. The lead's also reads them each round. The agents it starts aren't given the notes, as they write in public.
 - **Changing one:** add a comment, and never edit, as GitHub doesn't refuse an edit made from an old copy. The newest comment wins. When a note gets long, the session opens a new one with what still holds, and closes the old one.
@@ -177,10 +191,27 @@ A merged change to the skill reaches a PC when the user pulls `main` there, and 
 After the pull, a running loop needs no restart:
 
 - `lanes.py` runs from disk each time, so it's new at once.
+- A `lanes.py wait` that's already running keeps the old script until the next round replaces it.
 - `BUILDER.md` and `TRIAGE.md` are read by each agent as it starts. An agent already running keeps the copy it read.
 - `SKILL.md` is read when `/lanes` starts, and the loop goes on following that copy. It passes the copy's version to `lanes.py plan` each round, and when the file has another version, the plan tells the loop to read it again and to tell the user. A loop that started before the skill had versions passes none, and counts as old.
 
 The version is a short hash of the rest of `SKILL.md`, and is in its plan command. After any change to the file, run the script's tests: they fail until the version is new, and give the one to write. Two branches that change the file conflict on that line, so take either side and run the tests again.
+
+## Waking the loop
+
+A round runs when one of the PC's agents finishes, when `lanes.py wait` ends, and on a timer. The loop starts `wait` in the background after each round, and stops it when the next one starts. It works out the plan every 5 minutes, as `lanes.py plan` does, and ends when:
+
+- the plan has a new action for this PC,
+- one of this PC's own PRs has merged, or has started to wait on you, or
+- it hasn't been able to read GitHub for 15 minutes.
+
+Everything else waits for the timer, which is an hour while `wait` runs, or less when a review slot opens or the quota resets sooner. That's a Renovate PR that's ready to merge, for example, or a PC whose skill is out of date. The board shows most of it meanwhile.
+
+- **What counts as new** is what the last round's plan didn't have, so a change made during the round isn't missed. `plan --save FILE` writes what `wait` needs for that: action names, numbers and stages. What the PC's own agents have doesn't count, as an agent wakes the loop itself.
+- **The quota:** it doesn't read the account's usage. Work that the last round held back stays held until the reset time which that round's plan gave.
+- **What it prints** is fixed words, action names and numbers, and never a title, a name or an error's text. It doesn't read the private repo. The round that follows reads the plan, with the checks in **Who is trusted**.
+- **What it uses of GitHub's limit:** a read cost 37 GraphQL points on 2027-01-02, so about 444 an hour for each PC. The limit is 5,000 an hour for the account, which every PC and agent signed in to it shares. Two PCs use about 18% of it. A read also makes a few REST requests.
+- **It ends with the session,** and so does the timer, so neither can wake a loop that has stopped. It also ends by itself after about 110 minutes, as Claude Code stops a background command after 2 hours at most, and the next round starts it again.
 
 ## The account's quota
 

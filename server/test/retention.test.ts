@@ -3,12 +3,13 @@ import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 import { ChangeKind, Code, Disposition, Want, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
 import { recordChunk } from "../src/volume/chunks";
-import { commit, getKeptExtents, type CommitRequest } from "../src/volume/content";
+import { getKeptExtents, type CommitRequest } from "../src/volume/content";
 import { readExtents, type Extent } from "../src/volume/extents";
 import { DELETED_KEPT_NS, KEEP_NEWEST, expireBatch, expired } from "../src/volume/history";
 import { ALL, DELETE, READ, WRITE } from "../src/volume/share";
 import { ROOT, open, release, unlink, type OpenResult } from "../src/volume/volume";
 import { connect, hello, type TestClient } from "./client";
+import { commit } from "./referencing";
 
 const NS_PER_SECOND = 1_000_000_000n;
 const NS_PER_HOUR = 3_600n * NS_PER_SECOND;

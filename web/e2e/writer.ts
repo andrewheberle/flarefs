@@ -281,8 +281,13 @@ export class Writer {
     await this.call({ case: "posixRename", value: { folder, name, toFolder: to, toName: name } });
   }
 
-  /** Removes `name` from folder `folder`, as a POSIX delete. */
+  /** Removes the file `name` from folder `folder`, as a POSIX delete. */
   async unlink(folder: bigint, name: string): Promise<void> {
     await this.call({ case: "unlink", value: { folder, name } });
+  }
+
+  /** Removes the empty folder `name` from folder `folder`, as a POSIX delete. */
+  async rmdir(folder: bigint, name: string): Promise<void> {
+    await this.call({ case: "unlink", value: { folder, name, isFolder: true } });
   }
 }

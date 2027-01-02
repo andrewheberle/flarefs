@@ -3023,7 +3023,9 @@ func TestSharedLimitConcurrently(t *testing.T) {
 			t.Errorf("Store %d dropped %d chunks as damaged", i, st.Damaged)
 		}
 	}
-	if used == 0 || used > limit {
+	// On Windows, the files that couldn't be removed are counted, and can come to
+	// more than the limit.
+	if used == 0 || !windows && used > limit {
 		t.Errorf("the Stores hold %d bytes, want some, within the limit of %d", used, limit)
 	}
 }
@@ -3124,5 +3126,418 @@ func TestStoreReadOrdersEviction(t *testing.T) {
 	putNumbered(t, s, 2, size)
 	if !s.Has(first) || s.Has(second) {
 		t.Errorf("cached %t and %t; want only the first, read last", s.Has(first), s.Has(second))
+	}
+}
+
+// lockedFiles stands in for what keeps chunks' files from being deleted, such
+// as another program that has them open on Windows.
+type lockedFiles struct {
+	mu     sync.Mutex
+	locked map[string]bool
+	// all is set if no file can be deleted.
+	all bool
+	// failed counts the tries to delete each file that failed.
+	failed map[string]int
+}
+
+// useLockedFiles has every Store delete its chunks' files through the
+// lockedFiles it returns. Call it before opening the Store.
+func useLockedFiles(t *testing.T) *lockedFiles {
+	t.Helper()
+	l := &lockedFiles{locked: map[string]bool{}, failed: map[string]int{}}
+	deleteFile = l.delete
+	t.Cleanup(func() { deleteFile = os.Remove })
+	return l
+}
+
+func (l *lockedFiles) delete(path string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.all || l.locked[path] {
+		l.failed[path]++
+		return &fs.PathError{Op: "remove", Path: path, Err: fs.ErrPermission}
+	}
+	return os.Remove(path)
+}
+
+// lock keeps the chunk's file in s from being deleted, and unlock lets it be.
+func (l *lockedFiles) lock(s *Store, e Extent) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.locked[s.fileOf(e.Hash)] = true
+}
+
+func (l *lockedFiles) unlock(s *Store, e Extent) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.locked, s.fileOf(e.Hash))
+}
+
+// tries returns how many tries to delete a file have failed.
+func (l *lockedFiles) tries() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var n int
+	for _, f := range l.failed {
+		n += f
+	}
+	return n
+}
+
+// fillNumbered puts numbered chunks first to first+n-1, of size bytes each, in
+// s, and returns their extents.
+func fillNumbered(t *testing.T, s *Store, first, n, size int) []Extent {
+	t.Helper()
+	extents := make([]Extent, n)
+	for i := range extents {
+		var b []byte
+		b, extents[i] = numbered(first+i, size)
+		if err := s.Put(extents[i].Hash, b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return extents
+}
+
+// readNumbered reads numbered chunk i, of size bytes, through s, whose
+// Fetcher is f, and checks its bytes.
+func readNumbered(t *testing.T, s *Store, f *fakeFetcher, i, size int) Extent {
+	t.Helper()
+	b, e := numbered(i, size)
+	f.mu.Lock()
+	f.chunks[e.Hash] = b
+	f.mu.Unlock()
+	mustRead(t, s, e, b)
+	return e
+}
+
+// checkCounted checks that s counts want chunks of size bytes, and that its
+// folder holds just those.
+func checkCounted(t *testing.T, s *Store, want, size int) {
+	t.Helper()
+	n, onDisk := filesIn(t, s.dir)
+	if used := s.Stats().Used; n != want || onDisk != used || used != int64(want)*int64(size+sealOverhead) {
+		t.Errorf("counts %d bytes, and holds %d in %d files; want %d files, all counted", used, onDisk, n, want)
+	}
+}
+
+// TestStoreEvictsPastStuckFiles checks that chunks whose files can't be
+// deleted stay counted, and that the cache keeps to its limit by evicting the
+// others instead (#956).
+func TestStoreEvictsPastStuckFiles(t *testing.T) {
+	const size, limit, stuck = 100, 50, 20
+	l := useLockedFiles(t)
+	f := newFakeFetcher()
+	s := openStore(t, t.TempDir(), limit*(size+sealOverhead), f)
+	var logs bytes.Buffer
+	s.log = slog.New(slog.NewTextHandler(&logs, nil))
+	held := fillNumbered(t, s, 0, limit, size)
+	for _, e := range held[:stuck] {
+		l.lock(s, e)
+	}
+	for i := range 100 {
+		readNumbered(t, s, f, 1000+i, size)
+		n, _ := filesIn(t, s.dir)
+		// One eviction gives up after 16, and the next gets past them.
+		if n > limit+1 {
+			t.Fatalf("%d chunks on disk after %d reads, want at most %d", n, i+1, limit+1)
+		}
+		checkCounted(t, s, n, size)
+	}
+	checkCounted(t, s, limit, size)
+	for i, e := range held {
+		if got, want := s.Has(e.Hash), i < stuck; got != want {
+			t.Errorf("chunk %d: cached %t, want %t", i, got, want)
+		}
+	}
+	if got := s.Stats().Evictions; got != 100 {
+		t.Errorf("counted %d evictions, want 100", got)
+	}
+	if n := strings.Count(logs.String(), "level=WARN"); n != stuck {
+		t.Errorf("logged %d warnings, want one for each of the %d stuck files", n, stuck)
+	}
+	// A stuck chunk's file is as good as any other.
+	for i, e := range held[:stuck] {
+		mustRead(t, s, e, firstOf(numbered(i, size)))
+		if n := f.count(e.Hash); n != 0 {
+			t.Errorf("stuck chunk %d was downloaded %d times, want 0", i, n)
+		}
+	}
+}
+
+// TestStoreReadsWhenEveryFileIsStuck checks that reads work, and that the
+// cache counts what it holds, when stuck files leave no room for anything else.
+func TestStoreReadsWhenEveryFileIsStuck(t *testing.T) {
+	const size, limit = 100, 50
+	for _, tt := range []struct {
+		name string
+		// all is set if the new chunks' files are stuck too.
+		all  bool
+		want int
+	}{
+		{"the files it held", false, limit},
+		{"new files too", true, limit + 100},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			l := useLockedFiles(t)
+			f := newFakeFetcher()
+			s := openStore(t, t.TempDir(), limit*(size+sealOverhead), f)
+			for _, e := range fillNumbered(t, s, 0, limit, size) {
+				l.lock(s, e)
+			}
+			l.all = tt.all
+			for i := range 100 {
+				readNumbered(t, s, f, 1000+i, size)
+			}
+			checkCounted(t, s, tt.want, size)
+		})
+	}
+}
+
+// TestStoreDownloadsOnceWithNoRoom checks that small reads of chunks that stuck
+// files leave no room for download each once, as they do when it can't be
+// written to disk.
+func TestStoreDownloadsOnceWithNoRoom(t *testing.T) {
+	const size, limit = 100, 10
+	l := useLockedFiles(t)
+	content := pattern(4 * size)
+	c, chunks := contentOf(content, size, size, size, size)
+	f := newFakeFetcher(chunks...)
+	s := openStore(t, t.TempDir(), limit*(size+sealOverhead), f)
+	for _, e := range fillNumbered(t, s, 1000, limit, size) {
+		l.lock(s, e)
+	}
+	if got := readAll(t, NewFile(s, c)); !bytes.Equal(got, content) {
+		t.Error("read the wrong bytes")
+	}
+	for i, e := range c.Extents {
+		if n := f.count(e.Hash); n != 1 {
+			t.Errorf("chunk %d was downloaded %d times, want 1", i, n)
+		}
+	}
+	s.background.Wait()
+	checkCounted(t, s, limit, size)
+}
+
+// TestStoreConcurrentReadsWithStuckFiles checks that reads that leave each
+// other no room, as stuck files take all but one chunk's worth, still work.
+func TestStoreConcurrentReadsWithStuckFiles(t *testing.T) {
+	const size, limit = 100, 10
+	l := useLockedFiles(t)
+	f := newFakeFetcher()
+	s := openStore(t, t.TempDir(), limit*(size+sealOverhead), f)
+	for _, e := range fillNumbered(t, s, 0, limit-1, size) {
+		l.lock(s, e)
+	}
+	chunks, extents := make([][]byte, 200), make([]Extent, 200)
+	for i := range chunks {
+		chunks[i], extents[i] = numbered(1000+i, size)
+		f.chunks[extents[i].Hash] = chunks[i]
+	}
+	var wg sync.WaitGroup
+	for i, e := range extents {
+		wg.Go(func() {
+			got := make([]byte, size)
+			if _, err := s.ReadAt(t.Context(), e, got, 0); err != nil {
+				t.Errorf("reading chunk %d: %v", i, err)
+			} else if !bytes.Equal(got, chunks[i]) {
+				t.Errorf("read the wrong bytes for chunk %d", i)
+			}
+		})
+	}
+	wg.Wait()
+	checkCounted(t, s, limit, size)
+}
+
+// TestStoreLeavesAStuckFileAlone checks how often eviction tries to delete
+// stuck files: 16 of them at most each time, each again only after a minute.
+// One that can be deleted by then goes in its turn.
+func TestStoreLeavesAStuckFileAlone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const size, limit, stuck = 100, 50, 20
+		l := useLockedFiles(t)
+		f := newFakeFetcher()
+		s := openStore(t, t.TempDir(), limit*(size+sealOverhead), f)
+		var logs bytes.Buffer
+		s.log = slog.New(slog.NewTextHandler(&logs, nil))
+		held := fillNumbered(t, s, 0, limit, size)
+		for _, e := range held[:stuck] {
+			l.lock(s, e)
+		}
+		steps := []struct {
+			name string
+			wait time.Duration
+			// tries is how many tries have failed by then, and chunks how many
+			// are cached.
+			tries, chunks int
+		}{
+			{"the first eviction", 0, 16, limit + 1},
+			{"the next, past those", 0, 20, limit},
+			{"another", 0, 20, limit},
+			{"just before a minute", time.Minute - time.Second, 20, limit},
+			{"at a minute", time.Second, 36, limit + 1},
+			{"the next after that", 0, 40, limit},
+		}
+		for i, step := range steps {
+			time.Sleep(step.wait)
+			readNumbered(t, s, f, 1000+i, size)
+			if got := l.tries(); got != step.tries {
+				t.Errorf("%s: %d tries have failed, want %d", step.name, got, step.tries)
+			}
+			checkCounted(t, s, step.chunks, size)
+		}
+
+		l.unlock(s, held[3])
+		readNumbered(t, s, f, 2000, size)
+		if !s.Has(held[3].Hash) {
+			t.Error("a file that had just failed was tried again within the minute")
+		}
+		time.Sleep(time.Minute)
+		readNumbered(t, s, f, 2001, size)
+		if s.Has(held[3].Hash) {
+			t.Error("a file that can be deleted again wasn't evicted after the minute")
+		}
+		checkCounted(t, s, limit, size)
+		if n := strings.Count(logs.String(), "level=WARN"); n != stuck {
+			t.Errorf("logged %d warnings, want one for each of the %d stuck files", n, stuck)
+		}
+	})
+}
+
+// TestStoreDownloadsAStuckChunkItCannotRead checks that a chunk is downloaded
+// if its file can be neither deleted nor read, and that it stays counted.
+func TestStoreDownloadsAStuckChunkItCannotRead(t *testing.T) {
+	const size, limit = 100, 3
+	for _, restart := range []bool{false, true} {
+		// Whether the download can take the file's place.
+		for _, replaced := range []bool{false, true} {
+			t.Run(fmt.Sprintf("restart=%t/replaced=%t", restart, replaced), func(t *testing.T) {
+				l := useLockedFiles(t)
+				f := newFakeFetcher()
+				dir := t.TempDir()
+				s := openStore(t, dir, limit*(size+sealOverhead), f)
+				held := fillNumbered(t, s, 0, limit, size)
+				if restart {
+					for i, e := range held {
+						setFileTime(t, s, e.Hash, time.Now().Add(time.Duration(i-10)*time.Minute))
+					}
+					// Its chunks aren't checked yet.
+					s = openStore(t, dir, limit*(size+sealOverhead), f)
+				}
+				l.lock(s, held[0])
+				putNumbered(t, s, 100, size)
+
+				path := s.fileOf(held[0].Hash)
+				unreadable := true
+				readFile = func(p string) ([]byte, error) {
+					if p == path && unreadable {
+						return nil, &fs.PathError{Op: "open", Path: p, Err: fs.ErrPermission}
+					}
+					return readSealed(p)
+				}
+				t.Cleanup(func() { readFile = readSealed })
+				d := useFaultyDisk(t)
+				if !replaced {
+					d.fail(fs.ErrPermission)
+				}
+				if _, err := s.Cached(t.Context(), held[0].Hash); !errors.Is(err, ErrNotCached) {
+					t.Errorf("Cached: err = %v, want ErrNotCached", err)
+				}
+				for range 2 {
+					readNumbered(t, s, f, 0, size)
+				}
+				if n := f.count(held[0].Hash); n != 1 {
+					t.Errorf("downloaded %d times, want 1", n)
+				}
+				if b, err := s.Cached(t.Context(), held[0].Hash); !replaced && (err != nil || len(b) != size) {
+					t.Errorf("Cached gives %d bytes, %v; want the %d in memory", len(b), err, size)
+				}
+				if got := s.Stats().Damaged; got != 0 {
+					t.Errorf("counted %d damaged, want 0", got)
+				}
+				checkCounted(t, s, limit, size)
+
+				// Once its file can be read, that's used again.
+				unreadable = false
+				s.mu.Lock()
+				s.forgetOpened(s.keys.Load().name(held[0].Hash))
+				s.mu.Unlock()
+				mustRead(t, s, held[0], firstOf(numbered(0, size)))
+				if n := f.count(held[0].Hash); n != 1 {
+					t.Errorf("downloaded %d times once its file can be read, want 1", n)
+				}
+			})
+		}
+	}
+}
+
+// TestStoreEvictsAFileOnceClosed checks eviction against what really keeps a
+// file from being deleted on Windows: a program that has it open without
+// letting others delete it, as Go's os.Open does.
+func TestStoreEvictsAFileOnceClosed(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("only Windows refuses to delete a file that's open")
+	}
+	synctest.Test(t, func(t *testing.T) {
+		const size, limit = 100, 3
+		f := newFakeFetcher()
+		s := openStore(t, t.TempDir(), limit*(size+sealOverhead), f)
+		held := fillNumbered(t, s, 0, limit, size)
+		open, err := os.Open(s.fileOf(held[0].Hash))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = open.Close() }()
+		readNumbered(t, s, f, 100, size)
+		if !s.Has(held[0].Hash) || s.Has(held[1].Hash) {
+			t.Errorf("cached %t and %t; want the open file's chunk kept, and the next evicted", s.Has(held[0].Hash), s.Has(held[1].Hash))
+		}
+		checkCounted(t, s, limit, size)
+		if err := open.Close(); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Minute)
+		readNumbered(t, s, f, 101, size)
+		if s.Has(held[0].Hash) {
+			t.Error("the chunk wasn't evicted once its file was closed")
+		}
+		checkCounted(t, s, limit, size)
+	})
+}
+
+// TestSharedLimitEvictsPastAnothersStuckFiles checks that one Store's stuck
+// files stay counted in a shared limit, and don't keep another's chunks from
+// being evicted.
+func TestSharedLimitEvictsPastAnothersStuckFiles(t *testing.T) {
+	const size, limit, stuck = 100, 50, 20
+	files := useLockedFiles(t)
+	l := newLimit(t, limit*(size+sealOverhead))
+	a, b := joinLimit(t, l, t.TempDir(), 1), joinLimit(t, l, t.TempDir(), 2)
+	var logs bytes.Buffer
+	a.log = slog.New(slog.NewTextHandler(&logs, nil))
+	for _, e := range fillNumbered(t, a, 0, stuck, size) {
+		files.lock(a, e)
+	}
+	held := fillNumbered(t, b, 100, limit-stuck, size)
+	fillNumbered(t, b, 1000, 100, size)
+	checkCounted(t, a, stuck, size)
+	checkCounted(t, b, limit-stuck, size)
+	for i, e := range held {
+		if b.Has(e.Hash) {
+			t.Errorf("b's chunk %d wasn't evicted", i)
+		}
+	}
+	// Each is tried once, as the minute isn't over, and logged by its own Store.
+	if got := files.tries(); got != stuck {
+		t.Errorf("%d tries to delete a file failed, want %d", got, stuck)
+	}
+	if n := strings.Count(logs.String(), "level=WARN"); n != stuck {
+		t.Errorf("a logged %d warnings, want one for each of its %d stuck files", n, stuck)
+	}
+	if got := a.Stats().Evictions; got != 0 {
+		t.Errorf("a counted %d evictions, want 0", got)
+	}
+	if got := b.Stats().Evictions; got != 100 {
+		t.Errorf("b counted %d evictions, want 100", got)
 	}
 }
