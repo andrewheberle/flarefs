@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andrewheberle/flarefs/client/internal/data"
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/session"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
@@ -90,6 +91,7 @@ type lacking struct {
 	lost                 map[[32]byte][]byte
 	// missing is how the log gives the bytes that are zeros.
 	missing string
+	extents []data.Extent
 	now     time.Time
 	log     *logBuffer
 }
@@ -115,10 +117,8 @@ func newLacking(t *testing.T) *lacking {
 	copy(content, "edit")
 	l.complete = string(content)
 	e := c.Extents[len(c.Extents)-2]
-	l.s.mu.Lock()
-	l.lost = map[[32]byte][]byte{e.Hash: l.s.chunks[e.Hash]}
-	delete(l.s.chunks, e.Hash)
-	l.s.mu.Unlock()
+	l.extents = c.Extents
+	l.lose(len(c.Extents) - 2)
 	// Blocks are read whole, so those the chunk shares with the next are lost.
 	first, end := e.Offset/4096*4096, (e.Offset+int64(e.Length)+4095)/4096*4096
 	clear(content[first:end])
@@ -142,6 +142,15 @@ func (l *lacking) start(change func(*FS)) *FS {
 		l.t.Fatal(err)
 	}
 	return fsys
+}
+
+// lose has the server lose one of the chunks.
+func (l *lacking) lose(i int) {
+	l.s.mu.Lock()
+	defer l.s.mu.Unlock()
+	hash := l.extents[i].Hash
+	l.lost = map[[32]byte][]byte{hash: l.s.chunks[hash]}
+	delete(l.s.chunks, hash)
 }
 
 // restore puts the lost chunk back, as a repair does.
@@ -285,21 +294,30 @@ func TestRecoveryWaitsForAMissingChunk(t *testing.T) {
 		l := newLacking(t)
 		l.start(nil).work.Close()
 		l.restore()
-		l.s.mu.Lock()
-		var other [32]byte
-		for h, b := range l.s.chunks {
-			if strings.HasSuffix(l.complete, string(b)) && len(b) > 0 {
-				other = h
-			}
+		// Far from the first, so what was missing is all there.
+		l.lose(2)
+		for range 2 {
+			l.now = l.now.Add(day)
+			l.start(nil).work.Close()
+			l.want(l.incomplete)
 		}
-		saved := l.s.chunks[other]
-		delete(l.s.chunks, other)
+		l.restore()
+		l.start(nil).work.Close()
+		l.want(l.incomplete, l.complete)
+		wantNothingLeft(t, l.root)
+	})
+	t.Run("can't be looked for after 30 days", func(t *testing.T) {
+		l := newLacking(t)
+		l.start(nil).work.Close()
+		l.restore()
+		l.now = l.now.Add(40 * day)
+		l.s.mu.Lock()
+		l.s.fetchErr = session.ErrDisconnected
 		l.s.mu.Unlock()
-		l.now = l.now.Add(day)
 		l.start(nil).work.Close()
 		l.want(l.incomplete)
 		l.s.mu.Lock()
-		l.s.chunks[other] = saved
+		l.s.fetchErr = nil
 		l.s.mu.Unlock()
 		l.start(nil).work.Close()
 		l.want(l.incomplete, l.complete)
