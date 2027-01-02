@@ -229,6 +229,87 @@ test("a phone can select and change items", async ({ context, page }) => {
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
+/** Checks that nothing in `dialog` is wider than it, and that its buttons can be reached. */
+async function expectDialogFits(dialog: Locator): Promise<void> {
+  // What scrolls by itself is the dialog, and the Move dialog's list of folders.
+  const wider = await dialog.evaluate((d) => [d, ...d.querySelectorAll(".folders")].filter((e) => e.scrollWidth > e.clientWidth).map((e) => e.tagName));
+  expect(wider).toEqual([]);
+  for (const button of await dialog.locator(".choices button").all()) {
+    await button.scrollIntoViewIfNeeded();
+    await expect(button).toBeInViewport({ ratio: 1 });
+  }
+}
+
+test("a long name with no spaces wraps in the Move dialog, on a phone", async ({ context, page }) => {
+  const writer = await start(context, page);
+  const long = "m".repeat(200);
+  await writer.mkdir(["Wraps"]);
+  await writer.mkdir(["Wraps", long]);
+  await writer.mkdir(["Wraps", long, "Inner"]);
+  await writer.writeFile(["Wraps", "a.txt"], "a");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/v/dev/Wraps/");
+  await select(page, "a.txt");
+  await toolbar(page, "Move").click();
+  const dialog = page.getByRole("dialog");
+  const crumbs = dialog.getByRole("navigation", { name: "Move to" });
+  // In the list, then as the folder shown, then as one above it.
+  const offered = dialog.getByRole("list", { name: "Folders here" }).getByRole("button", { name: long });
+  await expect(offered).toBeVisible();
+  await expectDialogFits(dialog);
+  await offered.click();
+  const inner = dialog.getByRole("button", { name: "Inner" });
+  await expect(inner).toBeVisible();
+  await expect(crumbs.locator("[aria-current]")).toHaveText(long);
+  await expectDialogFits(dialog);
+  await inner.click();
+  await expect(dialog.getByText("No folders in here.")).toBeVisible();
+  await expect(crumbs.getByRole("button", { name: long })).toBeVisible();
+  await expectDialogFits(dialog);
+});
+
+test("a long name with no spaces wraps in the messages of a refused change, on a phone", async ({ context, page }) => {
+  const writer = await start(context, page);
+  const long = "m".repeat(200);
+  await writer.mkdir(["Refusals"]);
+  await writer.mkdir(["Refusals", "Target"]);
+  await writer.writeFile(["Refusals", long], "x");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/v/dev/Refusals/");
+  const dialog = page.getByRole("dialog");
+  const alert = dialog.getByRole("alert");
+
+  await toolbar(page, "New folder").click();
+  await dialog.getByLabel("Name").fill(long);
+  await dialog.getByRole("button", { name: "Create" }).click();
+  await expect(alert).toHaveText(`"${long}" already exists here.`);
+  await expectDialogFits(dialog);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+
+  const handle = await writer.hold(["Refusals", long]);
+  await select(page, long);
+  await toolbar(page, "Rename").click();
+  await dialog.getByLabel("Name").fill("short");
+  await dialog.getByRole("button", { name: "Rename" }).click();
+  await expect(alert).toHaveText(`Locked: "${long}" can't be renamed, as it's open elsewhere.`);
+  await expectDialogFits(dialog);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+
+  await toolbar(page, "Move").click();
+  await dialog.getByRole("button", { name: "Target" }).click();
+  await dialog.getByRole("button", { name: "Move here" }).click();
+  await expect(dialog).toContainText(`Locked: "${long}" can't be moved, as it's open elsewhere.`);
+  await expectDialogFits(dialog);
+  await dialog.getByRole("button", { name: "Close" }).click();
+
+  await toolbar(page, "Delete").click();
+  await expectDialogFits(dialog);
+  await dialog.getByRole("button", { name: "Delete" }).click();
+  await expect(dialog).toContainText(`Locked: "${long}" can't be deleted, as it's open elsewhere.`);
+  await expectDialogFits(dialog);
+  await writer.release(handle);
+});
+
 /** Matches the notice in the page or in a dialog that the connection is down. */
 const DOWN = "The connection dropped. Reconnecting…";
 

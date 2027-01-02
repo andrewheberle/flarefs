@@ -80,8 +80,11 @@ h1 {
   margin-left: auto;
 }
 
-/* An email may have nowhere to break, and be wider than the window. */
+/* An email or a name may have nowhere to break, and be wider than the window. */
 .who,
+.volumes a,
+.crumbs,
+dialog,
 main > p {
   overflow-wrap: anywhere;
 }
