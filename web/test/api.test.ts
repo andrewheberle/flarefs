@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { RequestFailed, SignedOut, fetchAccount, parseAccount, parseRenewal, renewSession, signInHref } from "../src/api";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ANSWER_LIMIT_MS, RequestFailed, SignedOut, fetchAccount, parseAccount, parseRenewal, renewSession, signInHref } from "../src/api";
 
 describe("parseAccount", () => {
   it("accepts the Worker's answer", () => {
@@ -112,5 +112,62 @@ describe("parseRenewal", () => {
 
   it("accepts a sign-in that doesn't expire", () => {
     expect(parseRenewal({ expiresMs: null, cachesStale: false })).toEqual({ kind: "renewed", expiresMs: null, cachesStale: false });
+  });
+});
+
+describe("a request that isn't answered", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** Rejects once `signal` aborts, as a browser's fetch does, and never otherwise. */
+  const ended = (signal: AbortSignal | null | undefined): Promise<never> =>
+    new Promise((_, reject) => {
+      signal?.addEventListener("abort", () => {
+        reject(new DOMException("signal is aborted without reason", "AbortError"));
+      });
+    });
+  const silent: typeof fetch = (_, init) => ended(init?.signal);
+  /** An answer whose headers come, and whose body stops partway. */
+  const stalled: typeof fetch = (_, init) =>
+    Promise.resolve(
+      new Response(
+        new ReadableStream({
+          start: async (controller) => {
+            controller.enqueue(new TextEncoder().encode('{"email":'));
+            await ended(init?.signal).catch((err: unknown) => {
+              controller.error(err);
+            });
+          },
+        }),
+      ),
+    );
+
+  it.each([
+    { name: "no headers", fetcher: silent },
+    { name: "half a body", fetcher: stalled },
+  ])("is given up after 30 seconds, with $name", async ({ fetcher }) => {
+    const outcomes: unknown[] = [];
+    void fetchAccount(fetcher).catch((err: unknown) => outcomes.push(err));
+    void renewSession("dev", "s1", fetcher).then((renewal) => outcomes.push(renewal));
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(outcomes).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(outcomes).toHaveLength(2);
+    expect(outcomes).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ fault: { kind: "no-answer" } }),
+        expect.objectContaining({ kind: "unavailable", failure: new RequestFailed({ kind: "no-answer" }) }),
+      ]),
+    );
+  });
+
+  it("leaves nothing to run out once it's answered", async () => {
+    await fetchAccount(() => Promise.resolve(Response.json({ email: "a@example.com", volumes: [] })));
+    expect(vi.getTimerCount()).toBe(0);
+    expect(ANSWER_LIMIT_MS).toBe(30_000);
   });
 });

@@ -15,7 +15,7 @@ import type { Piece } from "../src/chunker";
 import type { ChunkStore } from "../src/chunkstore";
 import type { ConnectedSession } from "../src/connection";
 import { hex } from "../src/hex";
-import { Disconnected, Refused, Replaced, type OpenFile, type Resumable, type VolumeSession } from "../src/session";
+import { Disconnected, Refused, Replaced, TimedOut, type OpenFile, type Resumable, type VolumeSession } from "../src/session";
 
 /** An entry, with the fields a listing uses. */
 export function entry(
@@ -107,12 +107,17 @@ export class FakeSession implements VolumeSession {
   }
 
   /** Drops the connection: calls held, and those made from now on, fail. */
-  drop(): void {
+  drop(why: Error = new Disconnected("the Session's connection ended")): void {
     this.ended = true;
     if (this.held === null) {
       this.hold();
     }
-    this.dropHeld(new Disconnected("the Session's connection ended"));
+    this.dropHeld(why);
+  }
+
+  /** Ends the Session as one whose calls aren't answered in time. */
+  timeOut(): void {
+    this.drop(new TimedOut("the Session's calls weren't answered in time"));
   }
 
   async lookup(path: readonly string[]): Promise<LookupResult> {
@@ -414,11 +419,11 @@ export class FakeConnectedSession extends FakeSession implements ConnectedSessio
     this.drop();
   }
 
-  override drop(): void {
+  override drop(why?: Error): void {
     if (this.ended) {
       return;
     }
-    super.drop();
+    super.drop(why);
     for (const listener of this.closeListeners) {
       listener();
     }

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { Folder, type FolderState } from "../src/folder";
 import { ChangeKind, Code, Kind } from "../src/gen/flarefs/v1/flarefs_pb";
 import { RequestFailed } from "../src/api";
-import { NotRenewed, Refused } from "../src/session";
+import { NotRenewed, Patience, Refused, TimedOut } from "../src/session";
 import { FakeSession, change, entry } from "./fake";
 
 /** Starts a Folder on `path`, recording every state it reports. */
@@ -233,6 +233,67 @@ describe("Folder", () => {
     await started;
     expect(states).toEqual([]);
     expect(session.subscribers).toBe(0);
+  });
+
+  it.each([
+    { name: "looked up", list: false },
+    { name: "listed", list: true },
+  ])("isn't asked for a third time once two Sessions got no answer as it was $name, until asked for afresh", async ({ list }) => {
+    const patience = new Patience();
+    /** Reads the folder on a new Session, which closes without an answer, if it's asked for anything. */
+    const unanswered = async (): Promise<{ readonly states: FolderState[]; readonly calls: readonly string[] }> => {
+      const session = tree();
+      if (!list) {
+        session.hold();
+      } else {
+        session.readDir = (id) => {
+          session.calls.push(`readDir ${id.toString()}`);
+          return new Promise((_, reject) => {
+            session.timeOut();
+            reject(new TimedOut("no answer"));
+          });
+        };
+      }
+      const states: FolderState[] = [];
+      const started = new Folder(session, ["Docs"], (s) => states.push(s), patience).start();
+      if (!list) {
+        session.timeOut();
+      }
+      await started;
+      return { states, calls: session.calls };
+    };
+    const last = list ? "readDir 2" : "lookup Docs";
+    for (let round = 0; round < 2; round++) {
+      for (let ask = 0; ask < 2; ask++) {
+        const { states, calls } = await unanswered();
+        expect(states).toEqual([]);
+        expect(calls.at(-1)).toBe(last);
+      }
+      expect(await unanswered()).toEqual({ states: [{ status: "failed", fault: { kind: "no-answer" } }], calls: [] });
+    }
+  });
+
+  it("is asked for on each Session for as long as connections drop, and after an answer", async () => {
+    const patience = new Patience();
+    const read = async (then: "drop" | "timeOut" | "answer"): Promise<FolderState> => {
+      const session = tree();
+      const release = session.hold();
+      const folder = new Folder(session, ["Docs"], () => undefined, patience);
+      const started = folder.start();
+      if (then === "answer") {
+        release();
+      } else {
+        session[then]();
+      }
+      await started;
+      return folder.current;
+    };
+    for (const then of ["drop", "drop", "drop", "timeOut"] as const) {
+      expect(await read(then)).toEqual({ status: "loading" });
+    }
+    expect(names(await read("answer"))).toEqual(["Inner", "a.txt", "b.txt"]);
+    expect(await read("timeOut")).toEqual({ status: "loading" });
+    expect(names(await read("answer"))).toEqual(["Inner", "a.txt", "b.txt"]);
   });
 
   it("shows why it couldn't be listed when the sign-in can't be renewed but the connection is up", async () => {

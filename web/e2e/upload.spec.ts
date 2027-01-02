@@ -1,8 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { expect, test, type BrowserContext, type Locator, type Page } from "@playwright/test";
-import { Code } from "../src/gen/flarefs/v1/flarefs_pb";
-import { dropAt, droppable, troubleListing } from "./connection";
+import { expect, test, type BrowserContext, type Locator, type Page, type Route } from "@playwright/test";
+import { Code, Want } from "../src/gen/flarefs/v1/flarefs_pb";
+import { dropAt, droppable, troubleListing, unanswered } from "./connection";
 import { Writer, writerKey } from "./writer";
 
 /** The native hostname, where the writer uploads chunks with a service account's key. */
@@ -194,6 +194,59 @@ test("an upload cut off by a dropped connection leaves the file as it was, and t
   await expect(upload(page, "video.bin")).toContainText("Uploaded");
   expect((await download(page, "video.bin")).equals(content)).toBe(true);
 });
+
+test("an upload under way when the page reconnects for want of an answer sends only what's left when tried again", async ({ context, page }) => {
+  const trouble = await unanswered(page, (call) => call.case === "open" && call.value.want === Want.FOLDER);
+  const writer = await start(context, page);
+  await writer.mkdir(["Partway"]);
+  await page.goto("/v/dev/Partway/");
+  const sent: string[] = [];
+  page.on("request", (request) => {
+    if (request.url().includes("/chunks/")) {
+      sent.push(request.url());
+    }
+  });
+  const chunks = await holdChunks(page);
+  const content = randomBytes(3 * 1024 * 1024);
+  const stored = page.waitForResponse(/\/chunks\//);
+  await choose(page, { name: "video.bin", content });
+  const first = (await stored).url();
+  await expect.poll(chunks.held).toBeGreaterThan(0);
+  await page.getByRole("toolbar").getByRole("button", { name: "New folder" }).click();
+  await page.getByRole("dialog").getByLabel("Name").fill("Two");
+  await page.keyboard.press("Enter");
+  await trouble.waitOut(1);
+  await expect(page.getByRole("dialog").getByRole("alert")).toHaveText('"Two" may not have been created, as the connection dropped.');
+  await page.keyboard.press("Escape");
+  const item = upload(page, "video.bin");
+  await expect(item.getByRole("alert")).toHaveText('"video.bin" wasn\'t uploaded, as the connection dropped. Trying again sends only what\'s left.');
+  await chunks.release();
+  sent.length = 0;
+  await item.getByRole("button", { name: "Try again" }).click();
+  await expect(item.getByRole("status")).toHaveText("Uploaded");
+  expect(sent.length).toBeGreaterThan(0);
+  expect(sent).not.toContain(first);
+  expect((await download(page, "video.bin")).equals(content)).toBe(true);
+});
+
+for (const { name, fail, reason } of [
+  { name: "the server refuses", fail: (route: Route) => route.fulfill({ status: 413, body: "secret detail" }), reason: "Error 413" },
+  { name: "the network fails", fail: (route: Route) => route.abort(), reason: "No answer" },
+]) {
+  test(`an upload with a chunk that ${name} says so in plain words`, async ({ context, page }) => {
+    const writer = await start(context, page);
+    await writer.mkdir([`Chunk ${reason}`]);
+    await page.clock.install();
+    await page.goto(`/v/dev/Chunk ${reason}/`);
+    await page.route(/\/chunks\//, fail);
+    await choose(page, { name: "a.bin", content: randomBytes(1024) });
+    await expect(async () => {
+      // Past the wait before the chunk is sent again.
+      await page.clock.fastForward(8_000);
+      await expect(upload(page, "a.bin").getByRole("alert")).toHaveText(`"a.bin" wasn't uploaded. ${reason}, uploading a file.`, { timeout: 200 });
+    }).toPass();
+  });
+}
 
 test("a new file cut off before the Volume hears of it isn't there, not even empty, until it's tried again", async ({ context, page }) => {
   const reconnect = await dropAt(page, "createFile", "before");

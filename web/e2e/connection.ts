@@ -1,6 +1,6 @@
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { expect, type Page } from "@playwright/test";
-import { ClientMessageSchema, Code, ServerMessageSchema } from "../src/gen/flarefs/v1/flarefs_pb";
+import { ClientMessageSchema, Code, ServerMessageSchema, type ClientMessage } from "../src/gen/flarefs/v1/flarefs_pb";
 
 /**
  * Puts the page's Session through the test, and returns what drops its
@@ -192,6 +192,54 @@ export async function slowReplies(page: Page): Promise<{ readonly hold: () => vo
       held = false;
       late.length = 0;
       await close();
+    },
+  };
+}
+
+/** How long the app waits for an answer: its `ANSWER_LIMIT_MS`. */
+const ANSWER_LIMIT_MS = 30_000;
+
+/** Calls that the Volume never answers, as on a network that has gone quiet. */
+export interface Unanswered {
+  /** How many Sessions the page has opened. */
+  readonly connections: () => number;
+  /** How many calls have been left without an answer. */
+  readonly left: () => number;
+  /** Waits until `n` calls in all have been left, then moves the page's clock past the limit. */
+  readonly waitOut: (n: number) => Promise<void>;
+  /** Lets every call through from now on. */
+  readonly answer: () => void;
+}
+
+/**
+ * Puts the page's Session through the test, and keeps the calls that are
+ * `wanted` from the server. The test moves the page's clock, rather than wait.
+ */
+export async function unanswered(page: Page, wanted: (call: ClientMessage["call"]) => boolean): Promise<Unanswered> {
+  let connections = 0;
+  let left = 0;
+  let quiet = true;
+  await page.clock.install();
+  await page.routeWebSocket(/\/session$/, (ws) => {
+    connections++;
+    const server = ws.connectToServer();
+    ws.onMessage((message) => {
+      if (quiet && typeof message !== "string" && wanted(fromBinary(ClientMessageSchema, message).call)) {
+        left++;
+      } else {
+        server.send(message);
+      }
+    });
+  });
+  return {
+    connections: () => connections,
+    left: () => left,
+    waitOut: async (n) => {
+      await expect.poll(() => left).toBe(n);
+      await page.clock.fastForward(ANSWER_LIMIT_MS);
+    },
+    answer: () => {
+      quiet = false;
     },
   };
 }

@@ -1,9 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { Folder } from "../src/folder";
 import { Code, Kind, type Entry } from "../src/gen/flarefs/v1/flarefs_pb";
-import { changeProblem, createProblem, failuresTitle, itemsIn, moveItems, planDelete, runDelete, type Item } from "../src/operations";
-import { Disconnected, NotRenewed, Refused } from "../src/session";
+import { changeProblem, checkProblem, createProblem, failuresTitle, itemsIn, moveItems, planDelete, runDelete, type Item } from "../src/operations";
+import { RequestFailed, SignedOut } from "../src/api";
+import { Disconnected, NotRenewed, Refused, Replaced } from "../src/session";
 import { FakeSession, entry } from "./fake";
+
+/** An error's own text, which no message may hold. */
+const OWN_TEXT = "the error's own text";
 
 const HIDDEN = 0x2;
 const READONLY = 0x1;
@@ -103,7 +107,8 @@ describe("a change the connection drops during", () => {
   });
 
   it("wasn't made if the sign-in couldn't be renewed before it", () => {
-    expect(createProblem("New", new NotRenewed("the server answered 503"))).toBe('"New" can\'t be created: the server answered 503.');
+    const failure = new RequestFailed({ kind: "status", status: 503 });
+    expect(createProblem("New", new NotRenewed(OWN_TEXT, { cause: failure }))).toBe('"New" can\'t be created. Error 503, creating a folder.');
   });
 
   it("is reported for each item left, and none is tried again", async () => {
@@ -267,9 +272,49 @@ describe("what a refusal says", () => {
     { code: Code.EXISTS, want: '"New" already exists here.' },
     { code: Code.PATH_NOT_FOUND, want: "This folder has been moved or deleted." },
     { code: Code.DELETE_PENDING, want: '"New" can\'t be created, as something of that name, or this folder, is being deleted.' },
-    { code: Code.INVALID_NAME, want: '"New" can\'t be created: why.' },
+    { code: Code.ACCESS_DENIED, want: '"New" can\'t be created, as you may not be allowed to change this Volume.' },
+    { code: Code.INVALID_ARGUMENT, want: '"New" can\'t be created. Refused (INVALID_ARGUMENT), creating a folder.' },
   ])("creating a folder: $want", ({ code, want }) => {
-    expect(createProblem("New", new Refused(code, "why"))).toBe(want);
+    expect(createProblem("New", new Refused(code, OWN_TEXT))).toBe(want);
+  });
+
+  it.each([
+    { name: "a:b", why: "a name can't contain control characters or any of < > : \" / \\ | ? *" },
+    { name: "a\tb", why: "a name can't contain control characters or any of < > : \" / \\ | ? *" },
+    { name: "a.", why: "a name can't end with a dot or a space" },
+    { name: "a ", why: "a name can't end with a dot or a space" },
+    { name: "x".repeat(256), why: "a name can't be longer than 255 characters" },
+    { name: "CON", why: '"CON" is a name Windows reserves' },
+    { name: "lpt\u00b9 .tar.gz", why: '"lpt\u00b9" is a name Windows reserves' },
+  ])("a name that isn't allowed: $why", ({ name, why }) => {
+    const refused = new Refused(Code.INVALID_NAME, OWN_TEXT);
+    expect(createProblem(name, refused)).toBe(`"${name}" can't be created, as ${why}.`);
+    expect(changeProblem("renamed", entry(2, 1, "ok"), refused, name)).toBe(`"ok" can't be renamed, as ${why}.`);
+    // One that was there before the rule.
+    expect(changeProblem("deleted", entry(2, 1, name), refused)).toBe(`"${name}" can't be deleted, as ${why}.`);
+  });
+
+  it("gives a name the app finds nothing wrong with the fixed reason", () => {
+    // As a path that's too long is refused, or by a rule newer than the app.
+    expect(createProblem("x".repeat(255), new Refused(Code.INVALID_NAME, OWN_TEXT))).toBe(`"${"x".repeat(255)}" can't be created. Refused (INVALID_NAME), creating a folder.`);
+    expect(changeProblem("renamed", entry(2, 1, "a"), new Refused(Code.INVALID_NAME, OWN_TEXT), "console")).toBe('"a" can\'t be renamed. Refused (INVALID_NAME), renaming an item.');
+  });
+
+  it.each([
+    { err: new Refused(Code.ACCESS_DENIED, OWN_TEXT), want: '"a" can\'t be deleted, as you may not be allowed to change this Volume.' },
+    { err: new Replaced(OWN_TEXT), want: '"a" can\'t be deleted: another file or folder has taken its name since it was listed.' },
+    { err: new SignedOut(OWN_TEXT), want: '"a" can\'t be deleted, as your sign-in has ended.' },
+    { err: new TypeError(OWN_TEXT), want: '"a" can\'t be deleted. Unexpected error, deleting an item.' },
+  ])("deleting: $want", ({ err, want }) => {
+    expect(changeProblem("deleted", entry(2, 1, "a"), err)).toBe(want);
+  });
+
+  it.each([
+    { err: new Disconnected(OWN_TEXT), want: "Couldn't check what's inside. No answer, checking what to delete." },
+    { err: new Refused(Code.ACCESS_DENIED, OWN_TEXT), want: "Couldn't check what's inside. Refused (ACCESS_DENIED), checking what to delete." },
+    { err: new SignedOut(OWN_TEXT), want: "Couldn't check what's inside, as your sign-in has ended." },
+  ])("checking before a delete: $want", ({ err, want }) => {
+    expect(checkProblem(err)).toBe(want);
   });
 
   it.each([
@@ -278,9 +323,8 @@ describe("what a refusal says", () => {
     { code: Code.NOT_FOUND, want: '"a" can\'t be renamed, as it\'s no longer there: someone else has moved, renamed or deleted it.' },
     { code: Code.PATH_NOT_FOUND, want: '"a" can\'t be renamed, as a folder on the way has been moved or deleted.' },
     { code: Code.DELETE_PENDING, want: '"a" can\'t be renamed, as it or its folder is being deleted.' },
-    { code: Code.ACCESS_DENIED, want: '"a" can\'t be renamed: why.' },
-    { code: Code.INVALID_NAME, want: '"a" can\'t be renamed: why.' },
+    { code: Code.ACCESS_DENIED, want: '"a" can\'t be renamed, as you may not be allowed to change this Volume.' },
   ])("renaming a file: $want", ({ code, want }) => {
-    expect(changeProblem("renamed", entry(2, 1, "a"), new Refused(code, "why"), "b")).toBe(want);
+    expect(changeProblem("renamed", entry(2, 1, "a"), new Refused(code, OWN_TEXT), "b")).toBe(want);
   });
 });

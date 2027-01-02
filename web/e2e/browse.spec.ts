@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { expect, request, test, type Locator, type Page, type Route } from "@playwright/test";
 import { announcements } from "./announced";
-import { droppable, slowReplies, stayDown, troubleListing, troubleReading } from "./connection";
+import { droppable, slowReplies, stayDown, troubleListing, troubleReading, unanswered } from "./connection";
 import { expectHeadingFocused, pressOn } from "./keyboard";
 import { Code } from "../src/gen/flarefs/v1/flarefs_pb";
 import { Writer, writerKey } from "./writer";
@@ -923,4 +923,77 @@ test("a folder that couldn't be listed can't be tried again while the connection
   await reconnect();
   await expect(page.locator("tbody tr")).toHaveText(["This folder is empty."]);
   await expectHeadingFocused(page, "Recovers too");
+});
+
+test("a start page that gets no answer says so after 30 seconds, and so does its Try again", async ({ page }) => {
+  await signIn(page);
+  await page.clock.install();
+  let asked = 0;
+  await page.route(/\/api\/volumes$/, () => {
+    asked++;
+  });
+  await page.goto("/");
+  const again = page.getByRole("button", { name: "Try again" });
+  for (const n of [1, 2]) {
+    await expect.poll(() => asked).toBe(n);
+    await expect(page.getByText("Loading…")).toBeVisible();
+    await page.clock.fastForward(30_000);
+    await expect(page.getByRole("alert")).toHaveText("Your Volumes couldn't be loaded. Try again in a minute.");
+    await expect(page.getByText("No answer, loading the Volumes", { exact: true })).toBeVisible();
+    if (n === 2) {
+      await page.unroute(/\/api\/volumes$/);
+    }
+    await again.click();
+  }
+  await expect(page.getByRole("link", { name: "FlareFS dev" })).toBeVisible();
+});
+
+test("a folder that's never answered is asked for on two connections, then offers Try again, and the page stays connected", async ({ context, page }) => {
+  const trouble = await unanswered(page, (call) => call.case === "lookup" && call.value.path.at(-1) === "Silent");
+  await signIn(page);
+  const writerPage = await context.newPage();
+  await writerPage.goto("/");
+  const writer = await Writer.open(writerPage, "dev", NATIVE, await writerKey(NATIVE));
+  await writer.mkdir(["Silent"]);
+  await writer.mkdir(["Silent", "Inner"]);
+  await page.goto("/v/dev/Silent/");
+  await trouble.waitOut(1);
+  await expect(status(page, "Reconnecting…")).toHaveText("The connection dropped. Reconnecting…");
+  await trouble.waitOut(2);
+  await expect(page.locator(".trouble")).toHaveText("This folder couldn't be listed. Try again in a minute.Try againNo answer, listing a folder");
+  const again = page.getByRole("button", { name: "Try again" });
+  await expect(again).toBeEnabled();
+  expect(trouble.connections()).toBe(3);
+
+  // With no call waiting, nothing runs out.
+  await page.clock.fastForward(120_000);
+  await page.waitForTimeout(1_500);
+  expect(trouble.connections()).toBe(3);
+  expect(trouble.left()).toBe(2);
+
+  trouble.answer();
+  await again.click();
+  await expect(page.getByRole("link", { name: "Inner", exact: true })).toBeVisible();
+  expect(trouble.connections()).toBe(3);
+});
+
+test("a Session that isn't opened within 30 seconds, and a sign-in check before a reconnect, are each tried again", async ({ page }) => {
+  const trouble = await unanswered(page, (call) => call.case === "hello");
+  await signIn(page);
+  await page.goto("/v/dev/");
+  await expect.poll(trouble.left).toBe(1);
+  let asked = 0;
+  await page.route(/\/api\/volumes$/, () => {
+    asked++;
+  });
+  await trouble.waitOut(1);
+  await expect(status(page, "Reconnecting…")).toHaveText("This Volume couldn't be opened. Reconnecting…");
+  await expect(page.getByText("No answer, connecting to a Volume", { exact: true })).toBeVisible();
+
+  await expect.poll(() => asked).toBe(1);
+  await page.unroute(/\/api\/volumes$/);
+  trouble.answer();
+  await page.clock.fastForward(30_000);
+  await expect(page.getByRole("toolbar")).toBeVisible();
+  expect(trouble.connections()).toBe(2);
 });

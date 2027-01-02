@@ -1,4 +1,4 @@
-import { SignedOut } from "./api";
+import { RequestFailed, SignedOut, type RequestFault } from "./api";
 import { hex } from "./hex";
 import { chunkPath } from "./routes";
 
@@ -17,20 +17,20 @@ const RETRY_DELAYS_MS = [500, 1_000, 2_000, 4_000, 8_000];
  * the server keeps one copy.
  *
  * Its `put` rejects with {@link SignedOut} if the browser's sign-in has
- * ended.
+ * ended, and with {@link RequestFailed} if the chunk couldn't be sent.
  */
 export function chunkStore(volume: string, fetcher: typeof fetch = (...args) => fetch(...args)): ChunkStore {
   return {
     put: async (hash, bytes, signal) => {
       const path = chunkPath(volume, hex(hash));
       for (let attempt = 0; ; attempt++) {
-        const problem = await tryPut(fetcher, path, bytes, signal);
-        if (problem === null) {
+        const fault = await tryPut(fetcher, path, bytes, signal);
+        if (fault === null) {
           return;
         }
         const delay = RETRY_DELAYS_MS[attempt];
         if (delay === undefined) {
-          throw new Error(problem);
+          throw new RequestFailed(fault);
         }
         await wait(delay, signal);
       }
@@ -39,13 +39,13 @@ export function chunkStore(volume: string, fetcher: typeof fetch = (...args) => 
 }
 
 /** Sends a chunk once. Returns `null` if it was stored, or why not if trying again may help, and throws if it won't. */
-async function tryPut(fetcher: typeof fetch, path: string, bytes: Uint8Array<ArrayBuffer>, signal: AbortSignal): Promise<string | null> {
+async function tryPut(fetcher: typeof fetch, path: string, bytes: Uint8Array<ArrayBuffer>, signal: AbortSignal): Promise<RequestFault | null> {
   let response: Response;
   try {
     response = await fetcher(path, { method: "PUT", body: bytes, signal });
-  } catch (err) {
+  } catch {
     signal.throwIfAborted();
-    return err instanceof Error ? err.message : String(err);
+    return { kind: "no-answer" };
   }
   if (response.ok) {
     return null;
@@ -53,11 +53,11 @@ async function tryPut(fetcher: typeof fetch, path: string, bytes: Uint8Array<Arr
   if (response.status === 401) {
     throw new SignedOut("the sign-in has ended");
   }
-  const problem = `the server answered ${String(response.status)}`;
+  const fault: RequestFault = { kind: "status", status: response.status };
   if (response.status >= 500 || response.status === 429) {
-    return problem;
+    return fault;
   }
-  throw new Error(problem);
+  throw new RequestFailed(fault);
 }
 
 /** Waits `ms` milliseconds, or rejects with `signal`'s reason once it aborts. */

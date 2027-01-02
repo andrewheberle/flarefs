@@ -3,8 +3,9 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { CHUNK_MAX } from "../src/chunker";
 import { Code, EntrySchema, Kind, type Entry } from "../src/gen/flarefs/v1/flarefs_pb";
-import { Disconnected, Refused } from "../src/session";
-import { Content, MAX_CHUNKS, TooLarge, Unconfirmed, copyName, settle, upload, uploadProblem, type Asked, type Sent, type UploadAs, type UploadOutcome, type UploadProgress } from "../src/upload";
+import { RequestFailed } from "../src/api";
+import { Disconnected, NotRenewed, Refused } from "../src/session";
+import { Content, MAX_CHUNKS, TooLarge, TooManyCopies, Unconfirmed, copyName, settle, upload, uploadProblem, type Asked, type Sent, type UploadAs, type UploadOutcome, type UploadProgress } from "../src/upload";
 import { FakeSession, entry } from "./fake";
 
 const READONLY = 0x1;
@@ -437,7 +438,13 @@ describe("copyName", () => {
 describe("uploadProblem", () => {
   it.each([
     { err: new Refused(Code.NO_SPACE, ""), want: '"a" wasn\'t uploaded, as the Volume is full.' },
-    { err: new Refused(Code.INVALID_NAME, "a name can't end with a dot"), want: '"a" wasn\'t uploaded: a name can\'t end with a dot.' },
+    { err: new Refused(Code.INVALID_NAME, "own text"), want: '"a" wasn\'t uploaded. Refused (INVALID_NAME), uploading a file.' },
+    { err: new RequestFailed({ kind: "no-answer" }), want: '"a" wasn\'t uploaded. No answer, uploading a file.' },
+    { err: new RequestFailed({ kind: "status", status: 413 }), want: '"a" wasn\'t uploaded. Error 413, uploading a file.' },
+    { err: new TypeError("own text"), want: '"a" wasn\'t uploaded. Unexpected error, uploading a file.' },
+    { err: new Refused(Code.ACCESS_DENIED, "own text"), want: '"a" wasn\'t uploaded, as you may not be allowed to change this Volume.' },
+    { err: new NotRenewed("own text", { cause: new RequestFailed({ kind: "no-answer" }) }), want: '"a" wasn\'t uploaded. No answer, uploading a file.' },
+    { err: new TooManyCopies(), want: '"a" wasn\'t uploaded: too many copies of it are here already.' },
     { err: new Disconnected("gone"), want: '"a" wasn\'t uploaded, as the connection dropped. Trying again sends only what\'s left.' },
     {
       err: new Unconfirmed({ path: ["a"], pieces: [], replacing: null }),
@@ -449,5 +456,14 @@ describe("uploadProblem", () => {
     },
   ])("says $want", ({ err, want }) => {
     expect(uploadProblem("a", err)).toBe(want);
+  });
+
+  it.each([
+    { name: "a:b", want: '"a:b" wasn\'t uploaded, as a name can\'t contain control characters or any of < > : " / \\ | ? *.' },
+    { name: "a.", want: '"a." wasn\'t uploaded, as a name can\'t end with a dot or a space.' },
+    { name: "x".repeat(256), want: `"${"x".repeat(256)}" wasn't uploaded, as a name can't be longer than 255 characters.` },
+    { name: "nul.txt", want: '"nul.txt" wasn\'t uploaded, as "nul" is a name Windows reserves.' },
+  ])("says why a name isn't allowed: $want", ({ name, want }) => {
+    expect(uploadProblem(name, new Refused(Code.INVALID_NAME, "own text"))).toBe(want);
   });
 });

@@ -1,6 +1,6 @@
 import { expect, test, type BrowserContext, type Locator, type Page } from "@playwright/test";
 import { announcements } from "./announced";
-import { dropAt, droppable, slowReplies, stayDown, troubleReading } from "./connection";
+import { dropAt, droppable, slowReplies, stayDown, troubleReading, unanswered } from "./connection";
 import { expectHeadingFocused, pressOn, tabTo } from "./keyboard";
 import { Writer, writerKey } from "./writer";
 
@@ -40,7 +40,7 @@ test("creates, renames, moves and deletes", async ({ context, page }) => {
   await expect(dialog.getByRole("alert")).toHaveText('"DRAFT.txt" already exists here.');
   await dialog.getByLabel("Name").fill("a:b");
   await dialog.getByRole("button", { name: "Create" }).click();
-  await expect(dialog.getByRole("alert")).toContainText("a name can't contain");
+  await expect(dialog.getByRole("alert")).toHaveText('"a:b" can\'t be created, as a name can\'t contain control characters or any of < > : " / \\ | ? *.');
   await dialog.getByLabel("Name").fill("Done");
   await page.keyboard.press("Enter");
   await expect(dialog).toHaveCount(0);
@@ -493,6 +493,69 @@ test("a deletion cut off as it checks what's inside checks again, and one cut of
   await expect(dialog.getByRole("alert")).toBeVisible();
   // The Volume had only been asked to open the folder inside.
   expect((await writer.list(["Going", "Full"])).map((e) => e.name)).toEqual(["Inside"]);
+});
+
+test("a rename that gets no answer for 30 seconds may not have been made, and can be tried again", async ({ context, page }) => {
+  const trouble = await unanswered(page, (call) => call.case === "rename");
+  const writer = await start(context, page);
+  await writer.mkdir(["Hushed"]);
+  await writer.writeFile(["Hushed", "a.txt"], "a");
+  await page.goto("/v/dev/Hushed/");
+  await select(page, "a.txt");
+  await toolbar(page, "Rename").click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Name").fill("b.txt");
+  const rename = dialog.getByRole("button", { name: "Rename" });
+  await rename.click();
+  await trouble.waitOut(1);
+  await expect(dialog.getByRole("alert")).toHaveText('"a.txt" may not have been renamed, as the connection dropped.');
+  trouble.answer();
+  await expect(rename).toBeEnabled();
+  await rename.click();
+  await expect(dialog).toHaveCount(0);
+  await expect(link(page, "b.txt")).toBeVisible();
+  expect((await writer.list(["Hushed"])).map((e) => e.name)).toEqual(["b.txt"]);
+});
+
+test("a delete's check that's never answered is made on two connections, then says it couldn't check", async ({ context, page }) => {
+  let full = 0n;
+  const trouble = await unanswered(page, (call) => call.case === "readDir" && call.value.folder === full);
+  const writer = await start(context, page);
+  await writer.mkdir(["Unchecked"]);
+  await writer.mkdir(["Unchecked", "Full"]);
+  full = (await writer.list(["Unchecked"]))[0]?.id ?? 0n;
+  await page.goto("/v/dev/Unchecked/");
+  await select(page, "Full");
+  await toolbar(page, "Delete").click();
+  const dialog = page.getByRole("dialog");
+  await trouble.waitOut(1);
+  await expect(dialog).toContainText("Checking what's inside…");
+  await trouble.waitOut(2);
+  await expect(dialog.getByRole("alert")).toHaveText("Couldn't check what's inside. No answer, checking what to delete.");
+  await expect(page.getByText(DOWN)).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "Delete" })).toBeDisabled();
+  await page.clock.fastForward(120_000);
+  await page.waitForTimeout(1_500);
+  expect(trouble.connections()).toBe(3);
+  expect(trouble.left()).toBe(2);
+});
+
+test("a folder to move to that's never answered is asked for on two connections, then the dialog says so", async ({ context, page }) => {
+  const trouble = await unanswered(page, (call) => call.case === "lookup" && call.value.path.at(-1) === "Mute");
+  const writer = await start(context, page);
+  await writer.mkdir(["Unmoved"]);
+  await writer.mkdir(["Unmoved", "Mute"]);
+  await writer.writeFile(["Unmoved", "a.txt"], "a");
+  await page.goto("/v/dev/Unmoved/");
+  await select(page, "a.txt");
+  await toolbar(page, "Move").click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Mute" }).click();
+  await trouble.waitOut(1);
+  await trouble.waitOut(2);
+  await expect(dialog).toContainText("This folder couldn't be listed. No answer, listing a folder.");
+  await expect(page.getByText(DOWN)).toHaveCount(0);
+  expect(trouble.connections()).toBe(3);
 });
 
 test("Move here waits for the folder to move to to be read again once the connection is back", async ({ context, page }) => {

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { SignedOut } from "../src/api";
+import { RequestFailed, SignedOut } from "../src/api";
 import { chunkStore } from "../src/chunkstore";
 
 const HASH = new Uint8Array(32).fill(0xab);
@@ -42,20 +42,23 @@ describe("chunkStore", () => {
     expect(requests).toHaveLength(4);
   });
 
-  it("gives up in the end", async () => {
-    const { fetcher, requests } = answering(...Array<number>(20).fill(503));
-    const put = expect(chunkStore("dev", fetcher).put(HASH, BYTES, never)).rejects.toThrow("the server answered 503");
+  it.each([
+    { name: "the server fails it", answer: 503, fault: { kind: "status", status: 503 } },
+    { name: "the network fails it", answer: "offline", fault: { kind: "no-answer" } },
+  ] as const)("gives up in the end if $name", async ({ answer, fault }) => {
+    const { fetcher, requests } = answering(...Array<typeof answer>(20).fill(answer));
+    const put = expect(chunkStore("dev", fetcher).put(HASH, BYTES, never)).rejects.toEqual(new RequestFailed(fault));
     await vi.runAllTimersAsync();
     await put;
     expect(requests).toHaveLength(6);
   });
 
   it.each([
-    { status: 400, name: "a refusal", want: "the server answered 400" },
+    { status: 400, name: "a refusal", want: new RequestFailed({ kind: "status", status: 400 }) },
     { status: 401, name: "the end of the sign-in", want: new SignedOut("the sign-in has ended") },
   ])("doesn't try again after $name", async ({ status, want }) => {
     const { fetcher, requests } = answering(status);
-    await expect(chunkStore("dev", fetcher).put(HASH, BYTES, never)).rejects.toThrow(want);
+    await expect(chunkStore("dev", fetcher).put(HASH, BYTES, never)).rejects.toEqual(want);
     expect(requests).toHaveLength(1);
   });
 

@@ -5,8 +5,8 @@ import { useFocusLost } from "./focus";
 import { Folder, type FolderState } from "./folder";
 import { Kind, type Entry } from "./gen/flarefs/v1/flarefs_pb";
 import { isHidden } from "./hidden";
-import { changeProblem, createProblem, failuresTitle, moveItems, planDelete, runDelete, unanswered, type DeletePlan, type Failure, type Item } from "./operations";
-import type { VolumeSession } from "./session";
+import { changeProblem, checkProblem, createProblem, failuresTitle, moveItems, planDelete, runDelete, unanswered, type DeletePlan, type Failure, type Item } from "./operations";
+import { Patience, type VolumeSession } from "./session";
 import { sortEntries } from "./sort";
 import { CONNECTED, useBack } from "./status";
 
@@ -313,13 +313,20 @@ export function MoveDialog({
   const [busy, setBusy] = useState(false);
   const [failures, setFailures] = useState<readonly Failure[] | null>(null);
   const closed = useClosedSignal();
+  // Afresh for each folder stepped into.
+  const patience = useMemo(() => new Patience(), [to]);
   useEffect(() => {
     if (session === null) {
       return;
     }
-    const folder = new Folder(session, to, (state) => {
-      setListing({ state, readOn: session });
-    });
+    const folder = new Folder(
+      session,
+      to,
+      (state) => {
+        setListing({ state, readOn: session });
+      },
+      patience,
+    );
     void folder.start();
     return () => {
       folder.stop();
@@ -443,7 +450,7 @@ function pickerNote(state: FolderState): string {
 /** How far a deletion has got. */
 type DeleteStep =
   | { readonly step: "checking" }
-  | { readonly step: "uncheckable"; readonly error: string }
+  | { readonly step: "uncheckable"; readonly problem: string }
   | { readonly step: "asking"; readonly plan: DeletePlan }
   | { readonly step: "deleting"; readonly plan: DeletePlan; readonly done: number }
   | { readonly step: "failed"; readonly failures: readonly Failure[] };
@@ -466,6 +473,7 @@ export function DeleteDialog({
   const [state, setState] = useState<DeleteStep>({ step: "checking" });
   const closed = useClosedSignal();
   const planned = state.step !== "checking";
+  const patience = useMemo(() => new Patience(), []);
   useEffect(() => {
     if (session === null || planned) {
       return;
@@ -475,11 +483,12 @@ export function DeleteDialog({
         setState({ step: "asking", plan });
       },
       (err: unknown) => {
-        // The next Session checks again.
-        if (session.ended) {
+        patience.note(session, err);
+        // The next Session checks again, unless two have got no answer.
+        if (session.ended && !patience.spent) {
           return;
         }
-        setState({ step: "uncheckable", error: err instanceof Error ? err.message : String(err) });
+        setState({ step: "uncheckable", problem: checkProblem(err) });
       },
     );
     // Once it has a plan, it keeps it: the dialog is opened afresh for each
@@ -531,7 +540,7 @@ function DeleteDetails({ state }: { readonly state: Exclude<DeleteStep, { step: 
     case "checking":
       return <p role="status">Checking what's inside…</p>;
     case "uncheckable":
-      return <p role="alert">Couldn't check what's inside: {state.error}</p>;
+      return <p role="alert">{state.problem}</p>;
     case "asking":
       return (
         <>
