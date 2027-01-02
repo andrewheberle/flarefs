@@ -361,8 +361,9 @@ func TestDeltaIsTraced(t *testing.T) {
 }
 
 // fillExtents fills the extents cache past its limit with the lists of
-// other files, which drops every list nothing has open. They take at least
-// 48 bytes an extent, and it stores twice the limit's worth, to be sure.
+// other files, which drops the list of every file that isn't in use (inUse).
+// They take at least 48 bytes an extent, and it stores twice the limit's
+// worth, to be sure.
 func fillExtents(fsys *FS) {
 	const perList = 100_000
 	extents := make([]data.Extent, perList)
@@ -473,6 +474,80 @@ func TestOpenFilesListsStayUntilClosed(t *testing.T) {
 				t.Error("the closed file's list stayed with the cache full")
 			}
 		})
+	}
+}
+
+// TestUnsavedFilesListStaysUntilSaved checks that the list of a file with
+// unsaved changes stays with nothing open, so that the next open asks only
+// for what changed, and goes once the changes are saved, the file is closed
+// and room is needed (#954).
+func TestUnsavedFilesListStaysUntilSaved(t *testing.T) {
+	const size = 1 << 20
+	s := newServer()
+	fsys := newWriteFS(t, s, t.TempDir())
+	id := saveNew(t, fsys, "report.docx", randomBytes(1, size))
+	_, gen := s.content(id)
+
+	left := losing(fsys, s, lose{"commit", false, errPastReconnect})
+	h, err := fsys.OpenWrite(t.Context(), id, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, h, "a small change", size/2)
+	if err := h.Flush(t.Context()); err == nil {
+		t.Fatal("the save succeeded, though its Commit never reached the server")
+	}
+	if l := left(); len(l) != 0 {
+		t.Fatalf("not lost: %v", l)
+	}
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Only the unsaved changes can keep the list now.
+	fsys.hmu.Lock()
+	handles, reading, commits := len(fsys.handles[id]), fsys.reading[id], fsys.commits[id]
+	fsys.hmu.Unlock()
+	if handles != 0 || reading != 0 || commits != 0 {
+		t.Fatalf("%d handles, %d opens and %d Commits under way after the close, want none", handles, reading, commits)
+	}
+	if !fsys.work.Unsaved(id) {
+		t.Fatal("the closed file has no unsaved changes, though its save failed")
+	}
+
+	fillExtents(fsys)
+	if _, ok := fsys.extents.Peek(id); !ok {
+		t.Error("the list of the file with unsaved changes went")
+	}
+
+	asked := countOf(s.callKinds(), "get_extents")
+	h, err = fsys.OpenWrite(t.Context(), id, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o := s.lastOpen(); o.ExtentsSince == nil || o.GetExtentsSince() != gen {
+		t.Errorf("the open asked for the extents since %d (set: %v), want those since Generation %d", o.GetExtentsSince(), o.ExtentsSince != nil, gen)
+	}
+	if got := countOf(s.callKinds(), "get_extents") - asked; got != 0 {
+		t.Errorf("the open made %d GetExtents, want none", got)
+	}
+	if err := h.Flush(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	want := randomBytes(1, size)
+	copy(want[size/2:], "a small change")
+	if got, _ := s.content(id); got != string(want) {
+		t.Error("the server's content differs")
+	}
+
+	if _, ok := fsys.extents.Peek(id); !ok {
+		t.Error("the list saved isn't cached")
+	}
+	fillExtents(fsys)
+	if _, ok := fsys.extents.Peek(id); ok {
+		t.Error("the saved and closed file's list stayed with the cache full")
 	}
 }
 
