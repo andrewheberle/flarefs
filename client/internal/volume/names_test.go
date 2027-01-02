@@ -73,7 +73,7 @@ func TestErrorsQuoteNamesOnlyWithNames(t *testing.T) {
 		{name: "saving a Conflicted copy", secret: "Q3 report", ext: ".docx", fail: "create_file",
 			do: func(ctx context.Context, f *FS, _ vfs.Handle) error {
 				_, err := f.saveBeside(ctx, work.State{ID: 3, Path: []string{"Docs", "Q3 report.docx"}}, false,
-					strings.NewReader(""), 0, nil, nil, func(*work.Beside) error { return nil })
+					body{content: strings.NewReader("")}, nil, func(*work.Beside) error { return nil })
 				return err
 			}},
 	}

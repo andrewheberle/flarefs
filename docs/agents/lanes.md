@@ -81,10 +81,11 @@ The board shows what waits on the user, each lane's progress, the review queue a
 
 The Lanes board workflow (`.github/workflows/lanes-board.yml`) runs `lanes.py board --public` and pushes the result, as `board.json`, to the branch `lanes-board`. That branch holds one commit, replaced each time. A static page, `.claude/skills/lanes/public-board/`, reads the file straight from GitHub in the browser, so an update needs no build of the site.
 
-- **When it runs:** when an issue is opened, closed, reopened or labelled, on a comment by the owner or CodeRabbit, when a CI workflow finishes, on a pull request's labels, closing or readiness (through the Lanes PR events workflow, which has no permissions), every 15 minutes, and by hand. Updates are about 5 minutes apart, and GitHub's file server caches for 5 minutes, so a change shows within about 10, or 25 if only the timer catches it.
+- **When it runs:** when an issue is opened, closed, reopened or labelled, on a comment by the owner or CodeRabbit, when a CI workflow finishes, on a pull request's labels, closing or readiness (through the Lanes PR events workflow, which has no permissions), on a timer, and by hand. Updates are about 5 minutes apart, and GitHub's file server caches for 5 minutes, so a change that starts one shows within about 10.
+- **The timer can be hours late.** It's set for every 15 minutes, but GitHub drops most of its runs. Some changes start no update, so without the timer they show only when something else starts one: a "blocked by" or parent link added or removed, an edit to an issue's title or description, a comment deleted, an issue claimed before its PR is open, a review thread resolved, and a check from outside GitHub Actions, such as Socket's. In a quiet spell, running the workflow by hand updates the board at once: **Actions**, **Lanes board**, **Run workflow**.
 - **What it costs GitHub:** a run uses about 34 of the 1,000 GraphQL points an hour that `GITHUB_TOKEN` has for the whole repo, and 2 REST requests, plus one for each PR ready to merge.
 - **What's public:** the whole picture, but an outside PR is only its number, in the file as on the page. It holds no PC's name, path or setting, as it's the same whoever writes it. The page asks search engines not to index it.
-- **When it's old:** after 45 minutes it says the workflow hasn't updated it. Look at the workflow's runs: a failed one leaves the last data in place.
+- **When it's old:** after 45 minutes the page says when the data is from, and that nothing on GitHub has started an update since. That's usually a quiet spell. It's a failure if the workflow's latest run failed, which leaves the last data in place. Pass over runs that were skipped or for a pull request, which update nothing, and cancelled ones, which GitHub drops when a newer run joins the queue.
 
 The maintainer sets it up once, after it reaches `main`:
 
@@ -177,10 +178,27 @@ A merged change to the skill reaches a PC when the user pulls `main` there, and 
 After the pull, a running loop needs no restart:
 
 - `lanes.py` runs from disk each time, so it's new at once.
+- A `lanes.py wait` that's already running keeps the old script until the next round replaces it.
 - `BUILDER.md` and `TRIAGE.md` are read by each agent as it starts. An agent already running keeps the copy it read.
 - `SKILL.md` is read when `/lanes` starts, and the loop goes on following that copy. It passes the copy's version to `lanes.py plan` each round, and when the file has another version, the plan tells the loop to read it again and to tell the user. A loop that started before the skill had versions passes none, and counts as old.
 
 The version is a short hash of the rest of `SKILL.md`, and is in its plan command. After any change to the file, run the script's tests: they fail until the version is new, and give the one to write. Two branches that change the file conflict on that line, so take either side and run the tests again.
+
+## Waking the loop
+
+A round runs when one of the PC's agents finishes, when `lanes.py wait` ends, and on a timer. The loop starts `wait` in the background after each round, and stops it when the next one starts. It works out the plan every 5 minutes, as `lanes.py plan` does, and ends when:
+
+- the plan has a new action for this PC,
+- one of this PC's own PRs has merged, or has started to wait on you, or
+- it hasn't been able to read GitHub for 15 minutes.
+
+Everything else waits for the timer, which is an hour while `wait` runs, or less when a review slot opens or the quota resets sooner. That's a Renovate PR that's ready to merge, for example, or a PC whose skill is out of date. The board shows most of it meanwhile.
+
+- **What counts as new** is what the last round's plan didn't have, so a change made during the round isn't missed. `plan --save FILE` writes what `wait` needs for that: action names, numbers and stages. What the PC's own agents have doesn't count, as an agent wakes the loop itself.
+- **The quota:** it doesn't read the account's usage. Work that the last round held back stays held until the reset time which that round's plan gave.
+- **What it prints** is fixed words, action names and numbers, and never a title, a name or an error's text. It doesn't read the private repo. The round that follows reads the plan, with the checks in **Who is trusted**.
+- **What it uses of GitHub's limit:** a read cost 37 GraphQL points on 2027-01-02, so about 444 an hour for each PC. The limit is 5,000 an hour for the account, which every PC and agent signed in to it shares. Two PCs use about 18% of it. A read also makes a few REST requests.
+- **It ends with the session,** and so does the timer, so neither can wake a loop that has stopped. It also ends by itself after about 110 minutes, as Claude Code stops a background command after 2 hours at most, and the next round starts it again.
 
 ## The account's quota
 

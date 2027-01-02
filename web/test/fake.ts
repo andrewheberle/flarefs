@@ -13,8 +13,9 @@ import {
 } from "../src/gen/flarefs/v1/flarefs_pb";
 import type { Piece } from "../src/chunker";
 import type { ChunkStore } from "../src/chunkstore";
+import type { ConnectedSession } from "../src/connection";
 import { hex } from "../src/hex";
-import { Disconnected, Refused, Replaced, type OpenFile, type VolumeSession } from "../src/session";
+import { Disconnected, Refused, Replaced, type OpenFile, type Resumable, type VolumeSession } from "../src/session";
 
 /** An entry, with the fields a listing uses. */
 export function entry(
@@ -358,6 +359,82 @@ export class FakeSession implements VolumeSession {
   push(...changes: Change[]): void {
     for (const listener of this.listeners) {
       listener(changes);
+    }
+  }
+}
+
+/** What the next **Session** needs to take over the one with ID `session`. */
+export function resumable(session: string): Resumable {
+  return { session, secret: new Uint8Array([1]), incarnation: new Uint8Array([2]) };
+}
+
+/**
+ * A {@link FakeSession} with a connection that the test drops, and a sign-in
+ * that the test ends. Its sign-in needs renewing only if the test says when.
+ */
+export class FakeConnectedSession extends FakeSession implements ConnectedSession {
+  resumable: Resumable | null = null;
+  /** Whether the app closed it, rather than its connection dropping. */
+  closedByApp = false;
+  /** When its sign-in is due to be renewed, or `null` for never. Renewing it clears it. */
+  renewAt: number | null = null;
+  renewals = 0;
+  private readonly closeListeners = new Set<() => void>();
+  private readonly signedOutListeners = new Set<() => void>();
+  private readonly staleListeners = new Set<() => void>();
+
+  renewalDueIn(): number | null {
+    return this.renewAt === null ? null : this.renewAt - Date.now();
+  }
+
+  renew(): Promise<void> {
+    this.renewals++;
+    this.renewAt = null;
+    return Promise.resolve();
+  }
+
+  onClose(listener: () => void): void {
+    if (this.ended) {
+      listener();
+      return;
+    }
+    this.closeListeners.add(listener);
+  }
+
+  onSignedOut(listener: () => void): void {
+    this.signedOutListeners.add(listener);
+  }
+
+  onCachesStale(listener: () => void): void {
+    this.staleListeners.add(listener);
+  }
+
+  close(): void {
+    this.closedByApp ||= !this.ended;
+    this.drop();
+  }
+
+  override drop(): void {
+    if (this.ended) {
+      return;
+    }
+    super.drop();
+    for (const listener of this.closeListeners) {
+      listener();
+    }
+  }
+
+  /** Says that a renewal found the sign-in ended. */
+  signOut(): void {
+    for (const listener of this.signedOutListeners) {
+      listener();
+    }
+  }
+
+  /** Says that a renewal found changes were missed. */
+  missChanges(): void {
+    for (const listener of this.staleListeners) {
+      listener();
     }
   }
 }

@@ -16,7 +16,9 @@ import (
 // mounts runs a scenario on running mounts, one per Session, in the
 // scenario's folder inside the working folder.
 type mounts struct {
-	cfg     *config
+	cfg *config
+	// own are the mounts, if flarefs-bench started them.
+	own     *ownMounts
 	metrics *metricsReader
 	sc      *scenario.Scenario
 	stderr  io.Writer
@@ -61,19 +63,26 @@ func (m *mounts) Counts(ctx context.Context, session string) (scenario.Counts, s
 	return m.metrics.scrape(ctx, session)
 }
 
-// Restart runs the restart command, then waits until each Session's mount
-// shows the scenario's folder and serves metrics again. Looking the folder
-// up also caches the listings above it before the run is counted, as the
-// integration harness does after a remount, so a desktop's file services
-// looking in the root of the new mount don't change the counts.
+// Restart restarts flarefs-bench's own mounts, or runs the restart command,
+// then waits until each Session's mount shows the scenario's folder and
+// serves metrics again. Looking the folder up also caches the listings above
+// it before the run is counted, as the integration harness does after a
+// remount, so a desktop's file services looking in the root of the new mount
+// don't change the counts.
 func (m *mounts) Restart(ctx context.Context, keep bool) error {
-	if keep {
+	switch {
+	case m.own != nil:
+		if err := m.own.restart(ctx, keep); err != nil {
+			return err
+		}
+	case keep:
 		return errors.New("a restart that keeps the cache needs a restart command that does, which -restart isn't")
-	}
-	cmd := shellCommand(ctx, m.cfg.restart)
-	cmd.Stdout, cmd.Stderr = m.stderr, m.stderr
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("running the restart command: %w", err)
+	default:
+		cmd := shellCommand(ctx, m.cfg.restart)
+		cmd.Stdout, cmd.Stderr = m.stderr, m.stderr
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("running the restart command: %w", err)
+		}
 	}
 	deadline := time.Now().Add(restartWithin)
 	for _, s := range m.sc.Sessions {

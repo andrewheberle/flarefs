@@ -8,8 +8,10 @@ name: Lanes board
 # Everything on the board comes from GitHub, so it runs on what changes it:
 # issues, comments by the owner or CodeRabbit, the CI workflows finishing,
 # and pull requests through lanes-pr-events.yml, which needs no write
-# access. A timer catches the rest, such as a blocking link added. GitHub
-# turns the timer off after 60 days without activity in the repo.
+# access. A timer catches the rest, such as a blocking link added. It's set
+# for every 15 minutes, but GitHub drops most of its runs, so it can be hours
+# late. Running this by hand updates the board at once. GitHub turns the
+# timer off after 60 days without activity in the repo.
 #
 # The update job, which can push, never checks out or runs a pull
 # request's code: it reads with the scripts on main. No text from an event

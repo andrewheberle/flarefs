@@ -2,6 +2,7 @@
 """Plan parallel work on this repo from what GitHub says.
 
   lanes.py plan               what to start, review and merge next
+  lanes.py wait FILE          end when there's something new since the plan that plan --save FILE wrote
   lanes.py brief ISSUE        an issue as an agent may read it: trusted authors only
   lanes.py config [...]       show or change what this PC does
   lanes.py board              write the board's data to a file, and print its path
@@ -14,14 +15,14 @@
   lanes.py add-note TITLE FILE      open a note there, and print only its number
   lanes.py comment-note NUMBER FILE add to a note there
 
-plan, brief, config, board and notes only read GitHub. The others write to it, only when this PC
+plan, wait, brief, config, board and notes only read GitHub. The others write to it, only when this PC
 isn't on a dry run, and claim and request-review only if the plan agrees. plan and claim also read
 this PC's account's usage, with claude -p "/usage", and start nothing new past the limits in config.
 
 config --private names the private repo, for findings and notes that can't be public. No command
 prints the name it saved, and the board has nothing from it.
 """
-import argparse, contextlib, datetime as dt, json, os, pathlib, re, subprocess, sys
+import argparse, contextlib, datetime as dt, json, os, pathlib, re, signal, subprocess, sys, time
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "coderabbit-loop" / "scripts"))
@@ -45,6 +46,9 @@ WHY_HELD = "a release is taking only fixes"
 # Stages of a PR that keep a builder busy. In the others it waits for CI, CodeRabbit or the user.
 ACTIVE = {"building", "fix", "loop", "update"}
 
+# What a PC does about its own PR at each stage that needs something.
+VERBS = {"loop": "review-loop", "fix": "fix-checks", "update": "take-in-main", "building": "build"}
+
 # Stages of a PR whose build and checks are finished. A feature waits there for a release that takes only fixes.
 FINISHED = {"queue", "unqueued", "stacked", "update", "merge"}
 
@@ -53,6 +57,12 @@ FINISHED = {"queue", "unqueued", "stacked", "update", "merge"}
 LIMITS = {"session": ("5-hour", "max_session"), "weekly_all": ("weekly", "max_week")}
 WEEK = dt.timedelta(days=7)  # how long the weekly limit runs from one reset to the next
 STOP = 95  # past this share of either, a PC starts no agent at all, so the loop itself has room to carry on
+
+# How wait watches. A read costs about 37 of the 5,000 GraphQL points an hour that every PC on the account shares.
+LOOK_EVERY = dt.timedelta(minutes=5)
+GIVE_UP = dt.timedelta(minutes=15)  # without a read that worked
+WATCH_FOR = dt.timedelta(minutes=110)  # Claude Code stops a background command after 2 hours at most
+READ_LIMIT = 120  # seconds for one read, which takes about 10
 
 
 # --- What a path means
@@ -414,6 +424,41 @@ def over(usage, cfg, now):
             "why": f"{'starting no agent' if stop else 'building nothing new' if h['paced'] else 'starting nothing new'}{until}, as the {name} limit is at {percent}%{', ahead of its pace' if h['paced'] else ''}"}
 
 
+def allowed(actions, quota):
+    """The actions that a PC may take while it holds back. quota: as over gives it, or None.
+
+    Past a limit, only the work this PC has gets finished, and past STOP only reviews are asked for.
+    Ahead of the week's pace, it still prepares triage, which uses much less than building.
+    """
+    if not quota:
+        return actions
+    keep = {"request-review"} if quota["stop"] else {"request-review", *VERBS.values(), *(("prepare", "add-touches") if quota["paced"] else ())}
+    return [a for a in actions if a["action"] in keep]
+
+
+def standing(result):
+    """What wait compares, from a plan: action names, numbers and stages, and no text from GitHub."""
+    own, quota = result["own"], result["quota"]
+    return {
+        "do": [[a["action"], n] for a in result["do"] for n in a.get("issues") or [a.get("issue", a.get("pr"))]],
+        "own": [[w["issue"], w["pr"]] for w in own],
+        "waiting": [[y["pr"], y["stage"]] for y in result["yours"] if y["pr"] in {w["pr"] for w in own}],
+        "quota": quota and {"resets": quota["resets"] and quota["resets"].isoformat(), "stop": quota["stop"], "paced": quota["paced"]},
+    }
+
+
+def news(before, after, merged, agents):
+    """What the loop should look at again, in words of this script's own. before, after: as standing gives them.
+
+    merged: PRs that merged. agents: the issues and PRs that this PC's agents have. Each of those wakes the loop itself when it ends.
+    """
+    pairs = before["own"] + after["own"]
+    agents = agents | {pr for issue, pr in pairs if issue in agents} | {issue for issue, pr in pairs if pr in agents}
+    return ([f"{action} #{n}" for action, n in after["do"] if [action, n] not in before["do"] and n not in agents]
+            + [f"PR #{pr} has merged" for pr in sorted({pr for _, pr in before["own"]}) if pr in merged and pr not in agents]
+            + [f"PR #{pr} waits on the user" for pr, stage in after["waiting"] if [pr, stage] not in before["waiting"] and pr not in agents])
+
+
 def plan(snap, cfg, now, here=(), preparing=(), unpushed=None, usage=None):
     """What to do next.
 
@@ -421,8 +466,9 @@ def plan(snap, cfg, now, here=(), preparing=(), unpushed=None, usage=None):
     unpushed: files changed in worktrees that have no PR, by branch.
     usage: the account's limits, as read_usage gives them, or None to leave them out, as the board does.
 
-    In the result, left is what a PC with 0 builders still has to finish, and finished says that
-    nothing more will come up for this PC as it's set. Only the session knows whether an agent is running.
+    In the result, own is this PC's issues that have a PR, and left is what a PC with 0 builders still
+    has to finish. finished says that nothing more will come up for this PC as it's set. Only the
+    session knows whether an agent is running.
     quota says which limit of the account it's holding back for, if any. Holding back doesn't finish a PC.
     """
     issues, prs = snap["issues"], snap["prs"]
@@ -442,12 +488,12 @@ def plan(snap, cfg, now, here=(), preparing=(), unpushed=None, usage=None):
         return {"pr": pr["number"], "title": pr["title"]}
 
     # Finish before starting: PRs with work left come first, even with no builders for new issues.
-    verbs = {"loop": "review-loop", "fix": "fix-checks", "update": "take-in-main", "building": "build"}
     work = {n: {"issue": n, **(ref(p) if p else {"title": issues.get(n, {}).get("title", "")})} for n, p in sorted(mine.items())}
     for n in work:
         at = mine[n]["stage"] if mine[n] else "building"
-        if at in verbs:
-            out["do"].append({"action": verbs[at], **work[n]})
+        if at in VERBS:
+            out["do"].append({"action": VERBS[at], **work[n]})
+    out["own"] = [{"issue": n, "pr": p["number"]} for n, p in sorted(mine.items()) if p]
     # A PR that waits on others is still left, as another merge can leave it needing main.
     out["left"] = [] if cfg["builders"] else list(work.values())
     out["finished"] = not (work or cfg["builders"] or cfg["triage"] or cfg["lead"] or cfg["dry_run"])
@@ -541,13 +587,10 @@ def plan(snap, cfg, now, here=(), preparing=(), unpushed=None, usage=None):
         if not i["bot"] and not i["labels"] & {"needs-triage", "needs-info", "ready-for-agent", "ready-for-human", "wontfix"} and not i["had_subs"]:
             out["notes"].append(f"#{i['number']} has no triage label: {i['title']}")
 
-    # The account's quota: past a limit, only the work this PC has gets finished, and past STOP only reviews are asked for.
-    # Ahead of the week's pace, it still prepares triage, which uses much less than building.
     out["quota"] = quota = over(usage, cfg, now)
     if quota:
-        keep = {"request-review"} if quota["stop"] else {"request-review", *verbs.values(), *(("prepare", "add-touches") if quota["paced"] else ())}
         out["held"] += [{"issue": a["issue"], "title": a["title"], "why": quota["why"]} for a in out["do"] if a["action"] == "start"]
-        out["do"] = [a for a in out["do"] if a["action"] in keep]
+        out["do"] = allowed(out["do"], quota)
     unread = [LIMITS[kind][0] for kind in LIMITS if usage is not None and not usage.get(kind)]
     if unread:
         which = f"{' and '.join(unread)} limit{'s' if len(unread) > 1 else ''}"
@@ -734,16 +777,77 @@ def read_usage(now):
     return parse_usage(out, now)
 
 
+def utc_now():
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def numbers(text):
+    """The issues and PRs in an option such as 630,626."""
+    return {int(n) for n in re.findall(r"\d+", text)}
+
+
 def make_plan(args, cfg, quota=True):
     """This PC's plan. quota: whether to read the account's usage, which only asking for a review can do without."""
-    now = dt.datetime.now(dt.timezone.utc)
+    now = utc_now()
     snap = read_github(*args.repo.split("/"), now)
     here, unpushed, finished = local_work(snap["prs"], args.repo)
     usage = read_usage(now) if quota else None
-    result = plan(snap, cfg, now, here, {int(n) for n in re.findall(r"\d+", args.preparing)}, unpushed, usage)
+    result = plan(snap, cfg, now, here, numbers(args.preparing), unpushed, usage)
     result["notes"] = checkout_notes(snap["main_skill"]) + result["notes"]
     result["notes"] += [f"The worktree {path} is finished with, as its PR has merged." for path in finished]
     return result, now
+
+
+@contextlib.contextmanager
+def at_most(seconds):
+    """Raise TimeoutError in the block if it takes longer, which also stops a gh or git it's waiting for."""
+    def stop(*_):
+        raise TimeoutError
+    before = signal.signal(signal.SIGALRM, stop)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
+
+
+def wait(args, _cfg):
+    """Work out the plan every few minutes, and end when it has something for this PC that the round's plan didn't.
+
+    It prints only words of its own and numbers, as the session reads them without the checks a plan makes on who wrote
+    what. So no error's text is printed either. It doesn't read the private repo or the account's usage.
+    """
+    try:
+        before = json.loads(pathlib.Path(args.file).read_text())
+        quota = before["quota"]
+        resets = dt.datetime.fromisoformat(quota["resets"]) if quota and quota["resets"] else None
+        news(before, before, set(), set())
+    except (OSError, ValueError, KeyError, TypeError):
+        sys.exit("That file doesn't hold a plan that plan --save wrote.")
+    preparing = numbers(args.preparing)
+    began = worked = time.monotonic()  # which leaves out time that the PC was asleep
+    while time.monotonic() - began < WATCH_FOR.total_seconds():
+        time.sleep(LOOK_EVERY.total_seconds())
+        try:
+            with at_most(READ_LIMIT):
+                now = utc_now()
+                snap = read_github(*args.repo.split("/"), now)
+                here, unpushed, _ = local_work(snap["prs"], args.repo)
+                # Read each time, as the user can change them while it runs.
+                result = plan(snap, load_config(), now, here, preparing, unpushed)
+        except Exception:
+            if time.monotonic() - worked >= GIVE_UP.total_seconds():
+                sys.exit(f"The plan couldn't be worked out from GitHub for {GIVE_UP.seconds // 60} minutes.")
+            continue
+        worked = time.monotonic()
+        if resets and now >= resets:
+            quota = None
+        after = standing(result | {"do": allowed(result["do"], quota)})
+        if found := news(before, after, {m["pr"] for m in snap["merged"]}, preparing | numbers(args.agents)):
+            print(f"Look again: {', '.join(found)}.")
+            return
+    print("Look again: nothing new, but this has watched for as long as it may.")
 
 
 def show(p, cfg, now):
@@ -980,6 +1084,7 @@ def main():
         s.add_argument("--pace-from", type=percent, help="build nothing new past a share of the weekly limit that rises from this to --max-week through the week; 100 turns it off")
         if name == "plan":
             s.add_argument("--json", action="store_true", help="for the lanes loop")
+            s.add_argument("--save", metavar="FILE", help="also write to FILE what wait compares with")
             s.add_argument("--skill", metavar="VERSION", help="the version in the SKILL.md this session follows, to hear if it has changed")
     sub.choices["config"].add_argument("--private", metavar="OWNER/REPO", type=repo_name, help="a private repo for findings and notes that can't be public; '' turns it off")
     for name in ("brief", "claim", "request-review", "close-private"):
@@ -992,7 +1097,10 @@ def main():
     s.add_argument("number", type=int)
     s.add_argument("file", help="what to add, in Markdown")
     sub.add_parser("notes")
-    for s in ("plan", "claim", "request-review"):
+    s = sub.add_parser("wait")
+    s.add_argument("file", help="what this round's plan --save wrote")
+    s.add_argument("--agents", default="", help="issues and PRs this session's other agents have now, such as 707,1041")
+    for s in ("plan", "wait", "claim", "request-review"):
         sub.choices[s].add_argument("--preparing", default="", help="issues this session's triage agents have now, such as 630,626")
     sub.add_parser("board").add_argument("--public", metavar="FILE", help="write the public board's data to FILE")
     args = p.parse_args()
@@ -1027,8 +1135,10 @@ def main():
                 result["notes"].append(f"The private repo couldn't be read, so its findings aren't listed: {why}.")
         result["notes"] = ["This PC is back on a dry run until this is fixed. " + problem for problem in lacks] + session_notes(args.skill, args.json) + result["notes"]
         print(json.dumps(result, indent=1, default=str) if args.json else show(result, cfg, now))
+        if args.save:
+            pathlib.Path(args.save).write_text(json.dumps(standing(result)))
     else:
-        {"brief": brief, "claim": claim, "request-review": request_review, "board": write_board,
+        {"brief": brief, "wait": wait, "claim": claim, "request-review": request_review, "board": write_board,
          "file-private": file_private, "close-private": close_private,
          "notes": show_notes, "add-note": add_note, "comment-note": comment_note}[args.command](args, cfg)
 

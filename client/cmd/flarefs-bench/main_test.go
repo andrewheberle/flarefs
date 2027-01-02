@@ -97,7 +97,7 @@ func TestRunSkipsWhatItCantRun(t *testing.T) {
 	for _, want := range []string{
 		"skipping list-folder: it needs a cold cache, which needs -restart",
 		"skipping lookup-missing: it needs a cold cache, which needs -restart",
-		"skipping write-large-file-warm: it needs a restart that keeps the cache, which flarefs-bench can't make",
+		"skipping write-large-file-warm: it needs a restart that keeps the cache, which flarefs-bench makes only with -volume",
 		"skipping save-seen: it needs Session b's mount (-b)",
 		sharing,
 		"create-rename-delete (warm cache",
@@ -402,6 +402,11 @@ func TestRunRefuses(t *testing.T) {
 	}{
 		{"no mount", []string{"-a-metrics", url}, "-a and -a-metrics are required"},
 		{"no metrics", []string{"-a", "MOUNT"}, "-a and -a-metrics are required"},
+		{"own mounts and a running one", []string{"-volume", "v", "-flarefs", "flarefs", "-a", "MOUNT", "-a-metrics", url}, "can't go with -a, -b or -restart"},
+		{"own mounts and a restart command", []string{"-volume", "v", "-flarefs", "flarefs", "-restart", "true"}, "can't go with -a, -b or -restart"},
+		{"own mounts with no program", []string{"-volume", "v"}, "-volume needs -flarefs"},
+		{"own mounts with a program that isn't there", []string{"-volume", "v", "-flarefs", filepath.Join("MOUNT", "none")}, "-flarefs: "},
+		{"a server for a running mount", []string{"-a", "MOUNT", "-a-metrics", url, "-server", "https://x.example"}, "-flarefs and -server go with -volume"},
 		{"b without its metrics", []string{"-a", "MOUNT", "-a-metrics", url, "-b", "MOUNT"}, "-b and -b-metrics go together"},
 		{"an absolute folder", []string{"-a", "MOUNT", "-a-metrics", url, "-folder", filepath.Join(os.TempDir(), "x")}, "isn't a path inside the mount"},
 		{"a folder outside the mount", []string{"-a", "MOUNT", "-a-metrics", url, "-folder", "../x"}, "isn't a path inside the mount"},
