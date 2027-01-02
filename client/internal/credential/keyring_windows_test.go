@@ -126,3 +126,17 @@ func TestKeyringStoreRenewHoldsOnlyItsServer(t *testing.T) {
 	t.Cleanup(func() { _ = s.Delete(a); _ = s.Delete(b) })
 	testRenewHoldsOnlyItsServer(t, s, s, a, b)
 }
+
+func TestKeyringStoreRemove(t *testing.T) {
+	s := KeyringStore{Service: "flarefs-test-" + rand.Text(), LockPath: filepath.Join(t.TempDir(), "credentials.lock")}
+	const server = "https://flarefs.example.com"
+	t.Cleanup(func() { _ = s.Delete(server) })
+	testRemove(t, s, server)
+}
+
+func TestKeyringStoreRemoveTakesTurns(t *testing.T) {
+	s := KeyringStore{Service: "flarefs-test-" + rand.Text(), LockPath: filepath.Join(t.TempDir(), "credentials.lock")}
+	const a, b = "https://a.example.com", "https://b.example.com"
+	t.Cleanup(func() { _ = s.Delete(a); _ = s.Delete(b) })
+	testRemoveTakesTurns(t, s, s, a, b)
+}

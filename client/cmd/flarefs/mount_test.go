@@ -76,7 +76,11 @@ func (e everyServer) Renew(_ context.Context, _ string, renew func(string) (stri
 	return err
 }
 
-func (everyServer) Delete(string) error { return nil }
+// Remove revokes the sign-in, and keeps it.
+func (e everyServer) Remove(_ context.Context, _ string, revoke func(string)) error {
+	revoke(e.value)
+	return nil
+}
 
 // signedIn returns a store holding a sign-in for every server, live for a
 // day, so a command uses its access token without renewing it.

@@ -157,3 +157,26 @@ func TestFileStoreRenewHoldsOnlyItsServer(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "credentials.json")
 	testRenewHoldsOnlyItsServer(t, FileStore{Path: path}, FileStore{Path: path}, "https://a.example.com", "https://b.example.com")
 }
+
+func TestFileStoreRemove(t *testing.T) {
+	s := FileStore{Path: filepath.Join(t.TempDir(), "flarefs", "credentials.json")}
+	testRemove(t, s, "https://flarefs.example.com")
+}
+
+// TestFileStoreRemoveNothing checks that a Remove with nothing stored makes
+// no folder.
+func TestFileStoreRemoveNothing(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "flarefs")
+	err := FileStore{Path: filepath.Join(dir, "credentials.json")}.Remove(t.Context(), "https://flarefs.example.com", func(string) {})
+	if !errors.Is(err, ErrNotFound) {
+		t.Errorf("Remove = %v, want ErrNotFound", err)
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the folder after Remove: %v, want none", err)
+	}
+}
+
+func TestFileStoreRemoveTakesTurns(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "credentials.json")
+	testRemoveTakesTurns(t, FileStore{Path: path}, FileStore{Path: path}, "https://a.example.com", "https://b.example.com")
+}

@@ -27,13 +27,16 @@ type credentialStore interface {
 	Get(server string) (string, error)
 	Set(server, token string) error
 	// Replace stores token if old is what's stored, as one step that a
-	// Set or Delete by another process can't come between.
+	// Set or Remove by another process can't come between.
 	Replace(server, old, token string) error
 	// Renew calls renew with the token stored for server and stores what
-	// it returns, holding the lock that a Set, Replace or Delete takes, so
+	// it returns, holding the lock that a Set, Replace or Remove takes, so
 	// renewals by other processes take turns (#528).
 	Renew(ctx context.Context, server string, renew func(current string) (string, error)) error
-	Delete(server string) error
+	// Remove calls revoke with the token stored for server, then removes it
+	// whatever comes of that, holding the same lock, so no renewal can come
+	// between (#1047). Waiting for the lock ends with ctx.
+	Remove(ctx context.Context, server string, revoke func(current string)) error
 }
 
 // loginCommand is `flarefs login <server-url>`.
@@ -182,7 +185,8 @@ func (c *logoutCommand) Init(cd *simplecobra.Commandeer) error {
 
 // Run revokes the server's sign-in, if it's one, and removes it. It's
 // removed even if it can't be revoked, as when the server can't be reached or
-// is one parseServerURL refuses, and the error says so.
+// is one parseServerURL refuses, and the error says so. Mounts that would
+// renew it meanwhile wait, then find it gone.
 func (c *logoutCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args []string) error {
 	server, err := parseAnyServerURL(args[0])
 	if err != nil {
@@ -192,25 +196,22 @@ func (c *logoutCommand) Run(ctx context.Context, _ *simplecobra.Commandeer, args
 	if err != nil {
 		return err
 	}
-	store := c.env.credentials(dir)
-	key := credential.Key(server)
-	stored, err := store.Get(key)
+	var revokeErr error
+	err = c.env.credentials(dir).Remove(ctx, credential.Key(server), func(stored string) {
+		// A shared token an earlier version stored has nothing to revoke. A
+		// damaged sign-in can't be revoked, but its refresh token may still
+		// work.
+		switch cred, err := oauth.Decode(stored); {
+		case err == nil:
+			revokeErr = revoke(ctx, server, cred)
+		case !errors.Is(err, oauth.ErrNotOAuth):
+			revokeErr = fmt.Errorf("the stored sign-in is damaged: %w", err)
+		}
+	})
 	if errors.Is(err, credential.ErrNotFound) {
 		return fmt.Errorf("no token is stored for %s", server)
 	}
 	if err != nil {
-		return err
-	}
-	// A shared token an earlier version stored has nothing to revoke. A
-	// damaged sign-in can't be revoked, but its refresh token may still work.
-	var revokeErr error
-	switch cred, err := oauth.Decode(stored); {
-	case err == nil:
-		revokeErr = revoke(ctx, server, cred)
-	case !errors.Is(err, oauth.ErrNotOAuth):
-		revokeErr = fmt.Errorf("the stored sign-in is damaged: %w", err)
-	}
-	if err := store.Delete(key); err != nil && !errors.Is(err, credential.ErrNotFound) {
 		return err
 	}
 	if revokeErr != nil {

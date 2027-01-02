@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"path/filepath"
 	"strings"
@@ -58,10 +59,10 @@ func (s *sharedStore) Renew(ctx context.Context, server string, renew func(strin
 	return s.m.Renew(ctx, server, renew)
 }
 
-func (s *sharedStore) Delete(server string) error {
+func (s *sharedStore) Remove(ctx context.Context, server string, revoke func(string)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.m.Delete(server)
+	return s.m.Remove(ctx, server, revoke)
 }
 
 func (s *sharedStore) reads() int {
@@ -326,6 +327,93 @@ func TestMountSignedOut(t *testing.T) {
 	}
 }
 
+// onLoginRequest has fn called with each request for how to sign in, the first
+// that logout makes once it has read the sign-in, before it's sent, until the
+// test ends.
+func onLoginRequest(t *testing.T, fn func(*http.Request)) {
+	t.Helper()
+	was := http.DefaultTransport
+	http.DefaultTransport = roundTripper(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/v1/login" {
+			fn(r)
+		}
+		return was.RoundTrip(r)
+	})
+	t.Cleanup(func() { http.DefaultTransport = was })
+}
+
+// TestLogoutWhileMountRenews checks that a mount that renews the sign-in twice
+// after logout has read it, and before logout revokes it, doesn't leave it
+// live (#1047): the server would no longer know the token logout read, and
+// would answer as if it had revoked it. The mount waits for logout instead,
+// and is then Signed out. It uses the client's own store, whose lock the two
+// take turns with.
+func TestLogoutWhileMountRenews(t *testing.T) {
+	const access = "access-stored-0123456789abcdef0123456789"
+	m := newSignedInMount(t, time.Hour)
+	u, err := url.Parse(m.f.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := credential.Key(u)
+	store := realStore(t, key)
+	if err := store.Set(key, m.store.m[key]); err != nil {
+		t.Fatal(err)
+	}
+	m.env.credentials = func(string) credentialStore { return store }
+
+	// tokens is the mount's sign-in, and stored the refresh token in the
+	// store when logout goes on to revoke the one it read.
+	var tokens *oauth.Source
+	var stored string
+	renewed := make(chan error, 1)
+	onLoginRequest(t, func(*http.Request) {
+		go func() {
+			token, err := tokens.Refresh(t.Context(), access)
+			if err == nil {
+				_, err = tokens.Refresh(t.Context(), token)
+			}
+			renewed <- err
+		}()
+		// Long enough for both renewals, if nothing holds them up.
+		select {
+		case err := <-renewed:
+			renewed <- err
+		case <-time.After(300 * time.Millisecond):
+		}
+		raw, err := store.Get(key)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		c, err := oauth.Decode(raw)
+		if err != nil {
+			t.Error(err)
+		}
+		stored = c.RefreshToken
+	})
+
+	err = m.mount(func(ctx context.Context, cfg mountConfig, v *volume.Volume) {
+		tokens = cfg.tokens
+		m.command("logout", m.f.URL)
+		if err := <-renewed; !errors.Is(err, oauth.ErrRefused) {
+			t.Errorf("the mount's renewals = %v, want ErrRefused, as logout had removed the sign-in", err)
+		}
+		if stored == "" || m.f.Device(stored) != "" {
+			t.Errorf("the sign-in stored, %q, is live after logout, which revoked %q", stored, m.f.Revoked())
+		}
+		if _, err := store.Get(key); !errors.Is(err, credential.ErrNotFound) {
+			t.Errorf("Get after logout = %v, want ErrNotFound", err)
+		}
+		if !refused(ctx, v) || !v.SignedOut() {
+			t.Error("the mount isn't Signed out after logout")
+		}
+	})
+	if err != nil {
+		t.Errorf("mount = %v", err)
+	}
+}
+
 // TestMountWithNoSignIn checks that a mount with no sign-in stored exits at
 // once, rather than coming up Signed out.
 func TestMountWithNoSignIn(t *testing.T) {
@@ -334,7 +422,7 @@ func TestMountWithNoSignIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := m.store.Delete(credential.Key(u)); err != nil {
+	if err := m.store.Remove(t.Context(), credential.Key(u), func(string) {}); err != nil {
 		t.Fatal(err)
 	}
 	err = m.mount(func(context.Context, mountConfig, *volume.Volume) { t.Error("mounted") })

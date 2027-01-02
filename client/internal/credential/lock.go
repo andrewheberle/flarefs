@@ -25,8 +25,9 @@ func waitToRetry(ctx context.Context) error {
 }
 
 // serverLockPath is the path of the lock file for server's credential,
-// beside lockPath, the store's: a Renew holds it while it renews, so
-// renewals of one sign-in take turns without holding up others' (#528).
+// beside lockPath, the store's: a Renew holds it while it renews, and a
+// Remove while it revokes, so they take turns on one sign-in without holding
+// up others' (#528, #1047).
 func serverLockPath(lockPath, server string) string {
 	sum := sha256.Sum256([]byte(server))
 	return strings.TrimSuffix(lockPath, ".lock") + "." + hex.EncodeToString(sum[:8]) + ".lock"

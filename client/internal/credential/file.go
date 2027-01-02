@@ -50,7 +50,7 @@ func (s FileStore) Set(server, token string) error {
 }
 
 // Replace stores token for server if old is what it has, and otherwise
-// returns [ErrChanged], or [ErrNotFound] if it has none. A Set or Delete
+// returns [ErrChanged], or [ErrNotFound] if it has none. A Set or Remove
 // by another process can't come between the check and the write.
 func (s FileStore) Replace(server, old, token string) error {
 	unlock, err := s.lockFor(server)
@@ -76,7 +76,7 @@ func (s FileStore) Replace(server, old, token string) error {
 // Renew calls renew with the token stored for server, and stores what it
 // returns, all while holding server's lock, so another process's Renew of
 // server waits for it to finish, then sees what it stored, and a Set,
-// Replace or Delete of server waits too. Others' credentials aren't held
+// Replace or Remove of server waits too. Others' credentials aren't held
 // up: the file is locked only to write it. It returns [ErrNotFound]
 // without calling renew if server has no token, and renew's error, storing
 // nothing, if it fails. Waiting for server's lock ends with ctx. renew
@@ -109,9 +109,30 @@ func (s FileStore) Renew(ctx context.Context, server string, renew func(current 
 	return s.write(creds)
 }
 
-// Delete removes server's token, or returns [ErrNotFound] if it has none.
-func (s FileStore) Delete(server string) error {
-	unlock, err := s.lockFor(server)
+// Remove calls revoke with the token stored for server, then removes it, all
+// while holding server's lock, as Renew does: a Renew can't replace the token
+// between the two, and one that waited finds none (#1047). The token is removed
+// whatever comes of revoke, and even if ctx ends meanwhile, but waiting for the
+// lock ends with ctx, leaving it stored. It returns [ErrNotFound] without
+// calling revoke if server has no token. revoke mustn't use the store, as it
+// can't take the lock again.
+func (s FileStore) Remove(ctx context.Context, server string, revoke func(current string)) error {
+	// With nothing to remove, it makes no folder or lock file.
+	if _, err := s.Get(server); err != nil {
+		return err
+	}
+	unlockServer, err := lockFile(ctx, serverLockPath(s.Path+".lock", server))
+	if err != nil {
+		return err
+	}
+	defer unlockServer()
+	current, err := s.Get(server)
+	if err != nil {
+		return err
+	}
+	revoke(current)
+	// Briefly, and whatever ctx, so a token revoked isn't left.
+	unlock, err := s.lock(context.Background())
 	if err != nil {
 		return err
 	}
@@ -120,23 +141,25 @@ func (s FileStore) Delete(server string) error {
 	if err != nil {
 		return err
 	}
-	if _, ok := creds[server]; !ok {
-		return ErrNotFound
-	}
 	delete(creds, server)
 	return s.write(creds)
 }
 
-// lock takes an exclusive lock on <Path>.lock, for a Set, Replace or
-// Delete to hold from before it reads the file until it has replaced it, so
+// Delete removes server's token, or returns [ErrNotFound] if it has none.
+func (s FileStore) Delete(server string) error {
+	return s.Remove(context.Background(), server, func(string) {})
+}
+
+// lock takes an exclusive lock on <Path>.lock, for a change to the file to
+// hold from before it reads the file until it has replaced it, so
 // two at once can't lose either's change.
 func (s FileStore) lock(ctx context.Context) (unlock func(), err error) {
 	return lockFile(ctx, s.Path+".lock")
 }
 
 // lockFor takes server's lock, then the file's, for a change to server's
-// token: it waits for a Renew of server, which holds server's lock while
-// it renews, but not for one of another server's.
+// token: it waits for a Renew or Remove of server, which holds server's
+// lock while it calls the server, but not for one of another server's.
 func (s FileStore) lockFor(server string) (unlock func(), err error) {
 	unlockServer, err := lockFile(context.Background(), serverLockPath(s.Path+".lock", server))
 	if err != nil {
