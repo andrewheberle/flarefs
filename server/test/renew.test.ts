@@ -1,9 +1,10 @@
+import { create as message, toBinary } from "@bufbuild/protobuf";
 import { env } from "cloudflare:workers";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { ChangeKind, Code, Disposition, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
+import { ChangeKind, ClientMessageSchema, Code, Disposition, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
 import { EXPIRED_CLOSE, MAX_CATCH_UP, type VolumeObject } from "../src/volume/object";
-import { connect, hello, type TestClient } from "./client";
+import { connect, hello, type Call, type TestClient } from "./client";
 import { cliClient, oauthEnv, refresh, signInCli, standInForProvider, type Provider, type Tokens } from "./oidc";
 import { send } from "./web";
 
@@ -387,5 +388,167 @@ describe("renewing a Session's sign-in (ADR 0041)", () => {
     expire();
     void a.call({ case: "lookup", value: { path: [] } });
     expect(await a.closed).toBe(EXPIRED_CLOSE);
+  });
+});
+
+/** The Open that creates a file named `name`, for writing, sharing reads only. */
+function creating(name: string): Call {
+  return { case: "open", value: { path: [name], disposition: Disposition.CREATE, access: { read: true, write: true }, share: { read: true } } };
+}
+
+/** Undoes {@link holdRenews}. */
+let restoreKv = (): void => undefined;
+
+/**
+ * Has the next Renews wait for what's returned to be called, as if KV were
+ * slow. Each then fails if `fails`, as if KV couldn't be read.
+ */
+function holdRenews(fails: boolean): () => void {
+  let held = true;
+  const get = env.OAUTH_KV.get.bind(env.OAUTH_KV) as (...args: unknown[]) => Promise<unknown>;
+  const waits = async (...args: unknown[]): Promise<unknown> => {
+    while (held) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    if (fails) {
+      throw new Error("KV can't be read");
+    }
+    return get(...args);
+  };
+  // KV's get has an overload for each type, which a stand-in for them all can't match.
+  const spy = vi.spyOn(env.OAUTH_KV, "get").mockImplementation(waits as unknown as typeof env.OAUTH_KV.get);
+  restoreKv = (): void => {
+    held = false;
+    spy.mockRestore();
+  };
+  return () => {
+    held = false;
+  };
+}
+
+/** Waits until the dev Volume has a Renew in progress, or has none. */
+function renewsInProgress(any: boolean): Promise<void> {
+  return vi.waitFor(async () => {
+    expect(await runInDurableObject(dev(), (object) => object.renewing.size > 0)).toBe(any);
+  });
+}
+
+/** How many of the dev Volume's Handles belong to no Session. */
+function ownerless(): Promise<number> {
+  return runInDurableObject(dev(), (_, state) =>
+    state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM handles WHERE session NOT IN (SELECT session FROM sessions)").one().n,
+  );
+}
+
+/** Whether `device` has a Session on the dev Volume. */
+function sessionOn(device: string): Promise<boolean> {
+  return runInDurableObject(dev(), (_, state) => state.storage.sql.exec("SELECT 1 FROM sessions WHERE device = ?", device).toArray().length > 0);
+}
+
+/** The object's end of `device`'s WebSocket, among `sockets`. */
+function socketOf(sockets: WebSocket[], device: string): WebSocket {
+  const found = sockets.find((ws) => Reflect.get(Object(ws.deserializeAttachment()), "device") === device);
+  if (found === undefined) {
+    throw new Error("the Device has no WebSocket");
+  }
+  return found;
+}
+
+describe("a call whose WebSocket has closed (#1061)", () => {
+  afterEach(() => {
+    // Only this one, as the identity provider's stand-in is a mock too.
+    restoreKv();
+  });
+
+  it("doesn't run behind a Renew whose credential couldn't be checked", async () => {
+    const device = newDevice();
+    const { tokens } = await signIn(device);
+    const a = await mount(tokens, device);
+    const b = await other();
+    const name = `unchecked-${device}`;
+    const release = holdRenews(true);
+    void a.call({ case: "renew", value: { credential: tokens.access_token } });
+    void a.call(creating(name));
+    await renewsInProgress(true);
+    release();
+    expect(await a.closed).toBe(1011);
+    await renewsInProgress(false);
+    expect(codeOf(await b.call({ case: "lookup", value: { path: [name] } }))).toBe(Code.NOT_FOUND);
+    b.close();
+  });
+
+  it.each([
+    { how: "closes", fails: false },
+    { how: "closes", fails: true },
+    { how: "drops", fails: false },
+    { how: "drops", fails: true },
+  ])("doesn't run if the client $how while it waits behind a Renew, leaving no Handle (the Renew fails: $fails)", async ({ how, fails }) => {
+    const device = newDevice();
+    const { tokens } = await signIn(device);
+    const a = await mount(tokens, device);
+    const b = await other();
+    const name = `left-${device}`;
+    const made = await b.call(creating(name));
+    expect(made.result.case === "open" && codeOf(await b.call({ case: "release", value: { handle: made.result.value.handle } }))).toBe("ok");
+    const release = holdRenews(fails);
+    void a.call({ case: "renew", value: { credential: tokens.access_token } });
+    void a.call({ case: "open", value: { path: [name], disposition: Disposition.OPEN, access: { read: true, write: true }, share: { read: true } } });
+    await renewsInProgress(true);
+    if (how === "closes") {
+      a.close();
+    } else {
+      a.drop();
+    }
+    // The object has dealt with the close once the Session is gone.
+    await vi.waitFor(async () => {
+      expect(await sessionOn(device)).toBe(false);
+    });
+    release();
+    await renewsInProgress(false);
+    const opened = await b.call({
+      case: "open",
+      value: { path: [name], disposition: Disposition.OPEN, access: { read: true, write: true }, share: { read: true } },
+    });
+    expect(codeOf(opened)).toBe("ok");
+    expect(await ownerless()).toBe(0);
+    b.close();
+  });
+
+  it("doesn't run when it arrives after the server has closed the WebSocket", async () => {
+    const device = newDevice();
+    const { tokens } = await signIn(device);
+    const a = await mount(tokens, device);
+    const b = await other();
+    const name = `late-${device}`;
+    await runInDurableObject(dev(), async (object, state) => {
+      const ws = socketOf(state.getWebSockets(), device);
+      ws.close(1011, "the server couldn't check the sign-in; try again");
+      // The runtime still delivers what was on its way, which a test's client can't send once it's told of the close.
+      await object.webSocketMessage(ws, toBinary(ClientMessageSchema, message(ClientMessageSchema, { id: 9n, call: creating(name) })).slice().buffer);
+    });
+    expect(codeOf(await b.call({ case: "lookup", value: { path: [name] } }))).toBe(Code.NOT_FOUND);
+    a.close();
+    b.close();
+  });
+
+  it("is still pushed to the other Sessions if it was saved and only its Reply can't be sent", async () => {
+    const device = newDevice();
+    const { tokens } = await signIn(device);
+    const a = await mount(tokens, device);
+    const b = await other();
+    const name = `unanswered-${device}`;
+    await runInDurableObject(dev(), async (object, state) => {
+      const ws = socketOf(state.getWebSockets(), device);
+      ws.send = (): void => {
+        throw new TypeError("Can't call WebSocket send() after close().");
+      };
+      await object.webSocketMessage(ws, toBinary(ClientMessageSchema, message(ClientMessageSchema, { id: 9n, call: creating(name) })).slice().buffer);
+    });
+    const saved = await b.call({ case: "lookup", value: { path: [name] } });
+    const id = saved.result.case === "lookup" ? saved.result.value.entry?.id : undefined;
+    expect(id).toBeDefined();
+    expect(b.pushed).toContainEqual(expect.objectContaining({ id, kind: ChangeKind.CREATED }));
+    a.close();
+    b.close();
   });
 });

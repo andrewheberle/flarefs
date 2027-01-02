@@ -1,6 +1,5 @@
-import { create, toBinary } from "@bufbuild/protobuf";
 import { DurableObject } from "cloudflare:workers";
-import { ServerMessageSchema, type RenewResultSchema } from "../gen/flarefs/v1/flarefs_pb";
+import type { RenewResultSchema } from "../gen/flarefs/v1/flarefs_pb";
 import type { MessageInitShape } from "@bufbuild/protobuf";
 import type { Principal } from "../auth";
 import { ConfigError, parseSessionGrace, parseVolumes, roleOf, type Role } from "../config";
@@ -33,7 +32,7 @@ import {
   type DeviceSeen,
   type SettingsView,
 } from "./settings";
-import { graceSessionsExcept, nextGraceEnd, confirmResume } from "./sessions";
+import { graceSessionsExcept, nextGraceEnd, confirmResume, releaseOwnerless } from "./sessions";
 import {
   checkMarker,
   finishRollback,
@@ -56,7 +55,7 @@ import { annotate } from "../tracing";
 import { lostPage, type LostPosition } from "./sweep";
 import { type Attachment, isOf, parseExpiry, parseRole, parseSize, readAttachment, type SessionsOf } from "./attachment";
 import { Background, nowNs } from "./background";
-import { annotateRefusal, answerCall, NAMING_CALLS, toRoleMessage } from "./calls";
+import { annotateRefusal, answerCall, NAMING_CALLS, sendReply, toRoleMessage } from "./calls";
 import { answerClose, catchUp, drop, EXPIRED_CLOSE, NORMAL_CLOSE, renewRefusal, revoked, REVOKED_KEEP_MS, sendBack, shut, shutIfExpired } from "./connect";
 import { HeldQueue } from "./held";
 import { changedFolders, push, usage } from "./push";
@@ -235,7 +234,14 @@ export class VolumeObject extends DurableObject<Env> {
       }
     }
     const since = lastSeq(ctx.storage.sql);
-    ctx.storage.transactionSync(() => graceSessionsExcept(ctx.storage.sql, live, Date.now() + this.graceMs, nowNs()));
+    const ownerless = ctx.storage.transactionSync(() => {
+      graceSessionsExcept(ctx.storage.sql, live, Date.now() + this.graceMs, nowNs());
+      return releaseOwnerless(ctx.storage.sql, nowNs());
+    });
+    for (const file of ownerless) {
+      // A fault of the object's own, which releasing it hides from people (#1061).
+      console.warn({ message: "released a Handle whose Session no longer exists", volume: ctx.id.name, file });
+    }
     // Their Handles going can remove files that were waiting for them.
     push(this, since, null);
     const graceEnd = nextGraceEnd(ctx.storage.sql);
@@ -306,6 +312,12 @@ export class VolumeObject extends DurableObject<Env> {
       // Closed as the object woke for this message, or just ahead of it.
       return;
     }
+    if (ws.readyState !== WebSocket.READY_STATE_OPEN) {
+      // Closed by either end, perhaps while this waited. Its Session may have
+      // ended, so an Open's Handle would belong to none, and never go. The
+      // client gets no Reply, so it doesn't count on the call having run.
+      return;
+    }
     const attachment = readAttachment(ws);
     if (attachment !== null && shutIfExpired(this, ws, attachment)) {
       return;
@@ -325,7 +337,7 @@ export class VolumeObject extends DurableObject<Env> {
     if (NAMING_CALLS.has(answer.result.case)) {
       answer.folders = changedFolders(this.ctx.storage.sql, since);
     }
-    ws.send(toBinary(ServerMessageSchema, create(ServerMessageSchema, { kind: { case: "reply", value: answer } })));
+    sendReply(ws, answer);
     push(this, since, readAttachment(ws)?.session ?? null);
   }
 
