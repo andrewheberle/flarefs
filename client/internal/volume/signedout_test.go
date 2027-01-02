@@ -27,6 +27,10 @@ type signingOut struct {
 	calls atomic.Int32
 	// refused has end leave the mount with No access, rather than Signed out.
 	refused bool
+	// lapses has end leave the mount's sign-in lapsed instead, which lapsed
+	// says it has.
+	lapses bool
+	lapsed atomic.Bool
 }
 
 // shutOuts are the ways a mount is shut out, and what its calls then fail
@@ -34,10 +38,12 @@ type signingOut struct {
 var shutOuts = []struct {
 	name    string
 	refused bool
+	lapses  bool
 	want    error
 }{
-	{"Signed out", false, vfs.ErrSignedOut},
-	{"No access", true, vfs.ErrNoAccess},
+	{"Signed out", false, false, vfs.ErrSignedOut},
+	{"No access", true, false, vfs.ErrNoAccess},
+	{"lapsed", false, true, vfs.ErrSignInLapsed},
 }
 
 // errNoVolume is a Session the server refused for good.
@@ -53,15 +59,19 @@ func newSigningOut(t *testing.T) *signingOut {
 		}
 		return false, nil
 	}}, so.s, t.TempDir())
+	so.opts.SignInLapsed = so.lapsed.Load
 	return so
 }
 
 // end ends the sign-in, or has the server refuse the mount, and with it the
 // Session, which releases its Handles.
 func (so *signingOut) end() {
-	if so.refused {
+	switch {
+	case so.lapses:
+		so.lapsed.Store(true)
+	case so.refused:
 		so.LoseAccess(errNoVolume)
-	} else {
+	default:
 		so.SignOut()
 	}
 	so.ended.Store(true)
@@ -77,8 +87,9 @@ func (so *signingOut) resume(t *testing.T, caughtUp bool) {
 	info.CaughtUp = caughtUp
 	so.Hello(info)
 	so.ended.Store(false)
+	so.lapsed.Store(false)
 	so.Reconnected(false)
-	if !so.SignIn(n) {
+	if !so.lapses && !so.SignIn(n) {
 		t.Fatal("SignIn = false, want true")
 	}
 }
@@ -96,14 +107,14 @@ func (so *signingOut) open(t *testing.T, access vfs.Access) vfs.Handle {
 // is shut out, though the cache could answer some, and works again after.
 func TestSignedOutRefusesEveryCall(t *testing.T) {
 	for _, tt := range shutOuts {
-		t.Run(tt.name, func(t *testing.T) { refusesEveryCall(t, tt.refused, tt.want) })
+		t.Run(tt.name, func(t *testing.T) { refusesEveryCall(t, tt.refused, tt.lapses, tt.want) })
 	}
 }
 
-func refusesEveryCall(t *testing.T, refused bool, want error) {
+func refusesEveryCall(t *testing.T, refused, lapses bool, want error) {
 	ctx := t.Context()
 	so := newSigningOut(t)
-	so.refused = refused
+	so.refused, so.lapses = refused, lapses
 	id := find(t, so.Volume, "Docs", "a.txt").ID
 	if _, err := so.ReadDir(ctx, 2); err != nil {
 		t.Fatal(err)
@@ -190,19 +201,20 @@ func TestSignedOutRoot(t *testing.T) {
 	type test struct {
 		name    string
 		refused bool
+		lapses  bool
 		want    error
 		cached  bool
 	}
 	var tests []test
 	for _, s := range shutOuts {
-		tests = append(tests, test{s.name, s.refused, s.want, false}, test{s.name, s.refused, s.want, true})
+		tests = append(tests, test{s.name, s.refused, s.lapses, s.want, false}, test{s.name, s.refused, s.lapses, s.want, true})
 	}
 	for _, state := range tests {
 		cached := state.cached
 		t.Run(fmt.Sprintf("%s, cached %t", state.name, cached), func(t *testing.T) {
 			ctx := t.Context()
 			so := newSigningOut(t)
-			so.refused = state.refused
+			so.refused, so.lapses = state.refused, state.lapses
 			if cached {
 				find(t, so.Volume)
 			}
@@ -225,7 +237,8 @@ func TestSignedOutRoot(t *testing.T) {
 			if err != nil || e != byID {
 				t.Fatalf("Open = %+v, %v; want %+v", e, err, byID)
 			}
-			if looks == 0 || waited {
+			// A lapsed sign-in isn't ended, so there's no other to look for.
+			if looks == 0 != state.lapses || waited {
 				t.Errorf("%d looks for a new sign-in, waited for: %t; want some, and no wait", looks, waited)
 			}
 			// Nothing else is let through it.
@@ -465,6 +478,91 @@ func TestSignedOutLooksForASignIn(t *testing.T) {
 	}
 }
 
+// TestKeepsSignedIn checks that each call has an expired sign-in renewed
+// first, that one the renewal ends the sign-in of is refused, as is one it's
+// interrupted in, and that a mount that's shut out doesn't try.
+func TestKeepsSignedIn(t *testing.T) {
+	so := newSigningOut(t)
+	ctx := t.Context()
+	tries := 0
+	var renew func() error
+	so.opts.KeepSignedIn = func(context.Context) error {
+		tries++
+		return renew()
+	}
+	resolve := func() error { _, err := so.Resolve(ctx, []string{"Docs"}); return err }
+
+	renew = func() error { return nil }
+	if err := resolve(); err != nil || tries != 1 {
+		t.Errorf("Resolve = %v after %d tries, want it answered after one", err, tries)
+	}
+	renew = func() error { return context.Canceled }
+	if err := resolve(); !errors.Is(err, context.Canceled) {
+		t.Errorf("Resolve, interrupted = %v, want context.Canceled", err)
+	}
+	renew = func() error { so.SignOut(); return nil }
+	if err := resolve(); !errors.Is(err, vfs.ErrSignedOut) {
+		t.Errorf("Resolve as the sign-in is refused = %v, want vfs.ErrSignedOut", err)
+	}
+	tries = 0
+	if err := resolve(); !errors.Is(err, vfs.ErrSignedOut) || tries != 0 {
+		t.Errorf("Resolve while Signed out = %v after %d tries, want none", err, tries)
+	}
+}
+
+// TestLapse checks that a mount whose sign-in lapsed is offline, not shut out
+// by the server, doesn't look for another sign-in, goes on at the call that
+// has it renewed, and can still be Signed out.
+func TestLapse(t *testing.T) {
+	so := newSigningOut(t)
+	ctx := t.Context()
+	var log logBuffer
+	so.log = slog.New(slog.NewTextHandler(&log, nil))
+	d := &dropper{Invalidator: &idRecorder{}}
+	so.SetInvalidator(d)
+	so.opts.CheckSignIn = func(context.Context, bool) { t.Error("looked for another sign-in") }
+	renewed := false
+	so.opts.KeepSignedIn = func(context.Context) error {
+		if renewed {
+			so.lapsed.Store(false)
+		}
+		return nil
+	}
+	resolve := func() error { _, err := so.Resolve(ctx, []string{"Docs"}); return err }
+
+	so.lapsed.Store(true)
+	for range 2 {
+		if err := resolve(); !errors.Is(err, vfs.ErrSignInLapsed) {
+			t.Errorf("Resolve = %v, want vfs.ErrSignInLapsed", err)
+		}
+	}
+	if so.ShutOut() || so.SignedOut() || so.NoAccess() {
+		t.Error("a mount that's only offline says the server shut it out")
+	}
+	if _, err := so.GetInfo(ctx, vfs.RootID); err != nil {
+		t.Errorf("the root's attributes = %v, want them answered", err)
+	}
+	if n := strings.Count(log.String(), "level=ERROR"); n != 1 || d.drops != 1 {
+		t.Errorf("logged %d times and dropped the kernel's content %d times, want once each:\n%s", n, d.drops, log.String())
+	}
+	renewed = true
+	if err := resolve(); err != nil {
+		t.Errorf("Resolve once renewed = %v", err)
+	}
+	renewed = false
+	so.lapsed.Store(true)
+	_ = resolve()
+	so.opts.CheckSignIn = nil
+	if !so.LoseAccess(errNoVolume) {
+		t.Error("LoseAccess = false, want it to say that the state begins")
+	}
+	so.SignOut()
+	so.lapsed.Store(false)
+	if err := resolve(); !errors.Is(err, vfs.ErrSignedOut) {
+		t.Errorf("Resolve once Signed out = %v, want vfs.ErrSignedOut", err)
+	}
+}
+
 // TestSignInThatEndedMeanwhile checks that the mount stays Signed out if the
 // new sign-in is refused before SignIn.
 func TestSignInThatEndedMeanwhile(t *testing.T) {
@@ -537,6 +635,8 @@ func TestSignedOutSaves(t *testing.T) {
 		caughtUp  bool
 		// refused has the mount lose access, rather than be Signed out.
 		refused bool
+		// lapses has the sign-in lapse instead.
+		lapses bool
 		// original is what the file then holds, and copied whether the
 		// changes are in a Conflicted copy.
 		original string
@@ -545,6 +645,7 @@ func TestSignedOutSaves(t *testing.T) {
 		{name: "flushed, and still open", close: func(*testing.T, vfs.Handle) {}, original: "mineinal"},
 		{name: "closed", close: closeHandle, original: "mineinal"},
 		{name: "closed with No access", close: closeHandle, refused: true, original: "mineinal"},
+		{name: "closed once the sign-in lapsed", close: closeHandle, lapses: true, original: "mineinal"},
 		{name: "closed, with the caches kept", close: closeHandle, caughtUp: true, original: "mineinal"},
 		{
 			name: "closed, and changed elsewhere", close: closeHandle,
@@ -572,7 +673,7 @@ func TestSignedOutSaves(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := t.Context()
 			so := newSigningOut(t)
-			so.refused = tt.refused
+			so.refused, so.lapses = tt.refused, tt.lapses
 			find(t, so.Volume, "Docs", "a.txt")
 			h := so.open(t, vfs.Access{Read: true, Write: true})
 			mustWrite(t, h, "mine", 0)

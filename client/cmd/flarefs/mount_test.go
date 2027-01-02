@@ -145,6 +145,9 @@ type helloDialer struct {
 	// file, if set, is the content of the one file in the Volume's root, as
 	// one chunk, which listings and reads are answered with.
 	file string
+	// ttl, if set, is how long after it each Hello says the sign-in expires.
+	// Every call after that is refused, as no test here renews it.
+	ttl time.Duration
 }
 
 func (d *helloDialer) Dial(context.Context) (session.Transport, error) {
@@ -162,6 +165,8 @@ type helloTransport struct {
 	replies chan []byte
 	closed  chan struct{}
 	once    sync.Once
+	// expires is when the sign-in does, if the dialer has a ttl.
+	expires time.Time
 }
 
 func (t *helloTransport) Read(ctx context.Context) ([]byte, error) {
@@ -196,7 +201,11 @@ func (t *helloTransport) Write(_ context.Context, b []byte) error {
 		t.d.since.Store(since)
 		t.d.resume.Store(h.GetResume().GetSession())
 	}
-	if reply := t.d.answerFile(&m); reply != nil {
+	reply := t.d.answerFile(&m)
+	if m.GetHello() == nil && !t.expires.IsZero() && !time.Now().Before(t.expires) {
+		reply = &flarefsv1.Reply{Id: m.GetId(), Result: &flarefsv1.Reply_Error{Error: &flarefsv1.Error{Code: flarefsv1.Code_CODE_SIGN_IN_EXPIRED}}}
+	}
+	if reply != nil {
 		b, err := proto.Marshal(&flarefsv1.ServerMessage{Kind: &flarefsv1.ServerMessage_Reply{Reply: reply}})
 		if err != nil {
 			return err
@@ -208,17 +217,22 @@ func (t *helloTransport) Write(_ context.Context, b []byte) error {
 	if i, ok := t.d.incarnation.Load().(string); ok {
 		result.Incarnation = []byte(i)
 	}
+	if t.d.ttl != 0 {
+		t.expires = time.Now().Add(t.d.ttl)
+		ms := uint64(t.expires.UnixMilli())
+		result.ExpiresMs = &ms
+	}
 	if !t.d.noCacheKey {
 		result.CacheKey = bytes.Repeat([]byte{7}, session.CacheKeyLength)
 	}
-	reply, err := proto.Marshal(&flarefsv1.ServerMessage{Kind: &flarefsv1.ServerMessage_Reply{Reply: &flarefsv1.Reply{
+	hello, err := proto.Marshal(&flarefsv1.ServerMessage{Kind: &flarefsv1.ServerMessage_Reply{Reply: &flarefsv1.Reply{
 		Id:     m.GetId(),
 		Result: &flarefsv1.Reply_Hello{Hello: result},
 	}}})
 	if err != nil {
 		return err
 	}
-	t.replies <- reply
+	t.replies <- hello
 	return nil
 }
 

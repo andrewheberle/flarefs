@@ -23,6 +23,10 @@ var signInCheckInterval = 5 * time.Second
 // a mount with No access cause, each a Worker request (ADR 0044).
 var askInterval = time.Minute
 
+// signInExpiredLimit is how long after its sign-in expired a mount that can't
+// renew it goes on answering from its caches (ADR 0041).
+var signInExpiredLimit = 24 * time.Hour
+
 // mountSession keeps a mount's Session across its sign-ins, and the times the
 // server turns it away (ADR 0044). When the server refuses to renew the
 // sign-in, the Session closes and the mount stays up, Signed out. When the

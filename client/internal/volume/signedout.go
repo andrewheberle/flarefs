@@ -23,7 +23,9 @@ import (
 // sign-in ends, Signed out, or the server refuses it for another reason, with
 // No access (ADR 0044): every call fails with vfs.ErrSignedOut or
 // vfs.ErrNoAccess, those under way included, until SignIn. Once its service
-// key is refused, they fail with vfs.ErrKeyRefused for good. Two exceptions
+// key is refused, they fail with vfs.ErrKeyRefused for good. A sign-in that
+// lapsed, as it expired too long ago and couldn't be renewed, shuts the mount
+// out in the same way, with vfs.ErrSignInLapsed, until it's renewed. Two exceptions
 // keep the mount itself usable: the root's attributes are answered, so a
 // drive can still be mapped, and so is the Volume's size and free space, as
 // last known.
@@ -68,7 +70,7 @@ func (v *Volume) SignOut() { v.shutOut(vfs.ErrSignedOut) }
 func (v *Volume) LoseAccess(reason error) bool {
 	// Not wrapped, as a call would then be taken to fail for the reason.
 	was := v.shutOut(fmt.Errorf("%w (%v)", vfs.ErrNoAccess, reason))
-	return was == nil || errors.Is(*was, vfs.ErrSignedOut)
+	return was == nil || errors.Is(*was, vfs.ErrSignedOut) || errors.Is(*was, vfs.ErrSignInLapsed)
 }
 
 // RefuseKey is SignOut for a mount whose service key the server refuses:
@@ -87,6 +89,12 @@ func (v *Volume) shutOut(err error) (was *error) {
 	if v.keyRefused() {
 		return v.signIn.out.Load()
 	}
+	return v.shutOutLocked(err)
+}
+
+// shutOutLocked makes every call fail with err, and returns what they failed
+// with until now, or nil. signIn.mu is held.
+func (v *Volume) shutOutLocked(err error) (was *error) {
 	// In this order, for begin: once ended counts it, out and last are set.
 	v.signIn.last.Store(&err)
 	was = v.signIn.out.Swap(&err)
@@ -97,9 +105,13 @@ func (v *Volume) shutOut(err error) (was *error) {
 	return was
 }
 
-// ShutOut reports whether the mount is Signed out, has No access or had its
-// service key refused.
-func (v *Volume) ShutOut() bool { return v.shutOutBy() != nil }
+// ShutOut reports whether the server doesn't let the mount in: it's Signed
+// out, has No access or had its service key refused. One whose sign-in lapsed
+// is only offline.
+func (v *Volume) ShutOut() bool {
+	err := v.shutOutBy()
+	return err != nil && !errors.Is(err, vfs.ErrSignInLapsed)
+}
 
 // SignedOut reports whether the mount is Signed out.
 func (v *Volume) SignedOut() bool { return errors.Is(v.shutOutBy(), vfs.ErrSignedOut) }
@@ -135,27 +147,62 @@ func (v *Volume) SignIn(signOuts uint64) bool {
 	if v.signIn.ended.Load() != signOuts || v.keyRefused() {
 		return false
 	}
-	v.signIn.out.Store(nil)
-	if len(v.signIn.unsaved) > 0 {
-		v.wg.Go(v.saveUnsaved)
-	}
+	v.letInLocked()
 	return true
 }
 
-// letIn returns nil unless the mount is shut out. If it is, it asks whether
-// it's let in again first, waiting for the answer.
-func (v *Volume) letIn(ctx context.Context) error {
-	if !v.ShutOut() {
-		return nil
+// letInLocked lets calls through again, and saves in the background what
+// couldn't be saved meanwhile. signIn.mu is held.
+func (v *Volume) letInLocked() {
+	v.signIn.out.Store(nil)
+	if len(v.signIn.unsaved) > 0 && v.ctx.Err() == nil {
+		v.wg.Go(v.saveUnsaved)
 	}
-	v.checkSignIn(ctx, true)
+}
+
+// letIn returns nil unless the mount is shut out. If it is, it asks whether
+// it's let in again first, waiting for the answer. If it isn't, it has a
+// sign-in that has expired renewed first, which can shut it out.
+func (v *Volume) letIn(ctx context.Context) error {
+	if v.ShutOut() {
+		v.checkSignIn(ctx, true)
+		return v.shutOutBy()
+	}
+	if v.opts.KeepSignedIn != nil {
+		if err := v.opts.KeepSignedIn(ctx); err != nil {
+			return fmt.Errorf("renewing the sign-in: %w", err)
+		}
+	}
+	return v.checkLapse()
+}
+
+// checkLapse shuts the mount out if its sign-in has lapsed, or lets it in
+// again if that's why it was and it has been renewed since. It returns what
+// calls fail with then, or nil.
+func (v *Volume) checkLapse() error {
+	if v.opts.SignInLapsed == nil || v.shutOutBy() == nil && !v.opts.SignInLapsed() {
+		return v.shutOutBy()
+	}
+	v.signIn.mu.Lock()
+	defer v.signIn.mu.Unlock()
+	// Asked again with the lock held, so a renewal since isn't missed.
+	lapsed, was := v.opts.SignInLapsed(), v.shutOutBy()
+	switch {
+	case lapsed && was == nil:
+		v.log.Error("offline: the sign-in expired more than a day ago and couldn't be renewed: the mount stays, and refuses every call until it is")
+		v.shutOutLocked(vfs.ErrSignInLapsed)
+	case !lapsed && errors.Is(was, vfs.ErrSignInLapsed):
+		v.log.Info("the sign-in was renewed: the mount goes on")
+		v.letInLocked()
+	}
 	return v.shutOutBy()
 }
 
 // checkSignIn looks whether the mount is let in again, waiting for the answer
-// if wait is set. A refused service key never is.
+// if wait is set. A refused service key never is, and a sign-in that lapsed is
+// renewed at the next call that isn't for the root.
 func (v *Volume) checkSignIn(ctx context.Context, wait bool) {
-	if v.opts.CheckSignIn != nil && !v.keyRefused() {
+	if v.opts.CheckSignIn != nil && v.ShutOut() && !v.keyRefused() {
 		v.opts.CheckSignIn(ctx, wait)
 	}
 }
@@ -230,7 +277,7 @@ func (o op) over() error {
 // as the WinFsp network provider gives a new mount only so long to answer for
 // its root (ADR 0032).
 func (v *Volume) shutOutRoot(ctx context.Context) (_ vfs.Entry, ok bool) {
-	if !v.ShutOut() {
+	if v.shutOutBy() == nil {
 		return vfs.Entry{}, false
 	}
 	v.checkSignIn(ctx, false)
@@ -300,14 +347,14 @@ func (v *Volume) keepUnsaved(ctx context.Context, e *era, id uint64, c *work.Cop
 	v.signIn.mu.Lock()
 	defer v.signIn.mu.Unlock()
 	if _, ok := v.signIn.unsaved[c]; !ok {
-		v.log.WarnContext(ctx, "the server doesn't let the mount in: can't save this machine's changes to the file, which are kept until it does or the next start",
+		v.log.WarnContext(ctx, "the mount is refusing every call: can't save this machine's changes to the file, which are kept until it goes on or the next start",
 			slog.Uint64("id", id), tracing.LogPath("file", path))
 	}
 	if v.signIn.unsaved == nil {
 		v.signIn.unsaved = map[*work.Copy]*unsavedCopy{}
 	}
 	v.signIn.unsaved[c] = &unsavedCopy{e: e, id: id, path: path}
-	if !v.ShutOut() && v.ctx.Err() == nil {
+	if v.shutOutBy() == nil && v.ctx.Err() == nil {
 		// Let in again before this save failed.
 		v.wg.Go(v.saveUnsaved)
 	}
@@ -331,7 +378,7 @@ func (v *Volume) saveUnsaved() {
 		again := false
 		for c, u := range left {
 			o := v.newOp(u.e)
-			if v.ShutOut() {
+			if v.shutOutBy() != nil {
 				return
 			}
 			err := o.failed(u.save(v.ctx, c))
@@ -344,7 +391,7 @@ func (v *Volume) saveUnsaved() {
 			case err == nil, errors.Is(err, vfs.ErrChangedElsewhere), errors.Is(err, vfs.ErrNoSpace), errors.Is(err, vfs.ErrRolledBack):
 				// Saved, or if not, logged, or being recovered.
 			default:
-				v.log.ErrorContext(v.ctx, "can't save changes made to a file before the server stopped letting the mount in: they're kept on this machine, for its next save or the next start",
+				v.log.ErrorContext(v.ctx, "can't save changes made to a file before the mount refused every call: they're kept on this machine, for its next save or the next start",
 					tracing.LogPath("file", u.path), slog.Any("err", err))
 			}
 			v.signIn.mu.Lock()
@@ -435,7 +482,7 @@ func (u unsavedCopy) saveClosed(ctx context.Context, c *work.Copy) error {
 		refused = err
 	}
 	if refused != nil {
-		f.log.InfoContext(ctx, "can't open a file to save the changes made before the server stopped letting the mount in: they go to a Conflicted copy",
+		f.log.InfoContext(ctx, "can't open a file to save the changes made before the mount refused every call: they go to a Conflicted copy",
 			tracing.LogPath("file", u.path), slog.Any("err", refused))
 	}
 	_, err := f.commit(ctx, c, u.id, 0, true)

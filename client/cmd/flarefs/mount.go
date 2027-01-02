@@ -451,6 +451,8 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 		HoldsCommits:  caller.holdsCommits,
 		AcceptsDeltas: caller.acceptsDeltas,
 		CheckSignIn:   sessions.check,
+		KeepSignedIn:  caller.keepSignedIn,
+		SignInLapsed:  caller.signInLapsed,
 		// Beside the chunk cache, as what both say is about this Volume.
 		IncarnationFile: filepath.Join(cfg.cacheDir, "volumes", cfg.volume, "incarnation"),
 		ListingsFile:    filepath.Join(cfg.cacheDir, "volumes", cfg.volume, "listings"),
@@ -467,6 +469,12 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 	healCtx, stopHealing := context.WithCancel(ctx)
 	defer stopHealing()
 	hello := &firstHello{next: fsys.Hello}
+	// A service key has no limit, so that unattended jobs get through an
+	// outage.
+	var expiredLimit time.Duration
+	if cfg.signIn != nil {
+		expiredLimit = signInExpiredLimit
+	}
 	sessions.fsys = fsys
 	// One for every Session, as it remembers whether renewing a refused token
 	// helped.
@@ -491,6 +499,7 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 			OnReconnect:      fsys.Reconnected,
 			OnEnd:            sessions.ended,
 			Tokens:           sessionTokenSource(cfg),
+			ExpiredLimit:     expiredLimit,
 			OnCachesStale:    fsys.Reset,
 			Kept:             opts.kept,
 			Restore:          opts.restore,
@@ -796,6 +805,22 @@ func (l *lazyCaller) ChunkPass() string {
 		return s.ChunkPass()
 	}
 	return ""
+}
+
+// keepSignedIn has the Session's sign-in renewed if it has expired, and does
+// nothing before it's open.
+func (l *lazyCaller) keepSignedIn(ctx context.Context) error {
+	if s := l.s.Load(); s != nil {
+		return s.KeepSignedIn(ctx)
+	}
+	return nil
+}
+
+// signInLapsed reports whether the Session's sign-in expired
+// signInExpiredLimit ago, without being renewed since.
+func (l *lazyCaller) signInLapsed() bool {
+	s := l.s.Load()
+	return s != nil && s.Lapsed()
 }
 
 // holdsCommits reports whether the Session's server holds Commits for

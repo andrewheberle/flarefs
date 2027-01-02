@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -138,6 +139,57 @@ func TestSignedOut(t *testing.T) {
 		logIn(t, environ, server)
 		resumesAfterLogin(t, m)
 	})
+}
+
+// TestExpiredSignIn checks that a mount whose sign-in has expired renews it
+// before it answers from its caches (#943), though no call needs the server:
+// its first read then shows what another Session changed meanwhile, and once
+// the provider refuses the user, a cached read, open and listing are refused
+// and the mount is Signed out. On Linux, the kernel's own caches last a second.
+func TestExpiredSignIn(t *testing.T) {
+	addr, _, _ := startOwnServer(t, "expired-sign-in", fmt.Sprintf("FLAREFS_ACCESS_TOKEN_TTL:%d", shortTokenTTL))
+	server := "http://" + addr
+	environ, _ := ownSignIns(t, server)
+	logIn(t, environ, server)
+	mount := func() *mount {
+		t.Helper()
+		dir, point, extra := newMountpoint(t)
+		return mountOn(t, addr, "", dir, point, extra, environ, nil)
+	}
+	idle, other := mount(), mount()
+	const name = "read.bin"
+	first, second := randomBytes(300<<10), randomBytes(200<<10)
+	cached := func(want []byte) {
+		t.Helper()
+		if _, err := os.ReadDir(idle.dir); err != nil {
+			t.Fatal(err)
+		}
+		if !contentIs(idle.path(name), want) {
+			t.Fatal("the file doesn't hold what was written")
+		}
+	}
+	if err := writeFile(idle.path(name), first); err != nil {
+		t.Fatal(err)
+	}
+	cached(first)
+
+	time.Sleep((shortTokenTTL + 5) * time.Second)
+	if err := writeFile(other.path(name), second); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(idle.path(name)); err != nil || !bytes.Equal(got, second) {
+		t.Errorf("the first read after the expiry has %d bytes, %v; want the %d another mount saved meanwhile", len(got), err, len(second))
+	}
+	cached(second)
+
+	env.provider.refuse()
+	defer env.provider.allow()
+	time.Sleep((shortTokenTTL + 5) * time.Second)
+	if _, err := os.ReadFile(idle.path(name)); !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("the first read once the provider refuses the user = %v, want access denied", err)
+	}
+	refusesAll(t, idle, name)
+	saysToSignIn(t, idle)
 }
 
 // TestSignedOutOffTheUsersList checks that a mount whose user is taken off the

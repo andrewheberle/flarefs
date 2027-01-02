@@ -208,13 +208,17 @@ type Config struct {
 	// (ADR 0041), rather than being closed when it expires. It should be
 	// the source the Dialer uses.
 	Tokens TokenSource
+	// ExpiredLimit is how long after the sign-in expired, without being
+	// renewed, Lapsed reports that it has lapsed, or 0 for never.
+	ExpiredLimit time.Duration
 	// OnCachesStale is called when a renewal finds the server couldn't send
 	// every change made while the sign-in was expired, before any reply to
 	// a call sent after the renewal is delivered, on the same goroutine as
 	// OnChanges. Everything cached may be stale, as after a reconnect that
 	// didn't catch up. It must not block for long or make calls.
 	OnCachesStale func()
-	// Now is the clock that says how old the caches are, time.Now if nil.
+	// Now is the clock that says how old the caches are and whether the
+	// sign-in has expired, time.Now if nil.
 	Now func() time.Time
 	// Kept, if set, is the Cursor of the caches an earlier mount kept on
 	// disk (ADR 0048), which the first Hello asks to catch them up from.
@@ -302,6 +306,7 @@ type Session struct {
 	// chunkPass is the Chunk pass the last Hello or Renew answered with
 	// (ADR 0046), held only in memory.
 	chunkPass atomic.Pointer[string]
+	expiry    expiry
 
 	mu sync.Mutex
 	// conn is the live connection, or nil while reconnecting.
@@ -311,6 +316,9 @@ type Session struct {
 	up chan struct{}
 	// downSince is when the last connection dropped.
 	downSince time.Time
+	// reconnectFailed is closed once a try to reconnect after that has
+	// failed.
+	reconnectFailed chan struct{}
 	// err ends the Session: ErrClosed, or a permanent failure.
 	err error
 
@@ -712,7 +720,7 @@ func (s *Session) connect(ctx context.Context, prev *Info) (*connection, Info, e
 			caught = len(ahead)
 		}
 	}
-	conn := newConnection(t, pushes{hello: greet, changes: s.cfg.OnChanges, applied: s.cursor.applied, unanswered: s.cursor.forget, lost: s.cfg.OnLostChunks, usage: s.cfg.OnUsage, folders: s.cfg.OnFolders, stale: s.cfg.OnCachesStale, pass: s.setChunkPass},
+	conn := newConnection(t, pushes{hello: greet, changes: s.cfg.OnChanges, applied: s.cursor.applied, unanswered: s.cursor.forget, lost: s.cfg.OnLostChunks, usage: s.cfg.OnUsage, folders: s.cfg.OnFolders, stale: s.cfg.OnCachesStale, pass: s.setChunkPass, expires: s.signedInUntil},
 		s.markDown, s.cfg.ReplyTimeout, s.cfg.SlowReply, s.log)
 	if c, ok := t.(credentialed); ok {
 		conn.sent = c.Credential()
@@ -893,6 +901,7 @@ func (s *Session) markDown(conn *connection) {
 	s.conn = nil
 	s.up = make(chan struct{})
 	s.downSince = time.Now()
+	s.reconnectFailed = make(chan struct{})
 }
 
 // supervise waits for each connection to drop and replaces it, until the
@@ -955,7 +964,7 @@ func (s *Session) supervise(conn *connection) {
 // last connection had, if it can (ADR 0040).
 func (s *Session) reconnect() (*connection, Info, error) {
 	s.mu.Lock()
-	prev := s.info
+	prev, failed := s.info, s.reconnectFailed
 	s.mu.Unlock()
 	backoff := s.cfg.MinBackoff
 	for attempt := 1; ; attempt++ {
@@ -983,6 +992,9 @@ func (s *Session) reconnect() (*connection, Info, error) {
 		}
 		if Permanent(err) {
 			return nil, Info{}, err
+		}
+		if attempt == 1 {
+			close(failed)
 		}
 		s.log.Warn("reconnect failed", slog.Int("attempt", attempt), slog.Any("err", err))
 		select {

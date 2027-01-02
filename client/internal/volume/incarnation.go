@@ -480,7 +480,11 @@ func (v *Volume) SetUsage(u session.Usage) {
 func (v *Volume) ResumeHandles() []uint64 { return v.cur.Load().fs.ResumeHandles() }
 
 // Reconnected is for the Session's OnReconnect: see FS.Reconnected.
-func (v *Volume) Reconnected(resumed bool) { v.cur.Load().fs.Reconnected(resumed) }
+// The server has just accepted the sign-in, so one that lapsed has been renewed.
+func (v *Volume) Reconnected(resumed bool) {
+	v.cur.Load().fs.Reconnected(resumed)
+	_ = v.checkLapse()
+}
 
 // Reset is for the Session's OnCachesStale: see FS.Reset.
 func (v *Volume) Reset() { v.cur.Load().fs.Reset() }
@@ -495,7 +499,7 @@ func (v *Volume) SetInvalidator(inv vfs.Invalidator) {
 	v.inval = inv
 	v.signIn.mu.Lock()
 	v.signIn.dropper, _ = inv.(vfs.ContentDropper)
-	if v.signIn.dropper != nil && v.ShutOut() {
+	if v.signIn.dropper != nil && v.shutOutBy() != nil {
 		// Shut out since the kernel's mount came up, which may have cached
 		// content by then, with no one to tell.
 		v.signIn.dropper.DropContent()
