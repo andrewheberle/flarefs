@@ -26,7 +26,8 @@ import { CHANGES_KEPT_NS } from "./sweep";
  * an earlier one only reads the log, the hours names have been left in
  * since, which aren't logged unless names are removed from one before they
  * expire, and which hours are kept. After a burst of renames, the names of
- * the last hours may not all fit, and the next export gives the rest.
+ * the last hours may not all fit, and the first export to begin once those
+ * hours have ended gives the rest.
  *
  * Nothing is kept between pages: each page's cursor says where the next goes
  * on. So an export costs rows read, and writes none. The Worker seals the
@@ -60,8 +61,9 @@ export type Exported =
   | { readonly kind: "start over" }
   | { readonly kind: "malformed" };
 
-/** How many names left, and records of them, an export leaves to the next one. */
+/** The names left that an export's last page had no room for. */
 export interface NamesLeftOut {
+  /** How many records they take. */
   readonly parts: number;
   readonly names: number;
 }
@@ -260,8 +262,8 @@ function* rowsOf(
       // The last page of the one before may have left out names of the first
       // hour still open then, even if all were left before the margin. Its
       // first record always fitted, so an hour of one has nothing to give again.
-      const opened = settledHour(at.since);
-      const since = table === "names since" && namesParts(sql, Number(opened), kept) > 1 ? opened * HOUR_NS : BigInt(at.since.ns) - CLOCK_MARGIN_NS;
+      const firstOpen = settledHour(at.since);
+      const sinceNs = table === "names since" && namesParts(sql, Number(firstOpen), kept) > 1 ? firstOpen * HOUR_NS : BigInt(at.since.ns) - CLOCK_MARGIN_NS;
       // An export since another gives the hours names have been left in
       // since it began, and the hour the oldest kept are in, as those
       // before them have expired since, and its records' parts have moved.
@@ -272,7 +274,7 @@ function* rowsOf(
           ? [[kept, settled]]
           : [
               [kept, (kept / HOUR_NS + 1n) * HOUR_NS],
-              [since, settled],
+              [sinceNs, settled],
             ];
       const hours = new Set<number>();
       for (const [from, to] of ranges) {
@@ -374,7 +376,8 @@ function hoursOfNames(sql: SqlStorage, from: bigint, to: bigint): number[] {
  *
  * It gives the records that fit in {@link LAST_NAMES_BYTES}, and the record
  * of the hours kept needs only those, so a snapshot never needs one it lacks.
- * The next export gives the rest, as it gives every hour that was open.
+ * The first export to begin once an hour has ended gives the rest of it, as
+ * it gives every hour that was open when the one before it began.
  */
 function lastNames(sql: SqlStorage, at: Position, now: bigint): { readonly records: readonly PlainRecord[]; readonly leftOut: NamesLeftOut | null } {
   const kept = BigInt(at.start.ns) - NAMES_LEFT_KEPT_NS;
