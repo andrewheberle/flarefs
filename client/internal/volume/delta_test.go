@@ -361,8 +361,9 @@ func TestDeltaIsTraced(t *testing.T) {
 }
 
 // fillExtents fills the extents cache past its limit with the lists of
-// other files, which drops every list nothing has open. They take at least
-// 48 bytes an extent, and it stores twice the limit's worth, to be sure.
+// other files, which drops the list of every file that isn't in use (inUse).
+// They take at least 48 bytes an extent, and it stores twice the limit's
+// worth, to be sure.
 func fillExtents(fsys *FS) {
 	const perList = 100_000
 	extents := make([]data.Extent, perList)
@@ -507,7 +508,7 @@ func TestUnsavedFilesListStaysUntilSaved(t *testing.T) {
 	handles, reading, commits := len(fsys.handles[id]), fsys.reading[id], fsys.commits[id]
 	fsys.hmu.Unlock()
 	if handles != 0 || reading != 0 || commits != 0 {
-		t.Fatalf("%d handles, %d opens and %d saves under way after the close, want none", handles, reading, commits)
+		t.Fatalf("%d handles, %d opens and %d Commits under way after the close, want none", handles, reading, commits)
 	}
 	if !fsys.work.Unsaved(id) {
 		t.Fatal("the closed file has no unsaved changes, though its save failed")
@@ -541,6 +542,9 @@ func TestUnsavedFilesListStaysUntilSaved(t *testing.T) {
 		t.Error("the server's content differs")
 	}
 
+	if _, ok := fsys.extents.Peek(id); !ok {
+		t.Error("the list saved isn't cached")
+	}
 	fillExtents(fsys)
 	if _, ok := fsys.extents.Peek(id); ok {
 		t.Error("the saved and closed file's list stayed with the cache full")
