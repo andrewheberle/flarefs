@@ -21,6 +21,7 @@ import {
   type SweepStore,
 } from "../src/volume/sweep";
 import { runAlarm } from "./alarm";
+import { lockedError } from "./lock";
 
 const NS_PER_MS = 1_000_000n;
 const NS_PER_DAY = 24n * 60n * 60n * 1000n * NS_PER_MS;
@@ -599,7 +600,10 @@ describe("listing R2", () => {
     });
   });
 
-  it("tells an upload to retry when a sweep fenced and deleted its object while it awaited R2", async () => {
+  it.each([
+    { name: "returns null", put: undefined },
+    { name: "throws the bucket lock's error", put: () => Promise.reject(lockedError()) },
+  ])("tells an upload to retry when a sweep fenced and deleted its object while it awaited R2, whose put $name", async ({ put }) => {
     const { volume, stub } = fresh();
     await inVolume(stub, volume, async (v) => {
       const chunk = await newChunk();
@@ -607,6 +611,7 @@ describe("listing R2", () => {
       const sweep: { run?: Promise<RunReport> } = {};
       // The upload's put finds the object, then the whole sweep runs before R2 answers its head.
       const racing = bucketWith({
+        put,
         head: async (key: string) => {
           const head = await env.CHUNKS.head(key);
           sweep.run = wholeRun(v, nowNs() + ORPHAN_AGE_NS + 1n);

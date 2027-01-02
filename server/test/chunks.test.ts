@@ -1,12 +1,13 @@
 import { env } from "cloudflare:workers";
 import { createExecutionContext, evictDurableObject, runInDurableObject, waitOnExecutionContext } from "cloudflare:test";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { CACHE_STATUS_HEADER, CHUNK_STATUS_HEADER, serveChunk } from "../src/chunks";
 import { keyring } from "../src/keyring";
 import { SEAL_OVERHEAD } from "../src/volume/cipher";
 import type { VolumeObject } from "../src/volume/object";
 import { ChunkState, MAX_CHUNK_LENGTH, MAX_UPLOAD_LENGTH, chunkKey, recordChunk, storeChunk } from "../src/volume/chunks";
 import worker from "../src/worker";
+import { lockBucket, lockedError } from "./lock";
 import { cacheKeyOf, cipherOf, sealOf, sealedKeyOf, uncache } from "./sealed";
 import { devAuth } from "./key";
 
@@ -687,6 +688,64 @@ describe("storeChunk", () => {
         storeChunk(failing, state.storage.sql, cipher, "dev", hash, await sealOf(cipher, { hash, bytes }), clock),
       ).rejects.toThrow("R2 is down");
     });
+    expect(await chunkRow(hash)).toBeUndefined();
+  });
+});
+
+describe("uploads to a bucket with a lock (ADR 0030)", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("answers an upload of a chunk the Volume has with 200, after one put", async () => {
+    const bytes = randomBytes(64);
+    const hash = await sha256(bytes);
+    expect((await put(hash, bytes)).status).toBe(201);
+    const row = await chunkRow(hash);
+
+    const puts = lockBucket();
+    expect((await put(hash, bytes)).status).toBe(200);
+    expect(puts.mock.calls).toHaveLength(1);
+    expect(await chunkRow(hash)).toEqual(row);
+  });
+
+  it("records a chunk that R2 has without a row, and answers 200", async () => {
+    // As if the object stopped after R2 took the chunk and before recording it.
+    const bytes = randomBytes(300);
+    const hash = await sha256(bytes);
+    const key = await sealedKeyOf(hash);
+    await env.CHUNKS.put(key, await (await cipherOf()).seal(hash, bytes.buffer));
+    const before = await env.CHUNKS.head(key);
+    expect(await chunkRow(hash)).toBeUndefined();
+
+    lockBucket();
+    expect((await put(hash, bytes)).status).toBe(200);
+    expect(await chunkRow(hash)).toMatchObject({ len: 300, state: ChunkState.LIVE, encrypted: 1 });
+    expect((await env.CHUNKS.head(key))?.etag).toBe(before?.etag);
+    expect(await caches.default.match(await cacheKeyOf(hash))).toBeUndefined();
+  });
+
+  it("stores a chunk that R2 lacks as before", async () => {
+    const bytes = randomBytes(64);
+    lockBucket();
+    expect((await put(await sha256(bytes), bytes)).status).toBe(201);
+  });
+
+  it.each([
+    { name: "the locked object is the wrong size", size: 3, error: lockedError(), want: /R2 holds 3 bytes/ },
+    { name: "R2 then has no object there", size: 0, error: lockedError(), want: /has no object there/ },
+    { name: "R2 fails in another way, though the object is there", size: 64 + SEAL_OVERHEAD, error: new Error("put: Internal error (10001)"), want: /10001/ },
+  ])("answers 503 and records nothing when $name", async ({ size, error, want }) => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const bytes = randomBytes(64);
+    const hash = await sha256(bytes);
+    if (size > 0) {
+      await env.CHUNKS.put(await sealedKeyOf(hash), new Uint8Array(size));
+    }
+    vi.spyOn(env.CHUNKS, "put").mockRejectedValue(error);
+
+    expect((await put(hash, bytes)).status).toBe(503);
+    expect(log).toHaveBeenCalledWith({ message: "storing a chunk", volume: "dev", error: expect.stringMatching(want) as unknown });
     expect(await chunkRow(hash)).toBeUndefined();
   });
 });

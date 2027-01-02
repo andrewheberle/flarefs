@@ -14,6 +14,7 @@ import type { VolumeObject } from "../src/volume/object";
 import worker from "../src/worker";
 import { runAlarm } from "./alarm";
 import { devAuth } from "./key";
+import { lockBucket } from "./lock";
 
 const NS_PER_MS = 1_000_000n;
 
@@ -320,6 +321,25 @@ describe("chunk migration", () => {
     expect(error).toHaveBeenCalledWith({ message: "chunk migration", chunk: keyed, error: expect.stringContaining("R2 holds 3 bytes") as unknown });
     expect(log).toHaveBeenLastCalledWith(expect.objectContaining({ migrated: 0, failed: 1, remaining: 1 }));
     expect(JSON.stringify([error.mock.calls, log.mock.calls])).not.toContain(chunk.hash);
+  });
+
+  it("marks a chunk whose sealed object is already there and held by the bucket lock (ADR 0030)", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const { name, stub } = fresh();
+    const [chunk] = await plaintext(stub, name, 1);
+    if (chunk === undefined) {
+      throw new Error("expected a chunk");
+    }
+    // As if an earlier batch stopped after R2 took the sealed chunk and before marking its row.
+    const cipher = await chunkCipher(await stub.chunkKey());
+    await env.CHUNKS.put(sealedChunkKey(name, await cipher.name(chunk.hash)), await cipher.seal(chunk.hash, chunk.bytes.slice().buffer));
+    lockBucket();
+    await startPassWith(stub);
+    await drain(stub);
+
+    expect((await rowOf(stub, chunk.hash)).encrypted).toBe(1);
+    expect(await openSealed(stub, name, chunk.hash)).toEqual(chunk.bytes);
+    expect(log).toHaveBeenLastCalledWith(expect.objectContaining({ migrated: 1, failed: 0, remaining: 0 }));
   });
 
   it("leaves a deleting chunk alone", async () => {
