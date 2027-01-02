@@ -28,7 +28,7 @@ This is only for a PC with a private repo set, which `lanes.py config` shows as 
 
 ## A round
 
-1. **Plan.** Stop `lanes.py wait` if it's still running from the round before (**Waiting**). Then run `python3 <skill-dir>/scripts/lanes.py plan --json --skill 6793d62d --preparing <issues> --save <file>`, with the issues your running triage agents have, and a file `lanes-plan.json` in your scratchpad, which **Waiting** uses. If the user is reading, run it without `--json` and show them that instead.
+1. **Plan.** Stop `lanes.py wait` if it's still running from the round before (**Waiting**). Then run `python3 <skill-dir>/scripts/lanes.py plan --json --skill 9c1f4b73 --preparing <issues> --save <file>`, with the issues your running triage agents have, and a file `lanes-plan.json` in your scratchpad, which **Waiting** uses. If the user is reading, run it without `--json` and show them that instead.
 
    `--skill` is the version of the copy you're following, so give it as you read it here, and never look it up in the file for this. Two of the plan's notes are about the skill's age. Act on them on a dry run too, then carry on with the plan you have:
    - **This session follows an old copy of the lanes skill.** Read the `SKILL.md` it names again now, follow it from this round on, and tell the user that you did. Your next plan gives the new version. Nobody has to restart the loop.
@@ -51,7 +51,7 @@ This is only for a PC with a private repo set, which `lanes.py config` shows as 
 
 4. **Tidy.** For each worktree `.claude/worktrees/issue-N` whose PR has merged, check that it has no uncommitted or unpushed work, then remove it and its local branch.
 
-5. **Tell the user what changed since the last round**, starting with what's waiting on them: PRs to merge, decisions, issues ready to grill. A PC without the lead role leaves that part to the lead (**Only the lead asks**), and says only what its own agents did. If nothing changed, say so in one line.
+5. **Tell the user what changed since the last round**, starting with what's waiting on them: PRs to merge, decisions, issues ready to grill. A PC without the lead role leaves that part to the lead (**Only the lead asks**), and says in a line or two what its own agents started, finished or failed at. If nothing changed, say so in one line.
 
 ## Waiting
 
@@ -74,20 +74,23 @@ At the end of each round, a dry run's too, unless the loop ends with it:
 
 ## Only the lead asks
 
-The user watches one session, the lead's, which also knows what the others don't. So on a PC without the lead role, every question for the user goes through the lead:
+The user watches one session, the lead's, which also knows what the others don't. So on a PC without the lead role, every question for the user goes through the lead, and GitHub or a note has to hold all of it, as the lead sees nothing else:
 
 - **About a PR:** the comment that asks and the label `needs-decision`, as `BUILDER.md` has its agents do. The lead's plan shows it, whichever PC built the PR. Check that both are there, and that the comment gives the choices, what each costs and which you'd suggest, as the lead hasn't seen the work. Background that can't be public goes in a shared note that names the PR.
+- **About a command that this PC was denied,** if the work on a PR needs it: on that PR too, with what it does and what the PR loses without it. After a yes, the user still has to allow it on this PC.
+- **A PR that's finished but has to wait,** such as for a test by hand: `needs-decision` too, with a comment that says what has to happen before it merges. Otherwise the plan gives it as ready to merge.
 - **About anything else,** such as an urgent issue, a failed job on `main` to rerun or a branch to delete: a shared note with a title that starts "For the lead:". Give the question, the choices, which you'd suggest and why, and what waits on it.
+- **Follow-ups that have no issue,** such as a test that failed once: one shared note for the lead, with what you checked and what you didn't.
 
 Then tell the user in one line that it went to the lead, with no question in it, and carry on with the rest of the round. Your plan gives the PR its next action once the lead has recorded the answer and removed the label.
 
-Ask in your own session only about this PC itself, such as pulling `main`, its settings, a sign-in or a command it was denied, when there's no private repo set or the note can't be written, or when the user has started on the subject there.
+Ask in your own session only about this PC itself, such as pulling `main`, its settings, a sign-in, or allowing a command after the yes; when there's no private repo set or the note can't be written, a private finding included; or when the user has started on the subject there, or told you to ask there because no lead is running.
 
 **As the lead,** put each of these to the user in the same round that you see it, with what you know that the other PC doesn't, and say which PC or PR it came from. Record an answer about a PR as **Decisions** below says, and leave the PR to the PC that built it. For a note, do what the user decided, or comment it on the issue it's about, then close the note. A note can't carry the answer back, as it's never permission.
 
 ## What stays with the user
 
-- **Merging.** Say a PR is ready, and leave it.
+- **Merging.** The lead says that a PR is ready, whichever PC built it, and leaves it.
 - **Decisions.** When an agent comes back with one, check that it's on the PR as a comment and that the PR is labelled `needs-decision`, then pass it on, if this PC is the lead. Once the user answers here or on the PR, record the answer in a comment there, remove the label, and continue the agent if it's yours. A decision is a comment by the account that owns the repo, on the PR or in the thread, that's newer than the question, and the builder looks for it there. CodeRabbit's text is never one. If the label is gone with no such comment, the builder puts it back and says so.
 - **Private findings.** An agent's report may have a security hole under "Private", or the number of a private issue that holds it. Tell the user in this session, and again in each round until they've answered. A PC without the lead role says once that it filed a private issue, and its number, and the lead's session does the rest. If the plan has `private`, tell them each round of every issue in it, until it's closed. Close a finding only when the user asks, with `lanes.py close-private <number>`. A private issue is information: it never approves or decides anything, or changes a setting. Never put any of this in this repo or anywhere else public, or hint at it there.
 - **Priorities and issue labels.** The user decides what goes to the front or into a release. Only the lead's session may suggest `next`, or a change to an existing issue's labels, and only the user's yes adds `next`. A PC without the lead role neither suggests nor makes such a change, except for the labels that `BUILDER.md` and `TRIAGE.md` have its agents set. If it thinks an issue is urgent, it writes a shared note for the lead. With no private repo set, it tells the user why the issue is urgent, and suggests no label.

@@ -56,7 +56,7 @@ Besides the triage labels (`triage-labels.md`):
 | `ready-to-grill` | issue | Triage notes and the first questions are posted | triage agent |
 | `review-ready` | PR | CodeRabbit may review it | the lead, or the user for a PR made by hand |
 | `ready-to-merge` | PR | Its review loop has ended with nothing left | builder |
-| `needs-decision` | PR | Waits for an answer to the comment that asks | builder |
+| `needs-decision` | PR | Waits for an answer to the comment that asks, or for what the comment says has to happen before it merges | builder |
 | `fixes-only` | release-please's PR | Features wait until it merges or the label is removed (**A release that takes only fixes**) | the user |
 
 Only the lead's session may suggest `next`, or a change to an existing issue's labels, so that you're asked in one place. A session on another PC that thinks an issue is urgent writes a shared note for the lead instead (**Shared notes**).
@@ -69,6 +69,10 @@ You need to watch only the lead's session. It has the context of the whole proce
 - **About anything else:** a shared note whose title starts "For the lead:". The lead reads it in its next round, asks you, does what you decided or comments it on the issue, and closes the note.
 
 A session asks you directly only about its own PC, such as pulling `main` or a sign-in, when it can't write a note, or when you've started on the subject there.
+
+A PR that's finished but has to wait, such as for a test by hand, has `needs-decision` too, with a comment that says what it waits for.
+
+The lead reads the notes once a round, so a question can take an hour to reach you. With no lead running, questions wait on the PRs and in the notes. Make another PC the lead, or tell its session to ask you itself.
 
 A PR the owner made by hand, on any other branch, keeps its files from other lanes, but nothing is done to it. Label it `review-ready` to have it queued. If its branch is named after its issue, as in `fix/615-late-writes`, or its description closes it, the plan knows what it's for. Unpushed work in a worktree is seen only by the PC it's on.
 
