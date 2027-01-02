@@ -767,7 +767,9 @@ type thenElsewhere struct {
 	*server
 	elsewhere func()
 
-	mu   sync.Mutex // guards is and lose once calls are made: prefetches make some too
+	// mu guards the fields below once calls are made, as a prefetch in the
+	// background makes some too.
+	mu   sync.Mutex
 	is   func(*flarefsv1.ClientMessage) bool
 	lose error
 }
@@ -787,10 +789,10 @@ func (c *thenElsewhere) Call(ctx context.Context, m *flarefsv1.ClientMessage) (*
 	return reply, err
 }
 
-// claim returns what the call m is to fail with once it lands, if it's the one
-// to, or else whether elsewhere is to run after it. It's asked before the
-// server is: the server's answer can start a prefetch, whose own call is
-// could match, and elsewhere is to run after this one.
+// claim returns the error that the call m is to fail with once it has landed,
+// if any, and otherwise whether elsewhere is to run after it. Call asks before
+// it calls the server, as the server's answer can start a prefetch, and a call
+// that makes could match too, and run elsewhere in place of this one.
 func (c *thenElsewhere) claim(m *flarefsv1.ClientMessage) (lost error, matched bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
