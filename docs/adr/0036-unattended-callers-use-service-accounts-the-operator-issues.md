@@ -10,6 +10,7 @@ ADR 0034 signs every person in through the Worker's OAuth server, and the client
   - The Worker checks it as it checks an OAuth token: KV reads of the key and its account, cached in the isolate for up to 60 seconds, except when it opens a **Session**. Reading the account means revoking it stops every key it holds, even one issued at the same time.
   - The OAuth library has no `client_credentials` grant, and a key held in a CI secret can't follow a refresh token as it rotates. A static key suits both.
 - **Named apart from people.** An account is the **Principal** `svc:<name>`, which can't be mistaken for an email. A **Volume**'s `users` list names it as it is, and the list's wildcard for everyone who signs in doesn't include it, so a new account reaches only the **Volumes** that name it.
+- *To be amended by ADR 0054, not built yet (#1082, #1085):* accounts, and the lists that name them, will be kept in the **Deployment store**, so putting one on a **Volume** won't need a deploy. Keys will stay in KV.
 - **Scopes say what a key reaches.** An account holds one or more of:
   - `client`: `/v1`, as a native client, mounting the **Volumes** that list it;
   - `mcp`: `/mcp` (ADR 0035), read-only, as an MCP client;
