@@ -182,6 +182,22 @@ After the pull, a running loop needs no restart:
 
 The version is a short hash of the rest of `SKILL.md`, and is in its plan command. After any change to the file, run the script's tests: they fail until the version is new, and give the one to write. Two branches that change the file conflict on that line, so take either side and run the tests again.
 
+## Waking the loop
+
+A round runs when one of the PC's agents finishes, when `lanes.py wait` ends, and on a timer. The loop starts `wait` in the background after each round, in place of the one before. It works out the plan every 5 minutes, as `lanes.py plan` does, and ends when:
+
+- the plan has a new action for this PC,
+- one of this PC's own PRs has merged, or has started to wait on you, or
+- it hasn't been able to read GitHub for 15 minutes.
+
+Everything else waits for the timer, which is an hour while `wait` runs: a Renovate PR that's ready to merge, for example, or a PC whose skill is out of date. The board shows most of it meanwhile.
+
+- **What counts as new** is what the last round's plan didn't have, so a change made during the round isn't missed. `plan --save FILE` writes what `wait` needs for that: action names, numbers and stages. What the PC's own agents have doesn't count, as an agent wakes the loop itself.
+- **The quota:** it doesn't read the account's usage. Work that the last round held back stays held until the reset time which that round's plan gave.
+- **What it prints** is fixed words, action names and numbers, and never a title, a name or an error's text. It doesn't read the private repo. The round that follows reads the plan, with the checks in **Who is trusted**.
+- **What it uses of GitHub's limit:** a read cost 37 GraphQL points on 2027-01-02, so about 444 an hour for each PC. The limit is 5,000 an hour for the account, which every PC and agent signed in to it shares. Two PCs use about 18% of it. A read also makes a few REST requests.
+- **It ends with the session,** and so does the timer, so neither can wake a loop that has stopped. It also ends by itself after about 110 minutes, as Claude Code stops a background command after 2 hours at most, and the next round starts it again.
+
 ## The account's quota
 
 Each PC reads its own account's usage once a round, with `claude -p "/usage"`, and holds back before the account runs out partway through an issue. Three settings, shown and changed with `lanes.py config`, say how far it goes:
