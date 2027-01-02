@@ -21,7 +21,7 @@ const testMaxChunks = 16
 // Parts of the log's lines about files that are too large.
 const (
 	cantSave    = "the file has too many chunks for a Volume"
-	cantRecover = "make a file with too many chunks for a Volume"
+	cantRecover = "unsaved changes can't be recovered, as they make a file with too many chunks for a Volume"
 )
 
 // newLimitedFS is newWriteFS with the limit lowered to testMaxChunks.

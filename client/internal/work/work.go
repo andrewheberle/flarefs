@@ -1393,7 +1393,7 @@ func (c *Copy) writeLocked(ctx context.Context, p []byte, off int64, late bool) 
 				return 0, fmt.Errorf("writing Working copy %d: %w", c.id, err)
 			}
 		}
-		if err := c.tally.admit(c.content, p, off, c.dir.maxChunks); err != nil {
+		if err := c.tally.admit(ctx, c.content, p, off, c.dir.maxChunks); err != nil {
 			return 0, fmt.Errorf("writing Working copy %d: %w", c.id, err)
 		}
 	}
@@ -1819,8 +1819,8 @@ func (c *Copy) Commit(ctx context.Context, obs Observer, commit func(content io.
 		}
 		return err
 	case err != nil:
-		if chunks, ok := errTooLarge(err); ok && c.content != nil && c.writes == snap.writes {
-			if serr := c.markTooManyLocked(chunks); serr != nil {
+		if big, ok := errors.AsType[*TooLargeError](err); ok && c.content != nil && c.writes == snap.writes {
+			if serr := c.markTooManyLocked(big.Chunks); serr != nil {
 				_, log := c.dir.sources()
 				log.WarnContext(ctx, "can't note that a Working copy has too many chunks to be saved: the next start reads it to find out", logattr.Local("err", serr))
 			}
@@ -2289,7 +2289,7 @@ func (c *Copy) saveWithLocked(sync func(*os.File) error) error {
 	}
 	st := c.state
 	st.Dirty = st.Dirty && !c.Abandoned()
-	if err := c.dir.saveStateWith(k, st, sync); err != nil {
+	if err := c.dir.saveStateWith(context.Background(), k, st, sync); err != nil {
 		return fmt.Errorf("saving Working copy %d's state: %w", c.id, err)
 	}
 	return nil
@@ -2297,17 +2297,19 @@ func (c *Copy) saveWithLocked(sync func(*os.File) error) error {
 
 // saveState writes a Working copy's State, sealed, through a temporary
 // file.
-func (d *Dir) saveState(k *keys, st State) error { return d.saveStateWith(k, st, nil) }
+func (d *Dir) saveState(k *keys, st State) error {
+	return d.saveStateWith(context.Background(), k, st, nil)
+}
 
 // saveStateWith is saveState, forced to disk with sync first, if that isn't
 // nil.
-func (d *Dir) saveStateWith(k *keys, st State, sync func(*os.File) error) error {
+func (d *Dir) saveStateWith(ctx context.Context, k *keys, st State, sync func(*os.File) error) error {
 	b, err := json.Marshal(st)
 	if err != nil {
 		return fmt.Errorf("encoding the state: %w", err)
 	}
 	tmp := d.statePath(st.Name()) + tmpSuffix
-	if err := writeFile(context.Background(), tmp, k.sealState(st.ID, b), sync); err != nil {
+	if err := writeFile(ctx, tmp, k.sealState(st.ID, b), sync); err != nil {
 		return err
 	}
 	if err := os.Rename(tmp, d.statePath(st.Name())); err != nil {

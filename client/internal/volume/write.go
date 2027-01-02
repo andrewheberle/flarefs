@@ -1091,7 +1091,7 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 		// failed, there's nothing left to save.
 		return 0, nil
 	}
-	if big := (*work.TooLargeError)(nil); errors.As(err, &big) {
+	if big, ok := errors.AsType[*work.TooLargeError](err); ok {
 		path, perr := f.Path(ctx, id)
 		if perr != nil {
 			path = c.State().Path
@@ -1434,7 +1434,7 @@ func (f *FS) holdsLeftover(ctx context.Context, d *work.Dir, st *work.State) boo
 // noteTooLarge notes in st, a leftover of size bytes, that it has too many
 // chunks to be saved, if that's what err says.
 func noteTooLarge(st *work.State, size int64, err error) {
-	if big := (*work.TooLargeError)(nil); errors.As(err, &big) {
+	if big, ok := errors.AsType[*work.TooLargeError](err); ok {
 		st.TooMany = &work.TooMany{Chunks: big.Chunks, Size: size}
 	}
 }
@@ -1444,14 +1444,14 @@ var errKept = errors.New("kept on this machine, as it can't be saved")
 
 // keepTooLarge keeps the leftover st of d, which big says has too many chunks
 // to be saved, and logs that, once a run. It returns errKept.
-func (f *FS) keepTooLarge(d *work.Dir, st work.State, big *work.TooLargeError) error {
-	already, err := d.KeepLeftover(st)
+func (f *FS) keepTooLarge(ctx context.Context, d *work.Dir, st work.State, big *work.TooLargeError) error {
+	already, err := d.KeepLeftover(ctx, st)
 	if err != nil {
-		f.log.Warn("can't note that changes left by an earlier run have too many chunks to be saved: the next start reads them again to find out",
+		f.log.Warn("can't note that unsaved changes have too many chunks to be saved: the next start reads them again to find out",
 			tracing.LogPath("file", st.Path), logattr.Local("err", err))
 	}
 	if !already {
-		f.log.Warn("changes an earlier run left unsaved can't be recovered, as they make a file with too many chunks for a Volume: they're kept on this machine, and take up its disk",
+		f.log.Warn("unsaved changes can't be recovered, as they make a file with too many chunks for a Volume: they're kept on this machine, and take up its disk",
 			tracing.LogPath("file", st.Path), slog.Int("chunks", big.Chunks), slog.Int("max_chunks", big.Max))
 	}
 	return errKept
@@ -1491,8 +1491,8 @@ func (f *FS) recover(ctx context.Context, d *work.Dir, st work.State, why string
 		pieces, err = f.chunk(ctx, content, content.Size())
 		noteTooLarge(&st, content.Size(), err)
 	}
-	if big := (*work.TooLargeError)(nil); errors.As(err, &big) {
-		return f.keepTooLarge(d, st, big)
+	if big, ok := errors.AsType[*work.TooLargeError](err); ok {
+		return f.keepTooLarge(ctx, d, st, big)
 	}
 	if err != nil {
 		return err

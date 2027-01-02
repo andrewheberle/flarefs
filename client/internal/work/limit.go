@@ -2,10 +2,11 @@ package work
 
 import (
 	"bytes"
-	"errors"
+	"context"
 	"fmt"
 	"io"
 
+	"github.com/andrewheberle/flarefs/client/internal/tracing"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
 )
 
@@ -101,7 +102,7 @@ func (d *Dir) TooLarge(st State, size int64) error {
 // needn't read it to find out. New Working copies of the file leave its files
 // where they are, rather than set them aside, so that every start finds it.
 // It reports whether the Dir was keeping it already.
-func (d *Dir) KeepLeftover(st State) (already bool, err error) {
+func (d *Dir) KeepLeftover(ctx context.Context, st State) (already bool, err error) {
 	d.mu.Lock()
 	already = d.kept[st.Name()]
 	if d.kept == nil {
@@ -116,7 +117,7 @@ func (d *Dir) KeepLeftover(st State) (already bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	if err := d.saveStateWith(k, st, d.syncFile); err != nil {
+	if err := d.saveStateWith(ctx, k, st, d.syncFile); err != nil {
 		return false, fmt.Errorf("saving Working copy %d's state: %w", st.ID, err)
 	}
 	return false, nil
@@ -199,8 +200,10 @@ func (t *tally) reaches(start, end int64) int64 {
 }
 
 // admit returns a *TooLargeError if writing p at off to content takes what's
-// written from its start past max chunks. Nothing is written yet.
-func (t *tally) admit(content io.ReaderAt, p []byte, off int64, limit int) error {
+// written from its start past limit chunks. Nothing is written yet. ctx is
+// only for tracing: a write on from the last reads about a batch back at most,
+// and stopping partway would fail a write that may fit.
+func (t *tally) admit(ctx context.Context, content io.ReaderAt, p []byte, off int64, limit int) error {
 	if !t.on || len(p) == 0 {
 		return nil
 	}
@@ -216,7 +219,13 @@ func (t *tally) admit(content io.ReaderAt, p []byte, off int64, limit int) error
 	}
 	at, chunks := t.at, t.chunks
 	// However the rest is cut, only its last chunk is under ChunkMin.
-	for int64(chunks)+(to-at+ChunkMin-1)/ChunkMin > int64(limit) {
+	mayPass := func() bool { return int64(chunks)+(to-at+ChunkMin-1)/ChunkMin > int64(limit) }
+	if !mayPass() {
+		return nil
+	}
+	_, span := tracing.Start(ctx, "counting chunks")
+	defer span.End()
+	for mayPass() {
 		stop := min(at+tallyBatch, to)
 		r := io.MultiReader(
 			section(content, at, min(stop, off)),
@@ -285,14 +294,4 @@ func (t *tally) stop() { *t = tally{read: t.read} }
 // section reads r from start up to end, or nothing if that's not past start.
 func section(r io.ReaderAt, start, end int64) io.Reader {
 	return io.NewSectionReader(r, start, max(end-start, 0))
-}
-
-// errTooLarge reports whether err says content has too many chunks, and how
-// many.
-func errTooLarge(err error) (chunks int, ok bool) {
-	var e *TooLargeError
-	if errors.As(err, &e) {
-		return e.Chunks, true
-	}
-	return 0, false
 }

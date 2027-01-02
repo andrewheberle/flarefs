@@ -15,7 +15,7 @@ import (
 
 // noise returns n random bytes, the same for the same seed. Unlike
 // randomBytes, it's fast under the race detector too.
-func noise(n int, seed byte) []byte {
+func noise(seed byte, n int) []byte {
 	b := make([]byte, n)
 	_, _ = rand.NewChaCha8([32]byte{seed}).Read(b)
 	return b
@@ -73,7 +73,7 @@ func swapped(steps []step) []step {
 // still fits. What was written before stays.
 func TestWritePastTheLimitIsRefused(t *testing.T) {
 	const max = 20
-	mixed := slices.Concat(make([]byte, 4<<20), noise(3<<20, 2), make([]byte, 3<<20), noise(5<<20, 3))
+	mixed := slices.Concat(make([]byte, 4<<20), noise(2, 3<<20), make([]byte, 3<<20), noise(3, 5<<20))
 	tests := []struct {
 		name  string
 		b     []byte
@@ -81,13 +81,13 @@ func TestWritePastTheLimitIsRefused(t *testing.T) {
 		// sized has the size set before the first write, as Windows' copies do.
 		sized bool
 	}{
-		{"random", noise(8<<20, 1), inOrder(8<<20, 128<<10), false},
-		{"random, its size set first", noise(8<<20, 1), inOrder(8<<20, 1<<20), true},
-		{"small writes", noise(7<<20, 4), inOrder(7<<20, 33333), false},
-		{"two at a time", noise(8<<20, 5), swapped(inOrder(8<<20, 256<<10)), true},
-		{"two at a time, no size set", noise(8<<20, 5), swapped(inOrder(8<<20, 256<<10)), false},
+		{"random", noise(1, 8<<20), inOrder(8<<20, 128<<10), false},
+		{"random, its size set first", noise(1, 8<<20), inOrder(8<<20, 1<<20), true},
+		{"small writes", noise(4, 7<<20), inOrder(7<<20, 33333), false},
+		{"two at a time", noise(5, 8<<20), swapped(inOrder(8<<20, 256<<10)), true},
+		{"two at a time, no size set", noise(5, 8<<20), swapped(inOrder(8<<20, 256<<10)), false},
 		{"mixed", mixed, inOrder(len(mixed), 128<<10), false},
-		{"in one write", noise(10<<20, 6), inOrder(10<<20, 10<<20), false},
+		{"in one write", noise(6, 10<<20), inOrder(10<<20, 10<<20), false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -150,7 +150,7 @@ func TestWritePastTheLimitIsRefused(t *testing.T) {
 func TestFileThatAlwaysFitsIsntReadBack(t *testing.T) {
 	const max = 200
 	c := limited(t, t.TempDir(), max)
-	b := noise(40<<20, 1)
+	b := noise(1, 40<<20)
 	const fits = max * ChunkMin
 	for _, s := range inOrder(fits, 128<<10) {
 		if _, err := c.WriteAt(t.Context(), b[s.start:s.end], int64(s.start)); err != nil {
@@ -179,8 +179,8 @@ func TestFileThatAlwaysFitsIsntReadBack(t *testing.T) {
 // each, the file is written on past the limit.
 func TestChangesTheCountStopsAt(t *testing.T) {
 	const max = 40
-	b := noise(8<<20, 1)
-	more := noise(8<<20, 2)
+	b := noise(1, 8<<20)
+	more := noise(2, 8<<20)
 	tests := []struct {
 		name   string
 		change func(c *Copy) error
@@ -246,13 +246,13 @@ func leftAsTooLarge(t *testing.T) (c *Copy, crash func() (*Dir, State, *Leftover
 	t.Helper()
 	root := t.TempDir()
 	c = limited(t, root, 16)
-	if _, err := c.WriteAt(t.Context(), noise(8<<20, 1), 0); err == nil {
+	if _, err := c.WriteAt(t.Context(), noise(1, 8<<20), 0); err == nil {
 		t.Fatal("the write was let through, so this test isn't of a file changed in the middle")
 	}
 	// Written in the middle first, so that it isn't counted.
 	for _, s := range []step{{4 << 20, 8 << 20}, {0, 4 << 20}} {
 		c.tally.stop()
-		if _, err := c.WriteAt(t.Context(), noise(8<<20, 1)[s.start:s.end], int64(s.start)); err != nil {
+		if _, err := c.WriteAt(t.Context(), noise(1, 8<<20)[s.start:s.end], int64(s.start)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -361,7 +361,7 @@ func TestChangeThatCantUnmark(t *testing.T) {
 func TestKeptLeftoverStaysWhereItIs(t *testing.T) {
 	_, crash := leftAsTooLarge(t)
 	d, st, l := crash()
-	if already, err := d.KeepLeftover(st); already || err != nil {
+	if already, err := d.KeepLeftover(t.Context(), st); already || err != nil {
 		t.Fatalf("KeepLeftover = %t, %v", already, err)
 	}
 	size := l.Size()
@@ -413,7 +413,7 @@ func (r *reads) Read(p []byte) (int, error) {
 // TestChunkWithin checks that content with too many chunks is read no further
 // than it takes to find out, and not at all if its size says so.
 func TestChunkWithin(t *testing.T) {
-	b := noise(16<<20, 1)
+	b := noise(1, 16<<20)
 	all := len(chunkOf(t, b))
 	tests := []struct {
 		name     string
