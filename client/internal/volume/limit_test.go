@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/andrewheberle/flarefs/client/internal/fserr"
+	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
 	"github.com/andrewheberle/flarefs/client/internal/winfsp"
 	"github.com/andrewheberle/flarefs/client/internal/work"
@@ -261,6 +262,56 @@ func TestMappedWritesAreNeverRefused(t *testing.T) {
 	}
 	w.Cleanup(fc, viewPath, 0)
 	w.Close(fc)
+}
+
+// TestTooLargeIsToldWithoutTheServer saves a file too large after a push has
+// left its name unknown. The warning names it without asking the server, which
+// could wait for a reconnect.
+func TestTooLargeIsToldWithoutTheServer(t *testing.T) {
+	s := newServer()
+	var logged logBuffer
+	fsys := newLimitedFS(t, s, t.TempDir(), logTo(&logged))
+	h, err := fsys.OpenWrite(t.Context(), 3, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = h.Close() }()
+	changeInTheMiddle(t, h, noise(1, 8<<20))
+	fsys.Apply([]*flarefsv1.Change{
+		{Id: 3, Parent: 2, Kind: flarefsv1.ChangeKind_CHANGE_KIND_RENAMED_FROM},
+		{Id: 3, Parent: 2, Kind: flarefsv1.ChangeKind_CHANGE_KIND_RENAMED_TO},
+	})
+	before := len(s.callKinds())
+	if err := h.Flush(t.Context()); !errors.Is(err, vfs.ErrTooLarge) {
+		t.Errorf("Flush = %v, want ErrTooLarge", err)
+	}
+	if kinds := s.callKinds()[before:]; len(kinds) != 0 {
+		t.Errorf("the save made the calls %q, want none", kinds)
+	}
+	if got := logged.String(); strings.Count(got, cantSave) != 1 || !strings.Contains(got, "file=*.txt") {
+		t.Errorf("want one line about it, with the file's path:\n%s", got)
+	}
+}
+
+// TestAllocateForAFileDeletedHere allocates a size no file can have to one that
+// this machine has deleted, as programs do with scratch files: it's never
+// saved, so it's let through.
+func TestAllocateForAFileDeletedHere(t *testing.T) {
+	fsys := newLimitedFS(t, newServer(), t.TempDir())
+	h, err := fsys.OpenWrite(t.Context(), 3, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = h.Close() }()
+	if err := fsys.Allocate(t.Context(), 3, 17<<20); !errors.Is(err, vfs.ErrTooLarge) {
+		t.Errorf("Allocate = %v, want ErrTooLarge", err)
+	}
+	if err := fsys.Unlink(t.Context(), 2, "a.txt", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsys.Allocate(t.Context(), 3, 17<<20); err != nil {
+		t.Errorf("Allocate, once it's deleted: %v", err)
+	}
 }
 
 // TestConflictedCopyTooLarge saves changes that another machine's save would

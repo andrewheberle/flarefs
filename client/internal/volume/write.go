@@ -1092,7 +1092,11 @@ func (f *FS) commit(ctx context.Context, c *work.Copy, id, handle uint64, lost b
 		return 0, nil
 	}
 	if big, ok := errors.AsType[*work.TooLargeError](err); ok {
-		path, perr := f.Path(ctx, id)
+		// From what's cached: a call could wait for a reconnect, and the
+		// program for its error.
+		path, perr := f.PathWith(ctx, id, func(context.Context, *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
+			return nil, errNotCached
+		})
 		if perr != nil {
 			path = c.State().Path
 		}
@@ -1438,6 +1442,9 @@ func noteTooLarge(st *work.State, size int64, err error) {
 		st.TooMany = &work.TooMany{Chunks: big.Chunks, Size: size}
 	}
 }
+
+// errNotCached says a file's path isn't all in the cache.
+var errNotCached = errors.New("not in the cache")
 
 // errKept says a leftover can't be recovered, and is kept.
 var errKept = errors.New("kept on this machine, as it can't be saved")

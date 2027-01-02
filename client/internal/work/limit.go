@@ -17,7 +17,7 @@ import (
 // MAX_CHUNKS (web/src/upload.ts), which a test of the web app's compares. At
 // the 256 KiB average it's a file of about 100 GiB. One of up to 24 GiB
 // always fits, as only a file's last chunk is under ChunkMin, and one over
-// 390 GiB never does.
+// 390.625 GiB never does.
 const MaxChunks = 400_000
 
 // maxChunks is a new Dir's limit. Only the integration tests' build lowers it

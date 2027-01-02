@@ -20,7 +20,7 @@ const MAX_NAME = 255;
 
 /**
  * The most chunks a file in a Volume can have. It matches the server's
- * `MAX_EXTENTS` and the Go client's `MaxChunks`. A file over 390 GiB always
+ * `MAX_EXTENTS` and the Go client's `MaxChunks`. A file over 390.625 GiB always
  * has more, and one of up to 24 GiB never does.
  */
 export const MAX_CHUNKS = 400_000;

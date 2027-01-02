@@ -363,10 +363,10 @@ An operator can give a **Volume** a size (ADR 0037). It counts the bytes of the 
 
 ## Files too large for a Volume
 
-A file is stored in chunks, and can have at most 400,000. That's about 100 GiB at the usual 256 KiB a chunk, but it depends on the content: a file of up to 24 GiB always fits, and one over 390 GiB never does.
+A file is stored in chunks, and can have at most 400,000. That's about 100 GiB at the usual 256 KiB a chunk, but it depends on the content: a file of up to 24 GiB always fits, and one over 390.625 GiB never does.
 
-- **Copying a file that's too large** to a mount fails partway, at the write that passes the limit, or at once if it's over 390 GiB. Programs see it as a file too large: `EFBIG` ("File too large") on Linux, and `STATUS_FILE_TOO_LARGE` on Windows. What was written before that stays, so delete the part copied.
-- **A file that grows too large as it's added to or changed in the middle**, as a disk image does, is checked only when it's saved. The save fails with the same error, nothing is uploaded, and the log says the file has too many chunks. Windows can't report an error when a program closes a file, so a program that doesn't flush it isn't told: check the log. The **Volume** keeps the last version that was saved.
+- **Copying a file that's too large** to a mount fails partway, at the write that passes the limit, or at once if it's over 390.625 GiB. Programs see it as a file too large: `EFBIG` ("File too large") on Linux, and `STATUS_FILE_TOO_LARGE` on Windows. What was written before that stays, so delete the part copied.
+- **A file that grows too large in another way**, as when it's opened again and added to, or changed in the middle as a disk image is, is mostly checked only when it's saved. The save fails with the same error, nothing is uploaded, and the log says the file has too many chunks. Windows can't report an error when a program closes a file, so a program that doesn't flush it isn't told: check the log. The **Volume** keeps the last version that was saved.
 - **Your changes stay on this machine** and can be read through the mount until it stops. Before you unmount or restart, copy the file to another disk, or make it smaller and save it again.
 - **Once the mount has stopped, they can't be read.** They aren't deleted, and take up space under `--cache-dir`. Each start of the mount says so in the log, and doesn't try to save them. They'd be saved as a **Recovered copy** only by a later version of FlareFS with a higher limit.
 - **The web app** refuses the file before it uploads any of it.

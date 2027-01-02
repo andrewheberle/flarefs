@@ -58,7 +58,7 @@ import { ARCHIVE, SETTABLE_ATTRIBUTES, entriesById, entryById, namedEntry, open,
  * The most extents a Commit may carry, and hashes MissingChunks may ask about.
  * At the 256 KiB average (ADR 0016) that's a file of about 100 GiB. One of up
  * to 24 GiB always fits, as only a file's last chunk is under 64 KiB, and one
- * over 390 GiB never does, as a chunk is at most 1 MiB.
+ * over 390.625 GiB never does, as a chunk is at most 1 MiB.
  *
  * The client and the web app refuse a file with more before they upload any of
  * it, so `MaxChunks` in `client/internal/work/limit.go` and `MAX_CHUNKS` in
