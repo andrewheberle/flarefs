@@ -38,7 +38,7 @@ A **Device** keeps a **Volume**'s content on its disk: up to 10 GiB of cached ch
   - *Amended 2026-12-29 (#924):* from v0.11.1, a leftover **Working copy** whose state or content isn't sealed is no longer sealed or recovered. It's kept as it is, with the warning for one that can't be read. Only v0.1.0 wrote them, and [operating.md](../operating.md#upgrading-from-older-versions) says how to recover one before the upgrade. Content that's missing or empty beside a sealed state, as a crash can leave it, is treated as before.
 - **Clients and servers on different versions:**
   - `Hello` gains the device ID, and `HelloResult` gains the cache key, which is sent only to a client that sends a device ID.
-  - An older client still mounts, with its caches unencrypted. A server setting to refuse older clients can follow.
+  - An older client still mounts, with its caches unencrypted. A server setting to refuse older clients can follow. (Note: [ADR 0054](0054-client-and-server-work-with-each-others-last-two-releases.md) has since settled which clients a server works with. The setting is #1089, not built yet.)
   - A new client refuses to mount when the server sends no key, so it fails closed.
 
 ## Considered options

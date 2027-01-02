@@ -145,6 +145,7 @@ These apply to both packages, except where they name the Worker or workerd. In `
 
 - Keep secrets out of git: tokens, `.env` and `.dev.vars` files, and real **Volume** or Cloudflare account config.
 - Keep each change to its task, with no drive-by refactors or renames. When you notice an unrelated problem, mention it in your summary and leave it as it is.
+- Make every change to what the client and server send each other an addition, which works with the last two releases on the other side (ADR 0054). Raise one that can't with the maintainer before building it.
 - Ask before adding any dependency: a Go module, an npm package (dev-only ones included) or a GitHub Action. Prefer the standard library and the platform. Upgrade a major version only as a task of its own.
 - Regenerate generated files with their generator, rather than editing them.
 - Change CI and release config (`.github/`, the release-please files, `renovate.json`) only when the task is about them.
