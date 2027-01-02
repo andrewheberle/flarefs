@@ -25,6 +25,12 @@ const regeneratePages = "go test ./cmd/flarefs -run TestCommandPages -update"
 // TestCommandPages checks that docs/cli has an up-to-date page for each
 // command, and no others. With -update, it writes them instead.
 func TestCommandPages(t *testing.T) {
+	// Go's test cache doesn't notice a change to docs/, which is outside the
+	// client's module. It does to this file's time, which every checkout sets,
+	// so CI doesn't repeat an earlier pass when only a page has changed.
+	if _, err := os.Stat("docs_test.go"); err != nil {
+		t.Fatal(err)
+	}
 	dir := filepath.Join("..", "..", "..", "docs", "cli")
 	want := commandPages(t, commandTree(t))
 	if *updatePages {
@@ -99,11 +105,11 @@ func TestCommandPageText(t *testing.T) {
 // for it, which simplecobra otherwise gives only once a command has run.
 type treeCommand struct {
 	*rootCommand
-	cobra *cobra.Command
+	built *cobra.Command
 }
 
 func (c *treeCommand) Init(cd *simplecobra.Commandeer) error {
-	c.cobra = cd.CobraCommand
+	c.built = cd.CobraCommand
 	return c.rootCommand.Init(cd)
 }
 
@@ -115,7 +121,7 @@ func commandTree(t *testing.T) *cobra.Command {
 	if _, err := simplecobra.New(root); err != nil {
 		t.Fatal(err)
 	}
-	return root.cobra
+	return root.built
 }
 
 // markdownText escapes what GitHub would take for Markdown or HTML in a
@@ -126,7 +132,7 @@ var markdownText = strings.NewReplacer(
 )
 
 // commandPages returns the page of cmd and of each command under it, by file
-// name.
+// name. It escapes the commands' text in place, so it's for one use of a tree.
 func commandPages(t *testing.T, cmd *cobra.Command) map[string]string {
 	t.Helper()
 	// Every command's text first, as a page quotes its parent's and its
@@ -135,7 +141,7 @@ func commandPages(t *testing.T, cmd *cobra.Command) map[string]string {
 	var escape func(*cobra.Command)
 	escape = func(c *cobra.Command) {
 		c.Short, c.Long = markdownText.Replace(c.Short), markdownText.Replace(c.Long)
-		// It has the date.
+		// Cobra's own tag has the date, so the pages would change every day.
 		c.DisableAutoGenTag = true
 		for _, sub := range c.Commands() {
 			escape(sub)
