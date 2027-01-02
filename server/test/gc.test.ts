@@ -8,7 +8,6 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Disposition, Want, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
 import { recordChunk } from "../src/volume/chunks";
-import { commit } from "../src/volume/content";
 import { writeExtents, type Extent } from "../src/volume/extents";
 import {
   GRACE_NS,
@@ -33,6 +32,7 @@ import worker from "../src/worker";
 import { runAlarm } from "./alarm";
 import { connect, hello, type TestClient } from "./client";
 import { devAuth } from "./key";
+import { commit } from "./referencing";
 
 const NS_PER_DAY = 24n * 60n * 60n * 1_000_000_000n;
 const NOW = 1_000n * NS_PER_DAY;
@@ -423,7 +423,7 @@ describe("garbage collection in a Volume's object", () => {
       const { sql } = state.storage;
       writeExtents(sql, 10, 1, chunks(sql, 0, 5));
       chunks(sql, 5, 8);
-      instance.gcLimits = { ...LIMITS, markExtents: 2, markPages: 2, sweepChunks: 3 };
+      instance.background.limits.mark = { ...LIMITS, markExtents: 2, markPages: 2, sweepChunks: 3 };
     });
     await lastRunAgo(stub, RUN_INTERVAL_NS + 1n);
     await stub.download(1);
@@ -465,7 +465,7 @@ describe("garbage collection in a Volume's object", () => {
       chunks(sql, 3, 5);
       // A malformed page after the good one, so the second batch fails partway through the read.
       sql.exec("INSERT INTO extent_pages (ino, generation, page, extents) VALUES (11, 1, 0, ?)", new ArrayBuffer(7));
-      instance.gcLimits = { ...LIMITS, markPages: 1 };
+      instance.background.limits.mark = { ...LIMITS, markPages: 1 };
     });
     await lastRunAgo(stub, RUN_INTERVAL_NS + 1n);
     await stub.download(1);
@@ -499,7 +499,7 @@ describe("garbage collection in a Volume's object", () => {
       chunks(sql, 0, 2);
       // Chunk 1's time isn't a number, so the sweep fails on it, after stamping chunk 0.
       sql.exec("UPDATE chunks SET unreferenced_since = 'x' WHERE hash = ?", hashOf(1).slice().buffer);
-      instance.gcLimits = { ...LIMITS, sweepChunks: 2 };
+      instance.background.limits.mark = { ...LIMITS, sweepChunks: 2 };
     });
     await lastRunAgo(stub, RUN_INTERVAL_NS + 1n);
     await stub.download(1);
@@ -531,7 +531,7 @@ describe("garbage collection in a Volume's object", () => {
       const { sql } = state.storage;
       writeExtents(sql, 10, 1, chunks(sql, 0, 4));
       chunks(sql, 4, 10);
-      instance.gcLimits = { ...LIMITS, markPages: 1, sweepChunks: 3 };
+      instance.background.limits.mark = { ...LIMITS, markPages: 1, sweepChunks: 3 };
     });
     await lastRunAgo(stub, RUN_INTERVAL_NS + 1n);
     await stub.download(1);
@@ -618,7 +618,7 @@ describe("Commits to a Volume's object during a run", () => {
 
   afterEach(() =>
     runInDurableObject(dev(), (instance) => {
-      instance.gcLimits = LIMITS;
+      instance.background.limits.mark = LIMITS;
     }),
   );
 
@@ -636,7 +636,7 @@ describe("Commits to a Volume's object during a run", () => {
     await upload(created);
     await runInDurableObject(dev(), async (instance, state) => {
       // Every page in one batch, and every chunk in one sweep.
-      instance.gcLimits = { ...LIMITS, markExtents: 1e9, markPages: 1e9, sweepChunks: 1e9 };
+      instance.background.limits.mark = { ...LIMITS, markExtents: 1e9, markPages: 1e9, sweepChunks: 1e9 };
       startRun(state.storage.sql, BigInt(Date.now()) * 1_000_000n);
       await state.storage.setAlarm(Date.now());
     });

@@ -20,8 +20,8 @@ import {
   ServerMessageSchema,
 } from "../gen/flarefs/v1/flarefs_pb";
 import { annotate, type CallCase } from "../tracing";
-import { nowNs } from "./alarms";
 import { type Attachment, expired, readAttachment } from "./attachment";
+import { nowNs } from "./background";
 import { applyCommit, holdCommit } from "./commit";
 import { hello, renew } from "./connect";
 import {
@@ -298,8 +298,9 @@ export function answerCall(object: VolumeObject, ws: WebSocket, message: string 
         case "createFile": {
           const { path, extents, writtenNs, changedNs, createdNs } = c.value;
           const request = { session, path, size: toCount(c.value.size, "size"), extents, writtenNs, changedNs, createdNs };
-          const entry = withinSize(sql, attachment.size, () => createFile(sql, request, now));
-          object.gcMark?.note(extents);
+          const entry = object.background.referencing((referenced) =>
+            withinSize(sql, attachment.size, () => createFile(sql, request, now, referenced)),
+          );
           return create(ReplySchema, { id, result: { case: "createFile", value: toMessage(entry) } });
         }
         case "listGenerations": {

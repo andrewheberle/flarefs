@@ -6,7 +6,7 @@ import { ExportPageSchema, ExportedRecordSchema, type ExportPage, type ExportedH
 import { Disposition, Want } from "../src/gen/flarefs/v1/flarefs_pb";
 import { changesSince, lastSeq, reachesBack, recordHistoryChange } from "../src/volume/changes";
 import { chunkKey, recordChunk } from "../src/volume/chunks";
-import { commit, restore } from "../src/volume/content";
+import { restore } from "../src/volume/content";
 import { EXPORT_KEPT_NS, EXPORT_LIMITS, exportPage, type ExportFrom, type ExportLimits, type PlainRecord } from "../src/volume/export";
 import { moveExtents, pagesNamed, readExtents, removeExtents, type Extent } from "../src/volume/extents";
 import { Phase } from "../src/volume/gc";
@@ -21,6 +21,7 @@ import { ROOT, open, posixRename, release, restoreFolder, setDelete, setInfo, un
 import { serveSealedChunk } from "../src/backup";
 import { issueKey } from "./key";
 import { listOf, plain, randomFrom, writeOldExtents } from "./lists";
+import { commit } from "./referencing";
 import { cipherOf, sealOf } from "./sealed";
 import { send } from "./web";
 

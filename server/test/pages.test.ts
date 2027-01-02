@@ -149,7 +149,7 @@ describe("collecting extent pages in a Volume's object", () => {
       const dropped = pageCount(sql);
       removeExtents(sql, 10, 1);
       writeExtents(sql, 11, 1, listOf(20_000, 30_000));
-      instance.sweepLimits = { ...SWEEP_LIMITS, pageRows: 2 };
+      instance.background.limits.sweep = { ...SWEEP_LIMITS, pageRows: 2 };
       sql.exec("UPDATE gc SET finished_ns = CAST(? AS INTEGER)", (BigInt(Date.now()) * 1_000_000n - RUN_INTERVAL_NS - 1n).toString());
       return { dropped, kept: pageCount(sql) - dropped };
     });

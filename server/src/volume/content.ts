@@ -1,4 +1,5 @@
 import { ChangeKind, Code, Disposition, Kind, Want } from "../gen/flarefs/v1/flarefs_pb";
+import type { Referenced } from "./background";
 import { MAX_CHUNK_LENGTH, chunkLength } from "./chunks";
 import {
   copyExtents,
@@ -19,7 +20,6 @@ import {
   type Splice,
   type SplicedList,
 } from "./extents";
-import { clearUnreferenced } from "./gc";
 import { requireHandle } from "./handles";
 import {
   MADE_BY,
@@ -517,6 +517,7 @@ export function awaitedChunks(sql: SqlStorage, request: CommitRequest): Set<stri
  * content. Allowed on a file that's Delete pending or has lost its name, as
  * long as the Handle is still held.
  *
+ * @param referenced - Called in the transaction with the extents whose chunks garbage collection must hear of.
  * @throws {@link Refusal} if the extents are malformed or too many, the size
  * isn't their sum, the delta doesn't fit the base, the file is missing or a folder, the Handle isn't the
  * Session's or lacks write, `baseGeneration` isn't current
@@ -524,7 +525,7 @@ export function awaitedChunks(sql: SqlStorage, request: CommitRequest): Set<stri
  * deleting or the wrong length ({@link Code.MISSING_CHUNK}), in which case
  * the message lists the first few.
  */
-export function commit(sql: SqlStorage, request: CommitRequest, now: bigint): Entry {
+export function commit(sql: SqlStorage, request: CommitRequest, now: bigint, referenced: Referenced): Entry {
   checkCommit(request);
   const { extents, delta } = request;
   const entry = writableFile(sql, request, "Commit");
@@ -534,17 +535,16 @@ export function commit(sql: SqlStorage, request: CommitRequest, now: bigint): En
     requireChunks(sql, given);
     return supersede(sql, entry, request, now, (generation) => {
       writeSpliced(sql, entry.id, generation, list);
-      clearUnreferenced(sql, given);
+      referenced(given);
     });
   }
   const unheld = unheldExtents(sql, entry.id, entry.generation, extents);
   requireChunks(sql, unheld);
   return supersede(sql, entry, request, now, (generation) => {
     writeExtents(sql, entry.id, generation, extents, entry.generation);
-    // A chunk found unreferenced is no longer; one the superseded Generation
-    // holds wasn't. A garbage collection run in progress learns of them from
-    // the object (gc.ts's Mark.note).
-    clearUnreferenced(sql, unheld);
+    // Not those the superseded Generation holds, which the file's history
+    // keeps: garbage collection finds them there.
+    referenced(unheld);
   });
 }
 
@@ -567,11 +567,12 @@ export interface CreateFileRequest {
  * release would. No other **Session** sees it empty, and it's held by no
  * **Handle**.
  *
+ * @param referenced - Called in the transaction with the extents whose chunks garbage collection must hear of.
  * @throws {@link Refusal} as {@link open} does for a file it's to create,
  * among them {@link Code.EXISTS} if the name is taken, and as {@link commit}
  * does for its content.
  */
-export function createFile(sql: SqlStorage, request: CreateFileRequest, now: bigint): Entry {
+export function createFile(sql: SqlStorage, request: CreateFileRequest, now: bigint, referenced: Referenced): Entry {
   const { session, path, size, extents } = request;
   checkContent(extents, size);
   // It asks for no access, so it registers no Handle.
@@ -583,7 +584,7 @@ export function createFile(sql: SqlStorage, request: CreateFileRequest, now: big
   requireChunks(sql, extents);
   return supersede(sql, entry, request, now, (generation) => {
     writeExtents(sql, entry.id, generation, extents);
-    clearUnreferenced(sql, extents);
+    referenced(extents);
   });
 }
 

@@ -3,12 +3,13 @@ import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 import { ChangeKind, Code, Disposition, Want, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
 import { ChunkState, MAX_CHUNK_LENGTH, recordChunk } from "../src/volume/chunks";
-import { MAX_EXTENTS, commit, createFile } from "../src/volume/content";
+import { MAX_EXTENTS } from "../src/volume/content";
 import { MIN_PAGE_EXTENTS, type Extent } from "../src/volume/extents";
 import { openSession } from "../src/volume/sessions";
 import { ALL, DELETE, READ, WRITE } from "../src/volume/share";
 import { open, release, unlink } from "../src/volume/volume";
 import { connect, hello, toVolume, type Call, type TestClient } from "./client";
+import { commit, createFile } from "./referencing";
 
 /** Creating a file with its content in one call (ADR 0050). */
 

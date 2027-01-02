@@ -3,7 +3,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 import { Code, Disposition, Want } from "../src/gen/flarefs/v1/flarefs_pb";
 import { ChunkState, markLost, recordChunk } from "../src/volume/chunks";
-import { MAX_EXTENTS, awaitedChunks, checkCommit, commit, givenBy, type CommitRequest, type Delta } from "../src/volume/content";
+import { MAX_EXTENTS, awaitedChunks, checkCommit, givenBy, type CommitRequest, type Delta } from "../src/volume/content";
 import { cutPages, openBase, readExtents, spliceExtents, writeExtents, writeSpliced, type Extent, type Splice } from "../src/volume/extents";
 import { LIMITS, runBatch, startRun, type Mark } from "../src/volume/gc";
 import { Refusal } from "../src/volume/refusal";
@@ -11,6 +11,7 @@ import { ALL, READ, WRITE } from "../src/volume/share";
 import { MAX_LOST_PUSHED } from "../src/volume/sweep";
 import { open } from "../src/volume/volume";
 import { applied, extentOf, listOf, plain, randomFrom, randomSplices, writeOldExtents } from "./lists";
+import { commit } from "./referencing";
 
 const NOW = 1_800_000_000_000_000_000n;
 
