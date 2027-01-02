@@ -159,7 +159,7 @@ class Starting(unittest.TestCase):
     def test_order(self):
         issues = [ready(1, "a/1.go"), ready(2, "a/2.go", labels=["bug"]), ready(3, "a/3.go"), ready(4, "a/4.go", labels=["next"]),
                   ready(5, "a/5.go", blockers=[3]), issue(6, "needs-triage", blockers=[1])]
-        self.assertEqual(done(plan(issues, builders=9), "start"), [4, 3, 2, 1])
+        self.assertEqual(done(plan(issues, builders=9), "start"), [4, 2, 3, 1])
 
     def test_builders_finish_before_they_start(self):
         r = plan([ready(1, A), ready(2, B), ready(3, C)], [pr(9, "issue/1", files=[A], review="done", threads=1)], claims=[1], here=[1])
@@ -522,6 +522,11 @@ class Reviews(unittest.TestCase):
         self.assertEqual(done(r, "request-review"), [])
         self.assertEqual(r["slot"], NOW + dt.timedelta(minutes=1))
 
+    def test_order(self):
+        issues = [ready(1, A), ready(2, B), ready(3, C, labels=["bug"]), ready(4, "a/4.go", labels=["next"]), ready(5, "a/5.go", blockers=[2])]
+        prs = [pr(10 + n, f"issue/{n}") for n in (1, 2, 3, 4)] + [pr(9, labels=[lanes.REVIEW])]
+        self.assertEqual([q["pr"] for q in plan(issues, prs)["queue"]], [14, 13, 12, 11, 9], "one for no known issue goes last")
+
     def test_waits_for_what_coderabbit_said(self):
         self.assertEqual(done(plan([], self.queued, used=ago(90), due=NOW + dt.timedelta(minutes=4)), "request-review"), [])
 
@@ -530,6 +535,116 @@ class Reviews(unittest.TestCase):
 
     def test_only_the_lead_asks(self):
         self.assertEqual(done(plan([], self.queued, lead=False), "request-review"), [])
+
+
+def release(*labels):
+    """release-please's open pull request."""
+    return pr(50, "release-please--branches--main", files=["CHANGELOG.md", ".release-please-manifest.json"], labels=labels, bot=True) | {"title": "chore(release): v1.2.3"}
+
+
+class FixesOnly(unittest.TestCase):
+    """While the release pull request is labelled fixes-only, features wait for the release."""
+    why = "a release is taking only fixes"
+    on, off = [release("fixes-only")], [release()]
+
+    def test_which_issues_may_start(self):
+        for name, i, off, on in [
+            ("labelled next", ready(1, A, labels=["next"]), None, None),
+            ("a bug", ready(1, A, labels=["bug"]), None, None),
+            ("only docs", ready(1), None, None),
+            ("only tests", ready(1, "client/internal/work/work_test.go", "web/e2e/"), None, None),
+            ("only CI and tooling", ready(1, ".github/workflows/client.yml", ".claude/skills/lanes/scripts/lanes.py"), None, None),
+            ("shipped code", ready(1, A, labels=["enhancement"]), None, self.why),
+            ("shipped code and its tests", ready(1, "client/internal/work/work_test.go", A), None, self.why),
+            ("a folder of shipped code", ready(1, "server/src/"), None, self.why),
+            ("no Touches list", issue(1, "ready-for-agent"), "its brief has no Touches list", "its brief has no Touches list"),
+        ]:
+            for hold, prs, want in [("no release", [], off), ("off", self.off, off), ("on", self.on, on)]:
+                with self.subTest(name, hold=hold):
+                    r = plan([i], prs)
+                    self.assertEqual((done(r, "start"), held(r)), ([], {1: want}) if want else ([1], {}))
+
+    def test_a_held_issue_keeps_no_files_from_a_fix(self):
+        r = plan([ready(1, A), ready(2, A, labels=["bug"])], self.on, builders=1)
+        self.assertEqual((done(r, "start"), held(r)), ([2], {1: self.why}))
+
+    def test_a_finished_feature_waits_without_a_review(self):
+        issues = [ready(n, f"a/{n}.go") for n in (1, 2, 3)]
+        prs = [pr(11, "issue/1") | {"title": "feat(client): x"}, pr(12, "issue/2") | {"title": "fix(server)!: x"}, pr(13, "issue/3") | {"title": "fix: x"}]
+        r = plan(issues, prs + self.off)
+        self.assertEqual([q["pr"] for q in r["queue"]], [11, 12, 13])
+        r = plan(issues, prs + self.on)
+        self.assertEqual(([q["pr"] for q in r["queue"]], done(r, "request-review")), ([13], [13]))
+        self.assertEqual({u["pr"]: u["stage"] for u in r["underway"]}, {11: "release", 12: "release", 13: "queue"})
+
+    def test_which_titles_wait(self):
+        for title, want in [
+            ("feat: x", "release"), ("feat(web): x", "release"), ("feat!: x", "release"), ("feat(proto)!: x", "release"), ("perf(client)!: x", "release"),
+            ("fix: x", "queue"), ("fix(client): x", "queue"), ("perf: x", "queue"), ("fix: say feat: in the log", "queue"), ("fix: stop it!: x", "queue"), ("feature: x", "queue"),
+        ]:
+            with self.subTest(title):
+                self.assertEqual(plan(prs=[pr(9, "issue/1") | {"title": title}, *self.on])["underway"][0]["stage"], want)
+
+    def test_finished_features_do_not_count_as_waiting_on_the_user(self):
+        def waiting(title, **more):
+            return [pr(n, f"issue/{n}", files=["docs/x.md"], **more) | {"title": title} for n in range(11, 16)]
+        bug = ready(1, A, labels=["bug"])
+        for title, starts in [("feat: x", [1]), ("fix!: x", [1]), ("fix: x", [])]:
+            with self.subTest(title):
+                self.assertEqual(done(plan([bug], waiting(title) + self.off), "start"), [])
+                r = plan([bug], waiting(title) + self.on)
+                self.assertEqual(done(r, "start"), starts)
+                self.assertEqual(len(r["yours"]), 0 if starts else 5)
+        r = plan([bug], waiting("feat: x", labels=[lanes.DECIDE]) + self.on)
+        self.assertEqual((done(r, "start"), {y["stage"] for y in r["yours"]}), ([1], {"decision"}), "a question is still asked, and holds back no fix")
+
+    def test_a_feature_under_way_gets_finished(self):
+        for want, more in [
+            ("build", dict(draft=True)), ("fix-checks", dict(checks="failing")), ("review-loop", dict(review="done", threads=1)),
+            (None, dict(review="done", labels=[lanes.MERGE], behind=[A])),  # main is taken in once, after the release
+        ]:
+            with self.subTest(want):
+                p = pr(9, "issue/1", **more) | {"title": "feat: x"}
+                r = plan([ready(1, A), ready(2, B, labels=["bug"])], [p, *self.on], claims=[1], here=[1], builders=1)
+                self.assertEqual([a["action"] for a in r["do"]], [want] if want else ["start"])
+
+    def test_triage_goes_on(self):
+        issues = [issue(1, "needs-triage", "enhancement"), issue(2, "ready-for-agent")]
+        r = plan(issues, self.on)
+        self.assertEqual((done(r, "prepare"), [a["issues"] for a in r["do"] if a["action"] == "add-touches"]), ([1], [[2]]))
+
+    def test_only_the_release_pull_request_counts(self):
+        issues, branch = [raw_issue(1, "ready-for-agent", touches=[A])], "release-please--branches--main"
+        bot = dict(files=["CHANGELOG.md"], author="shrew-releaser", kind="Bot", labels=["fixes-only"])
+        for name, starts, p in [
+            ("the release", [], raw_pr(50, branch, **bot)),
+            ("the release without the label", [1], raw_pr(50, branch, **bot | {"labels": ["autorelease: pending"]})),
+            ("another bot's", [1], raw_pr(50, "renovate/x", **bot)),
+            ("the owner's", [1], raw_pr(50, "issue/5", **bot | {"author": OWNER, "kind": "User"})),
+            ("the owner's, on a branch with its name", [1], raw_pr(50, branch, **bot | {"author": OWNER, "kind": "User"})),
+            ("one from a fork", [1], raw_pr(50, branch, fork=True, **bot)),
+        ]:
+            with self.subTest(name):
+                self.assertEqual(done(from_github(issues, [p])[1], "start"), starts)
+
+    def test_asks_github_for_nothing_more(self):
+        def calls(*labels):
+            with github([raw_issue(1, "ready-for-agent", touches=[A])], [raw_pr(50, "release-please--branches--main", files=["CHANGELOG.md"], author="shrew-releaser", kind="Bot", labels=labels)]):
+                with mock.patch.object(lanes.cr, "gh", mock.Mock(side_effect=lanes.cr.gh)) as gh:
+                    lanes.plan(lanes.read_github(OWNER, "flarefs", NOW), CFG, NOW)
+            return gh.call_args_list
+        self.assertEqual(calls("fixes-only"), calls())
+
+    def test_the_plan_and_the_board_say_why(self):
+        issues, prs = [ready(1, A), ready(2, B)], [pr(9, "issue/2", files=[B]) | {"title": "feat: x"}, *self.on]
+        text = lanes.show(plan(issues, prs, claims=[2]), lanes.DEFAULTS, NOW)
+        self.assertIn(f"#1 issue 1: {self.why}", text)
+        self.assertRegex(text, rf"PR #9 feat: x: .*{self.why}")
+        snap = {"issues": {i["number"]: i for i in issues}, "prs": prs, "outside": [], "claims": {2}, "used": None, "due": None, "merged": []}
+        b = lanes.board(snap, lanes.DEFAULTS, NOW)
+        self.assertEqual((b["next"], b["held"][0]["why"], b["underway"][0]["stage"]), ([], self.why, "release"))
+        page = pathlib.Path(lanes.HERE.parent / "public-board" / "public" / "board.js").read_text(encoding="utf-8")
+        self.assertRegex(page, rf'release: \[\d, "[^"]*{self.why}"\]')
 
 
 class Rabbit(unittest.TestCase):
@@ -594,6 +709,8 @@ class Triage(unittest.TestCase):
     def test_order(self):
         r = plan([issue(1, "needs-triage"), issue(2, "needs-triage", "bug", blockers=[1]), issue(3, "needs-triage", "bug")], triage=9)
         self.assertEqual(done(r, "prepare"), [3, 1, 2])
+        r = plan([issue(1, "needs-triage"), issue(2, "needs-triage"), issue(3, "needs-triage", "bug"), ready(4, A, blockers=[2])], triage=9)
+        self.assertEqual(done(r, "prepare"), [3, 2, 1], "a bug goes before what unblocks others")
 
     def test_stays_a_few_issues_ahead_of_the_user(self):
         issues = [issue(n, "needs-triage", *([lanes.GRILL] if n <= 4 else [])) for n in range(1, 10)]
