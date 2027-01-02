@@ -392,7 +392,7 @@ func (v *Volume) recoverOnce(d *work.Dir, kept map[string]bool) (again bool) {
 			continue
 		}
 		f := v.cur.Load().fs
-		keeps, err := f.waitsForChunks(v.ctx, d, st)
+		keeps, err := f.lacksChunks(v.ctx, d, st)
 		if err == nil && !keeps {
 			keeps, err = f.recoverOne(v.ctx, d, st, "the Volume was rolled back before these changes were saved: kept them as a Recovered copy beside the file")
 		}

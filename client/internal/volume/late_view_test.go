@@ -471,8 +471,12 @@ func TestLateWriteToAFileReplacedHere(t *testing.T) {
 					if n := v.fsys.work.Len(); n != 0 {
 						t.Errorf("%d Working copies left", n)
 					}
-					if log := v.logged.String(); log != "" {
-						t.Errorf("logged %s", log)
+					log, want := v.logged.String(), 0
+					if late.before {
+						want = 1 // unsaved when the file was replaced
+					}
+					if strings.Count(log, droppedLine) != want || strings.Count(log, "\n") != want {
+						t.Errorf("logged %q, want %d lines that changes were dropped, and no others", log, want)
 					}
 				})
 			}

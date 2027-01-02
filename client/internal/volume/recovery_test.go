@@ -2,6 +2,7 @@ package volume
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"maps"
 	"os"
@@ -14,6 +15,7 @@ import (
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/session"
 	"github.com/andrewheberle/flarefs/client/internal/vfs"
+	"github.com/andrewheberle/flarefs/client/internal/work"
 )
 
 // count returns how many lines have what in them.
@@ -86,8 +88,10 @@ type lacking struct {
 	// where the chunk was.
 	complete, incomplete string
 	lost                 map[[32]byte][]byte
-	now                  time.Time
-	log                  *logBuffer
+	// missing is how the log gives the bytes that are zeros.
+	missing string
+	now     time.Time
+	log     *logBuffer
 }
 
 func newLacking(t *testing.T) *lacking {
@@ -118,6 +122,7 @@ func newLacking(t *testing.T) *lacking {
 	// Blocks are read whole, so those the chunk shares with the next are lost.
 	first, end := e.Offset/4096*4096, (e.Offset+int64(e.Length)+4095)/4096*4096
 	clear(content[first:end])
+	l.missing = fmt.Sprintf("missing_bytes=%d-%d ", first, end-1)
 	l.incomplete = string(content)
 	return l
 }
@@ -189,7 +194,7 @@ func TestRecoveryWaitsForAMissingChunk(t *testing.T) {
 		l := newLacking(t)
 		l.start(nil).work.Close()
 		l.want(l.incomplete)
-		if l.log.count("missing_bytes=") != 1 {
+		if l.log.count(l.missing) != 1 {
 			t.Errorf("logged %s, want the bytes missing", l.log)
 		}
 		l.restore()
@@ -232,7 +237,7 @@ func TestRecoveryWaitsForAMissingChunk(t *testing.T) {
 		l.start(nil).work.Close()
 		l.want(l.incomplete)
 		wantNothingLeft(t, l.root)
-		if l.log.count("gave up waiting") != 1 {
+		if l.log.count("gave up on a complete one") != 1 {
 			t.Errorf("logged %s, want that it gave up", l.log)
 		}
 	})
@@ -380,6 +385,19 @@ func TestRollbackDoesntWaitForAMissingChunk(t *testing.T) {
 	}
 	if left, err := filepath.Glob(filepath.Join(root, "work", "*.json")); err != nil || len(left) != 1 {
 		t.Errorf("left: %v, %v; want the changes that lack a chunk", left, err)
+	}
+}
+
+func TestRangesText(t *testing.T) {
+	ranges := make([]work.Range, 12)
+	for i := range ranges {
+		ranges[i] = work.Range{Start: int64(i) * 100, End: int64(i)*100 + 10}
+	}
+	const ten = "0-9, 100-109, 200-209, 300-309, 400-409, 500-509, 600-609, 700-709, 800-809, 900-909"
+	for n, want := range map[int]string{0: "", 1: "0-9", 2: "0-9, 100-109", 10: ten, 11: ten + " and 1 more", 12: ten + " and 2 more"} {
+		if got := rangesText(ranges[:n]); got != want {
+			t.Errorf("%d ranges: %q, want %q", n, got, want)
+		}
 	}
 }
 

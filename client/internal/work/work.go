@@ -727,7 +727,8 @@ var now = time.Now
 // read, whose recovery failed, or that waits for a chunk. The next start
 // tries it again there (Leftovers). Its State goes last, as a leftover is
 // found by it, and one read without its base would have zeros for what
-// wasn't written. If a file can't be renamed, those that were go back.
+// wasn't written. If a file can't be renamed, those that were go back. A
+// client killed between two renames leaves content that no start finds.
 func (d *Dir) setAside(id uint64) error {
 	kept := fmt.Sprintf("%s%d-%d", keptPrefix, id, now().UnixNano())
 	name := idName(id)

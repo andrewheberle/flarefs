@@ -1358,7 +1358,7 @@ func (f *FS) holdsAt(ctx context.Context, path []string, b body) (bool, error) {
 // its last complete save. It removes them locally once that's done, and
 // removes those with nothing to commit. A failure is logged, and the copy
 // kept for the next start. So is one whose Recovered copy lacks chunks that
-// are gone from the Volume, for up to waitForChunks. Leftovers sealed under another key than this
+// are gone from the Volume, for up to keepIncompleteFor. Leftovers sealed under another key than this
 // Device's, or not sealed, are kept as they are, unread (ADR 0024). So are
 // those with more chunks than a file can have, which are logged at every start,
 // and read only at the first, if a save hadn't found that out. Call it once the
@@ -1384,16 +1384,14 @@ func (f *FS) recoverCrashed(ctx context.Context, d *work.Dir) error {
 				tracing.LogPath("file", st.Path), slog.Any("err", err))
 		}
 		// First, as the rest reads it whole.
-		if waits, err := f.waitsForChunks(ctx, d, st); err != nil {
+		if lacks, err := f.lacksChunks(ctx, d, st); err != nil {
 			failed(err)
 			continue
-		} else if waits {
+		} else if lacks {
 			continue
 		}
 		if f.holdsLeftover(ctx, d, &st) {
-			if err := d.RemoveLeftover(st); err != nil {
-				f.log.Warn("can't remove a leftover Working copy", tracing.LogPath("file", st.Path), slog.Any("err", err))
-			}
+			f.removeLeftover(d, st)
 			continue
 		}
 		if _, err := f.recoverOne(ctx, d, st, "the client stopped before these changes were saved: kept them as a Recovered copy beside the file"); err != nil {
@@ -1474,16 +1472,17 @@ func (f *FS) keepTooLarge(ctx context.Context, d *work.Dir, st work.State, big *
 	return errKept
 }
 
-// waitForChunks is how long a leftover saved with zeros for missing chunks is
+// keepIncompleteFor is how long a leftover saved with zeros for missing chunks is
 // kept, for a complete copy if they come back: long enough for the operator to
 // repair the Volume from a Backup. Whether they will can't be told, so it ends.
-const waitForChunks = 30 * 24 * time.Hour
+const keepIncompleteFor = 30 * 24 * time.Hour
 
-// waitsForChunks reports whether st, a leftover of d, was saved as an
+// lacksChunks reports whether st, a leftover of d, was saved as an
 // incomplete Recovered copy, and chunks it lacked are still missing. It reads
-// only what was missing, and stops at the first that still is. Once
-// waitForChunks has passed, it removes the leftover.
-func (f *FS) waitsForChunks(ctx context.Context, d *work.Dir, st work.State) (bool, error) {
+// only what was missing, and stops at the first that still is. Such a
+// leftover needs nothing more done: it's kept, or if its time is up, removed
+// (keepOrGiveUp).
+func (f *FS) lacksChunks(ctx context.Context, d *work.Dir, st work.State) (bool, error) {
 	if !st.Dirty || st.Incomplete == nil {
 		return false, nil
 	}
@@ -1491,25 +1490,34 @@ func (f *FS) waitsForChunks(ctx context.Context, d *work.Dir, st work.State) (bo
 	if err != nil || !missing {
 		return false, err
 	}
-	f.waitOn(d, st)
+	f.keepOrGiveUp(d, st)
 	return true, nil
 }
 
-// waitOn keeps the leftover st of d, which still lacks chunks, for the next
-// start, or removes it if that has been tried for waitForChunks.
-func (f *FS) waitOn(d *work.Dir, st work.State) {
-	until := st.Incomplete.Saved.Add(waitForChunks)
+// keepOrGiveUp keeps the leftover st of d, which still lacks chunks, for the next
+// start, or removes it if that has been tried for keepIncompleteFor.
+func (f *FS) keepOrGiveUp(d *work.Dir, st work.State) {
+	until := st.Incomplete.Saved.Add(keepIncompleteFor)
 	if f.now().Before(until) {
 		f.log.Warn("unsaved changes still lack chunks that are gone from the Volume: kept them on this machine, to save a complete Recovered copy at a later start if the chunks are back",
-			tracing.LogPath("file", st.Path), slog.Time("until", until))
+			tracing.LogPath("file", st.Path), slog.String("missing_bytes", rangesText(st.Incomplete.Missing)), slog.Time("until", until))
 		return
 	}
-	if err := d.RemoveLeftover(st); err != nil {
-		f.log.Warn("can't remove a leftover Working copy", tracing.LogPath("file", st.Path), slog.Any("err", err))
+	if !f.removeLeftover(d, st) {
 		return
 	}
-	f.log.Warn("unsaved changes still lack chunks that are gone from the Volume, 30 days after an incomplete Recovered copy of them was saved: gave up waiting, and removed them from this machine",
+	f.log.Warn("unsaved changes still lack chunks that are gone from the Volume, long after an incomplete Recovered copy of them was saved: gave up on a complete one, and removed them from this machine",
 		tracing.LogPath("file", st.Path), slog.Time("saved", st.Incomplete.Saved))
+}
+
+// removeLeftover removes the leftover st of d, and reports whether it could,
+// logging why not.
+func (f *FS) removeLeftover(d *work.Dir, st work.State) bool {
+	err := d.RemoveLeftover(st)
+	if err != nil {
+		f.log.Warn("can't remove a leftover Working copy", tracing.LogPath("file", st.Path), logattr.Local("err", err))
+	}
+	return err == nil
 }
 
 // recoverOne saves one leftover of d as a Recovered copy, if it has
@@ -1526,9 +1534,7 @@ func (f *FS) recoverOne(ctx context.Context, d *work.Dir, st work.State, why str
 			return false, err
 		}
 	}
-	if err := d.RemoveLeftover(st); err != nil {
-		f.log.Warn("can't remove a leftover Working copy", tracing.LogPath("file", st.Path), slog.Any("err", err))
-	}
+	f.removeLeftover(d, st)
 	return false, nil
 }
 
@@ -1561,7 +1567,7 @@ func (f *FS) recover(ctx context.Context, d *work.Dir, st work.State, why string
 		if len(missing) > 0 {
 			// Others than were missing before.
 			f.keepIncomplete(d, &st, st.Incomplete.Saved, missing)
-			f.waitOn(d, st)
+			f.keepOrGiveUp(d, st)
 			return errKept
 		}
 		why = "the chunks these changes lacked are back: saved a complete Recovered copy beside the file"
@@ -1585,7 +1591,7 @@ func (f *FS) recover(ctx context.Context, d *work.Dir, st work.State, why string
 	}
 	now := f.now()
 	f.log.Warn("the Recovered copy lacks chunks that are gone from the Volume: kept the changes on this machine, to save a complete one at a later start if the chunks are back",
-		tracing.LogPath("recovered_copy", where), slog.String("missing_bytes", rangesText(missing)), slog.Time("until", now.Add(waitForChunks)))
+		tracing.LogPath("recovered_copy", where), slog.String("missing_bytes", rangesText(missing)), slog.Time("until", now.Add(keepIncompleteFor)))
 	// The complete copy gets a name of its own.
 	st.Beside = nil
 	f.keepIncomplete(d, &st, now, missing)
