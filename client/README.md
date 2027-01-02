@@ -179,6 +179,28 @@ Either way:
 
 Compare reads with CI's with care. The server puts each new chunk in Cloudflare's edge cache as it's uploaded, so on a real **Volume** a file the suite has just uploaded is read back from there, not from R2, even with the client's cache empty. Chunks the **Volume** already had from an earlier run aren't put there again, so they can come from R2 if that data centre has dropped them. In CI, the proxy forgets its edge cache at each cold restart. So the `cache cold` scenarios there, which include `read-large-file-cold` and `read-scattered-cold`, charge R2's time for the first download of each chunk after the restart, and the same reads look faster on a real **Volume**. Warm scenarios, such as `save-seen`, charge the edge cache's time for what the suite has just uploaded, as a real **Volume** does, and the measured runs of `write-large-file-warm` download nothing.
 
+Medians from the last run against a real mount, in ms, beside CI's for the same commit. It was on 2 January 2027 with v0.11.2, on a Linux laptop and on a Windows VM on that laptop (#888). Each new run replaces this table. "CI, edge" is a CI run with every download at the edge cache's cost, which is the fairer comparison for the cold reads. It was made on a pull request, so it also has what `main` gained after v0.11.2.
+
+| Action | Linux | CI | CI, edge | Windows | CI | CI, edge |
+|---|---|---|---|---|---|---|
+| Save a new 4 KiB file (`create-rename-delete/create`) | 323 | 301 | | 341 | 316 | |
+| Rename a file (`create-rename-delete/rename`) | 74 | 56 | | 147 | 115 | |
+| Delete a file (`create-rename-delete/delete`) | 74 | 56 | | 147 | 114 | |
+| Delete a folder of 10 files (`folder-of-files/delete`) | 780 | 606 | | 1,531 | 1,277 | |
+| Save over a file that's open elsewhere (`save-seen/save`) | 348 | 303 | | 343 | 323 | |
+| Save in a folder of 200 files (`save-in-large-folder/save`, two runs) | 288 | 302 | | 476 | 321 | |
+| Save in Word (`word-open-save-close/save`) | | | | 823 | 735 | |
+| List 100 files, cold (`list-folder/list`) | 176 | 165 | | 169 (a) | 167 | |
+| Open a small file, cold (`open-small-file/first`) | 353 | 394 | 235 | 312 | 406 | 244 |
+| Copy out 10 files, cold (`folder-of-files/copy-out`) | 1,016 | 2,476 | 895 | 1,096 (b) | 2,578 | 966 |
+| Read 32 MiB, cold (`read-large-file-cold/read`) | 1,434 | 2,093 | 1,358 | 1,232 (b) | 3,244 | 2,138 |
+| Read 4 places in a large file, cold (`read-scattered-cold/read`) | 435 | 1,009 | 373 | 208 (b) | 1,041 | 402 |
+
+- (a) The first run only. In the other four the client already had the listings, so they took about 1 ms.
+- (b) In some or all runs the client already had the folder listings, which saves about 165 ms. The file's content was still downloaded.
+- Three files of 32 MiB, uploaded in the web app so that they came from R2, took 2.498, 2.595 and 2.349 s to read on the Linux laptop.
+- Left out: `write-large-file` and `write-large-file-warm`, whose saves were slowed by a bug (#1103) and will be measured again once its fix is released, answers from the client's cache, which take a few ms, and actions much like those shown.
+
 `flarefs-bench series` turns a results file into the JSON the comparison reads, so a run against a real mount can be compared or charted the same way. `flarefs-bench chart` draws a few actions from the dashboard's `data.js` as an SVG, one panel each on its own scale; each run on `main` redraws the two the README shows.
 
 `flarefs-bench convert` turns a Process Monitor capture of Office into a scenario, with neutral names. The capture steps are in [`internal/scenario/scenarios`](internal/scenario/scenarios/README.md#capturing-an-office-action).
