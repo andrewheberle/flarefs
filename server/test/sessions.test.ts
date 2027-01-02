@@ -1,7 +1,7 @@
 import { env, exports } from "cloudflare:workers";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Code, Disposition, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
+import { ChangeKind, Code, Disposition, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
 import { EXPIRED_CLOSE } from "../src/volume/object";
 import { graceSessionsExcept, isValidMachine } from "../src/volume/sessions";
 import { TEST_PRINCIPAL, connect, hello, restoreObjectVolumes, setObjectVolumes, toVolume, type TestClient } from "./client";
@@ -215,7 +215,7 @@ describe("a Handle whose Session no longer exists (#1061)", () => {
     await orphan(stub, file.handle);
     await evictDurableObject(stub);
     expect(codeOf(await b.call({ case: "lookup", value: { path: ["pending.txt"] } }))).toBe(Code.NOT_FOUND);
-    expect(b.pushed).toContainEqual(expect.objectContaining({ id: file.id }));
+    expect(b.pushed).toContainEqual(expect.objectContaining({ id: file.id, kind: ChangeKind.UNLINKED }));
     a.close();
     b.close();
   });
