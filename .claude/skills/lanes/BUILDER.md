@@ -28,7 +28,7 @@ Keep temporary files, such as a PR's description, in a folder of your own named 
    - Check each finding against the code. Fix the real ones that this change causes, with a test where one can show it. Do this once: don't review the fixes again.
    - For a problem that was there before the change, follow **Problems outside your issue**.
    - Add a line to the PR's description with the counts only, such as "Our own review: 4 findings, 3 fixed, 1 not real".
-7. **On trial:** if the PR changes shipped code, review it with CodeRabbit's CLI too. The user's account gets 3 of these reviews an hour, across every PC.
+7. If the PR changes shipped code, review it with CodeRabbit's CLI too. This is an extra check, and the PR still gets its PR review. The user's account gets 3 of these reviews an hour, across every PC.
    - Skip this step if `coderabbit` isn't installed, or if this finds that it isn't signed in. Don't sign in yourself.
 
      ```bash

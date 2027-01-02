@@ -9,7 +9,7 @@ GitHub holds all the state, so any session or PC can stop and another can carry 
 1. An issue arrives as `needs-triage`. An agent verifies it and posts the first round of grilling questions, and labels it `ready-to-grill`.
 2. The user runs `/triage N` and answers. That ends with an agent brief, its **Touches** list, and `ready-for-agent`.
 3. A PC with a free builder claims the next issue by creating the branch `issue/N` through GitHub's API, which only one PC can do. It opens a draft PR early.
-4. The builder reviews its own work. If the PR changes shipped code, a fresh agent then looks for bugs (`REVIEWER.md`), and the builder fixes the real ones. A small older problem in what the PR already changes is fixed there too, and a bigger one is put to the user as a decision. Unrelated ones become one new issue, labelled `needs-triage`. A security hole goes only to the user (**Private findings**). This adds to CodeRabbit's review and doesn't replace it.
+4. The builder reviews its own work. If the PR changes shipped code, a fresh agent (`REVIEWER.md`) and then CodeRabbit's CLI look for bugs, and the builder fixes the real ones. A small older problem in what the PR already changes is fixed there too, and a bigger one is put to the user as a decision. Unrelated ones become one new issue, labelled `needs-triage`. A security hole goes only to the user (**Private findings**). These reviews add to CodeRabbit's PR review and don't replace it.
 5. Once CI passes, a PR that changes shipped code queues for CodeRabbit. Others go straight to the user.
 6. The lead PC asks for one review an hour, the most CodeRabbit's open-source plan has given this repo. Both PCs share that allowance.
 7. The builder works through the review with `coderabbit-loop`, then labels the PR `ready-to-merge` or `needs-decision`.
@@ -27,11 +27,11 @@ To hold features back until a release is out, add the label `fixes-only` to rele
 
 The plan and the board give the reason as "a release is taking only fixes". It ends when the label is removed or the release merges, so add it again for the next release that needs it. It does nothing on any other PR, and there's no release PR to label until something releasable has merged since the last release.
 
-### Trial: CodeRabbit's CLI
+### CodeRabbit's CLI
 
-The CLI can review a branch before its PR is marked ready. The user's account gets [3 of these reviews an hour](https://docs.coderabbit.ai/management/plans#rate-limits) for this repo, across every PC, and `coderabbit usage` shows how many remain. PR reviews don't seem to count towards those 3. With `--deep` it uses the same review capability as a PR review, though it doesn't see the PR's description or discussion.
+A builder reviews a PR that changes shipped code with the CLI before marking it ready. This is an extra check: the PR still gets its PR review.
 
-For the first 5 PRs that have one, the usual PR review follows. The lead's session compares the two for the user, and keeps the results off this repo. The user then decides whether the CLI's review can take the place of the PR review for most PRs. Until then, every PR that changes shipped code still gets its PR review.
+The user's account gets [3 of these reviews an hour](https://docs.coderabbit.ai/management/plans#rate-limits) for this repo, across every PC, and `coderabbit usage` shows how many remain. PR reviews don't seem to count towards those 3. With `--deep` it uses the same review capability as a PR review, though it doesn't see the PR's description or discussion.
 
 ## Touches
 
@@ -122,7 +122,7 @@ The maintainer sets it up once, after it reaches `main`:
    ```
 
 3. In `~/.claude/settings.json`, keep merging for the user: `"permissions": {"deny": ["Bash(gh pr merge *)"]}`. It stops the usual command and not every way to merge, so it's a guardrail rather than a lock.
-4. For the CLI trial, install [CodeRabbit's CLI](https://docs.coderabbit.ai/cli) on a PC with builders, and sign in with `coderabbit auth login`. It signs in through a browser, as an API key needs a paid seat. Without it, builders skip that review.
+4. Install [CodeRabbit's CLI](https://docs.coderabbit.ai/cli) on a PC with builders, and sign in with `coderabbit auth login`. It signs in through a browser, as an API key needs a paid seat. Without it, builders skip the CLI's review.
 5. Say what the PC does, for example `python3 ~/.claude/skills/lanes/scripts/lanes.py config --builders 2`. A new PC does nothing, on a dry run. One PC should be the lead: `--lead yes`.
 6. If you keep private findings and shared notes in a private repo, name it here too, as **Private findings** describes.
 7. Run `/lanes` to see the plan. When it looks right, `config --dry-run no`, and `/loop /lanes`. A PC can't go live without steps 2 and 3, and goes back to a dry run if either stops being true.
