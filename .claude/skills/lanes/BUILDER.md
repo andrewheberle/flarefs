@@ -16,6 +16,11 @@ Keep temporary files, such as a PR's description, in a folder of your own named 
    - Each push cancels the PR's CI runs for the commit before it, so collect changes into one push. When you want a commit's own run, as with a temporary one that proves a test fails, wait for it to finish before you push again.
 4. Run every check `AGENTS.md` lists for the areas you touched. For one that can't run here, such as a Windows test, say so in the PR and let CI run it.
    - On a small PC a scenario can fail at random with "a chunk transfer stalled or failed", with nothing wrong in the change. Run that scenario again by itself. If that's all that ever fails, say so in the PR and let CI decide.
+   - **If the PC is busy, push and let CI run the heavy suites:** the browser, integration and scenario suites, and the full server suite. The user may be running other work on it, which you can't always see. On Linux, a `some avg60` above 20 in `/proc/pressure/io` or `/proc/pressure/cpu` means it's busy. So do tests that time out in places your change doesn't touch.
+     - Here, run only lint, the type checks and the test files you touched. Don't wait for the PC to settle, or run a heavy suite again.
+     - Look into a failure that you only saw here while the PC was busy if CI fails too, or if it's in what you changed.
+     - Say in the PR which suites ran only in CI. Each still has to pass there on the last commit.
+     - The exception is work that you were told not to push yet. Run its checks here, and if the PC is too busy for that, stop and report it.
    - An integration run that's killed or times out leaves its `wrangler dev` and mounts behind. Unmount them with `fusermount3 -u`, and stop the processes under the `/tmp/flarefs-integration-*` folder of your own run.
 5. Run the Skill tool's `mattpocock-skills:code-review` against `origin/main`, and fix what holds up. It checks the repo's standards and the brief.
 6. If the PR changes shipped code, rather than only docs, tests or CI, have a fresh agent look for bugs. CodeRabbit reviews are scarce, and this finds real problems that it doesn't.
@@ -66,7 +71,7 @@ When you carry on after a decision, the answer is a comment by the account that 
 1. `git fetch origin main && git merge origin/main`. Merge rather than rebase, as a rewritten branch loses CodeRabbit's threads.
 2. Resolve conflicts from what both changes meant, reading the other PR. Regenerate generated files.
 3. Read what `main` changed in the shared files even where git merged them cleanly, and check that this PR still holds.
-4. Run the checks for the areas touched, push, and carry on with **Fix checks**. This needs no new review.
+4. Run the checks for the areas touched, or leave the heavy ones to CI if the PC is busy (**Build**, step 4). Push, and carry on with **Fix checks**. This needs no new review.
 
 If the two changes contradict each other, treat it as a decision, as in **Review loop**.
 
