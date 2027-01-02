@@ -1621,6 +1621,12 @@ class Wait(unittest.TestCase):
                 self.assertEqual(self.wait(before, self.at(pr), here=[2], agents="2"), self.TIME_UP, "another PC's")
                 self.assertEqual(self.wait(self.at(pr), self.at(pr)), self.TIME_UP, "the round already knew")
 
+    def test_the_lead_answers_a_question_about_its_pr(self):
+        for name, pr, want in [("reviewed", {"runs": [self.reviewed]}, "review-loop"), ("a draft with no review", {"runs": [], "draft": True}, "build")]:
+            with self.subTest(name):
+                asked, answered = self.at(self.mine(labels=[lanes.DECIDE], **pr)), self.at(self.mine(**pr))
+                self.assertEqual(self.wait(asked, asked, answered), (f"Look again: {want} #1.\n", 10))
+
     def test_other_changes_wait_for_the_hourly_round(self):
         quiet = self.at(self.mine())
         for name, more in [
