@@ -1,79 +1,42 @@
 import type { Role } from "../config";
-import { Disposition, type ClientMessage, type GetExtents, type Open } from "../gen/flarefs/v1/flarefs_pb";
-import { DELETE, WRITE, effectiveAccess, toBits } from "./share";
+import { Code } from "../gen/flarefs/v1/flarefs_pb";
+import type { CallCase } from "../tracing";
+import { type Attachment, expired } from "./attachment";
+import { Refusal } from "./refusal";
 
-/** A call, as a decoded ClientMessage carries it. */
-type AnyCall = Exclude<ClientMessage["call"], { case: undefined }>;
-
-/** The least {@link Role} a call needs: always the same, or by what it asks for. */
-type Needs = {
-  readonly [C in AnyCall["case"]]: Role | ((call: Extract<AnyCall, { case: C }>["value"]) => Role);
-};
-
-/**
- * The least {@link Role} each call needs (ADR 0053). A call that isn't here
- * doesn't compile, so one added to the schema has to be put in a group.
- * Whatever changes the Volume, or reads Generation history or deleted files,
- * needs an Editor.
- */
-export const NEEDS: Needs = {
-  // The Session itself.
-  hello: "viewer",
-  renew: "viewer",
-  // Reading what's there now.
-  lookup: "viewer",
-  readDir: "viewer",
-  listHolders: "viewer",
-  open: openNeeds,
-  getExtents: extentsNeed,
-  // It only gives up the Session's own Handle.
-  release: "viewer",
-  // Changing something.
-  createFile: "editor",
-  commit: "editor",
-  setInfo: "editor",
-  setDelete: "editor",
-  rename: "editor",
-  posixRename: "editor",
-  unlink: "editor",
-  restore: "editor",
-  restoreFolder: "editor",
-  // Only of use before an upload, and it would tell which content the Volume holds.
-  missingChunks: "editor",
-  // Generation history and deleted files.
-  listGenerations: "editor",
-  listDeleted: "editor",
-};
-
-/** The least {@link Role} `call` needs. */
-export function needs(call: AnyCall): Role {
-  // TypeScript can't tell that a call's value goes with its own case's entry.
-  const need = NEEDS[call.case] as Role | ((value: AnyCall["value"]) => Role);
-  return typeof need === "function" ? need(call.value) : need;
+/** The detail of a call refused as it needs an Editor and the Principal's role is `role`, `null` if the object can't tell. */
+export function editorOnly(role: "viewer" | null): string {
+  return role === null
+    ? "the server can't read its config, so can't tell whether you may do this: try again later"
+    : "you're a Viewer of this Volume, so you can only read its current content";
 }
 
+/** The detail of a call refused with CODE_NO_SESSION. */
+export const NO_SESSION_DETAIL = "the Session's first call must be Hello";
+
+/** The detail of a call refused with CODE_SIGN_IN_EXPIRED. */
+const SIGN_IN_EXPIRED_DETAIL = "the sign-in's token has expired: renew it, then send the call again";
+
 /**
- * An Open that asks to write or delete, or always replaces what's there,
- * needs an Editor. One that would only create a missing name depends on
- * whether the name is missing, so it gets past here, and `open` refuses it
- * by its {@link OpenRequest.existingOnly} before it creates anything.
+ * Why a `call` that needs the role `need` is refused whatever it asks for,
+ * from a WebSocket with `attachment` whose Principal's role is `role`, or
+ * `null` if it isn't. A held Commit is checked again as it lands.
  */
-function openNeeds(call: Open): Role {
-  switch (call.disposition) {
-    case Disposition.UNSPECIFIED: // Refused for everyone.
-    case Disposition.OPEN:
-    case Disposition.OPEN_IF:
-    case Disposition.CREATE:
-      return (effectiveAccess(toBits(call.access), call.disposition) & (WRITE | DELETE)) === 0 ? "viewer" : "editor";
-    case Disposition.OVERWRITE:
-    case Disposition.OVERWRITE_IF:
-    case Disposition.SUPERSEDE:
-    default: // A disposition from a newer client.
-      return "editor";
+export function barredCall(call: CallCase, need: Role, attachment: Attachment, role: Role | null): Refusal | null {
+  if (call === "hello") {
+    return attachment.session === null ? null : new Refusal(Code.SESSION_EXISTS, "this WebSocket already has a Session");
   }
-}
-
-/** Naming a Generation, by either field, reads the history, even if it's the current one. */
-function extentsNeed(call: GetExtents): Role {
-  return call.fromId === 0n && call.fromGeneration === 0n ? "viewer" : "editor";
+  if (attachment.session === null) {
+    return new Refusal(Code.NO_SESSION, NO_SESSION_DETAIL);
+  }
+  if (call === "renew") {
+    return null;
+  }
+  // Only a Session that renews gets here expired (ADR 0041). A Release is
+  // answered all the same: it only gives up the Session's own Handle, and
+  // refused, it would leave a closed file locked once the Session renews.
+  if (expired(attachment) && call !== "release") {
+    return new Refusal(Code.SIGN_IN_EXPIRED, SIGN_IN_EXPIRED_DETAIL);
+  }
+  return role !== "editor" && need === "editor" ? new Refusal(Code.ACCESS_DENIED, editorOnly(role)) : null;
 }

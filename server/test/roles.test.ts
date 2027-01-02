@@ -6,7 +6,7 @@ import { Code, Disposition, Role, Want, type Access, type ClientMessage, type Ge
 import { setSessionHeaders } from "../src/mcp/session";
 import { chunkCipher } from "../src/volume/cipher";
 import type { VolumeObject } from "../src/volume/object";
-import { NEEDS } from "../src/volume/roles";
+import { CALLS as TABLE } from "../src/volume/calls/table";
 import { connect, hello, restoreObjectVolumes, setObjectVolumes, type Call, type TestClient } from "./client";
 
 /**
@@ -281,7 +281,7 @@ describe("a Viewer's calls (ADR 0053)", () => {
   const cases = Object.values(CALLS).flat();
 
   it("are all in a group", () => {
-    expect([...Object.keys(CALLS), "hello", "renew"].sort()).toEqual(Object.keys(NEEDS).sort());
+    expect([...Object.keys(CALLS), "hello", "renew"].sort()).toEqual(Object.keys(TABLE).sort());
   });
 
   it.each(cases.filter((c) => c.may === "a Viewer"))("may be $name", async ({ call }) => {

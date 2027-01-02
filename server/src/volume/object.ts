@@ -55,10 +55,12 @@ import { annotate } from "../tracing";
 import { lostPage, type LostPosition } from "./sweep";
 import { type Attachment, isOf, parseExpiry, parseRole, parseSize, readAttachment, type SessionsOf } from "./attachment";
 import { Background, nowNs } from "./background";
-import { annotateRefusal, answerCall, NAMING_CALLS, sendReply, toRoleMessage } from "./calls";
+import { answerCall } from "./calls";
+import { movesNames } from "./calls/table";
 import { answerClose, catchUp, drop, EXPIRED_CLOSE, NORMAL_CLOSE, renewRefusal, revoked, REVOKED_KEEP_MS, sendBack, shut, shutIfExpired } from "./connect";
 import { HeldQueue } from "./held";
 import { changedFolders, push, usage } from "./push";
+import { annotateRefusal, sendReply, toRoleMessage } from "./reply";
 
 /**
  * How long a dropped Session keeps its Handles, for its client to resume it
@@ -76,7 +78,7 @@ export type { SessionsOf } from "./attachment";
 export { TOO_BIG_CLOSE, decodeClientMessage } from "./calls";
 export { CATCH_UP_SLICE, EXPIRED_CLOSE, MAX_CATCH_UP, MAX_HELLO_CATCH_UP, PROTOCOL_VERSION, RECONNECT_CLOSE, RESUME_SECRET_BYTES } from "./connect";
 export { COMMIT_HOLD_MS, MAX_HELD_EXTENTS } from "./held";
-export { MAX_RESUME_HANDLES } from "./limits";
+export { MAX_RESUME_HANDLES } from "./calls/bytes";
 
 /** Headers the Worker sets on the upgrade request it forwards. Clients can't set them. */
 export const PRINCIPAL_HEADER = "X-FlareFS-Principal";
@@ -334,7 +336,7 @@ export class VolumeObject extends DurableObject<Env> {
       return;
     }
     annotateRefusal(answer);
-    if (NAMING_CALLS.has(answer.result.case)) {
+    if (movesNames(answer)) {
       answer.folders = changedFolders(this.ctx.storage.sql, since);
     }
     sendReply(ws, answer);

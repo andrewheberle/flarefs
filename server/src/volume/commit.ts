@@ -3,7 +3,6 @@ import { Code, type Reply, ReplySchema } from "../gen/flarefs/v1/flarefs_pb";
 import { annotate } from "../tracing";
 import { readAttachment } from "./attachment";
 import { nowNs } from "./background";
-import { annotateRefusal, barredCall, editorOnly, refusal, sendReply } from "./calls";
 import { lastSeq } from "./changes";
 import { shutIfExpired } from "./connect";
 import { awaitedChunks, carriedBy, checkCommit, commit, type CommitRequest } from "./content";
@@ -11,6 +10,8 @@ import type { Left } from "./held";
 import type { VolumeObject } from "./object";
 import { push, toMessage } from "./push";
 import { Refusal } from "./refusal";
+import { annotateRefusal, refusal, sendReply } from "./reply";
+import { barredCall, editorOnly } from "./roles";
 import { withinSize } from "./usage";
 
 /** A Commit as its call gave it. */
