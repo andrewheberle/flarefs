@@ -10,7 +10,6 @@ import { type Attachment, expired, readAttachment } from "./attachment";
 import { annotateRefusal, refusal, sendReply, toRoleMessage } from "./calls";
 import { changesBetween, lastSeq, latestSeq, reachesBack } from "./changes";
 import { deviceKey, isDeviceId } from "./devices";
-import { unholdSession } from "./held";
 import { incarnation, sameIncarnation } from "./incarnation";
 import type { VolumeObject } from "./object";
 import { type ChangeMessage, changeMessages, push, sendChanges, sendSlice, usage } from "./push";
@@ -312,7 +311,7 @@ function resumeOffered(object: VolumeObject, offered: OfferedResume, principal: 
       // Already closing.
     }
   }
-  unholdSession(object, offered.session);
+  object.held.drop(offered.session);
   const since = lastSeq(sql);
   object.ctx.storage.transactionSync(() => {
     resumeSession(sql, offered.session, offered.keep, secretHash, offered.secretHash, nowNs());
@@ -588,6 +587,20 @@ export function shut(object: VolumeObject, ws: WebSocket, attachment: Attachment
 }
 
 /**
+ * Ends the Session of a WebSocket whose token has expired, and closes it with
+ * {@link EXPIRED_CLOSE}, unless its client renews (ADR 0041).
+ *
+ * @returns whether it did, so the call at hand is neither run nor answered.
+ */
+export function shutIfExpired(object: VolumeObject, ws: WebSocket, attachment: Attachment): boolean {
+  if (!expired(attachment) || attachment.renews) {
+    return false;
+  }
+  shut(object, ws, attachment, EXPIRED_CLOSE, "the sign-in's token expired: reconnect with a renewed one");
+  return true;
+}
+
+/**
  * Deals with a WebSocket that has gone. Its Session, if it had one, ends at
  * once if `done`, or if it's a tool call's, which closes cleanly (ADR
  * 0035). Otherwise its connection dropped, and it keeps its Handles for
@@ -603,7 +616,7 @@ export function drop(object: VolumeObject, ws: WebSocket, done: boolean): void {
     endSession(object, session);
     return;
   }
-  unholdSession(object, session);
+  object.held.drop(session);
   const { sql } = object.ctx.storage;
   const since = lastSeq(sql);
   const until = Date.now() + object.graceMs;
@@ -618,7 +631,7 @@ export function drop(object: VolumeObject, ws: WebSocket, done: boolean): void {
 /** Ends Session `session`, if there's one, and pushes what its Handles going changed. */
 function endSession(object: VolumeObject, session: string | null): void {
   if (session !== null) {
-    unholdSession(object, session);
+    object.held.drop(session);
     const { sql } = object.ctx.storage;
     const since = lastSeq(sql);
     object.ctx.storage.transactionSync(() => {

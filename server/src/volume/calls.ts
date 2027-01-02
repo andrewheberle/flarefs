@@ -22,9 +22,9 @@ import {
 import { annotate, type CallCase } from "../tracing";
 import { nowNs } from "./alarms";
 import { type Attachment, expired, readAttachment } from "./attachment";
+import { applyCommit, holdCommit } from "./commit";
 import { hello, renew } from "./connect";
 import {
-  commit,
   type CommitRequest,
   type ContentSince,
   createFile,
@@ -35,12 +35,10 @@ import {
   generations,
   getExtentsSince,
   getKeptExtents,
-  givenBy,
   missingChunks,
   restore,
 } from "./content";
 import { holders, otherHasHandle } from "./handles";
-import { hold } from "./held";
 import { byFields, type Deleted, type HistoricGeneration, type Made, sessionBy } from "./history";
 import { oversized, type Oversized } from "./limits";
 import { loggedExtension } from "./logged-name";
@@ -127,11 +125,10 @@ export function answerCall(object: VolumeObject, ws: WebSocket, message: string 
   const { sql } = object.ctx.storage;
   const now = nowNs();
   try {
-    if (c.case === "commit" && c.value.awaitChunks) {
-      const held = hold(object, ws, id, commitRequest(c.value, session));
-      if (held !== null) {
-        return held;
-      }
+    if (c.case === "commit") {
+      const request = commitRequest(c.value, session);
+      const held = c.value.awaitChunks ? holdCommit(object, { ws, id, request }) : null;
+      return held ?? applyCommit(object, id, request, attachment.size);
     }
     if (c.case === "restore") {
       return answerRestore(object, id, c.value, attachment, session, now);
@@ -297,12 +294,6 @@ export function answerCall(object: VolumeObject, ws: WebSocket, message: string 
         case "missingChunks": {
           const missing = missingChunks(sql, c.value.hashes);
           return create(ReplySchema, { id, result: { case: "missingChunks", value: { missing } } });
-        }
-        case "commit": {
-          const request = commitRequest(c.value, session);
-          const entry = withinSize(sql, attachment.size, () => commit(sql, request, now));
-          object.gcMark?.note(givenBy(request));
-          return create(ReplySchema, { id, result: { case: "commit", value: toMessage(entry) } });
         }
         case "createFile": {
           const { path, extents, writtenNs, changedNs, createdNs } = c.value;
@@ -550,14 +541,14 @@ export function toRoleMessage(role: Role | null): RoleMessage {
 const NO_SESSION_DETAIL = "the Session's first call must be Hello";
 
 /** The detail of a call refused with CODE_SIGN_IN_EXPIRED. */
-export const SIGN_IN_EXPIRED_DETAIL = "the sign-in's token has expired: renew it, then send the call again";
+const SIGN_IN_EXPIRED_DETAIL = "the sign-in's token has expired: renew it, then send the call again";
 
 /**
  * Why a `call` that needs the role `need` is refused whatever it asks for,
  * from a WebSocket with `attachment` whose Principal's role is `role`, or
- * `null` if it isn't.
+ * `null` if it isn't. A held Commit is checked again as it lands.
  */
-function barredCall(call: CallCase, need: Role, attachment: Attachment, role: Role | null): Refusal | null {
+export function barredCall(call: CallCase, need: Role, attachment: Attachment, role: Role | null): Refusal | null {
   if (call === "hello") {
     return attachment.session === null ? null : new Refusal(Code.SESSION_EXISTS, "this WebSocket already has a Session");
   }

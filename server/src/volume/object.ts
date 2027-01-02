@@ -60,10 +60,10 @@ import { revocationKeysOf } from "../service";
 import { annotate } from "../tracing";
 import { SWEEP_LIMITS, lostPage, type Listing, type LostPosition, type SweepLimits } from "./sweep";
 import { batchesPending, collect, GC_START_MS, nowNs, runAlarm, toMs, wake } from "./alarms";
-import { type Attachment, expired, isOf, parseExpiry, parseRole, parseSize, readAttachment, type SessionsOf } from "./attachment";
+import { type Attachment, isOf, parseExpiry, parseRole, parseSize, readAttachment, type SessionsOf } from "./attachment";
 import { annotateRefusal, answerCall, NAMING_CALLS, toRoleMessage } from "./calls";
-import { answerClose, catchUp, drop, EXPIRED_CLOSE, NORMAL_CLOSE, renewRefusal, revoked, REVOKED_KEEP_MS, sendBack, shut } from "./connect";
-import { COMMIT_HOLD_MS, type HeldCommit, MAX_HELD_EXTENTS, recorded } from "./held";
+import { answerClose, catchUp, drop, EXPIRED_CLOSE, NORMAL_CLOSE, renewRefusal, revoked, REVOKED_KEEP_MS, sendBack, shut, shutIfExpired } from "./connect";
+import { HeldQueue } from "./held";
 import { changedFolders, push, usage } from "./push";
 
 /**
@@ -151,8 +151,9 @@ export class VolumeObject extends DurableObject<Env> {
   declare readonly ctx: DurableObjectState<object>;
   declare readonly env: Env;
 
-  /** The Commits waiting for their chunks, in the order they arrived. */
-  readonly held = new Set<HeldCommit>();
+  /** The Commits waiting for their chunks (ADR 0021). */
+  readonly held = new HeldQueue();
+
   /**
    * Each WebSocket's Renew in progress, which its later messages wait for
    * (ADR 0041). It settles once the Session is renewed or ended.
@@ -162,17 +163,8 @@ export class VolumeObject extends DurableObject<Env> {
   /** The WebSockets {@link sendBack} has closed, whose messages already on their way go unanswered. */
   readonly sentBack = new WeakSet<WebSocket>();
 
-  /**
-   * The held Commits waiting for each chunk (lowercase hex), in the order
-   * they arrived, so an upload visits only those waiting for it.
-   */
-  readonly waiters = new Map<string, HeldCommit[]>();
-
   /** What {@link roles} last read from the config, and the setting it read. */
   private rolesRead: { readonly setting: unknown; readonly roles: Roles } | null = null;
-
-  /** The held Commits' {@link HeldCommit.charge}s between them. */
-  heldExtents = 0;
 
   /**
    * The Volume's key and its cipher, from the first call that needed them
@@ -181,12 +173,6 @@ export class VolumeObject extends DurableObject<Env> {
    * tries afresh.
    */
   private keys: Promise<VolumeKeys> | null = null;
-
-  /** How long a Commit is held: {@link COMMIT_HOLD_MS}. Tests shorten it. */
-  holdMs = COMMIT_HOLD_MS;
-
-  /** The most extents held at once: {@link MAX_HELD_EXTENTS}. Tests lower it. */
-  maxHeldExtents = MAX_HELD_EXTENTS;
 
   /** How much a garbage collection batch may do: {@link LIMITS}. Tests lower them. */
   gcLimits: Limits = LIMITS;
@@ -383,8 +369,7 @@ export class VolumeObject extends DurableObject<Env> {
       return;
     }
     const attachment = readAttachment(ws);
-    if (attachment !== null && expired(attachment) && !attachment.renews) {
-      shut(this, ws, attachment, EXPIRED_CLOSE, "the sign-in's token expired: reconnect with a renewed one");
+    if (attachment !== null && shutIfExpired(this, ws, attachment)) {
       return;
     }
     if (attachment?.session != null && attachment.unconfirmed) {
@@ -453,7 +438,7 @@ export class VolumeObject extends DurableObject<Env> {
     );
     annotate({ result: stored });
     if (stored !== "deleting") {
-      recorded(this, hash);
+      this.held.recorded(hash);
     }
     return stored;
   }
@@ -505,7 +490,7 @@ export class VolumeObject extends DurableObject<Env> {
       this.gcListing?.note(name);
     });
     if (repaired === "repaired") {
-      recorded(this, hash);
+      this.held.recorded(hash);
     }
     return repaired;
   }
