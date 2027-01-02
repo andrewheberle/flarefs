@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"strings"
 	"testing"
 
@@ -27,6 +28,14 @@ const (
 func newLimitedFS(t *testing.T, s *server, root string, opts ...func(*Options)) *FS {
 	t.Helper()
 	return newWriteFS(t, s, root, append(opts, func(o *Options) { o.Work.SetMaxChunks(testMaxChunks) })...)
+}
+
+// noise returns n random bytes, the same for the same seed. Unlike
+// randomBytes, it's fast under the race detector too.
+func noise(seed byte, n int) []byte {
+	b := make([]byte, n)
+	_, _ = rand.NewChaCha8([32]byte{seed}).Read(b)
+	return b
 }
 
 func logTo(l io.Writer) func(*Options) {
@@ -63,7 +72,7 @@ func TestSaveOfAFileTooLarge(t *testing.T) {
 	var logged logBuffer
 	fsys := newLimitedFS(t, s, t.TempDir(), logTo(&logged))
 	id, h := openNew(t, fsys, "big.bin")
-	b := randomBytes(1, 8<<20)
+	b := noise(1, 8<<20)
 	changeInTheMiddle(t, h, b)
 	before := len(s.callKinds())
 	for range 2 {
@@ -112,7 +121,7 @@ func TestGrowsPastTheLimitSaveBySave(t *testing.T) {
 		t.Fatal(err)
 	}
 	const step = 900 << 10
-	b := randomBytes(1, 20*step)
+	b := noise(1, 20*step)
 	for n := range 20 {
 		h, err := fsys.OpenWrite(t.Context(), id, false)
 		if err != nil {
@@ -153,7 +162,7 @@ func TestCountGoesOnAfterASave(t *testing.T) {
 	fsys := newLimitedFS(t, s, t.TempDir())
 	id, h := openNew(t, fsys, "big.bin")
 	defer func() { _ = h.Close() }()
-	b := randomBytes(1, 12<<20)
+	b := noise(1, 12<<20)
 	for at := 0; at < len(b); at += 512 << 10 {
 		_, err := h.WriteAt(t.Context(), b[at:at+512<<10], int64(at))
 		if errors.Is(err, vfs.ErrTooLarge) {
@@ -190,7 +199,7 @@ func TestCopyOnWindowsIsToldWithoutAFlush(t *testing.T) {
 	if _, err := w.Overwrite(fc, 0, false, 0); err != nil {
 		t.Fatal(err)
 	}
-	b := randomBytes(1, 10<<20)
+	b := noise(1, 10<<20)
 	if _, err := w.SetFileSize(fc, 17<<20, false); winfsp.Status(err) != fserr.StatusFileTooLarge {
 		t.Errorf("setting a size that never fits = %v, want STATUS_FILE_TOO_LARGE", err)
 	}
@@ -219,7 +228,7 @@ func TestConflictedCopyTooLarge(t *testing.T) {
 	fsys := newLimitedFS(t, s, t.TempDir())
 	_, h := openNew(t, fsys, "big.bin")
 	defer func() { _ = h.Close() }()
-	b := randomBytes(1, 8<<20)
+	b := noise(1, 8<<20)
 	changeInTheMiddle(t, h, b)
 	before := len(s.callKinds())
 	c := h.(*handle).copy
@@ -261,7 +270,7 @@ func startAgain(t *testing.T, s *server, root string, then func(*FS)) (logged st
 // an earlier release left it. The other is recovered. Writing the file anew
 // meanwhile loses neither.
 func TestTooLargeIsKeptAcrossStarts(t *testing.T) {
-	b := randomBytes(1, 8<<20)
+	b := noise(1, 8<<20)
 	// leave leaves b unsaved in the file 3, with the limit.
 	leave := func(t *testing.T, s *server, root string, limit int, flush bool) {
 		t.Helper()
@@ -370,7 +379,7 @@ func TestTooLargeIsKeptAcrossStarts(t *testing.T) {
 // large to save was made to fit, and before that was saved: the next start
 // recovers it.
 func TestCutDownAfterAFailedSaveIsRecovered(t *testing.T) {
-	b := randomBytes(1, 8<<20)
+	b := noise(1, 8<<20)
 	tests := []struct {
 		name   string
 		change func(t *testing.T, h vfs.File)
@@ -419,7 +428,7 @@ func TestTooLargeAtARollback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	changeInTheMiddle(t, h, randomBytes(1, 8<<20))
+	changeInTheMiddle(t, h, noise(1, 8<<20))
 	fsys.work.Close()
 	for range 2 {
 		states, _, err := fsys.work.Leftovers(t.Context())
