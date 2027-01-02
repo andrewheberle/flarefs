@@ -176,6 +176,28 @@ describe("step 30, names left without reading the rest", () => {
   });
 });
 
+describe("step 31, every Rollback begun", () => {
+  it.each<{ name: string; begun: string | null; expected: string[] }>([
+    { name: "keeps the one begun before it", begun: "a", expected: ["a"] },
+    { name: "has none if none had begun", begun: null, expected: [] },
+  ])("$name", async ({ begun, expected }) => {
+    const stub = env.VOLUMES.get(env.VOLUMES.newUniqueId());
+    const result = await runInDurableObject(stub, async (_, { storage }) => {
+      await storage.deleteAll();
+      const { sql } = storage;
+      migrate(storage, MIGRATIONS.slice(0, 30));
+      sql.exec("UPDATE rollback SET begun = ?, finished = 'f'", begun);
+      const applied = migrate(storage, MIGRATIONS);
+      return {
+        applied,
+        begun: sql.exec<{ attempt: string }>("SELECT attempt FROM rollbacks_begun").toArray().map((row) => row.attempt),
+        rollback: sql.exec("SELECT * FROM rollback").toArray(),
+      };
+    });
+    expect(result).toEqual({ applied: MIGRATIONS.length - 30, begun: expected, rollback: [{ only: 1, finished: "f" }] });
+  });
+});
+
 describe("a Volume's object", () => {
   it("is at the latest schema when it starts, and still after a restart", async () => {
     const stub = env.VOLUMES.get(env.VOLUMES.idFromName("restart"));

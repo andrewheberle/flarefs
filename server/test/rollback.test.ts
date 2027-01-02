@@ -595,7 +595,7 @@ describe("a Rollback", () => {
   /** What a marker that's refused must leave alone. */
   function untouchable(stub: Stub): Promise<unknown> {
     return runInDurableObject(stub, (_, { storage: { sql } }) =>
-      ["volume_key", "device_keys", "revoked_grants", "sessions", "incarnation", "rollback"].map((table) => sql.exec(`SELECT * FROM ${table}`).toArray()),
+      ["volume_key", "device_keys", "revoked_grants", "sessions", "incarnation", "rollback", "rollbacks_begun"].map((table) => sql.exec(`SELECT * FROM ${table}`).toArray()),
     );
   }
 
@@ -724,7 +724,7 @@ describe("a Rollback", () => {
     const hash = "cd".repeat(32);
     await stubOf(id).chunkKey();
     const key = await runInDurableObject(stubOf(id), async (instance: VolumeObject, { storage }) => {
-      storage.sql.exec("UPDATE rollback SET begun = 'before', finished = ?", old);
+      storage.sql.exec("UPDATE rollback SET finished = ?", old);
       const cipher = await chunkCipher(await instance.chunkKey());
       recordChunk(storage.sql, hash, 1, 1n, true);
       storage.sql.exec("UPDATE chunks SET state = ?, condemned_ns = 1", ChunkState.CONDEMNED);
@@ -902,6 +902,62 @@ describe("a Rollback", () => {
     expect(await stubOf(id).chunkKey()).toEqual(key);
   });
 
+  /** Has two Rollbacks of Volume `id` fail to begin: one once its marker is written, and the next before that. */
+  async function failTwice(id: string): Promise<void> {
+    await fakeRecovery(stubOf(id));
+    await expect(runInDurableObject(stubOf(id), (o: VolumeObject) => o.beginRollback({ kind: "bookmark", bookmark: "unknown" }))).rejects.toThrow("no such bookmark");
+    const bucket = { get: (key: string) => env.CHUNKS.get(key), put: () => Promise.reject(new Error("R2 failed")) };
+    await rebind(stubOf(id), { CHUNKS: bucket });
+    await expect(runInDurableObject(stubOf(id), (o: VolumeObject) => o.beginRollback({ kind: "bookmark", bookmark: "unknown" }))).rejects.toThrow("R2 failed");
+    await rebind(stubOf(id), {});
+  }
+
+  /** How many Rollbacks the storage of Volume `id` has begun since the last that finished on it. */
+  function begunOn(id: string): Promise<number> {
+    return runInDurableObject(stubOf(id), (_, { storage }) => storage.sql.exec("SELECT attempt FROM rollbacks_begun").toArray().length);
+  }
+
+  it("is noticed after others that failed to begin, when the route never finishes it", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const { id } = fresh();
+    const { client, result } = await hello(stubOf(id));
+    await create(client, "before.txt");
+    await failTwice(id);
+    // The storage it goes back to has begun both of those.
+    const then = await bookmarkNow(stubOf(id));
+    await create(client, "after.txt");
+    await failTwice(id);
+    const { attempt } = await leaveUnfinished(id, then);
+    const back = await hello(stubOf(id));
+    expect(back.result.incarnation).not.toEqual(result.incarnation);
+    expect(await stubOf(id).completeRollback(attempt)).toBe(hex(back.result.incarnation));
+    expect(await names(stubOf(id))).toEqual(["before.txt"]);
+    expect(await begunOn(id)).toBe(0);
+  });
+
+  it("can be undone after others that failed to begin, before it and since", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const { id } = fresh();
+    const { client } = await hello(stubOf(id));
+    await create(client, "before.txt");
+    const then = await bookmarkNow(stubOf(id));
+    await create(client, "after.txt");
+    await failTwice(id);
+    await fakeRecovery(stubOf(id));
+    const { undo, incarnation } = await rollBack(id, { bookmark: then });
+    expect(await names(stubOf(id))).toEqual(["before.txt"]);
+
+    await failTwice(id);
+    await restart(id);
+    expect(hex((await hello(stubOf(id))).result.incarnation)).toBe(incarnation);
+    await fakeRecovery(stubOf(id));
+    const undone = await rollBack(id, { bookmark: undo });
+    expect(undone.incarnation).not.toBe(incarnation);
+    expect(await names(stubOf(id))).toEqual(["after.txt", "before.txt"]);
+    expect(hex((await hello(stubOf(id))).result.incarnation)).toBe(undone.incarnation);
+    expect(await begunOn(id)).toBe(0);
+  });
+
   it("makes keys again after one that failed to begin", async () => {
     vi.spyOn(console, "log").mockImplementation(() => undefined);
     const { id } = fresh();
@@ -935,10 +991,14 @@ describe("a Rollback's second step", () => {
     await inStorage((storage) => {
       const marker = newMarker(storage.sql, "a", 1n);
       noteAttempt(storage.sql, "a");
+      noteAttempt(storage.sql, "b");
       expect(finishRollback(storage, marker, 1n)).toBe(false);
       expect(finishedAs(storage.sql, "a")).toBeNull();
+      // As a restore takes back the notes made since.
+      storage.sql.exec("DELETE FROM rollbacks_begun");
       noteAttempt(storage.sql, "before");
       expect(finishRollback(storage, marker, 1n)).toBe(true);
+      expect(storage.sql.exec("SELECT attempt FROM rollbacks_begun").toArray()).toEqual([]);
       const value = finishedAs(storage.sql, "a");
       expect(value).toMatch(/^[0-9a-f]{32}$/);
       expect(finishRollback(storage, marker, 1n)).toBe(false);

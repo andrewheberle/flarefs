@@ -129,7 +129,7 @@ export interface Begun {
  * this storage has it, so a clock that went back can't make it seem older.
  */
 export function newAttempt(sql: SqlStorage, now: number): string {
-  const { finished } = states(sql);
+  const finished = finishedLast(sql);
   const began = finished === null ? now : Math.max(now, beganAt(finished) + 1);
   return `${began.toString().padStart(13, "0")}-${crypto.randomUUID()}`;
 }
@@ -195,8 +195,7 @@ function signedBytes(volume: string, { attempt, keepUntil, carried }: Marker): U
 
 /** Reports whether `marker`'s Rollback has yet to finish on this storage, which went back for it. */
 export function unfinished(sql: SqlStorage, { attempt }: Marker): boolean {
-  const { begun, finished } = states(sql);
-  return begun !== attempt && finished !== attempt;
+  return finishedLast(sql) !== attempt && sql.exec("SELECT 1 FROM rollbacks_begun WHERE attempt = ?", attempt).toArray().length === 0;
 }
 
 /**
@@ -216,7 +215,7 @@ export async function checkMarker(sql: SqlStorage, volume: string, marker: Store
   if (!(await crypto.subtle.verify("HMAC", master.markerSigningKey, fromHex(signed.mac), signedBytes(volume, marker)))) {
     throw new MarkerError("the Rollback marker's MAC is wrong");
   }
-  const { finished } = states(sql);
+  const finished = finishedLast(sql);
   if (finished !== null && beganAt(marker.attempt) <= beganAt(finished)) {
     throw new MarkerError("the Rollback marker is from an older Rollback than the last one finished");
   }
@@ -307,9 +306,11 @@ function isRevokedGrantRow(value: unknown): value is RevokedGrantRow {
 /**
  * Notes that the Rollback `attempt` is about to restore the storage. The
  * note goes with the restore, so finding it afterwards means there was none.
+ * Each is kept until a Rollback finishes, as one that fails to begin can
+ * leave an earlier one's marker in R2.
  */
 export function noteAttempt(sql: SqlStorage, attempt: string): void {
-  sql.exec("UPDATE rollback SET begun = ?", attempt);
+  sql.exec("INSERT INTO rollbacks_begun (attempt) VALUES (?)", attempt);
 }
 
 /** Reads the rows a Rollback carries across the restore. */
@@ -334,14 +335,14 @@ export function carriedRows(sql: SqlStorage): CarriedRows {
   };
 }
 
-/** The Rollback about to restore this storage, and the last that finished on it, each `null` if there's none. */
-function states(sql: SqlStorage): { begun: string | null; finished: string | null } {
-  return sql.exec<{ begun: string | null; finished: string | null }>("SELECT begun, finished FROM rollback").one();
+/** The last Rollback that finished on this storage, or `null` if there's none. */
+function finishedLast(sql: SqlStorage): string | null {
+  return sql.exec<{ finished: string | null }>("SELECT finished FROM rollback").one().finished;
 }
 
 /** The new Incarnation, in hex, of the Rollback `attempt`, if it was the last to finish on this storage, or `null`. */
 export function finishedAs(sql: SqlStorage, attempt: string): string | null {
-  return states(sql).finished === attempt ? toHex(incarnation(sql)) : null;
+  return finishedLast(sql) === attempt ? toHex(incarnation(sql)) : null;
 }
 
 /**
@@ -402,6 +403,7 @@ export function finishRollback(storage: DurableObjectStorage, marker: Marker, no
     );
     sql.exec("DELETE FROM sweeping");
     sql.exec("UPDATE rollback SET finished = ?", attempt);
+    sql.exec("DELETE FROM rollbacks_begun");
     sql.exec("UPDATE incarnation SET value = ?", crypto.getRandomValues(new Uint8Array(INCARNATION_LENGTH)).buffer);
     return true;
   });
