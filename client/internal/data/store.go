@@ -451,6 +451,9 @@ var readFile = readSealed
 // writeFile writes a chunk's temporary file; tests make it fail.
 var writeFile = os.WriteFile
 
+// deleteFile deletes a cached chunk's file; tests make it fail.
+var deleteFile = os.Remove
+
 // maxSealed is the largest file that can hold a sealed chunk.
 const maxSealed = MaxChunkLength + sealOverhead
 
@@ -1235,7 +1238,7 @@ func (p *pool) makeRoom(need int64) (bool, error) {
 		if p.total-c.size < roomFloor {
 			break
 		}
-		err := os.Remove(c.store.path(c.name))
+		err := deleteFile(c.store.path(c.name))
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			why = fmt.Errorf("making room for it: %w", err)
 			if stuck++; !p.shared || stuck > stuckTries {
@@ -1321,7 +1324,7 @@ func (p *pool) evict() {
 // caller holds s.mu.
 func (s *Store) remove(el *list.Element) {
 	c := s.forget(el)
-	if err := os.Remove(s.path(c.name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := deleteFile(s.path(c.name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		s.log.Warn("removing a cached chunk", logattr.Local("cache_entry", hex.EncodeToString(c.name[:])), logattr.Local("err", err))
 	}
 }

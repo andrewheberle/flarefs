@@ -272,22 +272,14 @@ func TestStoreMakesRoom(t *testing.T) {
 }
 
 // TestStoreMakesRoomPastAStuckFile checks that a chunk whose file can't be
-// removed, as one that's open can't on Windows, stays cached and isn't taken
-// for room made, and that the log says why only in the warning, not for each
-// chunk.
+// deleted, as one that's open can't on Windows, stays cached and isn't taken
+// for room made, and that the next ones make room in its place (#956).
 func TestStoreMakesRoomPastAStuckFile(t *testing.T) {
-	const size = 1 << 20
+	const size, sealed = 1 << 20, 1<<20 + sealOverhead
 	d := useFaultyDisk(t)
 	f := newFakeFetcher()
 	s := openStore(t, t.TempDir(), 1<<30, f)
-	held := make([]Extent, 70)
-	for i := range held {
-		var b []byte
-		b, held[i] = numbered(i, size)
-		if err := s.Put(held[i].Hash, b); err != nil {
-			t.Fatal(err)
-		}
-	}
+	held := fillNumbered(t, s, 0, 70, size)
 	// No system removes a folder that isn't empty.
 	stuck := s.fileOf(held[0].Hash)
 	if err := os.Remove(stuck); err != nil {
@@ -298,21 +290,49 @@ func TestStoreMakesRoomPastAStuckFile(t *testing.T) {
 	}
 	var logs bytes.Buffer
 	s.log = slog.New(slog.NewTextHandler(&logs, nil))
-	before := s.Stats()
-	d.fail(errDiskFull)
+	d.failUnless(errDiskFull, func(n int) bool { return s.Stats().Used+int64(n) <= 70*sealed })
 	for i := range 3 {
-		b, e := numbered(1000+i, size)
-		f.chunks[e.Hash] = b
-		mustRead(t, s, e, b)
+		if e := readNumbered(t, s, f, 1000+i, size); !s.Has(e.Hash) {
+			t.Errorf("new chunk %d isn't cached", i)
+		}
 	}
-	if got := s.Stats(); got.Used != before.Used || got.Evictions != 0 {
-		t.Errorf("%d bytes cached after %d evictions, want %d after 0", got.Used, got.Evictions, before.Used)
+	// Two go for the first, as a chunk needs a little more room than its file.
+	// That leaves room for the second, and two more go for the third.
+	for i, e := range held {
+		if got, want := s.Has(e.Hash), i == 0 || i > 4; got != want {
+			t.Errorf("chunk %d: cached %t, want %t", i, got, want)
+		}
 	}
-	if !s.Has(held[0].Hash) {
-		t.Error("the chunk whose file couldn't be removed left the cache")
+	if got := s.Stats(); got.Used != 69*sealed || got.Evictions != 4 {
+		t.Errorf("%d bytes cached after %d evictions, want %d after 4", got.Used, got.Evictions, 69*sealed)
 	}
-	if n := strings.Count(logs.String(), "\n"); n != 1 || !strings.Contains(logs.String(), "making room") {
-		t.Errorf("logged %d lines, want 1 that says room couldn't be made:\n%s", n, logs.String())
+	if n := strings.Count(logs.String(), "\n"); n != 1 || !strings.Contains(logs.String(), "removing a cached chunk") {
+		t.Errorf("logged %d lines, want 1 for the stuck file:\n%s", n, logs.String())
+	}
+}
+
+// TestStoreCannotMakeRoom checks that when no file can be deleted to make room,
+// the chunks stay cached, 16 files are tried for each new one, and the warning
+// that it can't be cached says why.
+func TestStoreCannotMakeRoom(t *testing.T) {
+	const size = 1 << 20
+	d, l := useFaultyDisk(t), useLockedFiles(t)
+	f := newFakeFetcher()
+	s := openStore(t, t.TempDir(), 1<<30, f)
+	fillNumbered(t, s, 0, 70, size)
+	var logs bytes.Buffer
+	s.log = slog.New(slog.NewTextHandler(&logs, nil))
+	l.all = true
+	d.fail(errDiskFull)
+	for i := range 2 {
+		readNumbered(t, s, f, 1000+i, size)
+		if got, want := l.tries(), 16*(i+1); got != want {
+			t.Errorf("%d tries to delete a file after %d new chunks, want %d", got, i+1, want)
+		}
+	}
+	checkCounted(t, s, 70, size)
+	if n := strings.Count(logs.String(), uncachedMessage); n != 1 || !strings.Contains(logs.String(), "making room") {
+		t.Errorf("logged %d warnings that chunks can't be cached, want 1 that says room couldn't be made:\n%s", n, logs.String())
 	}
 }
 
