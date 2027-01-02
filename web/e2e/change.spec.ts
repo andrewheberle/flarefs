@@ -243,8 +243,8 @@ async function expectDialogFits(dialog: Locator): Promise<void> {
 test("a long name with no spaces wraps in the Move dialog, on a phone", async ({ context, page }) => {
   const writer = await start(context, page);
   const long = "m".repeat(200);
-  await writer.mkdir(["Wraps"]);
-  await writer.mkdir(["Wraps", long]);
+  const top = await writer.mkdir(["Wraps"]);
+  const { id } = await writer.mkdir(["Wraps", long]);
   await writer.mkdir(["Wraps", long, "Inner"]);
   await writer.writeFile(["Wraps", "a.txt"], "a");
   await page.setViewportSize({ width: 390, height: 844 });
@@ -266,12 +266,17 @@ test("a long name with no spaces wraps in the Move dialog, on a phone", async ({
   await expect(dialog.getByText("No folders in here.")).toBeVisible();
   await expect(crumbs.getByRole("button", { name: long })).toBeVisible();
   await expectDialogFits(dialog);
+  // Gone again, as another test tabs past every folder at the top of the Volume.
+  await writer.rmdir(id, "Inner");
+  await writer.rmdir(top.id, long);
+  await writer.unlink(top.id, "a.txt");
+  await writer.rmdir(top.parent, "Wraps");
 });
 
 test("a long name with no spaces wraps in the messages of a refused change, on a phone", async ({ context, page }) => {
   const writer = await start(context, page);
   const long = "m".repeat(200);
-  await writer.mkdir(["Refusals"]);
+  const top = await writer.mkdir(["Refusals"]);
   await writer.mkdir(["Refusals", "Target"]);
   await writer.writeFile(["Refusals", long], "x");
   await page.setViewportSize({ width: 390, height: 844 });
@@ -308,6 +313,10 @@ test("a long name with no spaces wraps in the messages of a refused change, on a
   await expect(dialog).toContainText(`Locked: "${long}" can't be deleted, as it's open elsewhere.`);
   await expectDialogFits(dialog);
   await writer.release(handle);
+  // Gone again, as another test tabs past every folder at the top of the Volume.
+  await writer.unlink(top.id, long);
+  await writer.rmdir(top.id, "Target");
+  await writer.rmdir(top.parent, "Refusals");
 });
 
 /** Matches the notice in the page or in a dialog that the connection is down. */

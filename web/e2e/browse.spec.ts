@@ -223,7 +223,7 @@ for (const width of [320, 390, 1280]) {
     await writerPage.goto("/");
     const writer = await Writer.open(writerPage, "dev", NATIVE, await writerKey(NATIVE));
     const folder = `${String(width)}${"m".repeat(197)}`;
-    await writer.mkdir([folder]);
+    const { id, parent } = await writer.mkdir([folder]);
     await writer.mkdir([folder, "Inner"]);
     await page.goto(`/v/dev/${folder}/`);
     await expect(page.getByRole("link", { name: "Inner", exact: true })).toBeVisible();
@@ -232,6 +232,9 @@ for (const width of [320, 390, 1280]) {
     await page.goto(`/v/dev/${folder}/Inner/`);
     await expect(page.getByText("This folder is empty.")).toBeVisible();
     await expectFits(folder);
+    // Gone again, as another test tabs past every folder at the top of the Volume.
+    await writer.rmdir(id, "Inner");
+    await writer.rmdir(parent, folder);
   });
 
   test(`a Volume's label of 32 wide letters wraps, ${String(width)} px wide`, async ({ page }) => {
