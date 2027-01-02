@@ -21,7 +21,7 @@ export type Connection =
   | { readonly status: "waiting"; readonly reason: Lost };
 
 /** What a page shows of its connection to a Volume. */
-export interface View {
+export interface ConnectionView {
   readonly connection: Connection;
   /** The Volume's label, known from the check before each connection, or `null` until then. */
   readonly label: string | null;
@@ -35,7 +35,7 @@ export interface View {
 }
 
 /** How a page stands before it's first connected. */
-export const CONNECTING: View = { connection: { status: "connecting", reason: null }, label: null, shownTo: null, reloads: 0 };
+export const CONNECTING: ConnectionView = { connection: { status: "connecting", reason: null }, label: null, shownTo: null, reloads: 0 };
 
 /** What {@link keepConnected} needs of a **Session**: {@link WebSocketSession}'s, and a fake's in tests. */
 export interface ConnectedSession extends VolumeSession, Renewable {
@@ -49,14 +49,14 @@ export interface ConnectedSession extends VolumeSession, Renewable {
   close(): void;
 }
 
-/** What {@link keepConnected} needs of the browser, for one Volume. */
+/** What {@link keepConnected} needs of the browser. */
 export interface Browser {
   /** Asks who is signed in, which also renews the sign-in. Rejects as {@link fetchAccount} does. */
   fetchAccount(): Promise<Account>;
   /** Leaves the page to sign in. */
   signIn(): void;
-  /** Opens a Session, which takes over `dropped` if there's one. `close` gives up on it, even while its Hello is pending. */
-  open(dropped: Resumable | null): { readonly session: Promise<ConnectedSession>; close(): void };
+  /** Opens a Session on the Volume with ID `volume`, which takes over `dropped` if there's one. `close` gives up on it, even while its Hello is pending. */
+  open(volume: string, dropped: Resumable | null): { readonly session: Promise<ConnectedSession>; close(): void };
   readonly page: Page;
   /** Calls `listener` as the browser leaves the page, until the returned function is called. */
   onPageHide(listener: () => void): () => void;
@@ -76,14 +76,15 @@ export interface Carried {
  * Keeps the Volume with ID `volume` connected as whoever the browser is
  * signed in as, and calls `show` with each change to what the page is to
  * show, until the returned function is called. It reconnects when the
- * connection drops. A Session is shown as connected, and given to `carried`,
- * only once it's known to be the same person's as what was there before it.
+ * connection drops. If there's anything in `carried`, the new Session is
+ * shown as connected, and given to `carried`, only once a second check finds
+ * that the same person is still signed in.
  * Stops by itself if the Volume isn't one they may use, or the sign-in has
  * ended, when it sends the browser to sign in.
  */
-export function keepConnected(volume: string, browser: Browser, carried: Carried, show: (view: View) => void): () => void {
+export function keepConnected(volume: string, browser: Browser, carried: Carried, show: (view: ConnectionView) => void): () => void {
   let view = CONNECTING;
-  const update = (changes: Partial<View>): void => {
+  const update = (changes: Partial<ConnectionView>): void => {
     view = { ...view, ...changes };
     show(view);
   };
@@ -166,7 +167,7 @@ export function keepConnected(volume: string, browser: Browser, carried: Carried
     );
   };
   const open = (): void => {
-    const opening = browser.open(dropped);
+    const opening = browser.open(volume, dropped);
     latest = opening;
     opening.session.then(
       (s) => {
@@ -253,12 +254,12 @@ export function keepConnected(volume: string, browser: Browser, carried: Carried
   return stop;
 }
 
-/** The browser, as {@link keepConnected} sees it for the Volume with ID `volume`. */
-export function browserFor(volume: string): Browser {
+/** The browser the app runs in, as {@link keepConnected} sees it. */
+export function thisBrowser(): Browser {
   return {
     fetchAccount: () => fetchAccount(),
     signIn,
-    open: (dropped) => {
+    open: (volume, dropped) => {
       const socket = new WebSocket(sessionUrl(location, volume));
       return {
         session: WebSocketSession.open(socket, machineName(navigator.userAgent), (id) => renewSession(volume, id), dropped),

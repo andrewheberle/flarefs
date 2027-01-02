@@ -370,21 +370,26 @@ export function resumable(session: string): Resumable {
 
 /**
  * A {@link FakeSession} with a connection that the test drops, and a sign-in
- * that the test ends. Its sign-in never needs renewing.
+ * that the test ends. Its sign-in needs renewing only if the test says when.
  */
-export class FakeConnection extends FakeSession implements ConnectedSession {
+export class FakeConnectedSession extends FakeSession implements ConnectedSession {
   resumable: Resumable | null = null;
   /** Whether the app closed it, rather than its connection dropping. */
   closedByApp = false;
+  /** When its sign-in is due to be renewed, or `null` for never. Renewing it clears it. */
+  renewAt: number | null = null;
+  renewals = 0;
   private readonly closeListeners = new Set<() => void>();
   private readonly signedOutListeners = new Set<() => void>();
   private readonly staleListeners = new Set<() => void>();
 
   renewalDueIn(): number | null {
-    return null;
+    return this.renewAt === null ? null : this.renewAt - Date.now();
   }
 
   renew(): Promise<void> {
+    this.renewals++;
+    this.renewAt = null;
     return Promise.resolve();
   }
 

@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/ho
 import { Fragment, type ComponentChildren, type JSX } from "preact";
 import { SignedOut, fetchAccount, signIn, type Account } from "./api";
 import { chunkStore } from "./chunkstore";
-import { CONNECTING, browserFor, keepConnected } from "./connection";
+import { CONNECTING, keepConnected, thisBrowser } from "./connection";
 import { DeleteDialog, MoveDialog, NewFolderDialog, RenameDialog, type Through } from "./dialogs";
 import { bringsFiles, droppedFiles } from "./drop";
 import { faultOf, reasonFor, type Fault } from "./fault";
@@ -334,7 +334,7 @@ function VolumePage({
     () =>
       keepConnected(
         volume,
-        browserFor(volume),
+        thisBrowser(),
         {
           any: () => holding.current || uploads.items.some(({ state }) => state.status !== "done"),
           connect: (session) => {

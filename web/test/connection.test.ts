@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RequestFailed, SignedOut, type Account } from "../src/api";
-import { keepConnected, type View } from "../src/connection";
+import { keepConnected, type ConnectionView } from "../src/connection";
 import { Disconnected, type Resumable } from "../src/session";
-import { FakeConnection, resumable } from "./fake";
+import { FakeConnectedSession, resumable } from "./fake";
 
 const ALICE = "alice@example.com";
 const BOB = "bob@example.com";
@@ -25,16 +25,16 @@ class Harness {
   /** What checking the sign-in answers, or how it fails. */
   check: () => Promise<Account> = () => Promise.resolve(account(ALICE, "dev"));
   /** What opening a Session comes to. */
-  opening: (connection: FakeConnection) => Promise<FakeConnection> = (connection) => Promise.resolve(connection);
+  opening: (connection: FakeConnectedSession) => Promise<FakeConnectedSession> = (connection) => Promise.resolve(connection);
   /** Whether the page has uploads, a selection or an open dialog. */
   holds = false;
   checks = 0;
   signIns = 0;
   /** Every connection opened, and the Session each was to take over. */
-  readonly opened: { readonly connection: FakeConnection; readonly dropped: Resumable | null; closed: boolean }[] = [];
+  readonly opened: { readonly connection: FakeConnectedSession; readonly dropped: Resumable | null; closed: boolean }[] = [];
   /** What the uploads were told, in order. */
   readonly told: string[] = [];
-  view: View | null = null;
+  view: ConnectionView | null = null;
   private readonly pageHide = new Set<() => void>();
   readonly stop: () => void;
 
@@ -50,8 +50,9 @@ class Harness {
         signIn: () => {
           this.signIns++;
         },
-        open: (dropped) => {
-          const opened = { connection: new FakeConnection(), dropped, closed: false };
+        open: (volume, dropped) => {
+          expect(volume).toBe("dev");
+          const opened = { connection: new FakeConnectedSession(), dropped, closed: false };
           this.opened.push(opened);
           return {
             session: this.opening(opened.connection),
@@ -82,7 +83,7 @@ class Harness {
   }
 
   /** The `n`th connection opened, counting from 1. */
-  nth(n: number): FakeConnection {
+  nth(n: number): FakeConnectedSession {
     const opened = this.opened[n - 1];
     if (opened === undefined) {
       throw new Error(`only ${String(this.opened.length)} connections were opened`);
@@ -232,7 +233,7 @@ describe("keepConnected", () => {
       h.holds = true;
       h.nth(1).drop();
       h.check = () => Promise.resolve(account(BOB, "dev"));
-      const opening = held<FakeConnection>();
+      const opening = held<FakeConnectedSession>();
       h.opening = () => opening.promise;
       await vi.advanceTimersByTimeAsync(1000);
       // At once, before there's a Session of theirs.
@@ -318,6 +319,24 @@ describe("keepConnected", () => {
     expect(h.signIns).toBe(0);
   });
 
+  it("keeps the sign-in renewed while it's connected, and not after", async () => {
+    const h = new Harness((h) => {
+      h.opening = (session) => {
+        session.renewAt = Date.now() + 60_000;
+        return Promise.resolve(session);
+      };
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.nth(1).renewals).toBe(1);
+    h.nth(1).drop();
+    await vi.advanceTimersByTimeAsync(1000);
+    h.nth(2).drop();
+    await vi.advanceTimersByTimeAsync(1000);
+    h.stop();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(h.nth(2).renewals + h.nth(3).renewals).toBe(0);
+  });
+
   it("ends the Session as the browser leaves the page only if it would leave a file Locked", async () => {
     const h = await connected();
     h.hidePage();
@@ -347,7 +366,7 @@ describe("keepConnected", () => {
     checking.stop();
     check.resolve(account(ALICE, "dev"));
 
-    const opening = held<FakeConnection>();
+    const opening = held<FakeConnectedSession>();
     const pending = new Harness((h) => {
       h.opening = () => opening.promise;
     });
@@ -356,7 +375,30 @@ describe("keepConnected", () => {
     expect(pending.opened[0]?.closed).toBe(true);
     opening.resolve(pending.nth(1));
 
+    // As a real one does once its socket is closed.
+    const refused = held<FakeConnectedSession>();
+    const failing = new Harness((h) => {
+      h.opening = () => refused.promise;
+    });
+    await settle();
+    failing.stop();
+    refused.reject(new Disconnected("the connection couldn't be opened"));
+
+    const second = held<Account>();
+    const rechecking = new Harness((h) => {
+      h.holds = true;
+      h.check = () => (h.checks === 1 ? Promise.resolve(account(ALICE, "dev")) : second.promise);
+    });
+    await settle();
+    expect(rechecking.checks).toBe(2);
+    rechecking.stop();
+    second.resolve(account(BOB, "dev"));
+
     await vi.advanceTimersByTimeAsync(60_000);
+    expect(failing.checks).toBe(1);
+    expect(failing.view?.connection.status).toBe("connecting");
+    expect(rechecking.view?.connection.status).toBe("connecting");
+    expect(rechecking.told).toEqual(["down"]);
     expect(idle.view).toBe(shown);
     expect(idle.checks).toBe(1);
     expect(waiting.checks).toBe(1);
