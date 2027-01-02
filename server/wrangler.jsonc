@@ -17,10 +17,11 @@
   // The brand's SVGs, inlined in the sign-in pages (src/pages.ts).
   "rules": [{ "type": "Text", "globs": ["**/*.svg"], "fallthrough": true }],
   // What one request may use, on Workers Paid. A web download reads each of a
-  // file's chunks from R2 in one request: up to 400,000 calls, or twice that
-  // for chunks stored before v0.2.0 that aren't encrypted yet, and the CPU
-  // time to open them. The defaults, 10,000 calls and 30 seconds, stop a
-  // large download partway. These apply only once deployed.
+  // file's chunks from R2 in one request, or in a call for each 25 GiB of a
+  // larger file: up to 400,000 calls to R2, or twice that for chunks stored
+  // before v0.2.0 that aren't encrypted yet, and the CPU time to open them.
+  // The defaults, 10,000 calls and 30 seconds, stop a large download partway.
+  // These apply only once deployed.
   "limits": { "cpu_ms": 300000, "subrequests": 1000000 },
   "durable_objects": {
     "bindings": [{ "name": "VOLUMES", "class_name": "VolumeObject" }]

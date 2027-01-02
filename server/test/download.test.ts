@@ -1,13 +1,14 @@
-import { env } from "cloudflare:workers";
+import { env, exports } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { disposition, parseRange, serveDownload } from "../src/download";
+import { disposition, parseRange, partsOf, serveDownload, type DownloadPart, type DownloadSource } from "../src/download";
 import { Disposition, type Entry, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
 import { MAX_EXTENTS, type Download } from "../src/volume/content";
 import { connect, hello, type TestClient } from "./client";
 import { cipherOf, sealOf, sealedKeyOf } from "./sealed";
 import { devAuth } from "./key";
 import { standInForProvider, type Browser } from "./oidc";
+import worker from "../src/worker";
 import { WEB_ORIGIN, send, signInWeb } from "./web";
 
 /** A browser signed in on the web hostname, as everyone may use Volume `dev` there. */
@@ -24,7 +25,10 @@ function web(path: string, init: RequestInit = {}): Promise<Response> {
 
 function randomBytes(length: number): Uint8Array<ArrayBuffer> {
   const bytes = new Uint8Array(length);
-  crypto.getRandomValues(bytes);
+  // It takes at most 64 KiB at once.
+  for (let at = 0; at < length; at += 65_536) {
+    crypto.getRandomValues(bytes.subarray(at, at + 65_536));
+  }
   return bytes;
 }
 
@@ -378,7 +382,7 @@ describe("the download route", () => {
       const response = await serveDownload(
         new Request("https://flarefs.test/", { method, headers }),
         // Not a Download, which is the point of the test.
-        { read, lookup: () => Promise.resolve(old as unknown as Download) },
+        { read, callForPart: unsplit, lookup: () => Promise.resolve(old as unknown as Download) },
         "dev",
         "2",
       );
@@ -404,6 +408,227 @@ describe("the download route", () => {
     const listing = resultOf(await client.call({ case: "readDir", value: { folder: 1n } }), "readDir");
     return listing.entries.find((e) => e.id === id)?.name;
   }
+});
+
+/** A file of random chunks that only a fake `read` knows, for what the Volume and R2 can't show. */
+interface Fake {
+  readonly file: Download;
+  readonly content: Uint8Array<ArrayBuffer>;
+  /** The chunks by their hash, which is their place in the file. */
+  readonly chunks: ReadonlyMap<string, Uint8Array>;
+}
+
+function fakeFile(lengths: readonly number[]): Fake {
+  const size = lengths.reduce((a, b) => a + b, 0);
+  const content = randomBytes(size);
+  const hashes = new Uint8Array(lengths.length * 32);
+  const chunks = new Map<string, Uint8Array>();
+  let at = 0;
+  for (const [i, length] of lengths.entries()) {
+    const hash = hashes.subarray(i * 32, (i + 1) * 32);
+    new DataView(hash.buffer, hash.byteOffset).setUint32(0, i);
+    chunks.set(toHex(hash), content.subarray(at, at + length));
+    at += length;
+  }
+  return { file: { name: "fake.bin", generation: 1, size, hashes, lengths: Uint32Array.from(lengths) }, content, chunks };
+}
+
+/** For a download that's sent in one part, so it makes no calls. */
+function unsplit(): never {
+  throw new Error("a part was sent by a call");
+}
+
+/** The body of `response`, which must have one. The Workers types leave what a body holds as `any`, and it's always bytes, hence the cast. */
+function bodyOf(response: Response): ReadableStream<Uint8Array> {
+  if (response.body === null) {
+    throw new Error("expected a body");
+  }
+  return response.body as ReadableStream<Uint8Array>;
+}
+
+/** Waits long enough for any read that's going to start to have started. */
+async function settle(): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 50));
+}
+
+describe("reading ahead", () => {
+  it("reads 4 chunks at once, and sends them in order whichever arrives first", async () => {
+    const { file, content, chunks } = fakeFile([10, 20, 30, 40, 50, 60]);
+    const waiting: (() => void)[] = [];
+    const read = vi.fn(async (hash: string) => {
+      await new Promise<void>((resolve) => waiting.push(resolve));
+      return chunks.get(hash) ?? null;
+    });
+    const response = await serveDownload(new Request("https://flarefs.test/"), { read, callForPart: unsplit, lookup: () => Promise.resolve(file) }, "dev", "2");
+    const body = response.arrayBuffer();
+    await settle();
+    expect(read).toHaveBeenCalledTimes(4);
+    // The last one asked for answers first, each time.
+    while (waiting.length > 0) {
+      waiting.pop()?.();
+      await settle();
+    }
+    expect(new Uint8Array(await body)).toEqual(content);
+    expect(read).toHaveBeenCalledTimes(6);
+  });
+
+  it("holds no more than 4 chunks for a slow reader, and reads no more once it cancels", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { file, content, chunks } = fakeFile(new Array<number>(20).fill(10));
+    const read = vi.fn((hash: string) => Promise.resolve(chunks.get(hash) ?? null));
+    const response = await serveDownload(new Request("https://flarefs.test/"), { read, callForPart: unsplit, lookup: () => Promise.resolve(file) }, "dev", "2");
+    const reader = bodyOf(response).getReader();
+    await settle();
+    expect(read).toHaveBeenCalledTimes(4);
+    expect((await reader.read()).value).toEqual(content.slice(0, 10));
+    await settle();
+    expect(read).toHaveBeenCalledTimes(5);
+    await reader.cancel();
+    await settle();
+    expect(read).toHaveBeenCalledTimes(5);
+    vi.restoreAllMocks();
+  });
+});
+
+const GIB = 1024 ** 3;
+
+describe("splitting a download over calls", () => {
+  const volume = { id: "dev", label: "FlareFS dev", users: ["*"] };
+  let client: TestClient;
+  let file: Written;
+
+  beforeAll(async () => {
+    client = await connect();
+    await client.call(hello());
+    file = await write(client, `parts-${crypto.randomUUID()}.bin`, [100, 50, 200, 30, 70]);
+  });
+
+  /** Asks for `id` in parts of up to 200 bytes, each sent by a call to the Worker itself, as the route does with larger ones. */
+  async function inParts(id: bigint, headers: Record<string, string> = {}): Promise<{ response: Response; parts: DownloadPart[] }> {
+    const parts: DownloadPart[] = [];
+    const source: DownloadSource = {
+      read: unsplit,
+      lookup: (n) => env.VOLUMES.get(env.VOLUMES.idFromName("dev")).download(n),
+      callForPart: (part) => {
+        parts.push(part);
+        return exports.DownloadParts.send(volume, part);
+      },
+    };
+    const response = await serveDownload(new Request("https://flarefs.test/", { headers }), source, "dev", String(id), 200);
+    return { response, parts };
+  }
+
+  it("sends a file of several parts whole, with the headers of one download", async () => {
+    const { response, parts } = await inParts(file.id);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Content-Length")).toBe("450");
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(file.content);
+    // 100 and 50, 200, then 30 and 70: no chunk is cut, so none is read twice.
+    expect(parts.map((p) => p.lengths.length)).toEqual([2, 1, 2]);
+  });
+
+  it("sends a range that starts in one part and ends in another", async () => {
+    const { response, parts } = await inParts(file.id, { Range: "bytes=120-400" });
+    expect(response.status).toBe(206);
+    expect(response.headers.get("Content-Range")).toBe("bytes 120-400/450");
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(file.content.slice(120, 401));
+    expect(parts.length).toBeGreaterThan(1);
+  });
+
+  it("fails when a later part's chunk is missing, and logs which by its place in the file", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const broken = await write(client, `broken-parts-${crypto.randomUUID()}.bin`, [150, 60, 150]);
+    await env.CHUNKS.delete(await sealedKeyOf(broken.hashes[2] ?? ""));
+    const { response } = await inParts(broken.id);
+    await expect(response.arrayBuffer()).rejects.toThrow();
+    await vi.waitFor(() => {
+      expect(error).toHaveBeenCalledWith({ message: "streaming part of a download", volume: "dev", error: "chunk 3 of 3 is missing" });
+    });
+    vi.restoreAllMocks();
+  });
+
+  it.each<{ name: string; callForPart: DownloadSource["callForPart"] }>([
+    { name: "can't be called", callForPart: () => Promise.reject(new Error("no such call")) },
+    {
+      name: "ends early as if it were whole",
+      callForPart: (part) =>
+        Promise.resolve({ bytes: bodyOf(new Response(new Uint8Array(part.end - part.start))), [Symbol.dispose]: () => undefined }),
+    },
+  ])("fails when a part $name", async ({ callForPart }) => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const fake = fakeFile([200, 200]);
+    const source = { read: unsplit, callForPart, lookup: (): Promise<Download> => Promise.resolve(fake.file) };
+    const response = await serveDownload(new Request("https://flarefs.test/"), source, "dev", "2", 200);
+    await expect(response.arrayBuffer()).rejects.toThrow();
+    vi.restoreAllMocks();
+  });
+
+  it("holds each part's call until the part is sent, as Cloudflare would end it sooner, and then lets it go", async () => {
+    const { file: whole, content } = fakeFile([200, 200]);
+    const events: string[] = [];
+    const callForPart: DownloadSource["callForPart"] = (part) => {
+      events.push(`called ${String(part.before)}`);
+      const bytes = new ReadableStream<Uint8Array>({
+        async start(controller): Promise<void> {
+          await settle();
+          controller.enqueue(content.slice(part.before * 200, (part.before + 1) * 200));
+          events.push(`sent ${String(part.before)}`);
+          controller.close();
+        },
+      });
+      return Promise.resolve({ bytes, [Symbol.dispose]: () => void events.push(`let go ${String(part.before)}`) });
+    };
+    const source = { read: unsplit, callForPart, lookup: (): Promise<Download> => Promise.resolve(whole) };
+    const response = await serveDownload(new Request("https://flarefs.test/"), source, "dev", "2", 200);
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(content);
+    expect(events).toEqual(["called 0", "sent 0", "let go 0", "called 1", "sent 1", "let go 1"]);
+  });
+
+  it("starts no more parts once the reader cancels", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { response, parts } = await inParts(file.id);
+    await response.body?.cancel();
+    await settle();
+    expect(parts).toHaveLength(1);
+    vi.restoreAllMocks();
+  });
+
+  it("splits a file of over 25 GiB on the download route", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const chunk = await write(client, `mib-${crypto.randomUUID()}.bin`, [1024 * 1024]);
+    const extent = { sha256: await sha256(chunk.content), length: 1024 * 1024 };
+    const large = await commitNew(client, `large-${crypto.randomUUID()}.bin`, new Array<typeof extent>(25 * 1024 + 1).fill(extent));
+    const response = await web(fileUrl(large.id));
+    expect(response.headers.get("Content-Length")).toBe(String(25 * GIB + 1024 * 1024));
+    const reader = bodyOf(response).getReader();
+    expect((await reader.read()).value?.slice(0, 1000)).toEqual(chunk.content.slice(0, 1000));
+    await reader.cancel();
+    // Only a call logs this, so the route made one.
+    await vi.waitFor(() => {
+      expect(error).toHaveBeenCalledWith(expect.objectContaining({ message: "streaming part of a download" }));
+    });
+    vi.restoreAllMocks();
+  });
+
+  it("can't be reached by a request from outside, which only ever gets the Worker's own fetch handler", async () => {
+    await expect(exports.DownloadParts.fetch("https://flarefs.test/")).rejects.toThrow(/fetch/);
+    expect(Reflect.ownKeys(worker)).toEqual(["fetch"]);
+  });
+});
+
+describe("partsOf", () => {
+  // Cloudflare allows one request 32 calls to Workers, itself included.
+  it.each([
+    { name: "1 MiB", length: 1024 * 1024, calls: 16 },
+    { name: "just over what packs evenly", length: 1024 * 1024 - 1, calls: 16 },
+    { name: "256 KiB", length: 256 * 1024, calls: 4 },
+  ])("sends the largest file, of chunks of $name, in $calls calls", ({ length, calls }) => {
+    const lengths = new Uint32Array(MAX_EXTENTS).fill(length);
+    const file = { name: "largest.bin", generation: 1, size: MAX_EXTENTS * length, hashes: new Uint8Array(MAX_EXTENTS * 32), lengths };
+    const parts = [...partsOf(file, 0, file.size - 1)];
+    expect(parts).toHaveLength(calls);
+    expect(parts.reduce((n, p) => n + p.end - p.start + 1, 0)).toBe(file.size);
+  });
 });
 
 describe("parseRange", () => {
