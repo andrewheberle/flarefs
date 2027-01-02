@@ -16,7 +16,8 @@ import { writeOldExtents } from "./lists";
 
 /**
  * The rules {@link Background} keeps, whatever the passes do: one alarm,
- * only ever moved sooner and never left set for nothing (ADRs 0022 and 0040),
+ * only ever moved sooner, but by a resume, and never left set for nothing
+ * (ADRs 0022 and 0040; grace.test.ts has the resume),
  * extent lists moved before old chunks are sealed (ADR 0039), and no chunk
  * missed by a run that's marking as it's referenced (ADR 0022).
  */
@@ -53,17 +54,22 @@ async function drain(stub: DurableObjectStub<VolumeObject>): Promise<void> {
   while (await runAlarm(stub));
 }
 
-/** Records chunk `n`, 100 bytes, and returns its extent. */
+/** Chunk `n`'s extent, 100 bytes. */
+function extentOf(n: number): { sha256: Uint8Array<ArrayBuffer>; length: number } {
+  return { sha256: new Uint8Array(32).fill(n), length: 100 };
+}
+
+/** Records chunk `n`, and returns its extent. */
 function chunk(sql: SqlStorage, n: number): Extent {
-  const sha256 = new Uint8Array(32).fill(n);
-  recordChunk(sql, sha256.toHex(), 100, 1n, true);
-  return { sha256, length: 100 };
+  const extent = extentOf(n);
+  recordChunk(sql, extent.sha256.toHex(), extent.length, 1n, true);
+  return extent;
 }
 
 /** Whether chunk `n` is live with no time it was found unreferenced. */
 function kept(sql: SqlStorage, n: number): boolean {
   const row = sql
-    .exec<{ state: number; since: number | null }>("SELECT state, unreferenced_since AS since FROM chunks WHERE hash = ?", new Uint8Array(32).fill(n).buffer)
+    .exec<{ state: number; since: number | null }>("SELECT state, unreferenced_since AS since FROM chunks WHERE hash = ?", extentOf(n).sha256.buffer)
     .one();
   return row.state === 0 && row.since === null;
 }
@@ -84,6 +90,8 @@ describe("the alarm", () => {
     expect(await pending(stub)).toBe(now + 40 * MINUTE_MS);
     await startRun(stub);
     expect(await pending(stub)).toBeLessThanOrEqual(Date.now() + GC_START_MS);
+    // Or the run would go on by itself, and log as another test counts the lines.
+    await within(stub, (_, storage) => storage.deleteAlarm());
   });
 
   it("is set for the soonest of several asked for at once", async () => {
@@ -146,11 +154,9 @@ describe("the order of the passes", () => {
       "0 lists left, not sealed",
       "0 lists left, sealed",
     ]);
-    expect(log.mock.calls.map(([line]: unknown[]) => (line as { message: string }).message)).toEqual([
-      "garbage collection",
-      "extent list migration",
-      "chunk migration",
-    ]);
+    expect(log.mock.calls).toEqual(
+      ["garbage collection", "extent list migration", "chunk migration"].map((message): unknown[] => [expect.objectContaining({ message, volume: name })]),
+    );
     expect(await pending(stub)).toBeNull();
   });
 });
@@ -178,7 +184,7 @@ describe("a chunk referenced while a run is marking", () => {
     return within(stub, (background, storage) => {
       storage.transactionSync(() => {
         background.referencing((referenced) => {
-          const extents = ns.map((n) => ({ sha256: new Uint8Array(32).fill(n), length: 100 }));
+          const extents = ns.map(extentOf);
           writeExtents(storage.sql, 11, 1, extents);
           referenced(extents);
           if (fails) {
@@ -223,7 +229,7 @@ describe("a chunk referenced while a run is marking", () => {
     expect(await runAlarm(stub)).toBe(true);
     expect(await runAlarm(stub)).toBe(true);
     await within(stub, (background, { sql }) => {
-      const extents = [1, 2].map((n) => ({ sha256: new Uint8Array(32).fill(n), length: 100 }));
+      const extents = [1, 2].map(extentOf);
       background.referencing((referenced) => commit(sql, { ...file, baseGeneration: 1, extents }, now, referenced));
     });
     await drain(stub);

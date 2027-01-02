@@ -3,7 +3,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 import { Code, Disposition, Want } from "../src/gen/flarefs/v1/flarefs_pb";
 import { ChunkState, markLost, recordChunk } from "../src/volume/chunks";
-import { MAX_EXTENTS, awaitedChunks, checkCommit, givenBy, type CommitRequest, type Delta } from "../src/volume/content";
+import { MAX_EXTENTS, awaitedChunks, checkCommit, type CommitRequest, type Delta } from "../src/volume/content";
 import { cutPages, openBase, readExtents, spliceExtents, writeExtents, writeSpliced, type Extent, type Splice } from "../src/volume/extents";
 import { LIMITS, runBatch, startRun, type Mark } from "../src/volume/gc";
 import { Refusal } from "../src/volume/refusal";
@@ -256,8 +256,7 @@ describe("a delta Commit", () => {
       }
       const delta = request({ splices: SPLICES, extents: RESULT.length }, sizeOf(RESULT));
       checkCommit(delta);
-      commit(sql, delta, NOW);
-      mark?.note(givenBy(delta));
+      commit(sql, delta, NOW, mark);
       for (let done = false; !done; ) {
         const next = runBatch(sql, mark, NOW);
         mark = next.mark;

@@ -255,8 +255,7 @@ describe("a mark run", () => {
       run.readAll();
       run.step();
       const swept = unreferencedSince(sql, 2);
-      commit(sql, { session: "a", id: file.entry.id, handle: file.handle, baseGeneration: 1, size: 200, extents: after }, NOW);
-      run.note(after);
+      commit(sql, { session: "a", id: file.entry.id, handle: file.handle, baseGeneration: 1, size: 200, extents: after }, NOW, run);
       const report = run.finish();
       return { report, swept, landed: [unreferencedSince(sql, 2), unreferencedSince(sql, 3)], replaced: unreferencedSince(sql, 0) };
     });

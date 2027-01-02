@@ -325,7 +325,7 @@ export function carriedBy({ extents, delta }: CommitRequest): number {
 }
 
 /** The extents a Commit gives: its whole content, or what its delta inserts. */
-export function givenBy({ extents, delta }: CommitRequest): readonly Extent[] {
+function givenBy({ extents, delta }: CommitRequest): readonly Extent[] {
   return delta === undefined ? extents : delta.splices.flatMap((splice) => splice.insert);
 }
 

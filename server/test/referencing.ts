@@ -1,20 +1,25 @@
 import * as content from "../src/volume/content";
-import { clearUnreferenced } from "../src/volume/gc";
+import type { Extent } from "../src/volume/extents";
+import { clearUnreferenced, type Mark } from "../src/volume/gc";
 import type { Entry } from "../src/volume/volume";
 
-/**
- * `commit` and `createFile` as a Volume's object calls them, for tests that
- * work on its storage directly, while no garbage collection run is marking.
- */
-export function commit(sql: SqlStorage, request: content.CommitRequest, now: bigint): Entry {
-  return content.commit(sql, request, now, (extents) => {
+/** What `Background.referencing` does, for a run's `mark` if there's one. */
+function referencing(sql: SqlStorage, mark: Pick<Mark, "note"> | null): (extents: readonly Extent[]) => void {
+  return (extents) => {
     clearUnreferenced(sql, extents);
-  });
+    mark?.note(extents);
+  };
 }
 
-/** See {@link commit}. */
+/**
+ * `commit` as a Volume's object calls it, for tests that work on its storage
+ * directly. A test with a garbage collection run marking gives its `mark`.
+ */
+export function commit(sql: SqlStorage, request: content.CommitRequest, now: bigint, mark: Pick<Mark, "note"> | null = null): Entry {
+  return content.commit(sql, request, now, referencing(sql, mark));
+}
+
+/** `createFile`, as {@link commit} is. */
 export function createFile(sql: SqlStorage, request: content.CreateFileRequest, now: bigint): Entry {
-  return content.createFile(sql, request, now, (extents) => {
-    clearUnreferenced(sql, extents);
-  });
+  return content.createFile(sql, request, now, referencing(sql, null));
 }

@@ -7,7 +7,7 @@ The **Volume**'s object decides everything, because it sees every **Commit**. A 
 - **Finding unreferenced chunks: a periodic mark, held in memory.**
   - A run reads the extent pages in batches and builds the set of referenced chunks in the object's memory, by the first 8 bytes of each hash. Two chunks sharing those only keeps an unreferenced one longer.
   - The set is bounded, at about a million chunks (18 MB). A **Volume** with more is marked in slices of the hash space, reading every extent list once per slice, and a page **Generations** share only once (ADR 0039). When the object restarts mid-run, the set is lost and the run starts its slice again.
-  - A **Commit** adds its own chunks to the set as it lands, so a run in progress can't miss them.
+  - A **Commit** adds the chunks that the **Generation** it replaces doesn't hold to the set as it lands, so a run in progress can't miss them.
   - A chunk a run finds unmarked gets `unreferenced_since`, the object's time when the run found it. A chunk that's marked again, or that a **Commit** references, has the time cleared.
   - Only those changes write a chunk's row. Rows written are billed and rows read nearly free, so a run costs reads in proportion to the **Volume**, and writes in proportion to what changed since the last run.
   - The time lags the moment its last reference went by up to one run, which keeps chunks a little longer, never shorter. Times from clients, such as a file's written time, are never used.
