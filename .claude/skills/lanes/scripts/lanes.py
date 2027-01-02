@@ -826,8 +826,8 @@ def wait(args, _cfg):
     except (OSError, ValueError, KeyError, TypeError):
         sys.exit("That file doesn't hold a plan that plan --save wrote.")
     preparing = numbers(args.preparing)
-    began = worked = utc_now()
-    while utc_now() - began < WATCH_FOR:
+    began = worked = time.monotonic()  # which leaves out time that the PC was asleep
+    while time.monotonic() - began < WATCH_FOR.total_seconds():
         time.sleep(LOOK_EVERY.total_seconds())
         try:
             with at_most(READ_LIMIT):
@@ -837,17 +837,16 @@ def wait(args, _cfg):
                 # Read each time, as the user can change them while it runs.
                 result = plan(snap, load_config(), now, here, preparing, unpushed)
         except Exception:
-            if utc_now() - worked >= GIVE_UP:
+            if time.monotonic() - worked >= GIVE_UP.total_seconds():
                 sys.exit(f"The plan couldn't be worked out from GitHub for {GIVE_UP.seconds // 60} minutes.")
             continue
-        worked = utc_now()
+        worked = time.monotonic()
         if resets and now >= resets:
             quota = None
         after = standing(result | {"do": allowed(result["do"], quota)})
         if found := news(before, after, {m["pr"] for m in snap["merged"]}, preparing | numbers(args.agents)):
             print(f"Look again: {', '.join(found)}.")
             return
-        before = after  # what has gone and comes back is new
     print("Look again: nothing new, but this has watched for as long as it may.")
 
 
@@ -1099,7 +1098,7 @@ def main():
     s.add_argument("file", help="what to add, in Markdown")
     sub.add_parser("notes")
     s = sub.add_parser("wait")
-    s.add_argument("file", help="what plan --save wrote in the round before")
+    s.add_argument("file", help="what this round's plan --save wrote")
     s.add_argument("--agents", default="", help="issues and PRs this session's other agents have now, such as 707,1041")
     for s in ("plan", "wait", "claim", "request-review"):
         sub.choices[s].add_argument("--preparing", default="", help="issues this session's triage agents have now, such as 630,626")

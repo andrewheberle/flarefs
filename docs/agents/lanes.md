@@ -177,6 +177,7 @@ A merged change to the skill reaches a PC when the user pulls `main` there, and 
 After the pull, a running loop needs no restart:
 
 - `lanes.py` runs from disk each time, so it's new at once.
+- A `lanes.py wait` that's already running keeps the old script until the next round replaces it.
 - `BUILDER.md` and `TRIAGE.md` are read by each agent as it starts. An agent already running keeps the copy it read.
 - `SKILL.md` is read when `/lanes` starts, and the loop goes on following that copy. It passes the copy's version to `lanes.py plan` each round, and when the file has another version, the plan tells the loop to read it again and to tell the user. A loop that started before the skill had versions passes none, and counts as old.
 
@@ -184,13 +185,13 @@ The version is a short hash of the rest of `SKILL.md`, and is in its plan comman
 
 ## Waking the loop
 
-A round runs when one of the PC's agents finishes, when `lanes.py wait` ends, and on a timer. The loop starts `wait` in the background after each round, in place of the one before. It works out the plan every 5 minutes, as `lanes.py plan` does, and ends when:
+A round runs when one of the PC's agents finishes, when `lanes.py wait` ends, and on a timer. The loop starts `wait` in the background after each round, and stops it when the next one starts. It works out the plan every 5 minutes, as `lanes.py plan` does, and ends when:
 
 - the plan has a new action for this PC,
 - one of this PC's own PRs has merged, or has started to wait on you, or
 - it hasn't been able to read GitHub for 15 minutes.
 
-Everything else waits for the timer, which is an hour while `wait` runs: a Renovate PR that's ready to merge, for example, or a PC whose skill is out of date. The board shows most of it meanwhile.
+Everything else waits for the timer, which is an hour while `wait` runs, or less when a review slot opens or the quota resets sooner. That's a Renovate PR that's ready to merge, for example, or a PC whose skill is out of date. The board shows most of it meanwhile.
 
 - **What counts as new** is what the last round's plan didn't have, so a change made during the round isn't missed. `plan --save FILE` writes what `wait` needs for that: action names, numbers and stages. What the PC's own agents have doesn't count, as an agent wakes the loop itself.
 - **The quota:** it doesn't read the account's usage. Work that the last round held back stays held until the reset time which that round's plan gave.

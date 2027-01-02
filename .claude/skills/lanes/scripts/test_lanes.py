@@ -1553,6 +1553,7 @@ class Wait(unittest.TestCase):
                 mock.patch.object(lanes, "local_work", lambda *_: (set(here), {}, [])), mock.patch.object(lanes, "checkout_notes", lambda _: []), \
                 mock.patch.object(lanes, "read_usage", mock.Mock(return_value=usage)) as self.usage, mock.patch.object(lanes, "read_private", lambda *_: [{"number": 9, "title": Private.title}]), \
                 mock.patch.object(lanes, "utc_now", lambda: self.now), mock.patch.object(lanes.time, "sleep", sleep), \
+                mock.patch.object(lanes.time, "monotonic", lambda: (self.now - NOW).total_seconds()), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             try:
                 lanes.main()
@@ -1578,13 +1579,17 @@ class Wait(unittest.TestCase):
         """The PR of the issue that this PC has, with nothing to do about it while CodeRabbit reviews it."""
         return raw_pr(8, "issue/1", **{"runs": [self.reviewed | {"status": "IN_PROGRESS", "conclusion": None}]} | more)
 
+    def with_work(self):
+        """Nothing new but an issue that can start."""
+        return self.at(self.mine(), issues=[*self.issues, raw_issue(3, "ready-for-agent", touches=[C])])
+
     def test_nothing_new(self):
         quiet = self.at(self.mine())
         self.assertEqual(self.wait(quiet, quiet), self.TIME_UP)
         self.assertEqual(self.reads, 22, "a read every 5 minutes")
 
     def test_a_new_action(self):
-        quiet, more = self.at(self.mine()), self.at(self.mine(), issues=[*self.issues, raw_issue(3, "ready-for-agent", touches=[C])])
+        quiet, more = self.at(self.mine()), self.with_work()
         self.assertEqual(self.wait(quiet, quiet, quiet, more), ("Look again: start #3.\n", 15))
 
     def test_a_change_between_the_plan_and_the_first_read(self):
@@ -1646,11 +1651,13 @@ class Wait(unittest.TestCase):
     def test_what_the_round_left_is_not_new(self):
         before = self.at(issues=[raw_issue(3, "ready-for-agent", touches=[C])], claims=[])
         self.assertEqual(self.wait(before, before, here=()), self.TIME_UP)
-        gone = self.at(issues=[], claims=[])
-        self.assertEqual(self.wait(before, gone, before, here=()), ("Look again: start #3.\n", 10), "but it is once it has gone and come back")
+        self.assertEqual(self.wait(before, self.at(issues=[], claims=[]), before, here=()), self.TIME_UP, "nor once it has gone and come back")
+        ready, rerun = (self.at(self.mine(runs=[self.reviewed], labels=[lanes.MERGE]) | {"checks": checks}) for checks in ("SUCCESS", "PENDING"))
+        with mock.patch.object(lanes, "checks", lambda p, _: "passing" if p["checks"] == "SUCCESS" else "pending"):
+            self.assertEqual(self.wait(ready, rerun, ready), self.TIME_UP, "a check that ran again on a PR that waits on the user")
 
     def test_work_held_by_the_quota(self):
-        quiet, more = self.at(self.mine()), self.at(self.mine(), issues=[*self.issues, raw_issue(3, "ready-for-agent", touches=[C])])
+        quiet, more = self.at(self.mine()), self.with_work()
         self.assertEqual(self.wait(quiet, more, usage=read(82, resets=NOW + dt.timedelta(minutes=82))), ("Look again: start #3.\n", 85), "until the reset")
         self.assertEqual(self.wait(quiet, more, usage=read(82, resets=NOW + dt.timedelta(hours=5))), self.TIME_UP)
         self.assertEqual(self.wait(quiet, more, usage=read(82, resets=None)), self.TIME_UP, "no reset is known")
@@ -1660,7 +1667,7 @@ class Wait(unittest.TestCase):
         self.assertEqual(self.wait(quiet, ended, usage=read(96, resets=None)), self.TIME_UP, "past the stop")
 
     def test_follows_this_pc_s_settings(self):
-        quiet, more = self.at(self.mine()), self.at(self.mine(), issues=[*self.issues, raw_issue(3, "ready-for-agent", touches=[C])])
+        quiet, more = self.at(self.mine()), self.with_work()
         self.config.write_text(json.dumps({"builders": 0, "private": Private.name}))
         self.assertEqual(self.wait(quiet, more), self.TIME_UP)
 
