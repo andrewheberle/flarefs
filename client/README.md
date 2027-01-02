@@ -141,21 +141,42 @@ An action whose time moved more than 10% from one of those runs on `main` to the
 
 #### Against a real mount
 
-`flarefs-bench` runs the suite against mounts that are already running, such as a mount of production, for numbers on the real network. It isn't part of the `flarefs` command line. Each mount needs `--metrics-addr`, as the counts come from its metrics:
+`flarefs-bench` runs the suite against a real **Volume**, for numbers on the real network. It isn't part of the `flarefs` command line. It mounts the **Volume** itself, as the two **Sessions** the suite needs, and stops the mounts at the end:
+
+```sh
+go build -o flarefs ./cmd/flarefs
+go run ./cmd/flarefs-bench -volume VOLUME -flarefs ./flarefs -results results.json
+```
+
+On Windows, build and name `flarefs.exe`.
+
+- `flarefs` signs in as `flarefs mount` does, so run `flarefs login` first. The account has to be an **Editor** of the **Volume**. `-server` gives the server's address, if it isn't the one `flarefs mount VOLUME` would use.
+- Each mount gets a new cache folder and mountpoint in a folder that `flarefs-bench` makes in the system's temp folder, or a free drive letter on Windows, and a free loopback port for its metrics. The everyday mount's cache, config file section and **Device settings** play no part. Set `TMPDIR` (`TMP` on Windows) to put the caches on another disk, such as when `/tmp` is in memory. It needs a few GiB free.
+- It restarts the mounts for the scenarios that need it: with their whole cache folders emptied for a cold cache, and kept for `write-large-file-warm`.
+- At the end, after a failure, and on Ctrl-C, it removes its test folder from the **Volume**, stops its mounts and removes the folders it made. It deletes nothing that it didn't make, and says what it had to leave. Nothing cleans up after a `flarefs-bench` that's killed.
+- The results file holds no server address, account or **Volume** name, unless you put one in `-target`.
+
+It can also use mounts that are already running, such as an everyday one. Each needs `--metrics-addr`, as the counts come from its metrics:
 
 ```sh
 go run ./cmd/flarefs-bench -a /mnt/flarefs -a-metrics 127.0.0.1:9464 -results results.json
 ```
 
-- It works in a new folder in the root of each mount, `flarefs-bench-` and the time unless `-folder` names one. It refuses a folder that already exists, and removes it at the end, even after a failure or Ctrl-C.
 - Scenarios with two **Sessions** run only with a second mount of the same **Volume**, given by `-b` and `-b-metrics`. That mount needs its own `--cache-dir`.
 - A client from before the `_in_flight` metrics doesn't say what it has in progress. `flarefs-bench` warns of each such mount, and goes by the counts staying the same alone, so they may miss a late reply.
 - Let nothing else use those mounts during a run. Their other calls are counted too, and one long transfer can keep an action from finishing, which fails the scenario after 30 s.
-- Cold-cache scenarios run only with `-restart`, a shell command that restarts every mount with an empty cache. A clean unmount keeps the folder listings, so the command stops the mount's unit, removes its `volumes/<volume-id>/listings` under `--cache-dir`, and starts it again, as with `systemctl --user stop`, `rm` and `systemctl --user start`. It must return once the old mounts have stopped, and each mount must serve metrics at the same address again.
+- Cold-cache scenarios run only with `-restart`, a shell command that restarts every mount with an empty cache. For a cold read the whole cache has to go, file content as well as folder listings, so the command stops the mount's unit, empties its `--cache-dir`, and starts it again, as with `systemctl --user stop`, `rm` and `systemctl --user start`. It must return once the old mounts have stopped, and each mount must serve metrics at the same address again. `write-large-file-warm`, which needs a restart that keeps the cache, is skipped.
+- **Never empty an everyday mount's cache folder.** It also holds the **Working copies** of changes that haven't reached the server, and emptying it deletes them for good. Use `-restart` only with mounts made for the run, each with a `--cache-dir` of its own.
+
+Either way:
+
+- It works in a new folder in the **Volume**'s root, `flarefs-bench-` and the time unless `-folder` names one. It refuses a folder that already exists, and removes it at the end, even after a failure or Ctrl-C.
 - A real server doesn't count its rows, so the budgets' rows aren't checked, and each report says so.
 - Differences from the budgets are reported, but don't fail the run, as a real **Volume** has other users and other latencies.
 - When an operation didn't overlap its action's background, the report has a `didn't overlap` line naming the run, the action and the operation, and the results file lists it. The run doesn't fail, as how long the background takes depends on the network. That action's time means nothing: ignore it, or run the scenario again.
 - `-run` picks scenarios by a regular expression, and `-repeat` sets the number of runs. The results file has the same format as CI's.
+
+Compare reads with CI's with care. The server puts each new chunk in Cloudflare's edge cache as it's uploaded, so on a real **Volume** a file the suite has just uploaded is read back from there, not from R2, even with the client's cache empty. In CI, the proxy forgets its edge cache at each cold restart. So the `cache cold` scenarios there, which include `read-large-file-cold` and `read-scattered-cold`, charge R2's time for the first download of each chunk after the restart, and the same reads look faster on a real **Volume**. The warm and kept scenarios charge the edge cache's time in both.
 
 `flarefs-bench series` turns a results file into the JSON the comparison reads, so a run against a real mount can be compared or charted the same way. `flarefs-bench chart` draws a few actions from the dashboard's `data.js` as an SVG, one panel each on its own scale; each run on `main` redraws the two the README shows.
 
