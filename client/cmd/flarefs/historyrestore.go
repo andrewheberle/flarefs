@@ -85,6 +85,9 @@ type plannedRestore struct {
 	// ref is the Generation restored, unset for a folder.
 	ref       generationRef
 	deletedNs int64
+	// unfinished is whether an empty file is at to, which a run that was cut
+	// off left.
+	unfinished bool
 	// leftOut is why the rules leave it out, or empty.
 	leftOut string
 	// skipped is why it can't be restored, though it should be, or nil.
@@ -94,8 +97,12 @@ type plannedRestore struct {
 // Why a plan skips something, which carryOut can find as well.
 var (
 	errPathTaken  = errors.New("something has its name now")
+	errEmptyTaken = errors.New("an empty file has its name now, which may have been left by a run that was cut off: with --beside, this is restored beside it")
 	errAboveTaken = errors.New("a file now has the name of a folder it was in")
 )
+
+// errFolderThere is why a deleted folder needs nothing.
+var errFolderThere = errors.New("a folder is there again")
 
 // pathKey is path as the server compares paths (ADR 0011).
 func pathKey(path []string) string {
@@ -133,7 +140,7 @@ func planDeleted(ctx context.Context, c caller, prefix []string, w deletedWindow
 		plan = append(plan, r)
 	}
 	slices.SortStableFunc(plan, func(a, b plannedRestore) int {
-		if c := cmp.Compare(a.stage(), b.stage()); c != 0 || a.stage() == 0 {
+		if c := cmp.Compare(a.stage(), b.stage()); c != 0 || a.stage() == stageReport {
 			return c
 		}
 		if a.folder {
@@ -144,15 +151,23 @@ func planDeleted(ctx context.Context, c caller, prefix []string, w deletedWindow
 	return plan, nil
 }
 
-// stage is when carryOut comes to r: what it only reports, then folders, then files.
-func (r plannedRestore) stage() int {
+// stage is when carryOut comes to a plannedRestore: first those it only reports.
+type stage int
+
+const (
+	stageReport stage = iota
+	stageFolders
+	stageFiles
+)
+
+func (r plannedRestore) stage() stage {
 	switch {
 	case r.leftOut != "" || r.skipped != nil:
-		return 0
+		return stageReport
 	case r.folder:
-		return 1
+		return stageFolders
 	default:
-		return 2
+		return stageFiles
 	}
 }
 
@@ -193,10 +208,6 @@ func (p *deletedPlanner) add(ctx context.Context, f *flarefsv1.DeletedFile) (pla
 		return r, nil
 	}
 	p.newest[key] = r.id
-	if !r.folder && p.above[key] {
-		r.skipped = errors.New("a folder that had its name later is restored instead")
-		return r, nil
-	}
 	for i := 1; i < len(path); i++ {
 		if file, ok := p.files[pathKey(path[:i])]; ok {
 			r.skipped = fmt.Errorf("file %d, which later had the name of a folder it was in, is restored instead", file)
@@ -229,20 +240,20 @@ func (p *deletedPlanner) place(ctx context.Context, r *plannedRestore) error {
 	}
 	name := r.path[len(r.path)-1]
 	now := folder.entries[names.Key(name)]
-	if now == nil {
+	switch {
+	case now == nil && !r.folder && p.above[pathKey(r.path)]:
+		p.goBeside(r, folder, errors.New("a folder that had its name later is restored instead"))
+		return nil
+	case now == nil:
 		return nil
 	}
 	isFolder := now.GetKind() == flarefsv1.Kind_KIND_FOLDER
-	if r.folder {
-		if isFolder {
-			r.leftOut = "a folder is there again"
-		} else {
-			r.skipped = errPathTaken
-		}
+	if r.folder && isFolder {
+		r.leftOut = errFolderThere.Error()
 		return nil
 	}
 	if !isFolder {
-		restored, err := p.restoredLater(ctx, now.GetId(), r.deletedNs)
+		restored, err := p.restoredLater(ctx, now, r.deletedNs)
 		if err != nil {
 			return err
 		}
@@ -251,28 +262,42 @@ func (p *deletedPlanner) place(ctx context.Context, r *plannedRestore) error {
 			return nil
 		}
 	}
-	if !p.beside {
-		r.skipped = errPathTaken
-		return nil
+	taken := errPathTaken
+	if !isFolder && now.GetGeneration() == 0 {
+		taken = errEmptyTaken
 	}
-	name = besideName(name, r.ref)
-	r.to = slices.Concat(parentOf(r.path), []string{name})
-	if folder.entries[names.Key(name)] != nil {
-		r.leftOut = "it's been restored beside its path already, as " + shownPath(r.to)
-	}
+	p.goBeside(r, folder, taken)
 	return nil
 }
 
-// inheritWithin is how soon after a file leaves a name another has to take it
-// to go on with its history (ADR 0022).
-const inheritWithin = 15 * time.Second
+// goBeside has r, whose path is taken, restored beside it in folder, if it's a
+// file and --beside was given. If not, it's skipped, as taken says.
+func (p *deletedPlanner) goBeside(r *plannedRestore, folder *liveFolder, taken error) {
+	if r.folder || !p.beside {
+		r.skipped = taken
+		return
+	}
+	name := besideName(r.path[len(r.path)-1], r.ref)
+	to := slices.Concat(parentOf(r.path), []string{name})
+	// Only a restore gives a file such a name, and one that has never been
+	// saved wasn't finished.
+	if now := folder.entries[names.Key(name)]; now != nil {
+		r.unfinished = now.GetKind() == flarefsv1.Kind_KIND_FILE && now.GetGeneration() == 0
+		if !r.unfinished {
+			r.leftOut = "it's been restored beside its path already, as " + shownPath(to)
+			return
+		}
+	}
+	r.to = to
+}
 
-// restoredLater reports whether file id got its history from a restore of a
-// file deleted in the window, after deletedNs: a run that was stopped restored
-// that one, and only it. Nothing but a restore gives a file the history of
-// another that left the name more than inheritWithin before.
-func (p *deletedPlanner) restoredLater(ctx context.Context, id uint64, deletedNs int64) (bool, error) {
-	reply, err := p.c.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_ListGenerations{ListGenerations: &flarefsv1.ListGenerations{Id: id}}})
+// restoredLater reports whether the file now is one deleted in the window, after
+// deletedNs, that an earlier run restored: then that run left out what was
+// deleted before it, as this one does. Its history then goes from the deleted
+// file's last Generation to its own first, which has the same size and times,
+// as a restore gives them. If they've been changed since, it can't tell.
+func (p *deletedPlanner) restoredLater(ctx context.Context, now *flarefsv1.Entry, deletedNs int64) (bool, error) {
+	reply, err := p.c.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_ListGenerations{ListGenerations: &flarefsv1.ListGenerations{Id: now.GetId()}}})
 	if err != nil {
 		var refusal *session.RefusalError
 		if errors.As(err, &refusal) {
@@ -280,15 +305,14 @@ func (p *deletedPlanner) restoredLater(ctx context.Context, id uint64, deletedNs
 		}
 		return false, fmt.Errorf("listing the Generations: %w", err)
 	}
-	next := reply.GetListGenerations().GetCurrent()
+	next := &flarefsv1.HistoricGeneration{Id: now.GetId(), Size: now.GetSize(), CreatedNs: now.GetCreatedNs(), WrittenNs: now.GetWrittenNs()}
 	for _, g := range reply.GetListGenerations().GetGenerations() {
 		left := g.GetSupersededNs()
 		if left <= deletedNs {
 			break
 		}
-		if next != nil && next.BecameNs != nil && next.GetId() != g.GetId() && !p.window.after(left) &&
-			next.GetBecameNs()-left > int64(inheritWithin) {
-			return true, nil
+		if next.GetId() == now.GetId() && g.GetId() != now.GetId() {
+			return !p.window.after(left) && next.GetSize() == g.GetSize() && next.GetCreatedNs() == g.GetCreatedNs() && next.GetWrittenNs() == g.GetWrittenNs(), nil
 		}
 		next = g
 	}
@@ -379,7 +403,7 @@ func restoreAllDeleted(ctx context.Context, c caller, cfg historyConfig, out io.
 // Once ctx ends, it finishes the file it's on, so that none is left empty, and
 // stops. At a Rollback it reports nothing more, as what it restored may be gone.
 func carryOut(ctx context.Context, c caller, plan []plannedRestore, report *restoreReport) error {
-	r := restorer{c: c, there: map[string]bool{}, dates: map[string]*flarefsv1.Entry{}, moved: map[string]bool{}}
+	r := restorer{c: c, there: map[string]*flarefsv1.Entry{}, moved: map[string]bool{}}
 	err := r.each(ctx, plan, report)
 	if !isRolledBack(ctx) {
 		r.putDatesBack(context.WithoutCancel(ctx))
@@ -396,15 +420,15 @@ func carryOut(ctx context.Context, c caller, plan []plannedRestore, report *rest
 	return errors.Join(err, r.datesErr)
 }
 
-// restorer restores files and folders, and puts back the dates of the folders
-// it made, which making anything in them moves.
+// restorer restores files and folders, and puts back the written time of each
+// folder it makes anything in, which that moves. One that was there keeps its
+// own too: an earlier run may have restored it, which nothing shows.
 type restorer struct {
 	c caller
-	// The maps are by pathKey. there holds the folders it has made sure of,
-	// dates those it gave their own dates, and moved those of them that
-	// something has been made in since.
-	there map[string]bool
-	dates map[string]*flarefsv1.Entry
+	// The maps are by pathKey. there holds the folders it has made sure of, as
+	// they were before anything was made in them, and moved those that
+	// something has been made in since their written time was put back.
+	there map[string]*flarefsv1.Entry
 	moved map[string]bool
 	// datesErr is the first error putting a folder's dates back.
 	datesErr error
@@ -416,7 +440,7 @@ func (r *restorer) each(ctx context.Context, plan []plannedRestore, report *rest
 		if ctx.Err() != nil {
 			return fmt.Errorf("stopped before it was done, so run it again to restore the rest: %w", context.Cause(ctx))
 		}
-		if p.stage() == 0 || report.dryRun {
+		if p.stage() == stageReport || report.dryRun {
 			if err := report.add(p, p.skipped); err != nil {
 				return err
 			}
@@ -424,7 +448,7 @@ func (r *restorer) each(ctx context.Context, plan []plannedRestore, report *rest
 		}
 		// A file's own context, so that Ctrl-C can't leave one empty.
 		doing := context.WithoutCancel(ctx)
-		if p.stage() == 2 {
+		if p.stage() == stageFiles {
 			// As each folder is done, so that one that's stopped leaves few.
 			if folder := pathKey(parentOf(p.to)); folder != in {
 				r.putDatesBack(doing)
@@ -434,6 +458,9 @@ func (r *restorer) each(ctx context.Context, plan []plannedRestore, report *rest
 		err := r.restore(doing, p)
 		if isRolledBack(ctx) {
 			return errRolledBack
+		}
+		if errors.Is(err, errFolderThere) {
+			p.leftOut, err = errFolderThere.Error(), nil
 		}
 		if err != nil && !oneOnly(err) {
 			return fmt.Errorf("stopped at %s, so run it again to restore the rest: %w", shownPath(p.to), err)
@@ -449,56 +476,109 @@ func (r *restorer) each(ctx context.Context, plan []plannedRestore, report *rest
 // whether the next can be.
 func oneOnly(err error) bool {
 	var refusal *session.RefusalError
-	return errors.As(err, &refusal) || errors.Is(err, session.ErrConnectionLost) || errors.Is(err, session.ErrNoReply)
+	return errors.As(err, &refusal) || errors.Is(err, errPathTaken) || errors.Is(err, errAboveTaken) || errors.Is(err, session.ErrConnectionLost) || errors.Is(err, session.ErrNoReply)
 }
 
 func (r *restorer) restore(ctx context.Context, p plannedRestore) error {
-	var err error
-	if p.folder {
-		err = r.makeFolder(ctx, &flarefsv1.RestoreFolder{Id: p.id}, p.to)
-	} else if err = r.makeParent(ctx, parentOf(p.to)); err == nil {
-		r.movedDate(parentOf(p.to))
-		err = restoreInto(ctx, r.c, p.to, flarefsv1.Disposition_DISPOSITION_CREATE, p.id, p.ref)
+	parent := parentOf(p.to)
+	err := r.ensure(ctx, parent)
+	if err != nil {
+		return err
 	}
-	var refusal *session.RefusalError
-	if errors.As(err, &refusal) && refusal.Code == flarefsv1.Code_CODE_EXISTS {
-		return fmt.Errorf("%w: %w", errPathTaken, err)
+	if p.folder {
+		return r.makeFolder(ctx, p.to, true)
+	}
+	r.moving(parent)
+	disposition := flarefsv1.Disposition_DISPOSITION_CREATE
+	if p.unfinished {
+		disposition = flarefsv1.Disposition_DISPOSITION_OPEN_IF
+	}
+	err = restoreInto(ctx, r.c, p.to, disposition, p.id, p.ref)
+	if isCode(err, flarefsv1.Code_CODE_EXISTS) {
+		return errPathTaken
 	}
 	return err
 }
 
-// makeParent makes the folder at path, for a file, unless it's there.
-func (r *restorer) makeParent(ctx context.Context, path []string) error {
-	if len(path) == 0 || r.there[pathKey(path)] {
-		return nil
-	}
-	return r.makeFolder(ctx, &flarefsv1.RestoreFolder{Path: path}, path)
+// isCode reports whether err is the server's refusal with code.
+func isCode(err error, code flarefsv1.Code) bool {
+	var refusal *session.RefusalError
+	return errors.As(err, &refusal) && refusal.Code == code
 }
 
-// makeFolder makes the folder at path, as call asks, and any missing above it.
-func (r *restorer) makeFolder(ctx context.Context, call *flarefsv1.RestoreFolder, path []string) error {
-	made, err := restoreFolders(ctx, r.c, call, path)
+// ensure makes the folder at path if it's missing, and those above it.
+func (r *restorer) ensure(ctx context.Context, path []string) error {
+	key := pathKey(path)
+	if len(path) == 0 || r.there[key] != nil {
+		return nil
+	}
+	now, err := r.lookUp(ctx, path)
 	if err != nil {
 		return err
 	}
-	r.there[pathKey(path)] = true
-	// Everything below the first that was missing was missing too.
-	first := len(path) - len(made)
-	if len(made) == 0 || first < 0 {
+	if now != nil {
+		r.there[key] = now
 		return nil
 	}
-	r.movedDate(path[:first])
-	for i, f := range made {
-		if f.GetRecorded() {
-			r.dates[pathKey(path[:first+i+1])] = f.GetEntry()
+	if err := r.ensure(ctx, parentOf(path)); err != nil {
+		return err
+	}
+	return r.makeFolder(ctx, path, false)
+}
+
+// lookUp returns the folder at path, or nil if nothing is there.
+func (r *restorer) lookUp(ctx context.Context, path []string) (*flarefsv1.Entry, error) {
+	reply, err := r.c.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Lookup{Lookup: &flarefsv1.Lookup{Path: path}}})
+	if isCode(err, flarefsv1.Code_CODE_NOT_FOUND) || isCode(err, flarefsv1.Code_CODE_PATH_NOT_FOUND) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("looking up the folder %s: %w", shownPath(path), err)
+	}
+	now := reply.GetLookup().GetEntry()
+	if now.GetKind() != flarefsv1.Kind_KIND_FOLDER {
+		return nil, errAboveTaken
+	}
+	return now, nil
+}
+
+// makeFolder makes the folder at path, which ensure has made sure of the one
+// above. It does so by its path, as finding one by its ID reads every record of
+// a deleted folder. With wanted, it returns errFolderThere if it's there, as it
+// was planned to be restored.
+func (r *restorer) makeFolder(ctx context.Context, path []string, wanted bool) error {
+	r.moving(parentOf(path))
+	made, err := restoreFolders(ctx, r.c, path)
+	lost := errors.Is(err, session.ErrConnectionLost)
+	if lost {
+		// Asking again makes it only if the first didn't.
+		made, err = restoreFolders(ctx, r.c, path)
+	}
+	if isCode(err, flarefsv1.Code_CODE_NOT_A_FOLDER) {
+		if wanted {
+			return errPathTaken
 		}
+		return errAboveTaken
+	}
+	if err != nil {
+		return err
+	}
+	if len(made) > 0 {
+		r.there[pathKey(path)] = made[len(made)-1].GetEntry()
+		return nil
+	}
+	if r.there[pathKey(path)], err = r.lookUp(ctx, path); err != nil {
+		return err
+	}
+	if wanted && !lost {
+		return errFolderThere
 	}
 	return nil
 }
 
-// movedDate notes that something is made in the folder at path.
-func (r *restorer) movedDate(path []string) {
-	if key := pathKey(path); r.dates[key] != nil {
+// moving notes that something is made in the folder at path.
+func (r *restorer) moving(path []string) {
+	if key := pathKey(path); r.there[key] != nil {
 		r.moved[key] = true
 	}
 }
@@ -506,8 +586,12 @@ func (r *restorer) movedDate(path []string) {
 // putDatesBack gives the folders that moved their written times again.
 func (r *restorer) putDatesBack(ctx context.Context) {
 	for key := range r.moved {
-		if err := setWritten(ctx, r.c, r.dates[key]); err != nil && r.datesErr == nil {
-			r.datesErr = fmt.Errorf("setting the written time of a restored folder, %s: %w", printable.Line(r.dates[key].GetName()), err)
+		err := setWritten(ctx, r.c, r.there[key])
+		if errors.Is(err, session.ErrConnectionLost) {
+			err = setWritten(ctx, r.c, r.there[key])
+		}
+		if err != nil && r.datesErr == nil {
+			r.datesErr = fmt.Errorf("setting the written time of the folder %s: %w", printable.Line(r.there[key].GetName()), err)
 		}
 	}
 	clear(r.moved)

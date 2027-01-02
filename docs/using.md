@@ -266,7 +266,7 @@ flarefs history <server-url> <volume ID> --deleted <folder> --restore-all --sinc
 prints what it would restore, where to, and what it would leave out and why, and changes nothing. Run it again without `--dry-run` to restore them.
 
 - **`--since` is required,** as without it everything deleted in the last 30 days would come back, including what people meant to delete. `--until` ends the time at a moment, and includes all of its second. Both are local times, as the listing shows them, such as `"2026-12-24 09:00"` or `"2026-12-24 09:00:30"`, unless they have a zone, such as `2026-12-24T09:00:00Z`.
-- Files come back as `--restore` brings one back, empty files included. So do deleted folders, which end with the written time they had, though files were restored into them.
+- Files come back as `--restore` brings one back, empty files included. So do deleted folders, with the written time they had, though files were restored into them. A folder that's there already keeps its written time too.
 
 Not everything comes back. Each one that doesn't is printed with its ID and the reason, so you can still restore it with `--restore <id>`:
 
@@ -276,13 +276,13 @@ Not everything comes back. Each one that doesn't is printed with its ID and the 
 | `Left out` | It's one of Office's lock files, whose names start with `~$` |
 | `Left out` | It's a folder, and a folder is at its path again |
 | `Left out` | An earlier run restored it beside its path |
-| `Skipped` | Something has its name now. With `--beside`, a file goes into a new file beside that path instead. |
-| `Skipped` | A file now has the name of a folder it was in, or its path was both a file's and a folder's in that time |
+| `Skipped` | Something has its name now. With `--beside`, a file goes into a new file beside that path instead. If it's an empty file, a run that was cut off may have left it. |
+| `Skipped` | A file now has the name of a folder it was in, or its path, or a folder's above it, was both a file's and a folder's in that time |
 | `Skipped` | Restoring it failed, which doesn't stop the rest |
 
 It ends with a count of each, and exits with status 65 if it skipped any. A dry run does too.
 
-If it's stopped part way, such as with Ctrl-C or by a lost connection, run it again with the same times and it restores what's left. A folder that the first run made is there already by then, so it isn't given its written time again if the second run restores more into it. If the **Volume** is rolled back while it runs, it stops: check what's still wanted before you run it again.
+If it's stopped part way, such as with Ctrl-C or by a lost connection, run it again with the same options and it restores what's left. Ctrl-C lets it finish the file it's on. If it's killed or loses the server for good instead, the file it was on can be left empty, and the folder that's in can be left with a later written time. Run it again with `--beside` then, which restores the file beside the empty one. If the **Volume** is rolled back while it runs, it stops: check what's still wanted before you run it again.
 
 ### History in scripts: `--json`
 

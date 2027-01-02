@@ -31,7 +31,7 @@ import (
 // lists the earlier Generations a file's history keeps (ADR 0022), and
 // restores one. With --deleted <path-prefix> instead of a path, it lists
 // the deleted files whose history is kept, and the deleted folders, and
-// restores one.
+// restores one, or with --restore-all, those deleted in a window of time.
 type historyCommand struct {
 	*simplecommand.Command
 
@@ -67,8 +67,8 @@ type historyConfig struct {
 	// restore is the Generation to restore, or nil to list them.
 	restore *generationRef
 	beside  bool
-	// deleted is set to list deleted files and folders, or restore one,
-	// instead of a file's Generations.
+	// deleted is set to list deleted files and folders, or restore one or
+	// many, instead of a file's Generations.
 	deleted *deletedConfig
 	// json is set to print JSON objects, one a line, for scripts.
 	json bool
@@ -119,7 +119,7 @@ func newHistoryCommand(env environment) *historyCommand {
 				"files as --restore does, empty ones included, and folders. For each path, it restores only the newest delete in that time. "+
 				"It leaves out Office's lock files, whose names start with ~$. It skips a file whose path is taken, or with --beside restores it into a new file beside that path. "+
 				"It prints what it did with each, and why it left any out, and then a count. With --dry-run, it prints what it would do, and changes nothing. "+
-				"One that fails doesn't stop the rest. If it's stopped part way, run it again to restore what's left. "+
+				"One that fails doesn't stop the rest. If it's stopped part way, run it again to restore what's left, and with --beside if it was killed, as that can leave the file it was on empty. "+
 				"A time is like \"2026-12-24 09:00\", which is local, or has a zone, like 2026-12-24T09:00:00Z.\n\n"+
 				"With --json, prints each Generation, deleted file or folder, or restore as one JSON object a line, with times in UTC. "+
 				"docs/using.md lists the fields.\n\n"+
@@ -523,33 +523,44 @@ func listHistory(ctx context.Context, c caller, path []string, asJSON bool, out 
 // attributes, which the server sets with the content, so a read-only file
 // is never left empty. If the server refuses the restore, the file is
 // marked Delete pending through the same Handle, by its ID, and goes as the
-// Handle is released. If the connection dropped before the server answered the
-// restore into such a file, it looks whether that landed, and if it didn't,
-// restores again.
+// Handle is released. If the connection drops before the server answers, it
+// goes on with the empty file the open may have made, and looks whether the
+// restore landed before it restores again. DISPOSITION_OPEN_IF is for a file
+// that may have been left empty like that by an earlier command: it's refused
+// with errPathTaken if the file has ever been saved.
 func restoreInto(ctx context.Context, c caller, target []string, disposition flarefsv1.Disposition, history uint64, ref generationRef) (err error) {
-	creating := disposition == flarefsv1.Disposition_DISPOSITION_CREATE
+	creating := disposition != flarefsv1.Disposition_DISPOSITION_OPEN
 	share := &flarefsv1.Access{Read: true, Write: true, Delete: true}
 	if creating {
 		share = &flarefsv1.Access{Read: true}
 	}
-	reply, err := c.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Open{Open: &flarefsv1.Open{
+	open := &flarefsv1.Open{
 		Path:        target,
 		Disposition: disposition,
 		Want:        flarefsv1.Want_WANT_FILE,
 		Access:      &flarefsv1.Access{Write: true, Delete: creating},
 		Share:       share,
-	}}})
+	}
+	reply, err := c.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Open{Open: open}})
+	if creating && errors.Is(err, session.ErrConnectionLost) {
+		open.Disposition = flarefsv1.Disposition_DISPOSITION_OPEN_IF
+		reply, err = c.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Open{Open: open}})
+	}
 	if err != nil {
 		return fmt.Errorf("opening %s: %w", shownPath(target), err)
 	}
 	opened := reply.GetOpen()
 	defer func() {
 		_, rerr := c.Call(context.WithoutCancel(ctx), &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Release{Release: &flarefsv1.Release{Handle: opened.GetHandle()}}})
-		if rerr != nil && err == nil {
+		// If the connection dropped, the server releases the Handle itself.
+		if rerr != nil && err == nil && !errors.Is(rerr, session.ErrConnectionLost) {
 			err = fmt.Errorf("closing %s: %w", shownPath(target), rerr)
 		}
 	}()
-	created := creating && opened.GetCreated()
+	created := creating && (opened.GetCreated() || opened.GetEntry().GetGeneration() == 0)
+	if creating && !created {
+		return fmt.Errorf("opening %s: %w", shownPath(target), errPathTaken)
+	}
 	restore := &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Restore{Restore: &flarefsv1.Restore{
 		Id:             opened.GetEntry().GetId(),
 		Handle:         opened.GetHandle(),
@@ -626,7 +637,7 @@ func runDeleted(ctx context.Context, c caller, cfg historyConfig, out io.Writer)
 		return fmt.Errorf("deleted file %d has no path", found.GetId())
 	}
 	if cfg.beside {
-		target = append(target[:len(target)-1:len(target)-1], besideName(target[len(target)-1], ref))
+		target = slices.Concat(parentOf(target), []string{besideName(target[len(target)-1], ref)})
 	}
 	parent, err := makeFolders(ctx, c, parentOf(target))
 	if err != nil {
@@ -776,7 +787,7 @@ func makeFolders(ctx context.Context, c caller, path []string) (*flarefsv1.Entry
 	if len(path) == 0 {
 		return nil, nil
 	}
-	made, err := restoreFolders(ctx, c, &flarefsv1.RestoreFolder{Path: path}, path)
+	made, err := restoreFolders(ctx, c, path)
 	// If any was missing, the last was.
 	if err != nil || len(made) == 0 || !made[len(made)-1].GetRecorded() {
 		return nil, err
@@ -784,11 +795,11 @@ func makeFolders(ctx context.Context, c caller, path []string) (*flarefsv1.Entry
 	return made[len(made)-1].GetEntry(), nil
 }
 
-// restoreFolders makes the folder at path, as call asks, and any missing above
-// it, and returns those it made, the highest first. A server from before it
-// recorded deleted folders doesn't say.
-func restoreFolders(ctx context.Context, c caller, call *flarefsv1.RestoreFolder, path []string) ([]*flarefsv1.RestoredFolder, error) {
-	reply, err := c.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_RestoreFolder{RestoreFolder: call}})
+// restoreFolders makes the folder at path, and any missing above it, and
+// returns those it made, the highest first. A server from before it recorded
+// deleted folders doesn't say.
+func restoreFolders(ctx context.Context, c caller, path []string) ([]*flarefsv1.RestoredFolder, error) {
+	reply, err := c.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_RestoreFolder{RestoreFolder: &flarefsv1.RestoreFolder{Path: path}}})
 	var refusal *session.RefusalError
 	if errors.As(err, &refusal) && refusal.Code == flarefsv1.Code_CODE_BAD_MESSAGE {
 		return nil, makePlainFolders(ctx, c, path)

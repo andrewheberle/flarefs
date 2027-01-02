@@ -14,7 +14,6 @@ import (
 
 	"github.com/andrewheberle/flarefs/client/internal/backup"
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
-	"github.com/andrewheberle/flarefs/client/internal/names"
 	"github.com/andrewheberle/flarefs/client/internal/session"
 	"google.golang.org/protobuf/proto"
 )
@@ -43,10 +42,8 @@ type treeServer struct {
 type treeNode struct {
 	entry *flarefsv1.Entry
 	path  []string
-	// history holds the earlier Generations of the file, newest first, and
-	// became when its current one was made.
+	// history holds the earlier Generations of the file, newest first.
 	history []*flarefsv1.HistoricGeneration
-	became  int64
 }
 
 func newTreeServer(deleted ...*flarefsv1.DeletedFile) *treeServer {
@@ -67,7 +64,8 @@ func goneFolder(id uint64, seconds int64, path string) *flarefsv1.DeletedFile {
 		Folder: &flarefsv1.DeletedFolder{WrittenNs: int64(id) * 1e9}}
 }
 
-// put adds a file or folder to the tree, with any folders missing above it.
+// put adds a file that has been saved, or a folder, to the tree, with any
+// folders missing above it.
 func (s *treeServer) put(path string, kind flarefsv1.Kind) *treeNode {
 	p := strings.Split(path, "/")
 	for i := 1; i < len(p); i++ {
@@ -75,7 +73,11 @@ func (s *treeServer) put(path string, kind flarefsv1.Kind) *treeNode {
 			s.make(p[:i], flarefsv1.Kind_KIND_FOLDER)
 		}
 	}
-	return s.make(p, kind)
+	n := s.make(p, kind)
+	if kind == flarefsv1.Kind_KIND_FILE {
+		n.entry.Generation = 1
+	}
+	return n
 }
 
 func (s *treeServer) make(path []string, kind flarefsv1.Kind) *treeNode {
@@ -168,13 +170,16 @@ func (s *treeServer) answer(msg *flarefsv1.ClientMessage) (*flarefsv1.Reply, err
 	case *flarefsv1.ClientMessage_ListGenerations:
 		n := s.byID(c.ListGenerations.GetId())
 		return &flarefsv1.Reply{Result: &flarefsv1.Reply_ListGenerations{ListGenerations: &flarefsv1.ListGenerationsResult{
-			Generations: n.history, Current: &flarefsv1.HistoricGeneration{Id: n.entry.GetId(), Generation: n.entry.GetGeneration(), BecameNs: &n.became},
+			Generations: n.history,
 		}}}, nil
 	case *flarefsv1.ClientMessage_RestoreFolder:
 		return s.restoreFolder(c.RestoreFolder)
 	case *flarefsv1.ClientMessage_Open:
 		if n, err := s.find(c.Open.GetPath()); n != nil {
-			return nil, refusedAs(flarefsv1.Code_CODE_EXISTS)
+			if c.Open.GetDisposition() != flarefsv1.Disposition_DISPOSITION_OPEN_IF {
+				return nil, refusedAs(flarefsv1.Code_CODE_EXISTS)
+			}
+			return &flarefsv1.Reply{Result: &flarefsv1.Reply_Open{Open: &flarefsv1.OpenResult{Entry: n.entry, Handle: n.entry.GetId()}}}, nil
 		} else if !isRefusal(flarefsv1.Code_CODE_NOT_FOUND)(err) {
 			return nil, err
 		}
@@ -187,7 +192,7 @@ func (s *treeServer) answer(msg *flarefsv1.ClientMessage) (*flarefsv1.Reply, err
 			return nil, refusedAs(flarefsv1.Code_CODE_STALE_GENERATION)
 		}
 		from := s.deleted[at]
-		n.entry.Generation, n.entry.WrittenNs, n.became = 1, from.GetNewest().GetWrittenNs(), s.clock*1e9
+		n.entry.Generation, n.entry.WrittenNs, n.entry.Size = 1, from.GetNewest().GetWrittenNs(), from.GetNewest().GetSize()
 		if pathKey(from.GetPath()) == pathKey(n.path) {
 			n.history = []*flarefsv1.HistoricGeneration{from.GetNewest()}
 			s.deleted = slices.Delete(slices.Clone(s.deleted), at, at+1)
@@ -209,14 +214,8 @@ func (s *treeServer) answer(msg *flarefsv1.ClientMessage) (*flarefsv1.Reply, err
 
 func (s *treeServer) restoreFolder(c *flarefsv1.RestoreFolder) (*flarefsv1.Reply, error) {
 	path := c.GetPath()
-	if id := c.GetId(); id != 0 {
-		at := slices.IndexFunc(s.deleted, func(f *flarefsv1.DeletedFile) bool { return f.GetId() == id })
-		if at < 0 {
-			return nil, refusedAs(flarefsv1.Code_CODE_NOT_FOUND)
-		}
-		if path = s.deleted[at].GetPath(); s.tree[pathKey(path)] != nil {
-			return nil, refusedAs(flarefsv1.Code_CODE_EXISTS)
-		}
+	if n := s.tree[pathKey(path)]; n != nil && n.entry.GetKind() == flarefsv1.Kind_KIND_FILE {
+		return nil, refusedAs(flarefsv1.Code_CODE_NOT_A_FOLDER)
 	}
 	result := &flarefsv1.RestoreFolderResult{}
 	for i := 1; i <= len(path); i++ {
@@ -347,11 +346,21 @@ func TestHistoryRestoresAllDeleted(t *testing.T) {
 		{
 			name:    "a name that was a file, then a folder whose delete wasn't recorded",
 			deleted: []*flarefsv1.DeletedFile{gone(13, 20, "x/a.txt"), gone(12, 10, "x")},
-			want:    map[string]int64{"x": began + 100_002, "x/a.txt": 13}, // With no date to give back.
+			want:    map[string]int64{"x": began + 100_001, "x/a.txt": 13}, // With no date to give back.
 			skipped: true,
 			says: []string{
 				"Skipped deleted file 12, x: a folder that had its name later is restored instead",
 				"Restored deleted file 13, as 13:3, to x/a.txt", "Restored: files 1, folders 0, skipped 1, left out 0",
+			},
+		},
+		{
+			name:    "beside a name that was a file, then a folder",
+			deleted: []*flarefsv1.DeletedFile{goneFolder(20, 20, "x"), gone(13, 15, "x/y/a.txt"), gone(12, 10, "x/y")},
+			change:  beside,
+			want:    map[string]int64{"x": 20, "x/y": began + 100_003, "x/y/a.txt": 13, "x/y (restored 12-3)": 12},
+			says: []string{
+				"Restored deleted folder 20 to x", "Restored deleted file 12, as 12:3, to x/y (restored 12-3)", "Restored deleted file 13, as 13:3, to x/y/a.txt",
+				"Restored: files 2, folders 1, skipped 0, left out 0",
 			},
 		},
 		{name: "nothing deleted since", deleted: []*flarefsv1.DeletedFile{gone(12, -1, "a.txt")}, says: []string{"Restored: files 0, folders 0, skipped 0, left out 0"}},
@@ -422,24 +431,32 @@ func TestHistoryRestoreAllStopsListing(t *testing.T) {
 	}
 }
 
+// againServer has a file in two folders, a path that was deleted twice, and one
+// that's taken. Restoring it all with --beside restores restoredAgain, and
+// Live, which is there, keeps its date.
+func againServer() *treeServer {
+	s := newTreeServer(goneFolder(20, 50, "Docs"), gone(14, 40, "Docs/b.txt"), gone(13, 30, "a.txt"), gone(12, 20, "a.txt"), gone(11, 10, "taken.txt"), gone(10, 5, "Live/c.txt"))
+	s.put("taken.txt", flarefsv1.Kind_KIND_FILE)
+	s.put("Live", flarefsv1.Kind_KIND_FOLDER)
+	return s
+}
+
+var restoredAgain = []uint64{10, 11, 13, 14}
+
 // TestHistoryRestoreAllAgain stops a restore at each of its calls in turn, as
-// Ctrl-C does, and runs it again. Together they restore what one run would, and
-// nothing twice.
+// Ctrl-C does, and runs it again. Together they leave what one run would, and
+// restore nothing twice.
 func TestHistoryRestoreAllAgain(t *testing.T) {
-	// Path a.txt was deleted twice, and taken.txt once, and another file has its name.
-	newServer := func() *treeServer {
-		s := newTreeServer(goneFolder(20, 50, "Docs"), gone(14, 40, "Docs/b.txt"), gone(13, 30, "a.txt"), gone(12, 20, "a.txt"), gone(11, 10, "taken.txt"))
-		s.put("taken.txt", flarefsv1.Kind_KIND_FILE)
-		return s
+	whole := againServer()
+	if out, err := restoreAll(t.Context(), whole, beside); err != nil || !strings.HasSuffix(out, "files 4, folders 1, skipped 0, left out 1\n") {
+		t.Fatalf("err = %v and printed\n%s", err, out)
 	}
-	want := []string{"Docs", "Docs/b.txt", "a.txt", "taken (restored 11-3).txt", "taken.txt"}
-	whole := newServer()
-	if _, err := restoreAll(t.Context(), whole, beside); err != nil {
-		t.Fatal(err)
+	if got := whole.written(); got["Docs"] != 20 || got["Live"] != againServer().written()["Live"] {
+		t.Errorf("left %v, want Docs and Live with the dates they had", got)
 	}
 	for stopAt := 1; stopAt <= len(whole.calls); stopAt++ {
 		t.Run(fmt.Sprintf("call %d, %s", stopAt, whole.calls[stopAt-1]), func(t *testing.T) {
-			s := newServer()
+			s := againServer()
 			ctx, interrupt := context.WithCancel(t.Context())
 			defer interrupt()
 			s.after = func(string) error {
@@ -452,39 +469,125 @@ func TestHistoryRestoreAllAgain(t *testing.T) {
 			if err != nil && !errors.Is(err, context.Canceled) {
 				t.Fatalf("the first run: %v", err)
 			}
-			for key, n := range s.tree {
-				if n.entry.GetKind() == flarefsv1.Kind_KIND_FILE && n.entry.GetGeneration() == 0 && key != names.Key("taken.txt") {
-					t.Errorf("the first run left %s empty", key)
-				}
-			}
 			second, err := restoreAll(t.Context(), s, beside)
 			if err != nil {
 				t.Errorf("the second run: %v", err)
 			}
-			if got := slices.Sorted(maps.Keys(s.written())); !slices.Equal(got, want) {
+			if got, want := s.written(), whole.written(); !maps.Equal(got, want) {
 				t.Errorf("left %v, want %v", got, want)
 			}
-			restored := 0
-			for line := range strings.Lines(first + second) {
-				if strings.HasPrefix(line, "Restored deleted ") {
-					restored++
-				}
-			}
-			if restored != 4 {
-				t.Errorf("restored %d, want 4:\n%s\nthen\n%s", restored, first, second)
+			if restored := strings.Count(first+second, "Restored deleted "); restored != 5 {
+				t.Errorf("restored %d, want 5:\n%s\nthen\n%s", restored, first, second)
 			}
 		})
 	}
 }
 
+// TestHistoryRestoreAllLosesAConnection drops the connection at each call in
+// turn that changes something, before or after the server does it. The run
+// carries on, and leaves what it would have.
+func TestHistoryRestoreAllLosesAConnection(t *testing.T) {
+	whole := againServer()
+	if _, err := restoreAll(t.Context(), whole, beside); err != nil {
+		t.Fatal(err)
+	}
+	for dropAt, kind := range whole.calls {
+		if slices.Contains([]string{"list_deleted", "lookup", "read_dir", "list_generations"}, kind) {
+			continue // The Session sends these again.
+		}
+		for _, landed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("call %d, %s, landed %t", dropAt+1, kind, landed), func(t *testing.T) {
+				s := againServer()
+				drop := func() error {
+					if len(s.calls) == dropAt+1 {
+						return session.ErrConnectionLost
+					}
+					return nil
+				}
+				if landed {
+					s.after = func(string) error { return drop() }
+				} else {
+					s.before = func(string, *flarefsv1.ClientMessage) error { return drop() }
+				}
+				out, err := restoreAll(t.Context(), s, beside)
+				if err != nil || !strings.HasSuffix(out, "files 4, folders 1, skipped 0, left out 1\n") {
+					t.Errorf("err = %v and printed\n%s", err, out)
+				}
+				if got, want := slices.Sorted(maps.Keys(s.written())), slices.Sorted(maps.Keys(whole.written())); !slices.Equal(got, want) {
+					t.Errorf("left %v, want %v", got, want)
+				}
+				if got := s.written(); got["Docs"] != 20 || got["Live"] != whole.written()["Live"] {
+					t.Errorf("left %v, want Docs and Live with the dates they had", got)
+				}
+			})
+		}
+	}
+}
+
+// TestHistoryRestoreAllAfterACutOff ends the Session for good at each call in
+// turn, before or after the server does it, and runs the restore again. A file
+// it was on can be left empty, and then the second run restores it, into that
+// one or beside it, and reports none that's empty as restored.
+func TestHistoryRestoreAllAfterACutOff(t *testing.T) {
+	whole := againServer()
+	if _, err := restoreAll(t.Context(), whole, beside); err != nil {
+		t.Fatal(err)
+	}
+	for endAt := 1; endAt <= len(whole.calls); endAt++ {
+		for _, landed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("call %d, %s, landed %t", endAt, whole.calls[endAt-1], landed), func(t *testing.T) {
+				s := againServer()
+				s.before = func(string, *flarefsv1.ClientMessage) error {
+					if len(s.calls) > endAt || len(s.calls) == endAt && !landed {
+						return session.ErrDisconnected
+					}
+					return nil
+				}
+				s.after = func(string) error {
+					if len(s.calls) == endAt {
+						return session.ErrDisconnected
+					}
+					return nil
+				}
+				if _, err := restoreAll(t.Context(), s, beside); !errors.Is(err, session.ErrDisconnected) {
+					t.Errorf("the first run: %v", err)
+				}
+				s.before, s.after = nil, nil
+				if out, err := restoreAll(t.Context(), s, beside); err != nil {
+					t.Errorf("the second run: %v\n%s", err, out)
+				}
+				var got []uint64
+				for _, n := range s.tree {
+					if written := uint64(n.entry.GetWrittenNs() / 1e9); n.entry.GetGeneration() > 0 && written < began {
+						got = append(got, written)
+					}
+				}
+				if slices.Sort(got); !slices.Equal(got, restoredAgain) {
+					t.Errorf("the files restored are %v, want %v, in %v", got, restoredAgain, s.written())
+				}
+			})
+		}
+	}
+}
+
+// TestHistoryRestoreAllSkipsAnEmptyFile checks that a file at a deleted one's
+// path which may be left from a run that was cut off isn't written to, as it may
+// be anyone's, and that the reason says how to restore the deleted one.
+func TestHistoryRestoreAllSkipsAnEmptyFile(t *testing.T) {
+	s := newTreeServer(gone(12, 10, "a.txt"))
+	s.put("a.txt", flarefsv1.Kind_KIND_FILE).entry.Generation = 0
+	out, err := restoreAll(t.Context(), s, nil)
+	if !errors.Is(err, backup.ErrSkipped) || !strings.Contains(out, "Skipped deleted file 12, a.txt: an empty file has its name now") || !strings.Contains(out, "--beside") {
+		t.Errorf("err = %v and printed\n%s", err, out)
+	}
+}
+
 // TestHistoryRestoreAllLeavesALaterFile checks that a file saved at a deleted
-// one's path isn't taken for one that an earlier run restored, even when a
-// program saves by renaming a new file over it.
+// one's path isn't taken for one that an earlier run restored, though it went
+// on with the history of another that was deleted in the window.
 func TestHistoryRestoreAllLeavesALaterFile(t *testing.T) {
 	s := newTreeServer(gone(12, 10, "a.txt"))
-	n := s.put("a.txt", flarefsv1.Kind_KIND_FILE)
-	n.became = (began + 100) * 1e9
-	n.history = []*flarefsv1.HistoricGeneration{{Id: 40, Generation: 2, SupersededNs: (began + 101) * 1e9}}
+	s.put("a.txt", flarefsv1.Kind_KIND_FILE).history = []*flarefsv1.HistoricGeneration{{Id: 40, Generation: 2, SupersededNs: (began + 101) * 1e9}}
 	out, err := restoreAll(t.Context(), s, nil)
 	if !errors.Is(err, backup.ErrSkipped) || !strings.Contains(out, "Skipped deleted file 12, a.txt: something has its name now") {
 		t.Errorf("err = %v and printed\n%s", err, out)
