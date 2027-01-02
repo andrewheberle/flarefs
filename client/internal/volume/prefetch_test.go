@@ -862,6 +862,26 @@ func TestPrefetchStopsAtADelete(t *testing.T) {
 	}
 }
 
+// TestPrefetchStoppedShortEndsAtADelete checks that a prefetch with failed
+// downloads doesn't carry on once another machine has deleted the file, though
+// an open that still holds it saves it.
+func TestPrefetchStoppedShortEndsAtADelete(t *testing.T) {
+	const saved = unrelated + 1
+	synctest.Test(t, func(t *testing.T) {
+		f, s := newSlow(t, 1)
+		s.fail(func(slowName) bool { return true })
+		saveElsewhere(f, s, saved, 5)
+		f.refreshes.Wait()
+		s.fail(nil)
+		f.Apply([]*flarefsv1.Change{{Id: saved, Parent: 1, Kind: flarefsv1.ChangeKind_CHANGE_KIND_UNLINKED}})
+		f.Apply([]*flarefsv1.Change{{Id: saved, Kind: flarefsv1.ChangeKind_CHANGE_KIND_CONTENT}})
+		f.refreshes.Wait()
+		if calls, fetches := s.count(); calls != 1 || fetches != 5 {
+			t.Errorf("%d calls and %d downloads in all, want the 1 and 5 from before the delete", calls, fetches)
+		}
+	})
+}
+
 // TestPrefetchLimitAfterAnOpenDuringOne checks that the save after an open
 // that comes during a prefetch has all of prefetchLimit, though the prefetch
 // still runs, and that a later save without another open has only what's left.

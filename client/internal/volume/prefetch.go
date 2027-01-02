@@ -118,17 +118,23 @@ func (f *FS) wakePrefetches() {
 	}
 }
 
-// stopPrefetch has the file's prefetch, if it's running, drop the chunks still
-// waiting and stop, as the file was deleted.
+// stopPrefetch has the file's prefetch, as the file was deleted, drop the
+// chunks still waiting and stop, or not carry on if it had stopped short.
 func (f *FS) stopPrefetch(id uint64) {
 	f.hmu.Lock()
 	defer f.hmu.Unlock()
-	if p := f.prefetches[id]; p != nil && p.running {
-		// An open that still holds the file may save it, which nobody here
-		// can open: so it's kept as done, unless the file is closed here.
-		p.gone, p.forget = true, len(f.handles[id]) == 0
-		p.wake()
+	p := f.prefetches[id]
+	if p == nil {
+		return
 	}
+	// An open that still holds the file may save it, which nobody here can
+	// open: so it's kept as done, unless the file is closed here.
+	if !p.running {
+		p.done = true
+		return
+	}
+	p.gone, p.forget = true, len(f.handles[id]) == 0
+	p.wake()
 }
 
 // wake has p, which is running, look for what changed. The caller holds
