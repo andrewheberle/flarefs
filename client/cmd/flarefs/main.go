@@ -123,12 +123,16 @@ func (c *rootCommand) Init(cd *simplecobra.Commandeer) error {
 	return nil
 }
 
-// run builds the command tree and executes it with args.
-func run(ctx context.Context, args []string, env environment) error {
-	root := &rootCommand{Command: simplecommand.New("flarefs", "Mounts a FlareFS Volume",
+// newRootCommand returns flarefs with every command it has.
+func newRootCommand(env environment) *rootCommand {
+	return &rootCommand{Command: simplecommand.New("flarefs", "Mounts a FlareFS Volume",
 		simplecommand.WithSubCommands(newLoginCommand(env), newLogoutCommand(env), newMountCommand(env), newHistoryCommand(env), newHoldersCommand(env), newBackupCommand(env), newRestoreCommand(env), newRepairCommand(env), newVersionCommand(env)),
 	)}
-	x, err := simplecobra.New(root)
+}
+
+// run builds the command tree and executes it with args.
+func run(ctx context.Context, args []string, env environment) error {
+	x, err := simplecobra.New(newRootCommand(env))
 	if err != nil {
 		return fmt.Errorf("building the commands: %w", err)
 	}

@@ -12,7 +12,7 @@ name: Changes
 # code: whether the Server, Web and Coverage workflows' jobs run. They're
 # skipped for docs, skills, spikes, Renovate's settings and the workflows
 # that don't check the code, but not for the few files under docs/ that a
-# build or a test reads.
+# build or a test reads, such as the commands' pages in docs/cli/.
 #
 # When jobs are skipped, client-ok, server-ok and web-ok pass on the skips,
 # so the required checks still report.

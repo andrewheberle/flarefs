@@ -44,6 +44,12 @@ func newVersionCommand(env environment) *versionCommand {
 	}
 }
 
+// Init sets the usage, as simplecobra's own says that it takes arguments.
+func (c *versionCommand) Init(cd *simplecobra.Commandeer) error {
+	cd.CobraCommand.Use = "version"
+	return c.Command.Init(cd)
+}
+
 // Run prints the version on the first line, which scripts may read, and
 // WinFsp's notice below it on Windows.
 func (c *versionCommand) Run(context.Context, *simplecobra.Commandeer, []string) error {

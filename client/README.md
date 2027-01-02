@@ -20,7 +20,7 @@ FLAREFS_SERVICE_KEY=<key> ./flarefs mount http://127.0.0.1:8787 dev <mountpoint>
 ./flarefs mount <volume-id> <mountpoint>
 ```
 
-Locally, signing in is off unless the server sets `FLAREFS_OIDC`, so the client mounts with the key of the dev **Service account**, which `../server/README.md` issues. [docs/using.md](../docs/using.md) covers the commands and options.
+Locally, signing in is off unless the server sets `FLAREFS_OIDC`, so the client mounts with the key of the dev **Service account**, which `../server/README.md` issues. [docs/using.md](../docs/using.md) covers the commands and options, and [docs/cli/](../docs/cli/flarefs.md) has every option of each command, generated from their help.
 
 ## How the client works
 

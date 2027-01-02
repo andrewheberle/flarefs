@@ -50,6 +50,8 @@ class WhatChanged(unittest.TestCase):
             *((logo, [logo], everything) for logo in LOGOS),
             ("another logo", ["docs/brand/lockups/flarefs-stacked.svg"], set()),
             ("the user guide, which goes into the archives", ["docs/using.md"], everything),
+            ("a generated page on a command, which a test checks", ["docs/cli/flarefs_mount.md"], everything),
+            ("a name that only starts like docs/cli/", ["docs/client.md"], set()),
             ("LICENSE", ["LICENSE"], everything),
             ("the server", ["server/src/worker.ts"], everything),
             ("the schema", ["proto/flarefs/v1/flarefs.proto"], everything),
