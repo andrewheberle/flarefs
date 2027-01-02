@@ -293,7 +293,7 @@ func (n logName) LogValue() slog.Value {
 //     LibreOffice's lock file, as "docx~"
 //
 // A short part of a name, as in "payroll.smith", still passes. The server's
-// loggedExtension, in server/src/volume/object.ts, keeps the same rule, so
+// loggedExtension, in server/src/volume/logged-name.ts, keeps the same rule, so
 // change both together.
 func ext(path string) string {
 	name := path[strings.LastIndexAny(path, `/\`)+1:]
@@ -319,7 +319,7 @@ func ext(path string) string {
 // namedExtensions are real extensions, in lower case and without their
 // dot, that the first of ext's rules hides: those in mime-db 1.54.0 and
 // shared-mime-info 2.4, and VS Code's code-workspace. The server's
-// NAMED_EXTENSIONS, in server/src/volume/object.ts, is the same list, so
+// NAMED_EXTENSIONS, in server/src/volume/logged-name.ts, is the same list, so
 // change both together.
 var namedExtensions = map[string]bool{
 	"appinstaller":             true,

@@ -2701,7 +2701,7 @@ func TestSaveBesideUploadsFirst(t *testing.T) {
 	before := len(s.files)
 	s.mu.Unlock()
 	st := work.State{ID: 3, Path: []string{"Docs", "a.txt"}}
-	if _, err := fsys.saveBeside(t.Context(), st, false, unreadable{}, int64(len(b)), pieces, nil, func(*work.Beside) error { return nil }); err == nil {
+	if _, err := fsys.saveBeside(t.Context(), st, false, body{content: unreadable{}, size: int64(len(b)), pieces: pieces}, nil, func(*work.Beside) error { return nil }); err == nil {
 		t.Fatal("saved a Conflicted copy of content that can't be read")
 	}
 	s.mu.Lock()
