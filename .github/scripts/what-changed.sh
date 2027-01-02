@@ -36,11 +36,13 @@ while IFS= read -r file; do
 
 	case $file in
 	# A build or a test reads these: the Worker's pages, the page that
-	# "flarefs login" ends on, and the client's archives.
+	# "flarefs login" ends on, and the client's archives. A client test
+	# compares docs/cli/ with the commands.
 	docs/brand/web/favicon.svg | \
 		docs/brand/lockups/flarefs-horizontal.svg | \
 		docs/brand/lockups/flarefs-horizontal-reversed-transparent.svg | \
-		docs/using.md) needs=all ;;
+		docs/using.md | \
+		docs/cli/*) needs=all ;;
 	# Docs and skills. client/README.md goes into the client's archives too,
 	# but nothing it says can break them.
 	README.md | GLOSSARY.md | AGENTS.md | client/README.md | server/README.md | web/README.md) needs=none ;;

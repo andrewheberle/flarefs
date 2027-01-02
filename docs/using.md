@@ -157,7 +157,7 @@ To keep a **Volume** mounted on a server, use the `flarefs-service@` system unit
 | `--trace`, `--trace-file`, `--metrics`, `--metrics-addr`, `--logs` | Diagnostics: see "Diagnostics" below. |
 | `--ignore-device-settings` | Apply none of the telemetry settings the **Volume** gives this machine: see "Diagnostics" below. |
 
-`flarefs mount --help` lists every option.
+`flarefs mount --help` lists every option, and so does [its page](cli/flarefs_mount.md). [cli/flarefs.md](cli/flarefs.md) links to a page for every command.
 
 The config file saves you from repeating them. It's `config.json` in the config folder: `%AppData%\flarefs` on Windows, and `~/.config/flarefs` on Linux (`$XDG_CONFIG_HOME/flarefs` if that's set). It holds the default server, and an optional section per **Volume** ID, with that **Volume**'s server and any of the options `cache-dir`, `cache-size`, `log-level`, `log-file`, `reconnect-timeout`, `unc-name`, `trace`, `trace-file`, `trace-names`, `trace-min-duration`, `ignore-device-settings`, `metrics`, `metrics-addr`, `metrics-path`, `metrics-exemplar-label` and `logs`. Each value is a string, or `true` or `false`:
 

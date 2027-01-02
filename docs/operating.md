@@ -378,7 +378,7 @@ Each change logs `changed Device settings`, with the **Volume**, the **Device** 
 
 ## Backups
 
-A **Backup** is a copy of a **Volume** outside the account (ADR 0028), for losing the account or the bucket. `flarefs backup run` takes one into a local folder, on Linux or Windows, or into an S3-compatible bucket (Backups in a bucket, below). `flarefs backup list` shows what it holds, `flarefs backup verify` checks it, and `flarefs restore` gets files back out. `flarefs backup prune` deletes old snapshots from a folder, which a run never does.
+A **Backup** is a copy of a **Volume** outside the account (ADR 0028), for losing the account or the bucket. `flarefs backup run` takes one into a local folder, on Linux or Windows, or into an S3-compatible bucket (Backups in a bucket, below). `flarefs backup list` shows what it holds, `flarefs backup verify` checks it, and `flarefs restore` gets files back out. `flarefs backup prune` deletes old snapshots from a folder, which a run never does. Every option of these commands is in [their pages](cli/flarefs.md).
 
 A **Backup** holds each file's history as the **Volume** has it, with who saved each version and who deleted each file, and the names files left in the last 30 days, except any a burst of renames left no room for (`left names out of a Backup`, in Logs to watch, above), so it keeps those for as long as it keeps the snapshot, encrypted like the rest. A run after the first exports only what changed.
 
