@@ -7,7 +7,6 @@ import {
   Kind,
   ServerMessageSchema,
 } from "../gen/flarefs/v1/flarefs_pb";
-import { TUNNEL_CLEAR_MS, wake } from "./alarms";
 import { abandoned, type Attachment, expired, readAttachment } from "./attachment";
 import { type Change, changesBetween, changesSince, lastSeq } from "./changes";
 import { EXPIRED_CLOSE, shut } from "./connect";
@@ -34,13 +33,8 @@ export function push(object: VolumeObject, since: number, except: string | null)
   if (changes.length === 0) {
     return;
   }
-  if (!object.clearing && changes.some(({ kind }) => LEAVES_NAME.has(kind))) {
-    object.clearing = true;
-    wake(object, Date.now() + TUNNEL_CLEAR_MS).catch((err: unknown) => {
-      // The next name left tries again.
-      object.clearing = false;
-      console.error({ message: "scheduling the clearing of names left", error: err instanceof Error ? err.message : String(err) });
-    });
+  if (changes.some(({ kind }) => LEAVES_NAME.has(kind))) {
+    object.background.nameLeft();
   }
   const message = changesMessage(changeMessages(sql, changes));
   for (const ws of object.ctx.getWebSockets()) {

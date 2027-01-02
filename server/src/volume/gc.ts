@@ -310,7 +310,7 @@ interface Cursor {
 /**
  * The part of a run that lives in the object's memory: the referenced
  * chunks of one slice, and how far the run has read and swept it. The
- * object keeps it between batches, and a Commit adds its chunks to it.
+ * object (background.ts) keeps it between batches, and a Commit adds its chunks to it.
  */
 export class Mark {
   private readonly prefixes: Prefixes;
@@ -350,10 +350,10 @@ export class Mark {
   }
 
   /**
-   * Adds the chunks a Commit has just written to the set, as the run may
-   * have read the file's pages already. For a delta, those it inserts are
-   * enough: the rest are named by its base too, which the file's history
-   * keeps until the run is past its mark.
+   * Adds the chunks a Commit has just referenced to the set, as the run may
+   * have read the file's pages already. Those its base Generation doesn't
+   * hold are enough: the file's history keeps the base until the run is past
+   * its mark, so the run finds the rest there.
    */
   note(extents: readonly Extent[]): void {
     for (const { sha256 } of extents) {

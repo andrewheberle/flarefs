@@ -3,7 +3,7 @@ import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Disposition, Want } from "../src/gen/flarefs/v1/flarefs_pb";
 import { chunkKey, recordChunk } from "../src/volume/chunks";
-import { commit, getExtents } from "../src/volume/content";
+import { getExtents } from "../src/volume/content";
 import { readExtents, type Extent } from "../src/volume/extents";
 import { RUN_INTERVAL_NS } from "../src/volume/gc";
 import { MOVE_LIMITS, moveBatch, moveInProgress, needsMove, startMove, type MoveLimits, type MoveReport } from "../src/volume/move";
@@ -12,6 +12,7 @@ import { ALL, READ, WRITE } from "../src/volume/share";
 import { open } from "../src/volume/volume";
 import { runAlarm } from "./alarm";
 import { extentOf, listOf, plain, writeOldExtents } from "./lists";
+import { commit } from "./referencing";
 
 const NOW = 1_800_000_000_000_000_000n;
 
@@ -199,7 +200,7 @@ describe("a Volume's object moving extent lists", () => {
     await env.CHUNKS.put(chunkKey(name, hash), bytes);
     const chunks = await runInDurableObject(stub, (instance, state) => {
       const { sql } = state.storage;
-      instance.moveLimits = { ...MOVE_LIMITS, batchGenerations: 1 };
+      instance.background.limits.move = { ...MOVE_LIMITS, batchGenerations: 1 };
       store(sql);
       for (const { sha256, length } of new Map(OLD.flatMap((o) => o.extents).map((e) => [e.sha256.toHex(), e])).values()) {
         recordChunk(sql, sha256.toHex(), length, 1n, true);
@@ -237,7 +238,7 @@ describe("a Volume's object moving extent lists", () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
     const { stub } = fresh();
     await runInDurableObject(stub, async (instance, state) => {
-      instance.moveLimits = { ...MOVE_LIMITS, batchGenerations: 1 };
+      instance.background.limits.move = { ...MOVE_LIMITS, batchGenerations: 1 };
       store(state.storage.sql);
       startMove(state.storage.sql, 1, NOW);
       await state.storage.setAlarm(Date.now() + 1000);

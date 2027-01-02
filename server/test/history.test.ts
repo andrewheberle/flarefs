@@ -3,7 +3,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { Disposition, Want } from "../src/gen/flarefs/v1/flarefs_pb";
 import { recordChunk } from "../src/volume/chunks";
-import { commit, type CommitRequest } from "../src/volume/content";
+import type { CommitRequest } from "../src/volume/content";
 import { readExtents, type Extent } from "../src/volume/extents";
 import { runBatch, startRun, type Mark, type Report } from "../src/volume/gc";
 import { TUNNEL_KEPT_NS, TUNNEL_NS, clearTunnels, lineageOf, tunneledFrom } from "../src/volume/history";
@@ -19,6 +19,7 @@ import {
   type Entry,
   type OpenResult,
 } from "../src/volume/volume";
+import { commit } from "./referencing";
 
 const NS_PER_SECOND = 1_000_000_000n;
 const NOW = 1_800_000_000n * NS_PER_SECOND;
