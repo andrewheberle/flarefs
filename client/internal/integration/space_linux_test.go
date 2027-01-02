@@ -22,6 +22,9 @@ import (
 // errDiskFull is the error a write past a Volume's size fails with.
 var errDiskFull error = syscall.ENOSPC
 
+// errFileTooLarge is the error a file with too many chunks fails with.
+var errFileTooLarge error = syscall.EFBIG
+
 // statSpace returns the total and free bytes statfs reports for dir.
 func statSpace(t *testing.T, dir string) (total, free uint64) {
 	t.Helper()

@@ -55,8 +55,18 @@ import { ARCHIVE, SETTABLE_ATTRIBUTES, entriesById, entryById, namedEntry, open,
  */
 
 /**
- * The most extents a Commit may carry, and hashes MissingChunks may ask about:
- * about 400 GiB at 1 MiB chunks. Measured under `wrangler dev` with V8's heap
+ * The most extents a Commit may carry, and hashes MissingChunks may ask about.
+ * At the 256 KiB average (ADR 0016) that's a file of about 100 GiB. One of up
+ * to 24 GiB always fits, as only a file's last chunk is under 64 KiB, and one
+ * over 390.625 GiB never does, as a chunk is at most 1 MiB.
+ *
+ * The client and the web app refuse a file with more before they upload any of
+ * it, so `MaxChunks` in `client/internal/work/limit.go` and `MAX_CHUNKS` in
+ * `web/src/upload.ts` must match this, which a test of the web app's checks.
+ * Lowering it would stop a restore to a Volume (`flarefs restore --to-volume`)
+ * at the first file in the Backup with more.
+ *
+ * Measured under `wrangler dev` with V8's heap
  * capped (MINIFLARE_WORKERD_V8_FLAGS="--max-heap-size=<MB>"), each costs about
  * 150 bytes while a call is decoded, so 800,000 only just fit in 128 MB. This
  * many worked in 64 MB, leaving room for the Volume object's other work and

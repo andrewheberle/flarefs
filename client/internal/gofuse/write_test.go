@@ -3,13 +3,18 @@
 package gofuse
 
 import (
+	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/andrewheberle/flarefs/client/internal/vfs"
+	"github.com/hanwen/go-fuse/v2/fuse"
 )
 
 func TestWrites(t *testing.T) {
@@ -103,4 +108,31 @@ func TestWrites(t *testing.T) {
 			t.Errorf("read %q, %v", got, err)
 		}
 	})
+}
+
+// contextFile keeps the context of the last write.
+type contextFile struct {
+	vfs.File
+	ctx context.Context
+}
+
+func (f *contextFile) WriteAt(ctx context.Context, p []byte, _ int64) (int, error) {
+	f.ctx = ctx
+	return len(p), nil
+}
+
+// TestWriteFromAMapping checks that the file is told which writes are the
+// kernel's, of what a program wrote through a mapping.
+func TestWriteFromAMapping(t *testing.T) {
+	r := &rawFS{RawFileSystem: fuse.NewDefaultRawFileSystem(), fsys: newFakeFS(), opts: Options{Logger: slog.New(slog.DiscardHandler)}, files: map[uint64]*openFile{}}
+	f := &contextFile{}
+	fh := r.addFile(&openFile{File: f})
+	for flags, want := range map[uint32]bool{0: false, fuse.WRITE_CACHE: true} {
+		if _, st := r.Write(nil, &fuse.WriteIn{InHeader: fuse.InHeader{NodeId: 3}, Fh: fh, WriteFlags: flags}, []byte("X")); st != fuse.OK {
+			t.Fatalf("Write = %v", st)
+		}
+		if got := vfs.Mapped(f.ctx); got != want {
+			t.Errorf("with the flags %d, Mapped = %t, want %t", flags, got, want)
+		}
+	}
 }

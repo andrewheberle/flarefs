@@ -40,6 +40,7 @@ const (
 	StatusIOTimeout              = 0xC00000B5
 	StatusDiskFull               = 0xC000007F
 	StatusFileInvalid            = 0xC0000098
+	StatusFileTooLarge           = 0xC0000904
 )
 
 // Status is what an adapter returns for an error.
@@ -93,7 +94,8 @@ var codes = map[flarefsv1.Code]Status{
 // a file another machine changed while it was open for writing, a lost or
 // ended connection, a sign-in that lapsed meanwhile, or a chunk transfer that
 // kept failing, EIO and STATUS_UNEXPECTED_NETWORK_ERROR; a file from before the Volume was rolled
-// back, ESTALE and STATUS_FILE_INVALID; a mount that's Signed out, has No
+// back, ESTALE and STATUS_FILE_INVALID; a file with more chunks than a Volume
+// allows, EFBIG and STATUS_FILE_TOO_LARGE; a mount that's Signed out, has No
 // access or had its service key refused, EACCES and STATUS_ACCESS_DENIED; this
 // machine's own disk being full, ENOSPC, or EDQUOT for a quota, and
 // STATUS_DISK_FULL; and anything else EIO.
@@ -133,6 +135,8 @@ func Of(err error) Status {
 		return codes[flarefsv1.Code_CODE_DELETE_PENDING]
 	case errors.Is(err, vfs.ErrNoSpace):
 		return codes[flarefsv1.Code_CODE_NO_SPACE]
+	case errors.Is(err, vfs.ErrTooLarge):
+		return Status{syscall.EFBIG, StatusFileTooLarge}
 	case diskfull.Is(err):
 		// This machine's disk, not the Volume. Windows reports a user's
 		// quota on a disk as a full one, and Linux as itself.

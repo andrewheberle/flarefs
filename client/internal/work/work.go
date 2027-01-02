@@ -27,6 +27,7 @@ import (
 
 	"github.com/andrewheberle/flarefs/client/internal/logattr"
 	"github.com/andrewheberle/flarefs/client/internal/tracing"
+	"github.com/andrewheberle/flarefs/client/internal/vfs"
 	"go.opentelemetry.io/otel/attribute"
 )
 
@@ -59,6 +60,10 @@ type State struct {
 	// outcome isn't known, oldest first (#605). They aren't saved: after a
 	// restart, the changes are recovered instead (ADR 0014).
 	Doubts []Doubt `json:"-"`
+	// TooMany is set if the content was last found to have too many chunks
+	// to be saved, and hasn't changed since, so that the next start keeps it
+	// without reading it or trying to save it again.
+	TooMany *TooMany `json:"too_many,omitempty"`
 	// name is what Name returns, or "" for the ID.
 	name string
 }
@@ -173,6 +178,11 @@ type Dir struct {
 	// Session has replaced since (AcquireAt), until the last lets go. One
 	// that has unsaved changes by then stays, for recovery at the next start.
 	older map[uint64][]*Copy
+	// kept are the names of the leftovers KeepLeftover keeps, and whether
+	// that's noted in their States.
+	kept map[string]bool
+	// maxChunks is the most chunks a file can have.
+	maxChunks int
 	// subs are the names of the folders NewSub has made.
 	subs map[string]bool
 	// closed is set by Close: no Copy is filled after it.
@@ -234,7 +244,7 @@ func OpenDir(root string) (*Dir, error) {
 			}
 		}
 	}
-	return &Dir{root: root, copies: map[uint64]*Copy{}}, nil
+	return &Dir{root: root, copies: map[uint64]*Copy{}, maxChunks: maxChunks}, nil
 }
 
 // snapshotPrefix starts the name of a snapshot of a Working copy that a
@@ -476,7 +486,7 @@ func (d *Dir) NewSub() (*Dir, error) {
 	}
 	d.subs[name] = true
 	d.mu.Unlock()
-	sub := &Dir{root: filepath.Join(d.root, name), copies: map[uint64]*Copy{}}
+	sub := &Dir{root: filepath.Join(d.root, name), copies: map[uint64]*Copy{}, maxChunks: d.maxChunks}
 	sub.keys.Store(d.keys.Load())
 	if err := os.MkdirAll(sub.root, 0o700); err != nil {
 		return sub, fmt.Errorf("creating the Working copies' folder: %w", err)
@@ -507,6 +517,7 @@ func (d *Dir) Subs() ([]*Dir, error) {
 			continue
 		}
 		sub.keys.Store(d.keys.Load())
+		sub.maxChunks = d.maxChunks
 		subs = append(subs, sub)
 	}
 	return subs, errors.Join(errs...)
@@ -571,7 +582,8 @@ func (d *Dir) namedLocked(id uint64, name string) *Copy {
 
 // claim names the files c is about to be filled into: after the file's ID,
 // or if another of its Copies has files by that name, which can't be moved
-// while they're open on Windows, with a number after it. A leftover by the
+// while they're open on Windows, with a number after it. So it does if the
+// name is that of a leftover KeepLeftover keeps. Any other leftover by the
 // name is set aside. c.mu is held.
 //
 // It returns ErrClosed once the Dir is closed, even if it wasn't yet when the
@@ -584,7 +596,7 @@ func (d *Dir) claim(c *Copy) (string, error) {
 		return "", ErrClosed
 	}
 	name := idName(c.id)
-	for n := 1; d.namedLocked(c.id, name) != nil || n > 1 && d.leftoverAt(name); n++ {
+	for n := 1; d.namedLocked(c.id, name) != nil || d.keptLocked(name) || n > 1 && d.leftoverAt(name); n++ {
 		name = fmt.Sprintf("%d-%d", c.id, n)
 	}
 	c.name = name
@@ -1024,6 +1036,8 @@ type Copy struct {
 	// copy is cut whole.
 	base  *chunked
 	dirty spans
+	// tally counts the content's chunks as it's written. c.mu guards it.
+	tally tally
 	// forgets counts the times base was dropped, so that a Commit, which
 	// cuts without holding mu, keeps its pieces only if nothing made them
 	// useless meanwhile.
@@ -1236,6 +1250,7 @@ func (c *Copy) FillSparse(ctx context.Context, st State, pieces []Piece, size in
 	c.setDoubtsLocked(nil)
 	c.replaced++
 	c.forget()
+	c.tally.stop()
 	if fits(pieces, size) {
 		c.dmu.Lock()
 		c.base = &chunked{pieces: pieces, size: size}
@@ -1299,6 +1314,7 @@ func (c *Copy) FillFrom(st State, pieces []Piece, fill func(w io.Writer) error) 
 	c.setDoubtsLocked(nil)
 	c.replaced++
 	c.forget()
+	c.tally = tally{on: s.Size() == 0}
 	if fill == nil {
 		pieces = nil
 	}
@@ -1369,6 +1385,24 @@ func (c *Copy) writeLocked(ctx context.Context, p []byte, off int64, late bool) 
 	if c.content == nil {
 		return 0, ErrNoContent
 	}
+	// What's written through a mapping, late or not, isn't refused, as no
+	// program may be told, and it would be lost: it's kept, and the save checks
+	// it. Nor is a write to a file that's gone, which is never saved.
+	if late || vfs.Mapped(ctx) || c.Gone() {
+		c.tally.stop()
+	} else {
+		if end := off + int64(len(p)); end > c.content.Size() {
+			if err := CheckSize(end, c.dir.maxChunks); err != nil {
+				return 0, fmt.Errorf("writing Working copy %d: %w", c.id, err)
+			}
+		}
+		if err := c.tally.admit(ctx, c.content, p, off, c.dir.maxChunks); err != nil {
+			return 0, fmt.Errorf("writing Working copy %d: %w", c.id, err)
+		}
+	}
+	if err := c.unmarkTooManyLocked(false); err != nil {
+		return 0, err
+	}
 	clean := !c.state.Dirty
 	if err := c.dirtyLocked(); err != nil {
 		return 0, err
@@ -1387,8 +1421,10 @@ func (c *Copy) writeLocked(ctx context.Context, p []byte, off int64, late bool) 
 	c.wroteLocked(changes)
 	if err != nil {
 		c.forget()
+		c.tally.stop()
 		return n, fmt.Errorf("writing Working copy %d: %w", c.id, err)
 	}
+	c.tally.wroteTo(off, off+int64(n))
 	// Writing past the end leaves a gap that reads as zeros.
 	c.dmu.Lock()
 	c.dirty = c.dirty.add(min(off, size), off+int64(n))
@@ -1441,6 +1477,14 @@ func (c *Copy) truncateLocked(ctx context.Context, size int64) error {
 	if c.content == nil {
 		return ErrNoContent
 	}
+	if size > c.content.Size() && !c.Gone() {
+		if err := CheckSize(size, c.dir.maxChunks); err != nil {
+			return fmt.Errorf("truncating Working copy %d: %w", c.id, err)
+		}
+	}
+	if err := c.unmarkTooManyLocked(size < c.content.Size()); err != nil {
+		return err
+	}
 	if err := c.dirtyLocked(); err != nil {
 		return err
 	}
@@ -1465,8 +1509,10 @@ func (c *Copy) truncateLocked(ctx context.Context, size int64) error {
 	}
 	if err != nil {
 		c.forget()
+		c.tally.stop()
 		return fmt.Errorf("truncating Working copy %d: %w", c.id, err)
 	}
+	c.tally.truncated(size)
 	c.dmu.Lock()
 	defer c.dmu.Unlock()
 	switch {
@@ -1738,6 +1784,11 @@ func (c *Copy) Commit(ctx context.Context, obs Observer, commit func(content io.
 		}
 	}
 	defer snap.close()
+	tooLarge, isTooLarge := errors.AsType[*TooLargeError](err)
+	var unsynced error
+	if isTooLarge {
+		unsynced = c.syncContent()
+	}
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1776,6 +1827,16 @@ func (c *Copy) Commit(ctx context.Context, obs Observer, commit func(content io.
 		}
 		return err
 	case err != nil:
+		if isTooLarge && c.content != nil && c.writes == snap.writes {
+			serr := unsynced
+			if serr == nil {
+				serr = c.markTooManyLocked(tooLarge.Chunks)
+			}
+			if serr != nil {
+				_, log := c.dir.sources()
+				log.WarnContext(ctx, "can't note that a Working copy has too many chunks to be saved: the next start reads it to find out", logattr.Local("err", serr))
+			}
+		}
 		return err
 	}
 	c.sentAttributesLocked(snap.st.Attributes)
@@ -2174,6 +2235,7 @@ func (c *Copy) discardLocked() {
 	c.closeLocked()
 	c.based, c.unsaved = nil, false
 	c.state = State{}
+	c.tally.stop()
 	c.setDoubtsLocked(nil)
 	c.written = time.Time{}
 	c.replaced++
@@ -2227,14 +2289,19 @@ func (c *Copy) dirtyLocked() error {
 
 // saveLocked saves the State: with nothing to commit, if the Copy is
 // abandoned, so that the next start removes what a crash left. c.mu is held.
-func (c *Copy) saveLocked() error {
+func (c *Copy) saveLocked() error { return c.saveWithLocked(nil) }
+
+// saveSyncedLocked is saveLocked, forced to disk.
+func (c *Copy) saveSyncedLocked() error { return c.saveWithLocked(c.dir.syncFile) }
+
+func (c *Copy) saveWithLocked(sync func(*os.File) error) error {
 	k, err := c.dir.key()
 	if err != nil {
 		return err
 	}
 	st := c.state
 	st.Dirty = st.Dirty && !c.Abandoned()
-	if err := c.dir.saveState(k, st); err != nil {
+	if err := c.dir.saveStateWith(context.Background(), k, st, sync); err != nil {
 		return fmt.Errorf("saving Working copy %d's state: %w", c.id, err)
 	}
 	return nil
@@ -2243,15 +2310,25 @@ func (c *Copy) saveLocked() error {
 // saveState writes a Working copy's State, sealed, through a temporary
 // file.
 func (d *Dir) saveState(k *keys, st State) error {
+	return d.saveStateWith(context.Background(), k, st, nil)
+}
+
+// saveStateWith is saveState, forced to disk with sync first, if that isn't
+// nil.
+func (d *Dir) saveStateWith(ctx context.Context, k *keys, st State, sync func(*os.File) error) error {
 	b, err := json.Marshal(st)
 	if err != nil {
 		return fmt.Errorf("encoding the state: %w", err)
 	}
 	tmp := d.statePath(st.Name()) + tmpSuffix
-	if err := os.WriteFile(tmp, k.sealState(st.ID, b), 0o600); err != nil {
+	if err := writeFile(ctx, tmp, k.sealState(st.ID, b), sync); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, d.statePath(st.Name())); err != nil {
+	rename := os.Rename
+	if sync != nil {
+		rename = renameDurably
+	}
+	if err := rename(tmp, d.statePath(st.Name())); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}

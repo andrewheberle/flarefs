@@ -43,6 +43,7 @@ func TestOf(t *testing.T) {
 		{"not found", refusal(flarefsv1.Code_CODE_NOT_FOUND), Status{syscall.ENOENT, StatusObjectNameNotFound}},
 		{"no space", refusal(flarefsv1.Code_CODE_NO_SPACE), Status{syscall.ENOSPC, StatusDiskFull}},
 		{"no space, refused early", fmt.Errorf("writing: %w", vfs.ErrNoSpace), Status{syscall.ENOSPC, StatusDiskFull}},
+		{"a file too large for a Volume", fmt.Errorf("writing: %w", vfs.ErrTooLarge), Status{syscall.EFBIG, StatusFileTooLarge}},
 		{"unknown code", refusal(flarefsv1.Code(999)), Status{syscall.EIO, StatusUnexpectedIOError}},
 		{"disconnected", fmt.Errorf("lookup: %w", session.ErrDisconnected), Status{syscall.EIO, StatusUnexpectedNetworkError}},
 		{"connection lost", session.ErrConnectionLost, Status{syscall.EIO, StatusUnexpectedNetworkError}},
