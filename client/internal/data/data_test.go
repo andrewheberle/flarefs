@@ -3513,6 +3513,8 @@ func TestSharedLimitEvictsPastAnothersStuckFiles(t *testing.T) {
 	files := useLockedFiles(t)
 	l := newLimit(t, limit*(size+sealOverhead))
 	a, b := joinLimit(t, l, t.TempDir(), 1), joinLimit(t, l, t.TempDir(), 2)
+	var logs bytes.Buffer
+	a.log = slog.New(slog.NewTextHandler(&logs, nil))
 	for _, e := range fillNumbered(t, a, 0, stuck, size) {
 		files.lock(a, e)
 	}
@@ -3524,6 +3526,13 @@ func TestSharedLimitEvictsPastAnothersStuckFiles(t *testing.T) {
 		if b.Has(e.Hash) {
 			t.Errorf("b's chunk %d wasn't evicted", i)
 		}
+	}
+	// Each is tried once, as the minute isn't over, and logged by its own Store.
+	if got := files.tries(); got != stuck {
+		t.Errorf("%d tries to delete a file failed, want %d", got, stuck)
+	}
+	if n := strings.Count(logs.String(), "level=WARN"); n != stuck {
+		t.Errorf("a logged %d warnings, want one for each of its %d stuck files", n, stuck)
 	}
 	if got := a.Stats().Evictions; got != 0 {
 		t.Errorf("a counted %d evictions, want 0", got)

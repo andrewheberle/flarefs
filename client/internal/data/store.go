@@ -125,9 +125,9 @@ const uncachedWarningInterval = 10 * time.Minute
 
 // Store keeps chunks on disk, under dir/sealed/<first two hex digits>/<hex>,
 // and fetches the ones it doesn't have. It holds at most its limit in bytes,
-// dropping the least recently read chunks to stay under it. On a full disk it
-// drops them to make room, and a chunk it still can't write is kept only in
-// memory (#682).
+// dropping the least recently read chunks to stay under it, unless their files
+// can't be deleted (#956). On a full disk it drops them to make room, and a
+// chunk it still can't write is kept only in memory (#682).
 //
 // Each chunk is sealed with a key derived from the Device's cache key, and
 // its file is named by an HMAC of its SHA-256 (ADR 0024), so a Device
@@ -772,7 +772,7 @@ func (s *Store) uncached(name [32]byte) ([]byte, bool) {
 }
 
 // ready says whether the chunk named name can be read without a fetch or a
-// check: it's on disk and checked, or only in memory. The caller holds s.mu.
+// check: it's on disk and checked, or uncached has it. The caller holds s.mu.
 func (s *Store) ready(name [32]byte) bool {
 	if el, ok := s.byName[name]; ok && el.Value.(*chunk).verified {
 		return true
@@ -884,8 +884,7 @@ var errWrongBytes = errors.New("the cached file doesn't hold its chunk")
 
 // Cached returns a chunk the cache holds, opened and checked against its
 // hash, without fetching it: ErrNotCached if it isn't cached. One only in
-// memory, as it couldn't be written to disk, was checked when it was
-// downloaded. Nothing may change what Cached returns. A cached copy
+// memory, as uncached says, was checked when it was downloaded. Nothing may change what Cached returns. A cached copy
 // that no longer opens, or doesn't match its hash, is dropped, and counts
 // as not cached. So does one whose file can be neither read nor deleted,
 // though it's kept. It doesn't count as a read.
@@ -1259,9 +1258,9 @@ func (s *Store) write(ctx context.Context, k *sealer, name [32]byte, b []byte) (
 }
 
 // makeRoom drops the pool's least recently read chunks until at least need
-// bytes are freed, or dropping another would take it below roomFloor. It
-// reports whether it freed any, and why not enough if files it tried couldn't
-// be deleted.
+// bytes are freed, dropping another would take it below roomFloor, or
+// dropOldest gives up on files that can't be deleted. It reports whether it
+// freed any, and why not enough if files it tried couldn't be deleted.
 func (p *pool) makeRoom(need int64) (bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -1318,7 +1317,7 @@ func (s *Store) writeSealed(name [32]byte, sealed []byte) error {
 }
 
 // evict drops the pool's least recently read chunks until it fits its limit,
-// or those left have files that can't be deleted. The caller holds p.mu.
+// or dropOldest gives up on files that can't be deleted. The caller holds p.mu.
 func (p *pool) evict() {
 	_, _ = p.dropOldest(func(*chunk, int64) bool { return p.total > p.limit })
 }
@@ -1376,7 +1375,8 @@ func (s *Store) deleteChunk(c *chunk, now time.Time) (gone bool, err error) {
 }
 
 // remove drops one of the Store's chunks from the index, and deletes its file
-// if it can. The caller holds s.mu.
+// if it can. It's for a damaged chunk, which isn't kept if it can't: its next
+// download normally replaces the file. The caller holds s.mu.
 func (s *Store) remove(el *list.Element) {
 	_, _ = s.deleteChunk(s.forget(el), time.Now())
 }
