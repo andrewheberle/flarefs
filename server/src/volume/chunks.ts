@@ -509,7 +509,7 @@ export async function putSealed(
   const sha256 = await crypto.subtle.digest("SHA-256", sealed);
   const created = overwrite
     ? await bucket.put(key, sealed, { sha256 })
-    : await bucket.put(key, sealed, { sha256, onlyIf: new Headers({ "If-None-Match": "*" }) });
+    : await createIfAbsent(bucket, key, sealed, sha256);
   // A put that finds the chunk there returns null.
   const stored = created ?? (await bucket.head(key));
   if (stored === null) {
@@ -519,4 +519,32 @@ export async function putSealed(
     throw new Error(`R2 holds ${String(stored.size)} bytes at ${key}, not ${String(sealed.byteLength)}`);
   }
   return created !== null;
+}
+
+/**
+ * Puts `sealed` to R2 under `key` unless R2 has an object there, and returns
+ * `null` if it has.
+ *
+ * While the bucket lock (ADR 0030) holds that object, as it does for 7 days
+ * after it was written, R2 refuses the put with the lock's error, rather than
+ * with the failed condition that gives `null`. So the error is expected here,
+ * and means the same. The local R2 that tests use has no bucket lock, so they
+ * only imitate it.
+ *
+ * @throws Error if R2 fails in any other way.
+ */
+async function createIfAbsent(
+  bucket: R2Bucket,
+  key: string,
+  sealed: ArrayBuffer | Uint8Array<ArrayBuffer>,
+  sha256: ArrayBuffer,
+): Promise<R2Object | null> {
+  try {
+    return await bucket.put(key, sealed, { sha256, onlyIf: new Headers({ "If-None-Match": "*" }) });
+  } catch (err) {
+    if (err instanceof Error && LOCKED.test(err.message)) {
+      return null;
+    }
+    throw err;
+  }
 }

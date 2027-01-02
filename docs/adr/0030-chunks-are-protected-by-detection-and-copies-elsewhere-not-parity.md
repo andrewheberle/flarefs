@@ -27,6 +27,7 @@ The first two delete or damage the parity along with the chunk. So FlareFS detec
 - **A bucket lock covers chunks not yet in a Backup.** The deploy adds an R2 bucket lock on `vol/` that keeps each object for 7 days after it's written. It also blocks emptying the bucket.
   - An indefinite lock would stop garbage collection from ever deleting.
   - A lock shorter than 31 days never blocks garbage collection's deletes, which take only chunks unreferenced for 31 days and so written at least that long ago, nor migration's deletes of plaintext objects, which are older still.
+  - R2 refuses any put to a locked object with the lock's error, even one with `If-None-Match: *`, which would otherwise answer that the object exists. So a put that only creates, such as a new chunk's upload or migration's, takes that error to mean the object is there, and checks its size as usual. An upload that overwrites a lost chunk still fails. (Added January 2027, in #1103.)
   - 7 days should be at least the interval between **Backups**, and is revisited when #177 sets it.
 
 ## Considered options

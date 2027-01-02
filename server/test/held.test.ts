@@ -18,6 +18,8 @@ import { COMMIT_HOLD_MS, MAX_HELD_EXTENTS, VolumeObject, decodeClientMessage } f
 import worker from "../src/worker";
 import { connect, hello, type TestClient } from "./client";
 import { devAuth } from "./key";
+import { lockBucket } from "./lock";
+import { cipherOf, sealOf, sealedKeyOf } from "./sealed";
 
 const dev = (): DurableObjectStub<VolumeObject> => env.VOLUMES.get(env.VOLUMES.idFromName("dev"));
 
@@ -458,6 +460,31 @@ describe("a Commit and chunks being garbage collected (ADR 0022)", () => {
     expect(await settled(committed, a)).toBe(false);
     await upload(chunk);
     expect(resultOf(await committed, "commit").value.generation).toBe(1n);
+    a.close();
+  });
+
+  it.each([
+    { name: "the Volume has condemned", hasRow: true },
+    { name: "R2 has without the Volume having a row", hasRow: false },
+  ])("lands once a chunk $name is uploaded while the bucket lock holds its object (ADR 0030)", async ({ hasRow }) => {
+    const a = await session("A");
+    const file = await create(a);
+    const chunk = await newChunk();
+    if (hasRow) {
+      await ready(chunk, ChunkState.CONDEMNED);
+    } else {
+      await env.CHUNKS.put(await sealedKeyOf(chunk.hex), await sealOf(await cipherOf(), { hash: chunk.hex, bytes: chunk.bytes }));
+    }
+
+    const locked = lockBucket();
+    try {
+      const committed = commitOf(a, file, [chunk], { uploading: [chunk] });
+      expect(await settled(committed, a)).toBe(false);
+      await upload(chunk);
+      expect(resultOf(await committed, "commit").value.generation).toBe(1n);
+    } finally {
+      locked.mockRestore();
+    }
     a.close();
   });
 
