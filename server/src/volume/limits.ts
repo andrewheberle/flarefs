@@ -16,7 +16,8 @@ import {
   SpliceSchema,
 } from "../gen/flarefs/v1/flarefs_pb";
 import type { CallCase } from "../tracing";
-import { MAX_CHUNK_LENGTH } from "./chunks";
+import { MAX_RESUME_HANDLES, SMALL_CALL_BYTES } from "./calls/bytes";
+import { byteLimit } from "./calls/table";
 import { MAX_EXTENTS } from "./content";
 import { MAX_PATH_LENGTH } from "./names";
 
@@ -27,9 +28,6 @@ import { MAX_PATH_LENGTH } from "./names";
  * and the Volume's object has 128 MB.
  */
 
-/** The most Handles a resume may list: far more than a client holds. */
-export const MAX_RESUME_HANDLES = 100_000;
-
 /** Why a message is refused before it's decoded. */
 export interface Oversized {
   /** The message's ID, or `null` if it isn't near the call it's refused for. */
@@ -39,61 +37,6 @@ export interface Oversized {
   /** The code and detail for a sender who may make the call. */
   readonly code: Code;
   readonly detail: string;
-}
-
-/** The bytes `value` takes as a varint. */
-function varintBytes(value: number): number {
-  let bytes = 1;
-  for (let rest = value; rest >= 0x80; rest = Math.floor(rest / 0x80)) {
-    bytes++;
-  }
-  return bytes;
-}
-
-/** The bytes a field of up to `max` takes, with its tag. */
-const varintField = (max: number): number => 1 + varintBytes(max);
-
-/** The bytes a field with `length` bytes of content takes, with its tag and length. */
-const lengthField = (length: number): number => 1 + varintBytes(length) + length;
-
-/** The most bytes a Handle takes in a resume, whose list is packed: a uint64's most. */
-const HANDLE_BYTES = 10;
-const HASH_BYTES = lengthField(32);
-const EXTENT_BYTES = lengthField(HASH_BYTES + varintField(MAX_CHUNK_LENGTH));
-
-/** The most bytes a Hello's fields other than its Handles take, with room to spare. */
-const HELLO_OTHER_BYTES = 4 * 1024;
-
-/**
- * The most bytes a call that carries no long list takes, and those a long
- * list's call takes besides it. The longest path, of {@link MAX_PATH_LENGTH},
- * takes about 98 KB in UTF-8.
- */
-export const SMALL_CALL_BYTES = 128 * 1024;
-
-/** The most bytes a Hello takes, whoever sends it. */
-export const HELLO_BYTES = MAX_RESUME_HANDLES * HANDLE_BYTES + HELLO_OTHER_BYTES;
-
-/**
- * The most bytes each call with a long list takes, from an Editor. The rest
- * take {@link SMALL_CALL_BYTES}. A Commit's delta takes no more than its whole
- * list would, or the client sends the list.
- */
-const LONG_CALL_BYTES: Partial<Record<CallCase, number>> = {
-  commit: MAX_EXTENTS * (EXTENT_BYTES + HASH_BYTES) + SMALL_CALL_BYTES,
-  createFile: MAX_EXTENTS * EXTENT_BYTES + SMALL_CALL_BYTES,
-  missingChunks: MAX_EXTENTS * HASH_BYTES + SMALL_CALL_BYTES,
-};
-
-/**
- * The most bytes a message with a `call` may have. `editing` is whether its
- * sender is an Editor with a Session whose sign-in hasn't expired.
- */
-export function byteLimit(call: CallCase, editing: boolean): number {
-  if (call === "hello") {
-    return HELLO_BYTES;
-  }
-  return (editing ? LONG_CALL_BYTES[call] : undefined) ?? SMALL_CALL_BYTES;
 }
 
 /** The most items a message may list in the fields that share the limit, over all the times they're given. */

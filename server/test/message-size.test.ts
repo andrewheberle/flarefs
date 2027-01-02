@@ -4,9 +4,12 @@ import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ClientMessageSchema, Code, Disposition, Want, type ExtentSchema, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
 import { setSessionHeaders } from "../src/mcp/session";
+import type { CallCase } from "../src/tracing";
 import { chunkCipher } from "../src/volume/cipher";
 import { MAX_EXTENTS } from "../src/volume/content";
-import { HELLO_BYTES, MAX_RESUME_HANDLES, SMALL_CALL_BYTES, byteLimit, oversized } from "../src/volume/limits";
+import { HELLO_BYTES, MAX_RESUME_HANDLES, SMALL_CALL_BYTES } from "../src/volume/calls/bytes";
+import { byteLimit } from "../src/volume/calls/table";
+import { oversized } from "../src/volume/limits";
 import { MAX_NAME_LENGTH, MAX_PATH_LENGTH } from "../src/volume/names";
 import { TOO_BIG_CLOSE, type VolumeObject } from "../src/volume/object";
 import { connect, hello, restoreObjectVolumes, setObjectVolumes, type Call, type TestClient } from "./client";
@@ -253,6 +256,76 @@ describe("a message that starts as a Hello", () => {
     expect(large.length).toBeLessThan(HELLO_BYTES);
     expect(oversized(concat(start, field(LOOKUP, large)), true)).toMatchObject({ id: ID, call: "lookup" });
     expect(oversized(concat(idField, field(LOOKUP, NOTHING), field(COMMIT, field(10, new Uint8Array(32), 4000))), true)).toMatchObject({ id: ID, call: "lookup" });
+  });
+});
+
+/** What a message with each call may be, and what one that's larger is refused with. */
+interface Limit {
+  /** ClientMessage's field for the call, from flarefs.proto. */
+  readonly field: number;
+  /** The most bytes from an Editor whose sign-in hasn't expired. */
+  readonly editor: number;
+  /** The most bytes from anyone else. */
+  readonly others: number;
+  /** What a larger one from an Editor is refused with. */
+  readonly tooLong: Code;
+  /** What a larger one from a Viewer is refused with. */
+  readonly fromViewer: Code;
+}
+
+const SMALL = { editor: 131_072, others: 131_072 };
+
+/** Every call, by its case, so that one added to the schema doesn't compile until its limit is here. */
+const LIMITS: Readonly<Record<CallCase, Limit>> = {
+  hello: { field: 2, editor: 1_004_096, others: 1_004_096, tooLong: Code.SESSION_EXISTS, fromViewer: Code.SESSION_EXISTS },
+  renew: { field: 19, ...SMALL, tooLong: Code.INVALID_ARGUMENT, fromViewer: Code.INVALID_ARGUMENT },
+  lookup: { field: 3, ...SMALL, tooLong: Code.INVALID_NAME, fromViewer: Code.INVALID_NAME },
+  readDir: { field: 4, ...SMALL, tooLong: Code.INVALID_ARGUMENT, fromViewer: Code.INVALID_ARGUMENT },
+  listHolders: { field: 18, ...SMALL, tooLong: Code.INVALID_ARGUMENT, fromViewer: Code.INVALID_ARGUMENT },
+  // What these two need depends on what they ask for, so a Viewer's is refused for its size.
+  open: { field: 5, ...SMALL, tooLong: Code.INVALID_NAME, fromViewer: Code.INVALID_NAME },
+  getExtents: { field: 12, ...SMALL, tooLong: Code.INVALID_ARGUMENT, fromViewer: Code.INVALID_ARGUMENT },
+  release: { field: 7, ...SMALL, tooLong: Code.INVALID_ARGUMENT, fromViewer: Code.INVALID_ARGUMENT },
+  setInfo: { field: 6, ...SMALL, tooLong: Code.INVALID_ARGUMENT, fromViewer: Code.ACCESS_DENIED },
+  setDelete: { field: 8, ...SMALL, tooLong: Code.INVALID_ARGUMENT, fromViewer: Code.ACCESS_DENIED },
+  rename: { field: 9, ...SMALL, tooLong: Code.INVALID_NAME, fromViewer: Code.ACCESS_DENIED },
+  posixRename: { field: 10, ...SMALL, tooLong: Code.INVALID_NAME, fromViewer: Code.ACCESS_DENIED },
+  unlink: { field: 11, ...SMALL, tooLong: Code.INVALID_NAME, fromViewer: Code.ACCESS_DENIED },
+  missingChunks: { field: 13, editor: 13_731_072, others: 131_072, tooLong: Code.INVALID_ARGUMENT, fromViewer: Code.ACCESS_DENIED },
+  commit: { field: 14, editor: 30_131_072, others: 131_072, tooLong: Code.INVALID_ARGUMENT, fromViewer: Code.ACCESS_DENIED },
+  createFile: { field: 20, editor: 16_531_072, others: 131_072, tooLong: Code.INVALID_ARGUMENT, fromViewer: Code.ACCESS_DENIED },
+  restore: { field: 16, ...SMALL, tooLong: Code.INVALID_ARGUMENT, fromViewer: Code.ACCESS_DENIED },
+  restoreFolder: { field: 21, ...SMALL, tooLong: Code.INVALID_NAME, fromViewer: Code.ACCESS_DENIED },
+  listGenerations: { field: 15, ...SMALL, tooLong: Code.INVALID_ARGUMENT, fromViewer: Code.ACCESS_DENIED },
+  listDeleted: { field: 17, ...SMALL, tooLong: Code.INVALID_NAME, fromViewer: Code.ACCESS_DENIED },
+};
+
+describe("each call's limit", () => {
+  /** A message of `bytes` bytes, with a call in `call` that holds only a field the schema doesn't have. */
+  const ofSize = (call: number, bytes: number): Uint8Array<ArrayBuffer> => {
+    const padded = (padding: number): Uint8Array<ArrayBuffer> => message(call, field(100, new Uint8Array(padding)));
+    const sized = padded(2 * bytes - padded(bytes).length);
+    expect(sized.length).toBe(bytes);
+    return sized;
+  };
+  const limits = Object.entries(LIMITS).map(([name, limit]) => ({ name, ...limit }));
+
+  it.each(limits)("allows a $name of its limit, and no more", ({ name, field: call, editor, others }) => {
+    for (const [editing, most] of [[true, editor], [false, others]] as const) {
+      expect(oversized(ofSize(call, most), editing)).toBeNull();
+      expect(oversized(ofSize(call, most + 1), editing)).toMatchObject({ id: ID, call: name });
+    }
+  });
+
+  it("refuses a larger one with the code for who sent it", async () => {
+    const editor = await mount(EDITOR);
+    const viewer = await mount(VIEWER);
+    for (const limit of limits) {
+      expect(codeOf(await editor.sendRaw(undecodable(ofSize(limit.field, limit.editor)), ID)), limit.name).toBe(limit.tooLong);
+      expect(codeOf(await viewer.sendRaw(undecodable(ofSize(limit.field, limit.others)), ID)), limit.name).toBe(limit.fromViewer);
+    }
+    editor.close();
+    viewer.close();
   });
 });
 
