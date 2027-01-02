@@ -36,7 +36,7 @@ A multi-user file system on Cloudflare Workers, Durable Objects and R2, which Wi
 | Finding who has a file open | ✅ | `flarefs holders`, by email and machine |
 | Changes from other machines appear promptly | ✅ | Pushed to every machine, refreshing Explorer |
 | Two saves of the same file keep both versions | ✅ | The second becomes a **Conflicted copy** |
-| Locks kept through a brief network drop | ✅ | A dropped **Session** keeps its **Handles** for 90 s, and the client resumes it on reconnect (ADR 0040) |
+| Locks kept through a brief network drop or a Worker deploy | ✅ | A dropped **Session** keeps its **Handles** for 90 s, and the client resumes it on reconnect (ADR 0040) |
 | Sessions kept open as their sign-in renews | ✅ | Renewed in place, with no reconnect (ADR 0041): over the WebSocket for mounts, and through a Worker route for the web app |
 | Databases and disk images from one machine | ✅ | Correct, though not fast |
 | The same database written from two machines at once | ❌ | Refused: one machine at a time has a file open for writing (ADR 0043) |
@@ -48,7 +48,7 @@ A multi-user file system on Cloudflare Workers, Durable Objects and R2, which Wi
 | Rides out network drops and retries saves | ✅ | |
 | Encryption at rest, in R2 and on each machine | ✅ | Keys per **Volume**, rotatable master key |
 | Space reclaimed from deleted files | ✅ | Chunks are deleted at least 31 days after their last reference, and history keeps earlier **Generations** on a schedule |
-| Earlier versions of files, listed and restored | ✅ | `flarefs history`, in place or beside the file, and deleted files and folders for 30 days; not Explorer's Previous Versions tab |
+| Earlier versions of files, listed and restored | ✅ | `flarefs history`, in place or beside the file, and deleted files for 30 days, and deleted folders without their contents; not Explorer's Previous Versions tab |
 | Lost chunks healed | ✅ | From clients whose chunk cache still holds them, and from a Backup with `flarefs repair` (ADR 0030) |
 | A whole **Volume** rolled back to any moment in the last 30 days | ✅ | By the operator, and it can be undone (ADR 0027) |
 | Backups outside Cloudflare | ✅ | `flarefs backup run` to a folder or an S3-compatible bucket, daily if scheduled, `flarefs backup verify` to check it, `flarefs backup prune` to delete old snapshots from a folder, and `flarefs restore` for a file, a folder or a whole **Volume** (ADR 0028); pruning a bucket in [#687](https://github.com/andrewheberle/flarefs/issues/687) |
@@ -68,7 +68,75 @@ A multi-user file system on Cloudflare Workers, Durable Objects and R2, which Wi
 | A size per **Volume**, with free space shown on every client | ✅ | Counted in the bytes of live files (ADR 0037) |
 | A tray app showing each mount's state, and signing the user back in | 🚧 | [#444](https://github.com/andrewheberle/flarefs/issues/444) (ADR 0044); today an ended sign-in is only in the mount's log, and the mount refuses every call until the user signs in again |
 
-[What works](#what-works) and [Known limitations](#known-limitations) give the detail, and the [Roadmap](#roadmap) gives the order of what's planned.
+Before you rely on it, read [Known limitations](#known-limitations). The [Roadmap](#roadmap) has what's planned. [docs/using.md](docs/using.md) covers using a **Volume**, and the READMEs of the [client](client/README.md), the [server](server/README.md) and the [web app](web/README.md) how each works.
+
+## Installing
+
+Releases are on [GitHub Releases](https://github.com/andrewheberle/flarefs/releases), with the client for Linux and Windows on amd64 and arm64. Every 0.x release is a pre-release. The client needs a server to mount: [docs/deploying.md](docs/deploying.md) covers deploying the Worker to your own Cloudflare account, and [docs/operating.md](docs/operating.md) running it.
+
+- **Debian and Ubuntu:** from v0.11.0 on, add the apt repository, for amd64 and arm64, and `apt upgrade` then moves to each new release:
+
+  ```sh
+  sudo install -d -m 755 /etc/apt/keyrings
+  sudo curl -fsSL https://raw.githubusercontent.com/andrewheberle/flarefs/main/client/packaging/linux/flarefs-apt.asc -o /etc/apt/keyrings/flarefs.asc
+  sudo chmod 644 /etc/apt/keyrings/flarefs.asc
+  echo "deb [signed-by=/etc/apt/keyrings/flarefs.asc] https://packages.hebs.net.au/flarefs stable main" |
+    sudo tee /etc/apt/sources.list.d/flarefs.list
+  sudo apt update
+  sudo apt install flarefs
+  ```
+
+  It installs the same `.deb` as a release has, which you can still download and install by hand instead. The repository lists only the newest version.
+- **Linux:** install the `.deb` or `.rpm`, which puts `flarefs` in `/usr/bin`, pulls in `fuse3`, and installs systemd units that keep **Volumes** mounted, for a user or with a service key ([docs/using.md](docs/using.md)), and that take a daily **Backup** ([docs/operating.md](docs/operating.md#scheduling-backups)). None is enabled. Or unpack the `.tar.gz`, which has the units in `contrib/systemd`, and install FUSE 3 yourself.
+- **Windows:** install [WinFsp](https://winfsp.dev) first, such as with `winget install WinFsp.WinFsp`, then the `.msi` (amd64), which refuses to install without WinFsp. It puts `flarefs.exe` in `C:\Program Files\FlareFS`, adds that to the machine's `PATH`, and registers the client with the WinFsp Launcher, so "Map network drive" mounts **Volumes** and "Reconnect at sign-in" mounts them at each sign-in, as [client/contrib/windows](client/contrib/windows/README.md) describes from its step 3. An upgrade while **Volumes** are mounted replaces `flarefs.exe` at the next restart, so disconnect the drives first or restart afterwards. Uninstalling leaves each user's cache, config and stored token. On arm64, or without an installer, unpack the `.zip` instead and register the Launcher with the script in `client/contrib/windows`. `flarefs.exe` and the MSI are Authenticode-signed (ADR 0033). WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos, https://github.com/winfsp/winfsp
+- **Container:** `ghcr.io/andrewheberle/flarefs`, in releases after v0.7.0, for unattended work such as **Backups** ([docs/operating.md](docs/operating.md#scheduling-backups)). It can't mount a **Volume** (ADR 0045).
+
+`flarefs version` prints the version, and [docs/using.md](docs/using.md) covers signing in and mounting. To check a download, verify the signature on `checksums.txt`, then the file against it, or verify the file's build provenance with the GitHub CLI:
+
+```sh
+cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json \
+  --certificate-identity "https://github.com/andrewheberle/flarefs/.github/workflows/release.yml@refs/tags/v<version>" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+sha256sum --ignore-missing -c checksums.txt
+
+gh attestation verify <file> --repo andrewheberle/flarefs \
+  --signer-workflow andrewheberle/flarefs/.github/workflows/release.yml \
+  --source-ref refs/tags/v<version>
+```
+
+The cosign and GitHub CLI commands both name the release workflow and the version's tag, so a file that another workflow or another version's release made fails the check. `checksums.txt` itself is signed but not attested, so check it with cosign.
+
+The container image is signed and attested by its digest:
+
+```sh
+cosign verify ghcr.io/andrewheberle/flarefs:v<version> \
+  --certificate-identity "https://github.com/andrewheberle/flarefs/.github/workflows/release.yml@refs/tags/v<version>" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+gh attestation verify oci://ghcr.io/andrewheberle/flarefs:v<version> --repo andrewheberle/flarefs \
+  --signer-workflow andrewheberle/flarefs/.github/workflows/release.yml \
+  --source-ref refs/tags/v<version>
+```
+
+Both print the digest they checked: cosign as `docker-manifest-digest`, and `gh`, in a terminal, on its first line. To run the image you checked, pin that digest, as [docs/operating.md](docs/operating.md#scheduling-backups) shows.
+
+Each archive has an SBOM beside it, as `<archive>.sbom.json`. To report a vulnerability, see [SECURITY.md](SECURITY.md).
+
+## Known limitations
+
+- **Roles cover a whole Volume** (ADR 0053): whoever its lists let in is an **Editor**, who can change everything, or a **Viewer**, who only reads. None covers just some folders. Mounts ([#772](https://github.com/andrewheberle/flarefs/issues/772)) and the web app ([#773](https://github.com/andrewheberle/flarefs/issues/773)) don't show a Viewer's role yet, so a Viewer finds out when a change is refused.
+- **A connection down for more than 90 s releases its Session's Handles** (ADR 0040), so another machine can then open a document mid-edit. The client registers them again when it reconnects, and a save that can't becomes a **Conflicted copy**. A machine shut or unplugged with a document open holds it for those 90 s, and so does one unmounted while its connection is down. A client that can't resume its **Session** within the 90 s, as one restarted, is blocked by its old **Session** until they end: a file it opens then is refused as in use, and one it had open can't be registered again, so reads and writes through it fail until the program opens it again, and its unsaved changes go to a **Conflicted copy**. A reconnect that resumes keeps every open file as it was.
+- **One machine at a time writes a file** (ADR 0043). While a file is open for writing on one machine, another can read it, but can't open it for writing, delete it or replace it: the program sees the file as in use. A program that keeps a file open for writing without writing, or a log several machines keep open, blocks the others.
+- **On Windows, a save can go to a Conflicted copy without the program saying so.** When two machines save the same document, the second save becomes a **Conflicted copy**, and its application is told the save failed, except when it saves by closing the file on Windows, which can't report an error then. So check the folder for a **Conflicted copy** ([docs/using.md](docs/using.md#saving-conflicts-and-recovered-copies)). That isn't enough for a database, which only one machine at a time can use, as below.
+- **Not supported, by design** (ADR 0009 and design review §5.5):
+  - databases shared by several machines at once, as byte-range locks stay on the machine that takes them;
+  - hard links and junctions (ADR 0042), and symlinks unless a real use appears ([#91](https://github.com/andrewheberle/flarefs/issues/91));
+  - alternate data streams;
+  - permissions finer than per **Volume**;
+  - offline use;
+  - macOS.
+
+  Databases and disk images used from one machine at a time work, though not fast.
+- **Windows packaging:** WinFsp is installed separately, and the MSI is for amd64 only, so Windows on ARM uses the zip (ADR 0033).
 
 ## How it works
 
@@ -99,37 +167,6 @@ flowchart LR
 
 The terms in bold are defined in [GLOSSARY.md](GLOSSARY.md).
 
-## What works
-
-- **The server:** the Worker and the **Volume**'s Durable Object, with **Sessions**, the namespace, **Handles** and the **Share mode** check across **Sessions**, Windows and POSIX deletes and renames, and changes pushed to the other **Sessions**, each with the file's entry. Chunks are uploaded through the Worker, which checks and seals them, and downloads are served from Cloudflare's edge cache, which uploads that store a chunk fill too.
-- **The Linux client:** `flarefs mount` over FUSE, with names, attributes, listings and file content, creating, renaming and removing files and folders, writing and truncating them, `touch` and `chmod -w`.
-- **The Windows client:** a **Volume** at a drive letter and a UNC name through WinFsp, with **Share modes** enforced across machines, change notifications that refresh Explorer, and a one-second metadata cache in WinFsp. "Map network drive" mounts a **Volume** through the WinFsp Launcher, and "Reconnect at sign-in" mounts it again at each sign-in, with the sign-in `flarefs login` stored.
-- **Caching:** a metadata cache that answers repeated lookups, including "not found", without a call, and a chunk cache on disk, with readahead for sequential reads.
-- **Saving safely:**
-  - A **Commit** can go alongside its chunk uploads rather than after them.
-  - When two machines save the same document, the second save becomes a **Conflicted copy**, and its application is told the save failed, except when it saves by closing the file on Windows, which can't report an error then. That isn't enough for a database, as [Known limitations](#known-limitations) says.
-  - Changes left by a crash are saved at the next mount as a **Recovered copy**.
-  - A save interrupted by a network drop retries within `--reconnect-timeout`.
-- **Riding out a blip:** the client notices a silent drop within about 10 s, reconnects, sends read-only calls again, and keeps answering from its cache meanwhile. A dropped **Session** keeps its **Handles** for 90 s, so another machine still finds a document locked, and the client resumes the **Session** when it reconnects, so its save lands on the file itself (ADR 0040). A Worker deploy keeps them the same way.
-- **Encryption at rest:**
-  - Chunks are sealed in R2 with a key per **Volume**, wrapped by a master key in the Secrets Store, which can be rotated without re-encrypting anything. Chunks stored before then are sealed by a migration pass.
-  - A **Device**'s chunk cache and **Working copies** are sealed with a cache key the **Volume** gives it at each `Hello`, held only in memory.
-  - Logs, like traces and metrics, name files only by their extension unless `--trace-names` is given.
-- **Garbage collection:** once a day, each **Volume** finds which chunks nothing references, condemns them, and deletes them from R2 once they've been condemned for 31 days. Once a week it lists R2, deletes objects an abandoned upload left without a row, and reports chunks whose object is missing or the wrong size. Uploads and **Commits** are fenced against each step.
-- **History:** `flarefs history` lists a file's earlier **Generations** and restores one, in place or beside the file, and restores deleted files, and deleted folders without their contents, for 30 days (ADR 0022).
-- **Rollback and Backups:** the operator can roll a whole **Volume** back to any moment in the last 30 days (ADR 0027). `flarefs backup` copies a **Volume**, still encrypted, to a folder or an S3-compatible bucket outside its Cloudflare account, and lists and checks those copies, and prunes a folder's. `flarefs restore` brings back a file, a folder or a whole **Volume**, and `flarefs repair` puts back lost chunks (ADRs 0028 and 0030).
-- **Volume sizes:** a **Volume** can have a size, counted in the bytes of its live files, and every client shows the free space (ADR 0037).
-- **Web access:** a file manager in the browser on a hostname of its own, signed in through the Worker's own OAuth server and the deployment's identity provider, with each **Volume** on the web only for the emails it lists. It browses folders, which update as other machines change them, sorts them, leaves out hidden files and dotfiles until asked to show them, and downloads files. It creates folders, and renames, moves and deletes files and folders, one or several at a time, with a file that's open elsewhere shown as **Locked**. It uploads files, chosen or dragged onto a folder, sending only the chunks the **Volume** lacks, and asks before it replaces one.
-- **Agents, read-only:** an MCP server at `/mcp` that lists **Volumes** and folders, reads text and images, and, where the operator turns it on, the text of PDF, Word, Excel and OpenDocument text files converted by Workers AI, shows earlier **Generations** and what changed between two of them, and shows deleted files and who has a file **Locked**, each call as the signed-in user, or a **Service account** with the `mcp` scope, through a short-lived **Session** (ADR 0035, ADR 0036).
-- **Observability:** OpenTelemetry traces (`--trace`, `--trace-file`), metrics, served for Prometheus (`--metrics-addr`) or pushed over OTLP (`--metrics`), and logs pushed over OTLP beside the local log (`--logs`), which name files only by their extension unless `--trace-names` is given. An operator can turn each on for a **Volume**'s machines with **Device settings** (ADR 0029).
-- **Testing:**
-  - Integration tests run on Linux and Windows against a local server, behind a proxy that adds latency and drops connections.
-  - Share modes are checked against NTFS.
-  - A scenario suite replays Office saves and other actions, and fails when the number of server calls an action makes changes.
-  - stress-ng and pjdfstest on Linux, and WinFsp's own winfsp-tests on Windows, run against a mount in CI, for races and wrong errors. They report without gating a merge, and leave out or list as expected what FlareFS refuses by design and the bugs still open.
-
-`client/README.md`, `server/README.md` and `web/README.md` cover the details and the flags.
-
 ## Performance
 
 CI runs a suite of scenarios, such as listing a folder, renaming a file or saving a Word document, against mounts through a proxy that adds the round trips measured from Perth, and records the fastest time each action took in every run on `main` (`client/README.md`).
@@ -140,21 +177,21 @@ CI runs a suite of scenarios, such as listing a folder, renaming a file or savin
 
 Every action's history is on the [dashboard](https://flarefs-bench.hebswebdesign.workers.dev/).
 
-## Known limitations
+## Roadmap
 
-- **Roles cover a whole Volume** (ADR 0053): whoever its lists let in is an **Editor**, who can change everything, or a **Viewer**, who only reads. None covers just some folders. Mounts ([#772](https://github.com/andrewheberle/flarefs/issues/772)) and the web app ([#773](https://github.com/andrewheberle/flarefs/issues/773)) don't show a Viewer's role yet, so a Viewer finds out when a change is refused.
-- **A connection down for more than 90 s releases its Session's Handles** (ADR 0040), so another machine can then open a document mid-edit. The client registers them again when it reconnects, and a save that can't becomes a **Conflicted copy**. A machine shut or unplugged with a document open holds it for those 90 s, and so does one unmounted while its connection is down. A client that can't resume its **Session** within the 90 s, as one restarted, is blocked by its old **Session** until they end: a file it opens then is refused as in use, and one it had open can't be registered again, so reads and writes through it fail until the program opens it again, and its unsaved changes go to a **Conflicted copy**. A reconnect that resumes keeps every open file as it was.
-- **One machine at a time writes a file** (ADR 0043). While a file is open for writing on one machine, another can read it, but can't open it for writing, delete it or replace it: the program sees the file as in use. A program that keeps a file open for writing without writing, or a log several machines keep open, blocks the others.
-- **Not supported, by design** (ADR 0009 and design review §5.5):
-  - databases shared by several machines at once, as byte-range locks stay on the machine that takes them;
-  - hard links and junctions (ADR 0042), and symlinks unless a real use appears ([#91](https://github.com/andrewheberle/flarefs/issues/91));
-  - alternate data streams;
-  - permissions finer than per **Volume**;
-  - offline use;
-  - macOS.
+This is the work still to come. What's done is in [CHANGELOG.md](CHANGELOG.md) and the closed issues. An issue labelled `ready-for-agent` is specified and can be built.
 
-  Databases and disk images used from one machine at a time work, though not fast.
-- **Windows packaging:** WinFsp is installed separately, and the MSI is for amd64 only, so Windows on ARM uses the zip (ADR 0033).
+- **A tray app** ([#444](https://github.com/andrewheberle/flarefs/issues/444), ADR 0044), in order:
+  1. a local channel each mount serves, with its state ([#446](https://github.com/andrewheberle/flarefs/issues/446));
+  2. `flarefs tray`, with each **Volume**'s state and Sign in, Open and Show log ([#447](https://github.com/andrewheberle/flarefs/issues/447)), then notifications ([#448](https://github.com/andrewheberle/flarefs/issues/448));
+  3. starting it without a console window ([#449](https://github.com/andrewheberle/flarefs/issues/449)), and at sign-in, from the MSI ([#450](https://github.com/andrewheberle/flarefs/issues/450)) and the Linux packages ([#451](https://github.com/andrewheberle/flarefs/issues/451)).
+- **Multi-user:** the rest of per-**Volume** roles ([#666](https://github.com/andrewheberle/flarefs/issues/666)), with the read-only one shown in the mounts ([#772](https://github.com/andrewheberle/flarefs/issues/772)) and in the web app ([#773](https://github.com/andrewheberle/flarefs/issues/773)), and showing when a file's holder is disconnected ([#457](https://github.com/andrewheberle/flarefs/issues/457)).
+- **Rollback and Backups** ([#177](https://github.com/andrewheberle/flarefs/issues/177)): pruning a **Backup** in an S3-compatible bucket ([#687](https://github.com/andrewheberle/flarefs/issues/687)).
+- **Deploying:** a guide to deploying the Worker from a private repo of your own ([#677](https://github.com/andrewheberle/flarefs/issues/677)).
+- **A shared chunk cache for an office** ([#152](https://github.com/andrewheberle/flarefs/issues/152)).
+- **Being considered:**
+  - asynchronous commits ([#129](https://github.com/andrewheberle/flarefs/issues/129), [#138](https://github.com/andrewheberle/flarefs/issues/138));
+  - change notifications upstream in go-winfsp ([#90](https://github.com/andrewheberle/flarefs/issues/90)).
 
 ## Estimated running cost
 
@@ -250,88 +287,6 @@ Prices are Cloudflare's published rates in USD, as of December 2026: [Workers](h
 The meters closest to their included amounts are DO requests and DO duration. A second **Volume** awake around the clock doubles the duration, to about 658k GB-s, and costs about $3.20 a month more. Chunks dominate the cost, and deleting them is what keeps it from growing. The design review's §5.3 has the original example, which this table supersedes.
 
 [^r2price]: This pricing comes into effect on January 1st 2027
-
-## Roadmap
-
-The design review's plan is in phases. Phases 0 and 1 (decisions and spikes) are done, and so are the three milestones of Phase 2, the single-user prototype. Encryption at rest ([#187](https://github.com/andrewheberle/flarefs/issues/187), ADRs 0023 and 0024) shipped in v0.2.0. What comes next is below. The issues marked ready are specified and can be built in order; the rest are still being decided.
-
-- **Garbage collection and version history** ([#178](https://github.com/andrewheberle/flarefs/issues/178), Phase 4, ADR 0022). Fencing uploads and **Commits** against collection ([#179](https://github.com/andrewheberle/flarefs/issues/179)), marking unreferenced chunks ([#180](https://github.com/andrewheberle/flarefs/issues/180)), capturing **Generation** history ([#181](https://github.com/andrewheberle/flarefs/issues/181)), deleting chunks at least 31 days after their last reference ([#182](https://github.com/andrewheberle/flarefs/issues/182)), expiring, listing and restoring earlier **Generations** ([#183](https://github.com/andrewheberle/flarefs/issues/183)), and listing deleted files and restoring them from their history ([#287](https://github.com/andrewheberle/flarefs/issues/287)) are done.
-- **Rollback and Backups** ([#177](https://github.com/andrewheberle/flarefs/issues/177), ADRs 0027 and 0028), in order:
-  1. a **Volume**'s **Incarnation** in Hello, and clients reacting when it changes ([#220](https://github.com/andrewheberle/flarefs/issues/220)), which is done;
-  2. the operator's **Rollback** through point-in-time recovery ([#221](https://github.com/andrewheberle/flarefs/issues/221)), which is done;
-  3. an incremental export for **Backups** ([#222](https://github.com/andrewheberle/flarefs/issues/222)), which is done;
-  4. `flarefs backup run` to a local folder ([#223](https://github.com/andrewheberle/flarefs/issues/223)), and to S3-compatible buckets ([#224](https://github.com/andrewheberle/flarefs/issues/224)), which are done;
-  5. listing a **Backup**'s files with `flarefs backup list` ([#314](https://github.com/andrewheberle/flarefs/issues/314)), and restoring them to a local folder with `flarefs restore` ([#501](https://github.com/andrewheberle/flarefs/issues/501)) or into the same **Volume** ([#310](https://github.com/andrewheberle/flarefs/issues/310)), which are done;
-  6. restoring a **Backup** into a new **Volume** ([#225](https://github.com/andrewheberle/flarefs/issues/225)), checking one with `flarefs backup verify` ([#313](https://github.com/andrewheberle/flarefs/issues/313)), and pruning its destination with `flarefs backup prune` ([#226](https://github.com/andrewheberle/flarefs/issues/226)), which are done.
-- **Protecting chunks** (ADR 0030): failing at once on a damaged chunk, healing lost chunks from clients that still hold them, and repairing them from a **Backup** ([#311](https://github.com/andrewheberle/flarefs/issues/311)) are done.
-- **Telemetry:**
-  - pushing the client's metrics over OTLP with `--metrics`, alongside the Prometheus endpoint ([#232](https://github.com/andrewheberle/flarefs/issues/232)), and its logs with `--logs`, alongside stderr ([#233](https://github.com/andrewheberle/flarefs/issues/233)), which are done;
-  - **Volumes** giving their **Devices** telemetry settings ([#241](https://github.com/andrewheberle/flarefs/issues/241), ADR 0029): settings in `HelloResult` ([#242](https://github.com/andrewheberle/flarefs/issues/242)), admin routes to set them ([#243](https://github.com/andrewheberle/flarefs/issues/243)), and the client applying them from the first `Hello` ([#244](https://github.com/andrewheberle/flarefs/issues/244)), which are done.
-- **Deploying:** a guide to deploying the Worker from a private repo of your own ([#677](https://github.com/andrewheberle/flarefs/issues/677)). This repo's CI won't deploy it ([#204](https://github.com/andrewheberle/flarefs/issues/204)).
-- **Web access** ([#209](https://github.com/andrewheberle/flarefs/issues/209), ADRs 0025 and 0026): a file manager in the browser, signed in through the Worker's own OAuth server (ADR 0034), in three slices. Sign in, browse and download ([#210](https://github.com/andrewheberle/flarefs/issues/210)) new folder, rename, move and delete ([#211](https://github.com/andrewheberle/flarefs/issues/211)), and uploads ([#212](https://github.com/andrewheberle/flarefs/issues/212)), which are all done.
-- **A tray app** ([#444](https://github.com/andrewheberle/flarefs/issues/444), ADR 0044), in order:
-  1. a mount whose sign-in ends staying up, **Signed out**, until its user signs in again ([#445](https://github.com/andrewheberle/flarefs/issues/445)), which is done, as is one the server refuses staying up, with **No access**, until it's let in ([#755](https://github.com/andrewheberle/flarefs/issues/755));
-  2. a local channel each mount serves, with its state ([#446](https://github.com/andrewheberle/flarefs/issues/446));
-  3. `flarefs tray`, with each **Volume**'s state and Sign in, Open and Show log ([#447](https://github.com/andrewheberle/flarefs/issues/447)), then notifications ([#448](https://github.com/andrewheberle/flarefs/issues/448));
-  4. starting it without a console window ([#449](https://github.com/andrewheberle/flarefs/issues/449)), and at sign-in, from the MSI ([#450](https://github.com/andrewheberle/flarefs/issues/450)) and the Linux packages ([#451](https://github.com/andrewheberle/flarefs/issues/451)).
-- **Large files written in place** ([#89](https://github.com/andrewheberle/flarefs/issues/89)): cutting only what changed, fetching only what the first write touches (ADR 0038), and sending and storing only the extents that changed ([#372](https://github.com/andrewheberle/flarefs/issues/372), ADR 0039) are done.
-- **Multi-user (Phase 3):** per-**Volume** lists of who may use it, keeping a dropped **Session**'s **Handles** for 90 s ([#414](https://github.com/andrewheberle/flarefs/issues/414), ADR 0040), and saving the changes of a file whose **Handle** is lost after that as a **Conflicted copy** ([#85](https://github.com/andrewheberle/flarefs/issues/85)) are done. So are catching up on the changes made while a client was disconnected ([#555](https://github.com/andrewheberle/flarefs/issues/555), ADR 0048) or unmounted ([#556](https://github.com/andrewheberle/flarefs/issues/556)), and `flarefs holders`, which lists who has a file open ([#436](https://github.com/andrewheberle/flarefs/issues/436)). So are read-only **Viewers**, on the server ([#771](https://github.com/andrewheberle/flarefs/issues/771), ADR 0053). Still to come are the rest of per-**Volume** roles ([#666](https://github.com/andrewheberle/flarefs/issues/666)), with the read-only one shown in the mounts ([#772](https://github.com/andrewheberle/flarefs/issues/772)) and in the web app ([#773](https://github.com/andrewheberle/flarefs/issues/773)), and showing when a file's holder is disconnected ([#457](https://github.com/andrewheberle/flarefs/issues/457)).
-- **Being considered:**
-  - asynchronous commits ([#129](https://github.com/andrewheberle/flarefs/issues/129), [#138](https://github.com/andrewheberle/flarefs/issues/138));
-  - a shared chunk cache for an office ([#152](https://github.com/andrewheberle/flarefs/issues/152));
-  - performance ideas held until real use shows they matter ([#130](https://github.com/andrewheberle/flarefs/issues/130));
-  - change notifications upstream in go-winfsp ([#90](https://github.com/andrewheberle/flarefs/issues/90)).
-
-## Installing
-
-Releases are on [GitHub Releases](https://github.com/andrewheberle/flarefs/releases), with the client for Linux and Windows on amd64 and arm64. Every 0.x release is a pre-release. The client needs a server to mount: [docs/deploying.md](docs/deploying.md) covers deploying the Worker to your own Cloudflare account, and [docs/operating.md](docs/operating.md) running it.
-
-- **Debian and Ubuntu:** from v0.11.0 on, add the apt repository, for amd64 and arm64, and `apt upgrade` then moves to each new release:
-
-  ```sh
-  sudo install -d -m 755 /etc/apt/keyrings
-  sudo curl -fsSL https://raw.githubusercontent.com/andrewheberle/flarefs/main/client/packaging/linux/flarefs-apt.asc -o /etc/apt/keyrings/flarefs.asc
-  sudo chmod 644 /etc/apt/keyrings/flarefs.asc
-  echo "deb [signed-by=/etc/apt/keyrings/flarefs.asc] https://packages.hebs.net.au/flarefs stable main" |
-    sudo tee /etc/apt/sources.list.d/flarefs.list
-  sudo apt update
-  sudo apt install flarefs
-  ```
-
-  It installs the same `.deb` as a release has, which you can still download and install by hand instead. The repository lists only the newest version.
-- **Linux:** install the `.deb` or `.rpm`, which puts `flarefs` in `/usr/bin`, pulls in `fuse3`, and installs systemd units that keep **Volumes** mounted, for a user or with a service key ([docs/using.md](docs/using.md)), and that take a daily **Backup** ([docs/operating.md](docs/operating.md#scheduling-backups)). None is enabled. Or unpack the `.tar.gz`, which has the units in `contrib/systemd`, and install FUSE 3 yourself.
-- **Windows:** install [WinFsp](https://winfsp.dev) first, such as with `winget install WinFsp.WinFsp`, then the `.msi` (amd64), which refuses to install without WinFsp. It puts `flarefs.exe` in `C:\Program Files\FlareFS`, adds that to the machine's `PATH`, and registers the client with the WinFsp Launcher, so "Map network drive" mounts **Volumes** and "Reconnect at sign-in" mounts them at each sign-in, as [client/contrib/windows](client/contrib/windows/README.md) describes from its step 3. An upgrade while **Volumes** are mounted replaces `flarefs.exe` at the next restart, so disconnect the drives first or restart afterwards. Uninstalling leaves each user's cache, config and stored token. On arm64, or without an installer, unpack the `.zip` instead and register the Launcher with the script in `client/contrib/windows`. `flarefs.exe` and the MSI are Authenticode-signed (ADR 0033). WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos, https://github.com/winfsp/winfsp
-- **Container:** `ghcr.io/andrewheberle/flarefs`, in releases after v0.7.0, for unattended work such as **Backups** ([docs/operating.md](docs/operating.md#scheduling-backups)). It can't mount a **Volume** (ADR 0045).
-
-`flarefs version` prints the version, and [docs/using.md](docs/using.md) covers signing in and mounting. To check a download, verify the signature on `checksums.txt`, then the file against it, or verify the file's build provenance with the GitHub CLI:
-
-```sh
-cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json \
-  --certificate-identity "https://github.com/andrewheberle/flarefs/.github/workflows/release.yml@refs/tags/v<version>" \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com
-sha256sum --ignore-missing -c checksums.txt
-
-gh attestation verify <file> --repo andrewheberle/flarefs \
-  --signer-workflow andrewheberle/flarefs/.github/workflows/release.yml \
-  --source-ref refs/tags/v<version>
-```
-
-The cosign and GitHub CLI commands both name the release workflow and the version's tag, so a file that another workflow or another version's release made fails the check. `checksums.txt` itself is signed but not attested, so check it with cosign.
-
-The container image is signed and attested by its digest:
-
-```sh
-cosign verify ghcr.io/andrewheberle/flarefs:v<version> \
-  --certificate-identity "https://github.com/andrewheberle/flarefs/.github/workflows/release.yml@refs/tags/v<version>" \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com
-gh attestation verify oci://ghcr.io/andrewheberle/flarefs:v<version> --repo andrewheberle/flarefs \
-  --signer-workflow andrewheberle/flarefs/.github/workflows/release.yml \
-  --source-ref refs/tags/v<version>
-```
-
-Both print the digest they checked: cosign as `docker-manifest-digest`, and `gh`, in a terminal, on its first line. To run the image you checked, pin that digest, as [docs/operating.md](docs/operating.md#scheduling-backups) shows.
-
-Each archive has an SBOM beside it, as `<archive>.sbom.json`. To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## Design and decisions
 
