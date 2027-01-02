@@ -151,7 +151,7 @@ go run ./cmd/flarefs-bench -volume VOLUME -flarefs ./flarefs -results results.js
 On Windows, build and name `flarefs.exe`.
 
 - `flarefs` signs in as `flarefs mount` does, so run `flarefs login` first. The account has to be an **Editor** of the **Volume**. `-server` gives the server's address, if it isn't the one `flarefs mount VOLUME` would use.
-- Each mount gets a new cache folder and mountpoint in a folder that `flarefs-bench` makes in the system's temp folder, or a free drive letter on Windows, and a free loopback port for its metrics. The everyday mount's cache, config file section and **Device settings** play no part. Set `TMPDIR` (`TMP` on Windows) to put the caches on another disk, such as when `/tmp` is in memory. It needs a few GiB free.
+- Each mount gets a new cache folder and mountpoint in a folder that `flarefs-bench` makes in the system's temp folder, or a free drive letter on Windows, and a free loopback port for its metrics. The everyday mount's cache, config file section and **Device settings** play no part. Set `TMPDIR` (`TMP` on Windows) to put the caches on another disk, such as when `/tmp` is in memory. It needs about 1 GiB free.
 - It restarts the mounts for the scenarios that need it: with their whole cache folders emptied for a cold cache, and kept for `write-large-file-warm`.
 - At the end, after a failure, and on Ctrl-C, it removes its test folder from the **Volume**, stops its mounts and removes the folders it made. It deletes nothing that it didn't make, and says what it had to leave. Nothing cleans up after a `flarefs-bench` that's killed.
 - The results file holds no server address, account or **Volume** name, unless you put one in `-target`.
