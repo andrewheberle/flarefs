@@ -45,7 +45,7 @@ func TestBucketNeverAnswers(t *testing.T) {
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
-	// It connects, and nothing is ever read, as when TLS is never set up.
+	// It connects, and nothing is ever read.
 	silent := func(context.Context, string, string) (net.Conn, error) {
 		ours, _ := net.Pipe()
 		return ours, nil
@@ -60,15 +60,16 @@ func TestBucketNeverAnswers(t *testing.T) {
 	}{
 		{"takes requests", &s3Network{handler: http.HandlerFunc(hanging)}, nil, 30 * time.Second, 30 * time.Second, late},
 		{"reads nothing", &s3Network{}, silent, 30 * time.Second, 30 * time.Second, late},
+		{"never sets up TLS", &s3Network{secure: true}, silent, 30 * time.Second, 30 * time.Second, late + ", and the try before failed: connecting took too long"},
 		{"drops traffic", &s3Network{}, dropped, 30 * time.Second, 30 * time.Second, late},
-		{"refuses", &s3Network{dialFault: func() error { return syscall.ECONNREFUSED }}, nil, 25 * time.Second, 30 * time.Second, "using the bucket: connection refused"},
+		{"refuses", &s3Network{dialFault: func() error { return syscall.ECONNREFUSED }}, nil, 25 * time.Second, 30 * time.Second, late + ", and the last try failed: connection refused"},
 		{"a page that isn't S3's", &s3Network{handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "<html>") })}, nil, 25 * time.Second, 30 * time.Second, "using the bucket: its answer isn't one that S3 gives"},
 		{"has no host", &s3Network{dialFault: func() error {
 			return &net.OpError{Op: "dial", Err: &net.DNSError{Name: "s3.example.com", IsNotFound: true}}
 		}}, nil, 0, 0, `using the bucket: there's no host named "s3.example.com": check the endpoint`},
 		{"lookups time out", &s3Network{dialFault: func() error {
 			return &net.OpError{Op: "dial", Err: &net.DNSError{Name: "s3.example.com", IsTimeout: true}}
-		}}, nil, 25 * time.Second, 30 * time.Second, "using the bucket: looking up its address took too long"},
+		}}, nil, 25 * time.Second, 30 * time.Second, late + ", and the last try failed: looking up its address took too long"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -225,30 +226,74 @@ func TestBucketGoesSilent(t *testing.T) {
 }
 
 // TestBucketSlowUpload checks an upload that takes longer than a request is
-// tried for, and goes on moving.
+// tried for, and goes on moving. It's also tried again if it then fails.
 func TestBucketSlowUpload(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		fake := newFakeBucket(false)
-		s, _ := (&s3Network{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			var body bytes.Buffer
-			for {
-				n, err := io.CopyN(&body, r.Body, 64<<10)
-				if n == 0 || err != nil && err != io.EOF {
-					break
+	for _, failures := range []int{0, 1, 15} {
+		t.Run(fmt.Sprintf("%d failures", failures), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				log, logged := logOf()
+				fake := newFakeBucket(false)
+				puts := 0
+				s, _ := (&s3Network{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method == http.MethodPut {
+						puts++
+						var body bytes.Buffer
+						for puts == 1 { // Only the first is slow.
+							n, err := io.CopyN(&body, r.Body, 64<<10)
+							if n == 0 || err != nil && err != io.EOF {
+								break
+							}
+							time.Sleep(20 * time.Second)
+						}
+						_, _ = io.Copy(&body, r.Body)
+						if puts <= failures {
+							answering503(w, r)
+							return
+						}
+						r.Body = io.NopCloser(&body)
+					}
+					fake.ServeHTTP(w, r)
+				})}).open(t, 1, log)
+				if _, err := s.list(t.Context(), "."); err != nil {
+					t.Fatal(err)
 				}
-				time.Sleep(20 * time.Second)
+				const size = 45 * 64 << 10
+				start := time.Now()
+				err := s.put(t.Context(), "a", bytes.NewReader(make([]byte, size)), size)
+				if took := time.Since(start); err != nil || took < 12*time.Minute || puts != failures+1 {
+					t.Errorf("after %v and %d tries: %v, want it to finish after over 12 minutes", took, puts, err)
+				}
+				if failures > 0 && !strings.Contains(logged.String(), " for_up_to=") {
+					t.Errorf("the warning has no time:\n%s", logged)
+				}
+			})
+		})
+	}
+}
+
+// TestBucketSaysWhenItStops checks that the warning of a request that only
+// minio-go still tries again has no time. The list started again once, and gets
+// no further after that.
+func TestBucketSaysWhenItStops(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		log, logged := logOf()
+		rounds := 0
+		s, _ := (&s3Network{handler: pages(45, 20*time.Second, func(w http.ResponseWriter, r *http.Request, page, asked int) bool {
+			if page == 1 {
+				rounds = asked
 			}
-			r.Body = io.NopCloser(&body)
-			fake.ServeHTTP(w, r)
-		})}).open(t, 1, slog.New(slog.DiscardHandler))
-		if _, err := s.list(t.Context(), "."); err != nil {
-			t.Fatal(err)
+			if rounds == 1 && page == 44 || rounds == 2 && page == 35 {
+				answering503(w, r)
+				return true
+			}
+			return false
+		})}).open(t, 1, log)
+		if _, err := s.list(t.Context(), "."); err == nil || rounds != 2 {
+			t.Errorf("err = %v after starting %d times, want it to fail after 2", err, rounds)
 		}
-		const size = 45 * 64 << 10
-		start := time.Now()
-		err := s.put(t.Context(), "a", bytes.NewReader(make([]byte, size)), size)
-		if took := time.Since(start); err != nil || took < 12*time.Minute || len(fake.took("put")) != 1 {
-			t.Errorf("after %v: %v, want it to finish after over 12 minutes", took, err)
+		lines := strings.Split(strings.TrimSpace(logged.String()), "\n")
+		if len(lines) != 2 || !strings.Contains(lines[0], "for_up_to=10m0s") || strings.Contains(lines[1], "for_up_to") {
+			t.Errorf("want two warnings, and a time only in the first:\n%s", logged)
 		}
 	})
 }
@@ -339,7 +384,7 @@ func TestBucketLongList(t *testing.T) {
 // all than a request is tried for, and one of which a part never succeeds.
 func TestBucketUploadInPartsLimit(t *testing.T) {
 	for _, fails := range []bool{false, true} {
-		size := int64(192 << 20) // 12 parts, 4 at a time.
+		size := int64(192 << 20) // 12 parts.
 		if fails {
 			size = 40 << 20 // 3 parts, as they're sent many times.
 		}
@@ -360,20 +405,16 @@ func TestBucketUploadInPartsLimit(t *testing.T) {
 					case fails && query.Get("partNumber") == "2":
 						answering503(w, r)
 					default:
-						time.Sleep(50 * time.Second)
-						if !fails {
-							time.Sleep(200 * time.Second)
-						}
+						time.Sleep(55 * time.Second)
 						w.Header().Set("ETag", `"x"`)
 					}
-				})}).open(t, 4, slog.New(slog.DiscardHandler))
-				s.stall = 5 * time.Minute
+				})}).open(t, 1, slog.New(slog.DiscardHandler))
 				start := time.Now()
 				err := s.put(t.Context(), "a", io.NewSectionReader(zeros{}, 0, size), size)
 				took := time.Since(start)
 				if !fails {
 					if err != nil || took < 11*time.Minute {
-						t.Errorf("after %v: %v, want it to finish after over 11 minutes", took, err)
+						t.Errorf("after %v: %v, want it to finish after at least 11 minutes", took, err)
 					}
 					return
 				}

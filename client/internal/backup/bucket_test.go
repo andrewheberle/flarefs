@@ -577,6 +577,10 @@ func logOf() (*slog.Logger, *strings.Builder) {
 	}})), &log
 }
 
+// lastFailed comes before the reason in the error of a bucket that never
+// answered, and after errStore's text.
+const lastFailed = "it didn't answer in time, and the last try failed: "
+
 const bucketWarning = "a request to the bucket failed: trying again"
 
 // TestBucketFailureReasons checks the whole text of the first warning, and of
@@ -602,6 +606,8 @@ func TestBucketFailureReasons(t *testing.T) {
 		left string
 		// final is whether nothing is tried again, so there's no warning.
 		final bool
+		// late is whether the error at the end says that no answer came in time.
+		late bool
 	}{
 		{
 			name:   "an S3 error",
@@ -647,7 +653,7 @@ func TestBucketFailureReasons(t *testing.T) {
 				_, _ = io.WriteString(conn, repeated+"\r\n\r\n")
 				_ = conn.Close()
 			},
-			want: "using the bucket: the connection failed, or its answer made no sense", left: "30s",
+			want: "using the bucket: the connection failed, or its answer made no sense", left: "30s", late: true,
 		},
 		{
 			name: "an answer that's cut short",
@@ -661,7 +667,7 @@ func TestBucketFailureReasons(t *testing.T) {
 		},
 		{
 			name: "a connection that's closed", answer: func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) },
-			want: "using the bucket: the connection was closed early", left: "30s",
+			want: "using the bucket: the connection was closed early", left: "30s", late: true,
 		},
 		{
 			name: "no answer", answer: func(_ http.ResponseWriter, r *http.Request) { hang(r) },
@@ -670,11 +676,11 @@ func TestBucketFailureReasons(t *testing.T) {
 		},
 		{
 			name: "a refused connection", dial: fails(&net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}),
-			want: "using the bucket: connection refused", left: "30s",
+			want: "using the bucket: connection refused", left: "30s", late: true,
 		},
 		{
 			name: "a connection that times out", dial: fails(&net.OpError{Op: "dial", Net: "tcp", Err: os.ErrDeadlineExceeded}),
-			want: "using the bucket: connecting took too long", left: "30s",
+			want: "using the bucket: connecting took too long", left: "30s", late: true,
 		},
 		{
 			name: "no such host", dial: fails(&net.DNSError{Err: repeated, Name: "s3.example.com", IsNotFound: true}),
@@ -682,11 +688,11 @@ func TestBucketFailureReasons(t *testing.T) {
 		},
 		{
 			name: "a lookup that fails", dial: fails(&net.DNSError{Err: repeated, Name: testSecret}),
-			want: "using the bucket: looking up its address failed", left: "30s",
+			want: "using the bucket: looking up its address failed", left: "30s", late: true,
 		},
 		{
 			name: "an error of another kind", dial: fails(errors.New(repeated)),
-			want: "using the bucket: the connection failed, or its answer made no sense", left: "30s",
+			want: "using the bucket: the connection failed, or its answer made no sense", left: "30s", late: true,
 		},
 		{
 			name: "a refusal", answer: answer(403, "<Error><Code>AccessDenied</Code><Message>no</Message></Error>"),
@@ -698,8 +704,12 @@ func TestBucketFailureReasons(t *testing.T) {
 				log, logged := logOf()
 				s, _ := (&s3Network{handler: http.HandlerFunc(tt.answer), dialFault: tt.dial}).open(t, 1, log)
 				_, err := s.list(t.Context(), ".")
-				if err == nil || err.Error() != "listing files: "+tt.want {
-					t.Errorf("err = %v, want it to say %q", err, tt.want)
+				end := tt.want
+				if tt.late {
+					end = strings.Replace(end, ": ", ": "+lastFailed, 1)
+				}
+				if err == nil || err.Error() != "listing files: "+end {
+					t.Errorf("err = %v, want it to say %q", err, end)
 				}
 				first, _, _ := strings.Cut(logged.String(), "\n")
 				want := fmt.Sprintf("level=WARN msg=%q err=%q", bucketWarning, tt.want)
@@ -743,7 +753,7 @@ func TestBucketNetworkReasons(t *testing.T) {
 		t.Run(tt.want, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				s, _ := (&s3Network{dialFault: func() error { return tt.fault }}).open(t, 1, slog.New(slog.DiscardHandler))
-				if _, err := s.size(t.Context(), "a"); err == nil || err.Error() != "looking for a file: using the bucket: "+tt.want {
+				if _, err := s.size(t.Context(), "a"); err == nil || err.Error() != "looking for a file: using the bucket: "+lastFailed+tt.want {
 					t.Errorf("err = %v, want it to say %q", err, tt.want)
 				}
 			})
@@ -768,7 +778,7 @@ func TestBucketTLSReasons(t *testing.T) {
 		s := openS3(t, Bucket{Name: "backups", Endpoint: &url.URL{Scheme: "https", Host: addr.String()}, Region: "us-east-1", AccessKeyID: testKeyID, SecretAccessKey: testSecret})
 		log, logged := logOf()
 		s.log = log
-		if _, err := s.size(t.Context(), "a"); err == nil || err.Error() != "looking for a file: using the bucket: "+want {
+		if _, err := s.size(t.Context(), "a"); err == nil || err.Error() != "looking for a file: using the bucket: "+lastFailed+want {
 			t.Errorf("err = %v, want it to say %q", err, want)
 		}
 		if !strings.Contains(logged.String(), want) {
