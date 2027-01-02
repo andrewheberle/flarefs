@@ -551,6 +551,16 @@ export const MIGRATIONS: readonly Migration[] = [
     sql.exec("ALTER TABLE inodes ADD COLUMN renamed INTEGER NOT NULL DEFAULT 0 CHECK (renamed IN (0, 1))");
     sql.exec("UPDATE inodes SET renamed = 1 WHERE ino IN (SELECT ino FROM tunnels UNION SELECT lineage FROM tunnels)");
   },
+
+  // 31: Every Rollback begun (ADR 0027, rollback.ts). A `rollbacks_begun` row
+  // is an attempt that was about to restore this storage, since the last that
+  // finished on it. It takes the place of `rollback.begun`, which held only
+  // the latest.
+  (sql: SqlStorage): void => {
+    sql.exec("CREATE TABLE rollbacks_begun (attempt TEXT PRIMARY KEY NOT NULL) WITHOUT ROWID");
+    sql.exec("INSERT INTO rollbacks_begun (attempt) SELECT begun FROM rollback WHERE begun IS NOT NULL");
+    sql.exec("ALTER TABLE rollback DROP COLUMN begun");
+  },
 ];
 
 /**
