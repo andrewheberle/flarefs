@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Fragment, type ComponentChildren, type JSX } from "preact";
-import { SignedOut, fetchAccount, renewSession, signIn, type Account } from "./api";
+import { SignedOut, fetchAccount, signIn, type Account } from "./api";
 import { chunkStore } from "./chunkstore";
+import { CONNECTING, browserFor, keepConnected } from "./connection";
 import { DeleteDialog, MoveDialog, NewFolderDialog, RenameDialog, type Through } from "./dialogs";
 import { bringsFiles, droppedFiles } from "./drop";
 import { faultOf, reasonFor, type Fault } from "./fault";
@@ -11,9 +12,8 @@ import { formatSize, formatTime } from "./format";
 import { Kind, type Entry } from "./gen/flarefs/v1/flarefs_pb";
 import { isHidden, loadShowHidden, saveShowHidden } from "./hidden";
 import { itemsIn, type Item } from "./operations";
-import { fileHref, folderHref, routeOf, sessionUrl, type Route } from "./routes";
-import { browserPage, keepRenewed } from "./renew";
-import { WebSocketSession, machineName, type Resumable } from "./session";
+import { fileHref, folderHref, routeOf, type Route } from "./routes";
+import type { VolumeSession } from "./session";
 import { sortEntries, type Sort, type SortKey } from "./sort";
 import { CONNECTED, useBack, useLasting } from "./status";
 import { UploadList } from "./upload-list";
@@ -259,21 +259,6 @@ function Status({
   );
 }
 
-/** How long to wait before each reconnect, in turn, then the last again. */
-const RECONNECT_DELAYS_MS = [1_000, 2_000, 5_000, 10_000, 30_000];
-
-/** Why the page isn't connected: its connection dropped, or why it couldn't connect. */
-type Lost = "dropped" | Fault;
-
-/** A connection to a Volume's Session, as the page shows it. */
-type Connection =
-  /** The Volume isn't one the user may use from the web. */
-  | { readonly status: "unavailable" }
-  /** With why the last attempt failed, or the connection before it dropped, if one did. */
-  | { readonly status: "connecting"; readonly reason: Lost | null }
-  | { readonly status: "connected"; readonly session: WebSocketSession }
-  | { readonly status: "waiting"; readonly reason: Lost };
-
 /**
  * A Volume's folder, over a Session that reconnects when it drops. The folder
  * stays on the page meanwhile, unless someone else signs in.
@@ -292,19 +277,12 @@ function VolumePage({
   /** Set while uploads are under way. */
   readonly uploading: { current: boolean };
 }): JSX.Element {
-  const [connection, setConnection] = useState<Connection>({ status: "connecting", reason: null });
-  // Known from the check before each connection, and not shown until then.
-  const [label, setLabel] = useState<string | null>(null);
-  // Who the folder shown is for, once it has been connected to.
-  const [shownTo, setShownTo] = useState<string | null>(null);
+  const [{ connection, label, shownTo, reloads }, setView] = useState(CONNECTING);
   // Whether the folder has something of the user's that outlasts a dropped
   // connection, which its view sets.
   const holding = useRef(false);
   // How the folder's view stands, which it says itself.
   const [standing, setStanding] = useState<Standing>("loading");
-  // Counts renewals that said the folder may have missed changes, each of
-  // which loads it again.
-  const [reloads, setReloads] = useState(0);
   // Here rather than in the folder, so that uploads go on as the user moves
   // between the Volume's folders.
   const [items, setItems] = useState<readonly UploadItem[]>([]);
@@ -352,173 +330,24 @@ function VolumePage({
       document.removeEventListener("drop", refuse);
     };
   }, []);
-  useEffect(() => {
-    let stopped = false;
-    // The current attempt's WebSocket, closed on leaving the page even while
-    // its Hello is pending.
-    let socket: WebSocket | null = null;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let attempt = 0;
-    let stopRenewing = (): void => undefined;
-    // The connected Session, closed with the page: that ends it, and drops
-    // its listeners, at once, before the socket's close event arrives.
-    let current: WebSocketSession | null = null;
-    // The last Session, if it held Handles or was creating a file when its
-    // connection dropped, for the next to take over: that releases the
-    // Handles, and stops a call still on its way.
-    let dropped: Resumable | null = null;
-    // Who the last attempt was signed in as. Another tab can sign the browser
-    // in as someone else, who didn't choose the files waiting to upload, nor
-    // what's selected or typed.
-    let email: string | null = null;
-    const signedInAs = (account: Account): void => {
-      const now = account.email;
-      if (email !== null && email !== now) {
-        uploads.changeAccount(now);
-        setShownTo((before) => (before === null ? null : now));
-      }
-      email = now;
-      setLabel(account.volumes.find((v) => v.id === volume)?.label ?? null);
-    };
-    // A page that goes with a Handle open would leave its file Locked for the
-    // Session's grace (ADR 0040), as a browser closes its WebSocket with
-    // another code. A page brought back reconnects.
-    const onPageHide = (): void => {
-      if (current?.resumable != null) {
-        current.close();
-      }
-    };
-    addEventListener("pagehide", onPageHide);
-    const stop = (): void => {
-      stopped = true;
-      removeEventListener("pagehide", onPageHide);
-      clearTimeout(timer);
-      stopRenewing();
-      current?.close();
-      socket?.close();
-    };
-    // Why the page isn't connected, once it has tried.
-    let reason: Lost | null = null;
-    const connect = (): void => {
-      setConnection({ status: "connecting", reason });
-      // The WebSocket can't say why it was refused, so check first that the
-      // browser is signed in and the Volume is one the user may use, rather
-      // than retry one that never will. The check also renews the sign-in,
-      // which the WebSocket upgrade doesn't, so it's made before each attempt.
-      fetchAccount().then(
-        (account) => {
-          if (stopped) {
-            return;
-          }
-          signedInAs(account);
-          if (account.volumes.some((v) => v.id === volume)) {
-            open();
-          } else {
-            stop();
-            setConnection({ status: "unavailable" });
-          }
+  useEffect(
+    () =>
+      keepConnected(
+        volume,
+        browserFor(volume),
+        {
+          any: () => holding.current || uploads.items.some(({ state }) => state.status !== "done"),
+          connect: (session) => {
+            uploads.connect(session);
+          },
+          changeAccount: (email) => {
+            uploads.changeAccount(email);
+          },
         },
-        (err: unknown) => {
-          if (stopped) {
-            return;
-          }
-          if (err instanceof SignedOut) {
-            stop();
-            signIn();
-            return;
-          }
-          retry(faultOf(err));
-        },
-      );
-    };
-    const open = (): void => {
-      const ws = new WebSocket(sessionUrl(location, volume));
-      socket = ws;
-      WebSocketSession.open(ws, machineName(navigator.userAgent), (id) => renewSession(volume, id), dropped).then(
-        (s) => {
-          if (stopped) {
-            s.close();
-            return;
-          }
-          attempt = 0;
-          current = s;
-          dropped = null;
-          s.onSignedOut(() => {
-            // Only while this is the page's Session.
-            if (!stopped && socket === ws) {
-              stop();
-              signIn();
-            }
-          });
-          s.onCachesStale(() => {
-            if (!stopped && socket === ws) {
-              setReloads((n) => n + 1);
-            }
-          });
-          stopRenewing = keepRenewed(s, browserPage());
-          s.onClose(() => {
-            current = null;
-            dropped = s.resumable;
-            uploads.connect(null);
-            if (!stopped) {
-              retry("dropped");
-            }
-          });
-          const show = (): void => {
-            if (stopped || current !== s) {
-              return;
-            }
-            reason = null;
-            setShownTo(email);
-            setConnection({ status: "connected", session: s });
-            uploads.connect(s);
-          };
-          if (!holding.current && uploads.items.every(({ state }) => state.status === "done")) {
-            show();
-          } else {
-            // The browser can have signed in as someone else since the check
-            // before this Session, which may then be either's. So it's asked
-            // again before the Session takes what's left from before it:
-            // uploads, the selection and an open dialog. If it has, the page
-            // reconnects, for a Session that's theirs.
-            fetchAccount().then(
-              (account) => {
-                if (stopped || current !== s) {
-                  return;
-                }
-                const same = account.email === email;
-                signedInAs(account);
-                if (same) {
-                  show();
-                } else {
-                  s.close();
-                }
-              },
-              () => {
-                // Reconnects, which checks the sign-in again.
-                if (!stopped && current === s) {
-                  s.close();
-                }
-              },
-            );
-          }
-        },
-        (err: unknown) => {
-          if (!stopped) {
-            retry(faultOf(err));
-          }
-        },
-      );
-    };
-    const retry = (why: Lost): void => {
-      reason = why;
-      setConnection({ status: "waiting", reason: why });
-      timer = setTimeout(connect, RECONNECT_DELAYS_MS[Math.min(attempt, RECONNECT_DELAYS_MS.length - 1)]);
-      attempt++;
-    };
-    connect();
-    return stop;
-  }, [volume, uploads]);
+        setView,
+      ),
+    [volume, uploads],
+  );
 
   useEffect(() => {
     document.title = [path.at(-1), label, "FlareFS"].filter((part) => part != null).join(" · ");
@@ -623,7 +452,7 @@ type Standing = "loading" | "settled" | "down" | "down-listed";
 /** What a folder's view shows, and the Session it was read on. */
 interface Listing {
   readonly state: FolderState;
-  readonly readOn: WebSocketSession | null;
+  readonly readOn: VolumeSession | null;
   /** Whether it's being read because the user chose to try again. */
   readonly retrying?: boolean;
 }
@@ -650,7 +479,7 @@ function FolderView({
   upload,
 }: {
   /** `null` while the connection is down. */
-  readonly session: WebSocketSession | null;
+  readonly session: VolumeSession | null;
   /** Changes when the folder may have missed changes, and is to be read again. */
   readonly reloads: number;
   /** Set while something is selected or a dialog is open. */

@@ -27,7 +27,7 @@ To click around by hand, run the same stand-in identity provider, `node e2e/prov
 | Script | What it does |
 |---|---|
 | `npm run lint` | `tsc` and ESLint |
-| `npm test` | vitest: the app's protocol handling, listings, live updates, changes and uploads against a fake **Session** and chunk store, the chunker, sorting, hidden files and routes |
+| `npm test` | vitest: the app's protocol handling, staying connected, listings, live updates, changes and uploads against a fake **Session** and chunk store, the chunker, sorting, hidden files and routes |
 | `npm run build` | builds the app into `dist/` |
 | `npm run e2e` | builds, then runs Playwright against `wrangler dev` with a stand-in identity provider, and a second `wrangler dev` on port 8789 whose access tokens last a minute, for the test of renewing a **Session**'s sign-in |
 
