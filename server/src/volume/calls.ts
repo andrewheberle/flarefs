@@ -541,7 +541,7 @@ export function toRoleMessage(role: Role | null): RoleMessage {
 const NO_SESSION_DETAIL = "the Session's first call must be Hello";
 
 /** The detail of a call refused with CODE_SIGN_IN_EXPIRED. */
-export const SIGN_IN_EXPIRED_DETAIL = "the sign-in's token has expired: renew it, then send the call again";
+const SIGN_IN_EXPIRED_DETAIL = "the sign-in's token has expired: renew it, then send the call again";
 
 /**
  * Why a `call` that needs the role `need` is refused whatever it asks for,
