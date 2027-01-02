@@ -85,9 +85,9 @@ type plannedRestore struct {
 	// ref is the Generation restored, unset for a folder.
 	ref       generationRef
 	deletedNs int64
-	// unfinished is whether an empty file is at to, which a run that was cut
-	// off left.
-	unfinished bool
+	// beside is whether to is beside path, where a run that was cut off may
+	// have left an empty file.
+	beside bool
 	// leftOut is why the rules leave it out, or empty.
 	leftOut string
 	// skipped is why it can't be restored, though it should be, or nil.
@@ -98,6 +98,7 @@ type plannedRestore struct {
 var (
 	errPathTaken  = errors.New("something has its name now")
 	errEmptyTaken = errors.New("an empty file has its name now, which may have been left by a run that was cut off: with --beside, this is restored beside it")
+	errMaybeMade  = errors.New("something has its name now: an empty file if this made it as the connection dropped, which it can't tell, so it left it alone. With --beside, this is restored beside it")
 	errAboveTaken = errors.New("a file now has the name of a folder it was in")
 )
 
@@ -221,7 +222,7 @@ func (p *deletedPlanner) add(ctx context.Context, f *flarefsv1.DeletedFile) (pla
 		for i := 1; i < len(path); i++ {
 			p.above[pathKey(path[:i])] = true
 		}
-		if !r.folder && pathKey(r.to) == key {
+		if !r.folder && !r.beside {
 			p.files[key] = r.id
 		}
 	}
@@ -282,13 +283,16 @@ func (p *deletedPlanner) goBeside(r *plannedRestore, folder *liveFolder, taken e
 	// Only a restore gives a file such a name, and one that has never been
 	// saved wasn't finished.
 	if now := folder.entries[names.Key(name)]; now != nil {
-		r.unfinished = now.GetKind() == flarefsv1.Kind_KIND_FILE && now.GetGeneration() == 0
-		if !r.unfinished {
+		if now.GetKind() != flarefsv1.Kind_KIND_FILE {
+			r.skipped = fmt.Errorf("%w, and a folder has the name of the file beside it, %s", taken, shownPath(to))
+			return
+		}
+		if now.GetGeneration() > 0 {
 			r.leftOut = "it's been restored beside its path already, as " + shownPath(to)
 			return
 		}
 	}
-	r.to = to
+	r.to, r.beside = to, true
 }
 
 // restoredLater reports whether the file now is one deleted in the window, after
@@ -476,7 +480,7 @@ func (r *restorer) each(ctx context.Context, plan []plannedRestore, report *rest
 // whether the next can be.
 func oneOnly(err error) bool {
 	var refusal *session.RefusalError
-	return errors.As(err, &refusal) || errors.Is(err, errPathTaken) || errors.Is(err, errAboveTaken) || errors.Is(err, session.ErrConnectionLost) || errors.Is(err, session.ErrNoReply)
+	return errors.As(err, &refusal) || errors.Is(err, errPathTaken) || errors.Is(err, errMaybeMade) || errors.Is(err, errAboveTaken) || errors.Is(err, session.ErrConnectionLost) || errors.Is(err, session.ErrNoReply)
 }
 
 func (r *restorer) restore(ctx context.Context, p plannedRestore) error {
@@ -490,7 +494,7 @@ func (r *restorer) restore(ctx context.Context, p plannedRestore) error {
 	}
 	r.moving(parent)
 	disposition := flarefsv1.Disposition_DISPOSITION_CREATE
-	if p.unfinished {
+	if p.beside {
 		disposition = flarefsv1.Disposition_DISPOSITION_OPEN_IF
 	}
 	err = restoreInto(ctx, r.c, p.to, disposition, p.id, p.ref)

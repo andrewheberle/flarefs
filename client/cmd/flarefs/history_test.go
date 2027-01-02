@@ -145,6 +145,9 @@ func (s *historyServer) Call(_ context.Context, msg *flarefsv1.ClientMessage) (*
 		delete(s.names, c.Unlink.GetName())
 		return &flarefsv1.Reply{Result: &flarefsv1.Reply_Unlink{Unlink: &flarefsv1.UnlinkResult{}}}, nil
 	case *flarefsv1.ClientMessage_SetDelete:
+		if !c.SetDelete.GetDeletePending() {
+			return &flarefsv1.Reply{Result: &flarefsv1.Reply_SetDelete{SetDelete: &flarefsv1.Entry{Id: c.SetDelete.GetId()}}}, nil
+		}
 		for name, id := range s.names {
 			if id == c.SetDelete.GetId() {
 				delete(s.names, name)
@@ -305,7 +308,7 @@ func TestHistoryAfterAFailedRestore(t *testing.T) {
 			name:      "beside, connection lost: keeps the file, as the restore may have landed",
 			server:    historyServer{loseRestore: true},
 			beside:    true,
-			wantCalls: []string{"lookup", "open", "restore", "lookup", "release"},
+			wantCalls: []string{"lookup", "open", "restore", "set_delete", "restore", "release"},
 			wantErr:   func(err error) bool { return errors.Is(err, session.ErrConnectionLost) },
 			wantNames: map[string]uint64{"report (restored 12-3).docx": 40},
 		},
@@ -321,8 +324,8 @@ func TestHistoryAfterAFailedRestore(t *testing.T) {
 			if got := s.kinds(); !slices.Equal(got, tt.wantCalls) {
 				t.Errorf("calls %v, want %v", got, tt.wantCalls)
 			}
-			if d := s.find("set_delete").GetSetDelete(); d != nil && (d.GetId() != 40 || d.GetHandle() != 77 || !d.GetDeletePending()) {
-				t.Errorf("set_delete %v, want file 40 marked through Handle 77", d)
+			if d := s.find("set_delete").GetSetDelete(); d != nil && (d.GetId() != 40 || d.GetHandle() != 77 || d.GetDeletePending() == tt.server.loseRestore) {
+				t.Errorf("set_delete %v, want file 40 through Handle 77, and marked unless the restore was lost", d)
 			}
 			if tt.wantNames != nil && !maps.Equal(s.names, tt.wantNames) {
 				t.Errorf("left %v, want %v", s.names, tt.wantNames)

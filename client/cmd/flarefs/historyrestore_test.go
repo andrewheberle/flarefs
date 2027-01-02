@@ -33,6 +33,8 @@ type treeServer struct {
 	// clock is the time, in seconds, which each change moves on.
 	clock int64
 	calls []string
+	// lostHandles is whether a reconnect didn't resume the Session.
+	lostHandles bool
 	// before, if set, is called ahead of each call, and its error is the answer.
 	before func(kind string, msg *flarefsv1.ClientMessage) error
 	// after, if set, is called once a call is done, and its error is the answer.
@@ -199,6 +201,12 @@ func (s *treeServer) answer(msg *flarefsv1.ClientMessage) (*flarefsv1.Reply, err
 		}
 		return &flarefsv1.Reply{Result: &flarefsv1.Reply_Restore{Restore: n.entry}}, nil
 	case *flarefsv1.ClientMessage_SetDelete:
+		if s.lostHandles {
+			return nil, refusedAs(flarefsv1.Code_CODE_NO_HANDLE)
+		}
+		if !c.SetDelete.GetDeletePending() {
+			return &flarefsv1.Reply{Result: &flarefsv1.Reply_SetDelete{SetDelete: s.byID(c.SetDelete.GetId()).entry}}, nil
+		}
 		delete(s.tree, pathKey(s.byID(c.SetDelete.GetId()).path))
 		return &flarefsv1.Reply{Result: &flarefsv1.Reply_SetDelete{SetDelete: &flarefsv1.Entry{}}}, nil
 	case *flarefsv1.ClientMessage_Release:
@@ -354,6 +362,18 @@ func TestHistoryRestoresAllDeleted(t *testing.T) {
 			},
 		},
 		{
+			name:    "beside a taken path, when a folder has that name too",
+			deleted: []*flarefsv1.DeletedFile{gone(12, 20, "a.txt")},
+			there:   map[string]flarefsv1.Kind{"a.txt": file, "a (restored 12-3).txt": folder},
+			change:  beside,
+			want:    map[string]int64{},
+			skipped: true,
+			says: []string{
+				"Skipped deleted file 12, a.txt: something has its name now, and a folder has the name of the file beside it, a (restored 12-3).txt",
+				"Restored: files 0, folders 0, skipped 1, left out 0",
+			},
+		},
+		{
 			name:    "beside a name that was a file, then a folder",
 			deleted: []*flarefsv1.DeletedFile{goneFolder(20, 20, "x"), gone(13, 15, "x/y/a.txt"), gone(12, 10, "x/y")},
 			change:  beside,
@@ -485,7 +505,8 @@ func TestHistoryRestoreAllAgain(t *testing.T) {
 
 // TestHistoryRestoreAllLosesAConnection drops the connection at each call in
 // turn that changes something, before or after the server does it. The run
-// carries on, and leaves what it would have.
+// carries on, and leaves what it would have. Only a file it made empty at a
+// deleted one's path is skipped, as it can't tell that it made it.
 func TestHistoryRestoreAllLosesAConnection(t *testing.T) {
 	whole := againServer()
 	if _, err := restoreAll(t.Context(), whole, beside); err != nil {
@@ -510,7 +531,11 @@ func TestHistoryRestoreAllLosesAConnection(t *testing.T) {
 					s.before = func(string, *flarefsv1.ClientMessage) error { return drop() }
 				}
 				out, err := restoreAll(t.Context(), s, beside)
-				if err != nil || !strings.HasSuffix(out, "files 4, folders 1, skipped 0, left out 1\n") {
+				if errors.Is(err, backup.ErrSkipped) && kind == "open" && landed {
+					if !strings.Contains(out, "which it can't tell, so it left it alone") || !strings.HasSuffix(out, "files 3, folders 1, skipped 1, left out 1\n") {
+						t.Errorf("printed\n%s", out)
+					}
+				} else if err != nil || !strings.HasSuffix(out, "files 4, folders 1, skipped 0, left out 1\n") {
 					t.Errorf("err = %v and printed\n%s", err, out)
 				}
 				if got, want := slices.Sorted(maps.Keys(s.written())), slices.Sorted(maps.Keys(whole.written())); !slices.Equal(got, want) {
@@ -521,6 +546,24 @@ func TestHistoryRestoreAllLosesAConnection(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestHistoryRestoreAllCantTell checks that a file isn't reported as restored if
+// the connection dropped as it was, and its Handle went with the Session, as
+// another Session could have saved it since.
+func TestHistoryRestoreAllCantTell(t *testing.T) {
+	s := newTreeServer(gone(12, 10, "a.txt"))
+	s.after = func(kind string) error {
+		if kind != "restore" {
+			return nil
+		}
+		s.lostHandles = true
+		return session.ErrConnectionLost
+	}
+	out, err := restoreAll(t.Context(), s, nil)
+	if !errors.Is(err, backup.ErrSkipped) || !strings.Contains(out, "Skipped deleted file 12, a.txt: ") {
+		t.Errorf("err = %v and printed\n%s", err, out)
 	}
 }
 

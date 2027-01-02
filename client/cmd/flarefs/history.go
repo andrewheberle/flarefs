@@ -524,10 +524,11 @@ func listHistory(ctx context.Context, c caller, path []string, asJSON bool, out 
 // is never left empty. If the server refuses the restore, the file is
 // marked Delete pending through the same Handle, by its ID, and goes as the
 // Handle is released. If the connection drops before the server answers, it
-// goes on with the empty file the open may have made, and looks whether the
-// restore landed before it restores again. DISPOSITION_OPEN_IF is for a file
-// that may have been left empty like that by an earlier command: it's refused
-// with errPathTaken if the file has ever been saved.
+// tries again, once it knows that a restore didn't land.
+//
+// DISPOSITION_OPEN_IF is for a name that only a restore gives a file. It goes on
+// with an empty file that one left there, and is refused with errPathTaken if
+// the file has ever been saved.
 func restoreInto(ctx context.Context, c caller, target []string, disposition flarefsv1.Disposition, history uint64, ref generationRef) (err error) {
 	creating := disposition != flarefsv1.Disposition_DISPOSITION_OPEN
 	share := &flarefsv1.Access{Read: true, Write: true, Delete: true}
@@ -543,8 +544,10 @@ func restoreInto(ctx context.Context, c caller, target []string, disposition fla
 	}
 	reply, err := c.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Open{Open: open}})
 	if creating && errors.Is(err, session.ErrConnectionLost) {
-		open.Disposition = flarefsv1.Disposition_DISPOSITION_OPEN_IF
 		reply, err = c.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Open{Open: open}})
+		if isCode(err, flarefsv1.Code_CODE_EXISTS) {
+			return fmt.Errorf("opening %s: %w", shownPath(target), errMaybeMade)
+		}
 	}
 	if err != nil {
 		return fmt.Errorf("opening %s: %w", shownPath(target), err)
@@ -557,7 +560,7 @@ func restoreInto(ctx context.Context, c caller, target []string, disposition fla
 			err = fmt.Errorf("closing %s: %w", shownPath(target), rerr)
 		}
 	}()
-	created := creating && (opened.GetCreated() || opened.GetEntry().GetGeneration() == 0)
+	created := creating && (opened.GetCreated() || disposition == flarefsv1.Disposition_DISPOSITION_OPEN_IF && opened.GetEntry().GetGeneration() == 0)
 	if creating && !created {
 		return fmt.Errorf("opening %s: %w", shownPath(target), errPathTaken)
 	}
@@ -573,9 +576,14 @@ func restoreInto(ctx context.Context, c caller, target []string, disposition fla
 	}}}
 	_, err = c.Call(ctx, restore)
 	if created && errors.Is(err, session.ErrConnectionLost) {
-		now, lookErr := c.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Lookup{Lookup: &flarefsv1.Lookup{Path: target}}})
-		if at := now.GetLookup().GetEntry(); lookErr == nil && at.GetId() == opened.GetEntry().GetId() {
-			if at.GetGeneration() != opened.GetEntry().GetGeneration() {
+		// This changes nothing, and is answered only if the Handle is still held.
+		// Nothing else could have saved the file then. If it isn't, such as after
+		// a reconnect that didn't resume the Session, anyone could have.
+		now, heldErr := c.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_SetDelete{SetDelete: &flarefsv1.SetDelete{
+			Id: opened.GetEntry().GetId(), Handle: opened.GetHandle(), DeletePending: false,
+		}}})
+		if heldErr == nil {
+			if now.GetSetDelete().GetGeneration() != opened.GetEntry().GetGeneration() {
 				return nil
 			}
 			_, err = c.Call(ctx, restore)
