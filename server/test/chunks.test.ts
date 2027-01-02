@@ -714,7 +714,7 @@ describe("uploads to a bucket with a lock (ADR 0030)", () => {
     const bytes = randomBytes(300);
     const hash = await sha256(bytes);
     const key = await sealedKeyOf(hash);
-    await env.CHUNKS.put(key, await (await cipherOf()).seal(hash, bytes.buffer));
+    await env.CHUNKS.put(key, await sealOf(await cipherOf(), { hash, bytes }));
     const before = await env.CHUNKS.head(key);
     expect(await chunkRow(hash)).toBeUndefined();
 

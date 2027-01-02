@@ -15,6 +15,8 @@ export function lockedError(): Error {
  * @returns the spy on the bucket's `put`.
  */
 export function lockBucket(): MockInstance<R2Bucket["put"]> {
+  // R2Bucket's put is overloaded, which neither this nor the spy's type can
+  // follow, hence both casts.
   const put = env.CHUNKS.put.bind(env.CHUNKS) as (...args: unknown[]) => Promise<R2Object | null>;
   const locked = async (...args: unknown[]): Promise<R2Object | null> => {
     if ((await env.CHUNKS.head(String(args[0]))) !== null) {
@@ -22,6 +24,5 @@ export function lockBucket(): MockInstance<R2Bucket["put"]> {
     }
     return put(...args);
   };
-  // R2Bucket's put is overloaded, which a spy's type can't follow.
   return vi.spyOn(env.CHUNKS, "put").mockImplementation(locked as never);
 }

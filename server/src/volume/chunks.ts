@@ -509,7 +509,7 @@ export async function putSealed(
   const sha256 = await crypto.subtle.digest("SHA-256", sealed);
   const created = overwrite
     ? await bucket.put(key, sealed, { sha256 })
-    : await createUnlessLocked(bucket, key, sealed, sha256);
+    : await createIfAbsent(bucket, key, sealed, sha256);
   // A put that finds the chunk there returns null.
   const stored = created ?? (await bucket.head(key));
   if (stored === null) {
@@ -533,7 +533,7 @@ export async function putSealed(
  *
  * @throws Error if R2 fails in any other way.
  */
-async function createUnlessLocked(
+async function createIfAbsent(
   bucket: R2Bucket,
   key: string,
   sealed: ArrayBuffer | Uint8Array<ArrayBuffer>,
