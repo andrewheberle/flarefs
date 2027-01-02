@@ -366,7 +366,8 @@ var recoverRetry = 2 * time.Second
 func (v *Volume) recoverRolledBack(d *work.Dir) {
 	v.recovering.Lock()
 	defer v.recovering.Unlock()
-	for v.recoverOnce(d) {
+	kept := map[string]bool{}
+	for v.recoverOnce(d, kept) {
 		select {
 		case <-v.ctx.Done():
 			return
@@ -377,16 +378,25 @@ func (v *Volume) recoverRolledBack(d *work.Dir) {
 }
 
 // recoverOnce tries to save each leftover in d, and reports whether to try
-// those that are left again.
-func (v *Volume) recoverOnce(d *work.Dir) (again bool) {
+// those that are left again. It adds those that only a later start can save to
+// kept, by name, and leaves out those there: trying them again would only ask
+// the Volume again for the chunks they lack.
+func (v *Volume) recoverOnce(d *work.Dir, kept map[string]bool) (again bool) {
 	left, _, err := d.Leftovers(v.ctx)
 	if err != nil {
 		v.log.Error("can't look for changes made before the Volume was rolled back; will look again at the next start", logattr.Local("err", err))
 		return false
 	}
 	for _, st := range left {
+		if kept[st.Name()] {
+			continue
+		}
 		f := v.cur.Load().fs
-		err := f.recoverOne(v.ctx, d, st, "the Volume was rolled back before these changes were saved: kept them as a Recovered copy beside the file")
+		keeps, err := f.waitsForChunks(v.ctx, d, st)
+		if err == nil && !keeps {
+			keeps, err = f.recoverOne(v.ctx, d, st, "the Volume was rolled back before these changes were saved: kept them as a Recovered copy beside the file")
+		}
+		kept[st.Name()] = keeps
 		switch {
 		case err == nil:
 		case v.ctx.Err() != nil:

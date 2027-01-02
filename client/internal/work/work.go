@@ -64,8 +64,30 @@ type State struct {
 	// to be saved, and hasn't changed since, so that the next start keeps it
 	// without reading it or trying to save it again.
 	TooMany *TooMany `json:"too_many,omitempty"`
+	// Incomplete is set on a leftover once a Recovered copy of it was saved
+	// without the chunks that were missing from the Volume, for a later start
+	// to save a complete one if they're back. A client from before it
+	// recovers the leftover again, as if nothing had been saved.
+	Incomplete *Incomplete `json:"incomplete,omitempty"`
 	// name is what Name returns, or "" for the ID.
 	name string
+}
+
+// Incomplete says that a leftover was saved as a Recovered copy with zeros
+// where chunks were missing.
+type Incomplete struct {
+	// Saved is when that copy was first saved.
+	Saved time.Time `json:"saved"`
+	// Missing are the first of the bytes that were missing when the leftover
+	// was last read whole: enough to tell, without reading it all, that some
+	// still are.
+	Missing []Range `json:"missing"`
+}
+
+// Range is the bytes of a file from Start up to End.
+type Range struct {
+	Start int64 `json:"start"`
+	End   int64 `json:"end"`
 }
 
 // Name names the copy's files in its Dir: the file's ID, with a number
@@ -85,6 +107,16 @@ func splitName(name string) (id uint64, ok bool) {
 	}
 	id, err := strconv.ParseUint(text, 10, 64)
 	return id, err == nil
+}
+
+// leftoverID returns the file's ID in the name of a leftover: one
+// State.Name returned, or that setAside gave it.
+func leftoverID(name string) (id uint64, ok bool) {
+	rest, aside := strings.CutPrefix(name, keptPrefix)
+	if aside && !strings.Contains(rest, "-") {
+		return 0, false
+	}
+	return splitName(rest)
 }
 
 // Beside is a copy of a Working copy's changes saved beside its file.
@@ -258,7 +290,8 @@ const (
 )
 
 // Leftovers lists the Working copies on disk that no Copy has open: those a
-// crash left behind. Call it before opening any, and once SetKey has given
+// crash left behind, and those set aside since (setAside), which are tried
+// again like any other. Call it before opening any, and once SetKey has given
 // the key: it fails with ErrNoKey before. It also counts the leftovers it
 // can't read, which it keeps as they are: those whose State can't be read,
 // isn't sealed, as v0.1.0 left it, doesn't open under the key, which may
@@ -282,7 +315,7 @@ func (d *Dir) Leftovers(ctx context.Context) (states []State, unreadable int, er
 		if !ok {
 			continue
 		}
-		id, ok := splitName(name)
+		id, ok := leftoverID(name)
 		if !ok || d.inUse(id, name) {
 			continue
 		}
@@ -354,21 +387,39 @@ type Leftover struct {
 	s   *sealedFile
 
 	mu sync.Mutex
-	// lost holds the blocks that didn't open, and torn is set if the last
-	// was torn short.
+	// lost holds the blocks that didn't open, or whose chunks are lost, and
+	// torn is set if the last was torn short.
 	lost map[int64]bool
 	torn bool
+	// missing are the blocks whose chunks are lost.
+	missing spans
 }
 
 // ReadAt reads as io.ReaderAt does. A sparse leftover's blocks never
 // written read from its base, and those whose chunks are lost read as
 // zeros, and count as lost too.
 func (l *Leftover) ReadAt(p []byte, off int64) (int, error) {
-	return l.s.readAt(l.ctx, p, off, func(i int64) {
+	return l.s.readAt(l.ctx, p, off, func(i int64, chunk bool) {
 		l.mu.Lock()
+		defer l.mu.Unlock()
 		l.lost[i] = true
-		l.mu.Unlock()
+		if chunk {
+			l.missing = l.missing.add(i, i+1)
+		}
 	})
+}
+
+// Missing returns the bytes read so far, in whole blocks, whose chunks are
+// gone from the Volume, in order. Unlike a block the crash tore, they can
+// come back.
+func (l *Leftover) Missing() []Range {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var missing []Range
+	for _, r := range l.missing {
+		missing = append(missing, Range{Start: r.start * blockSize, End: min(r.end*blockSize, l.s.Size())})
+	}
+	return missing
 }
 
 // Lost is how many blocks of 4 KiB were lost, of those read so far.
@@ -392,6 +443,38 @@ func (l *Leftover) Close() error { return l.s.Close() }
 // Leftovers listed it with. A sparse one reads its blocks never written from
 // its saved base, through ctx.
 func (d *Dir) OpenLeftover(ctx context.Context, st State) (*Leftover, error) {
+	return d.openLeftover(ctx, st, ForRecovery)
+}
+
+// StillMissing reports whether any of the bytes that st, a leftover that was
+// saved incomplete, says were missing still is. It reads only those, and
+// stops at the first that is.
+func (d *Dir) StillMissing(ctx context.Context, st State) (bool, error) {
+	if st.Incomplete == nil {
+		return false, nil
+	}
+	// Fetching nothing ahead, which every start would pay for.
+	l, err := d.openLeftover(ctx, st, ForCommit)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = l.Close() }()
+	buf := make([]byte, 16*blockSize)
+	for _, r := range st.Incomplete.Missing {
+		for off := r.Start; off < r.End; off += int64(len(buf)) {
+			if _, err := l.ReadAt(buf[:min(int64(len(buf)), r.End-off)], off); err != nil && !errors.Is(err, io.EOF) {
+				return false, fmt.Errorf("looking for what Working copy %d lacked: %w", st.ID, err)
+			}
+			if len(l.Missing()) > 0 {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+// openLeftover is OpenLeftover, reading the base as use says.
+func (d *Dir) openLeftover(ctx context.Context, st State, use SourceUse) (*Leftover, error) {
 	k, err := d.key()
 	if err != nil {
 		return nil, err
@@ -414,7 +497,7 @@ func (d *Dir) OpenLeftover(ctx context.Context, st State) (*Leftover, error) {
 		return nil, fmt.Errorf("opening Working copy %d: %w", st.ID, err)
 	}
 	if b != nil {
-		s.src, s.horizon = sources(b.pieces, b.size, ForRecovery), min(b.horizon, s.size)
+		s.src, s.horizon = sources(b.pieces, b.size, use), min(b.horizon, s.size)
 	}
 	return &Leftover{ctx: ctx, s: s, lost: map[int64]bool{}, torn: torn}, nil
 }
@@ -641,15 +724,23 @@ var now = time.Now
 
 // setAside renames a leftover's files out of the way of a new Working copy
 // of the same file, to keptPrefix, the ID and the time: one that can't be
-// read, or whose recovery failed. They're kept for someone to look at, as
-// the README says; nothing reads them again.
+// read, whose recovery failed, or that waits for a chunk. The next start
+// tries it again there (Leftovers). Its State goes last, as a leftover is
+// found by it, and one read without its base would have zeros for what
+// wasn't written. If a file can't be renamed, those that were go back.
 func (d *Dir) setAside(id uint64) error {
-	kept := filepath.Join(d.root, fmt.Sprintf("%s%d-%d", keptPrefix, id, now().UnixNano()))
+	kept := fmt.Sprintf("%s%d-%d", keptPrefix, id, now().UnixNano())
 	name := idName(id)
-	for _, p := range [][2]string{{d.contentPath(name), kept}, {d.statePath(name), kept + ".json"}, {d.basePath(name), kept + baseSuffix}} {
-		if err := os.Rename(p[0], p[1]); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("setting aside the leftover of Working copy %d: %w", id, err)
+	moves := [][2]string{{d.contentPath(name), d.contentPath(kept)}, {d.basePath(name), d.basePath(kept)}, {d.statePath(name), d.statePath(kept)}}
+	for i, p := range moves {
+		err := os.Rename(p[0], p[1])
+		if err == nil || errors.Is(err, os.ErrNotExist) {
+			continue
 		}
+		for _, back := range moves[:i] {
+			_ = os.Rename(back[1], back[0]) // it may not have had one
+		}
+		return fmt.Errorf("setting aside the leftover of Working copy %d: %w", id, err)
 	}
 	return nil
 }
@@ -895,36 +986,48 @@ func (d *Dir) Release(c *Copy) {
 // chunk. If ctx ends first, Abandon returns its error, and it's saved once
 // that's done.
 func (d *Dir) Abandon(ctx context.Context, id uint64) error {
-	return d.abandon(ctx, id, true)
+	_, err := d.abandon(ctx, id, true)
+	return err
 }
 
 // AbandonOlder is Abandon for the Copies left to opens of older versions,
-// for a file that may yet be opened again.
-func (d *Dir) AbandonOlder(ctx context.Context, id uint64) error {
+// for a file that may yet be opened again. It reports whether that drops
+// unsaved changes, as MarkGone does for every version.
+func (d *Dir) AbandonOlder(ctx context.Context, id uint64) (dropped bool, err error) {
 	return d.abandon(ctx, id, false)
 }
 
 // MarkGone starts Abandon for a caller that can't wait: what holds the file's
 // Copies finds them abandoned from now on. Abandon is still to be called, to
 // delete those nothing holds, and to save the rest as abandoned for a crash.
-func (d *Dir) MarkGone(id uint64) {
+// It reports whether that drops unsaved changes.
+func (d *Dir) MarkGone(id uint64) (dropped bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	for _, c := range d.older[id] {
-		c.markGone()
+		dropped = c.markGone() || dropped
 	}
 	if c := d.copies[id]; c != nil {
-		c.markGone()
+		dropped = c.markGone() || dropped
 	}
+	return dropped
 }
 
-// markGone sets gone before abandoned, as Gone promises.
-func (c *Copy) markGone() {
+// markGone sets gone before abandoned, as Gone promises. It returns what
+// markAbandoned does.
+func (c *Copy) markGone() (dropped bool) {
 	c.gone.Store(true)
-	c.abandoned.Store(true)
+	return c.markAbandoned()
 }
 
-func (d *Dir) abandon(ctx context.Context, id uint64, current bool) error {
+// markAbandoned sets abandoned, and reports whether that drops changes not
+// yet committed: false if they were dropped before.
+func (c *Copy) markAbandoned() (dropped bool) {
+	v, ok := c.View()
+	return !c.abandoned.Swap(true) && ok && v.Dirty
+}
+
+func (d *Dir) abandon(ctx context.Context, id uint64, current bool) (dropped bool, err error) {
 	d.mu.Lock()
 	copies := slices.Clone(d.older[id])
 	if c := d.copies[id]; c != nil && current {
@@ -937,9 +1040,9 @@ func (d *Dir) abandon(ctx context.Context, id uint64, current bool) error {
 	saved := make(chan error, len(copies))
 	for _, c := range copies {
 		if current {
-			c.markGone()
+			dropped = c.markGone() || dropped
 		} else {
-			c.abandoned.Store(true)
+			dropped = c.markAbandoned() || dropped
 		}
 		go func() {
 			err := c.saveAbandoned()
@@ -953,10 +1056,10 @@ func (d *Dir) abandon(ctx context.Context, id uint64, current bool) error {
 		case err := <-saved:
 			errs = append(errs, err)
 		case <-ctx.Done():
-			return fmt.Errorf("waiting to abandon Working copy %d: %w", id, ctx.Err())
+			return dropped, fmt.Errorf("waiting to abandon Working copy %d: %w", id, ctx.Err())
 		}
 	}
-	return errors.Join(errs...)
+	return dropped, errors.Join(errs...)
 }
 
 // saveAbandoned saves the State of a Copy just abandoned, if it has content.
@@ -2203,15 +2306,18 @@ func (c *Copy) copyPart(f *os.File, s *snapshot, regions spans) error {
 
 // Discard drops the content, as after an overwrite: the next write fills
 // the Copy again from the current Generation. Once the Dir is closed, what
-// it has on disk is a leftover, and is kept.
-func (c *Copy) Discard() {
+// it has on disk is a leftover, and is kept. It reports whether that drops
+// unsaved changes.
+func (c *Copy) Discard() (dropped bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.dir.closed.Load() {
-		return
+		return false
 	}
 	defer c.publishLocked()
+	dropped = c.content != nil && c.state.Dirty && !c.Abandoned()
 	c.discardLocked()
+	return dropped
 }
 
 // savedElsewhereLocked is for a Copy whose changes were all just saved

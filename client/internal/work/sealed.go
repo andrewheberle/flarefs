@@ -384,10 +384,11 @@ var zeros = make([]byte, 1<<20)
 // readBlocks reads and opens blocks first to last, which must be within
 // the content, and calls each with the block's index and content, which is
 // valid only during the call. A block that doesn't open fails the read,
-// unless lost isn't nil: then it reads as zeros, and lost is told. A sparse
+// unless lost isn't nil: then it reads as zeros, and lost is told, with
+// chunk set if that's because its chunk is gone from the Volume. A sparse
 // file's holes read from its src, through ctx; a block whose chunk is lost
 // fails the read, or with lost not nil, reads as zeros.
-func (s *sealedFile) readBlocks(ctx context.Context, first, last int64, each func(i int64, b []byte), lost func(i int64)) error {
+func (s *sealedFile) readBlocks(ctx context.Context, first, last int64, each func(i int64, b []byte), lost func(i int64, chunk bool)) error {
 	if err := s.ensure(ctx, first, last); err != nil {
 		return err
 	}
@@ -429,7 +430,7 @@ func (s *sealedFile) readBlocks(ctx context.Context, first, last int64, each fun
 			if lost == nil {
 				return fmt.Errorf("block %d: %w", i, errUnsealed)
 			}
-			lost(i)
+			lost(i, false)
 			b = zeros[:len(slot)-sealOverhead]
 		}
 		each(i, b)
@@ -470,7 +471,7 @@ func (s *sealedFile) ReadAt(p []byte, off int64) (int, error) {
 // readAt reads as ReadAt does, but blocks that don't open read as zeros,
 // and lost is told of each, if lost isn't nil. ctx is for reading blocks
 // never written from a sparse file's src.
-func (s *sealedFile) readAt(ctx context.Context, p []byte, off int64, lost func(i int64)) (int, error) {
+func (s *sealedFile) readAt(ctx context.Context, p []byte, off int64, lost func(i int64, chunk bool)) (int, error) {
 	if off < 0 {
 		return 0, fmt.Errorf("reading at %d: negative offset", off)
 	}

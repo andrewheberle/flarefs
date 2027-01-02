@@ -1175,7 +1175,7 @@ func TestSparseFlush(t *testing.T) {
 		m, h := heldModel(t, root, randomBytes(size, 1))
 		m.write(randomBytes(10, 2), 3<<20)
 		h.waitEntered(t)
-		whileHeld(t, "the discard", m.c.Discard)
+		whileHeld(t, "the discard", func() { m.c.Discard() })
 		h.let()
 		m.c.dir.flushes.Wait()
 		entries, err := os.ReadDir(root)

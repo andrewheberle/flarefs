@@ -233,7 +233,7 @@ func (h *handle) Rename(ctx context.Context, to []string, replace bool) (vfs.Ent
 			// Before anything else hears that the name is another file's, or a
 			// save under way could make a Conflicted copy. abandon does the
 			// rest, which can block.
-			h.fs.work.MarkGone(reply.GetRemoved())
+			h.fs.markGone(ctx, reply.GetRemoved(), func() []string { return to })
 		}
 	})
 	if err != nil {
@@ -509,6 +509,7 @@ func (h *handle) savedElsewhere(err error) bool {
 // that has it open could still call the delete off (ADR 0007). Opens of a
 // version from before the one deleted keep theirs.
 func (h *handle) cleanupDelete(ctx context.Context) {
+	dropped := false
 	if h.copy != nil && h.copy.HasContent() && h.fs.work.Current(h.id) == h.copy {
 		// Asked only when there's content to drop: the first open here to be
 		// cleaned up settles it for the rest, and leaves the file's entry
@@ -517,11 +518,21 @@ func (h *handle) cleanupDelete(ctx context.Context) {
 			h.fs.work.Renew(h.id, e.Generation)
 		}
 		if h.fs.work.Current(h.id) == h.copy {
-			h.copy.Discard()
+			dropped = h.copy.Discard()
 		}
 	}
 	// Nor is what was written to an earlier version saved.
-	h.fs.noteAbandoned(ctx, h.id, h.fs.work.AbandonOlder)
+	older, err := h.fs.work.AbandonOlder(ctx, h.id)
+	h.fs.noteAbandoned(ctx, h.id, err)
+	if dropped || older {
+		path, err := h.fs.cachedPath(ctx, h.id)
+		if err != nil {
+			h.mu.Lock()
+			path = h.path
+			h.mu.Unlock()
+		}
+		h.fs.logDropped(ctx, path)
+	}
 	h.fs.dropped(h.id)
 	// The server says nothing to this Session when it removes the file.
 	h.releaseDeleted(ctx)
