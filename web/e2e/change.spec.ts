@@ -319,6 +319,23 @@ test("a long name with no spaces wraps in the messages of a refused change, on a
   await writer.rmdir(top.parent, "Refusals");
 });
 
+test("a dialog's buttons keep their words whole in a narrow window, such as a phone's zoomed in", async ({ context, page }) => {
+  const writer = await start(context, page);
+  await writer.writeFile(["narrow.txt"], "x");
+  await page.setViewportSize({ width: 195, height: 422 });
+  await page.goto("/v/dev/");
+  await select(page, "narrow.txt");
+  await toolbar(page, "Move").click();
+  const cancel = page.getByRole("dialog").getByRole("button", { name: "Cancel" });
+  await expect(cancel).toBeVisible();
+  const lines = await cancel.evaluate((button) => {
+    const text = document.createRange();
+    text.selectNodeContents(button);
+    return text.getClientRects().length;
+  });
+  expect(lines).toBe(1);
+});
+
 /** Matches the notice in the page or in a dialog that the connection is down. */
 const DOWN = "The connection dropped. Reconnecting…";
 

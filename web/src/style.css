@@ -84,7 +84,7 @@ h1 {
 .who,
 .volumes a,
 .crumbs,
-dialog,
+dialog p,
 main > p {
   overflow-wrap: anywhere;
 }
