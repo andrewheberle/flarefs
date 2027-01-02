@@ -255,7 +255,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (err erro
 			return fmt.Errorf("the working folder %s already exists: name a new one with -folder", work)
 		}
 		if own != nil && errors.Is(err, os.ErrPermission) {
-			return fmt.Errorf("the server refused to make a folder in the Volume's root, which the suite works in: the account is probably a Viewer of the Volume, and it has to be an Editor: %w", err)
+			return fmt.Errorf("the server refused to make a folder in the Volume's root, which the suite works in: you're probably a Viewer of the Volume, and have to be an Editor: %w", err)
 		}
 		return fmt.Errorf("making the working folder: %w", err)
 	}

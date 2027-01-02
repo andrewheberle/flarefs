@@ -75,7 +75,7 @@ func TestFlarefsBenchMountsItself(t *testing.T) {
 
 	t.Run("a whole run", func(t *testing.T) {
 		tmp := tempFolder(t)
-		cmd, out, ended := start(t, tmp, volume, "-repeat", "1", "-run", "^(read-large-file-cold|save-seen|write-large-file-warm)$")
+		cmd, out, ended := start(t, tmp, volume, "-repeat", "1", "-run", "^(read-large-file-cold|read-scattered-cold|save-seen|write-large-file-warm)$")
 		select {
 		case err := <-ended:
 			if err != nil {
@@ -86,7 +86,7 @@ func TestFlarefsBenchMountsItself(t *testing.T) {
 			t.Fatalf("flarefs-bench didn't end:\n%s", out)
 		}
 		text := out.String()
-		for _, want := range []string{"read-large-file-cold (cold cache", "save-seen (warm cache", "write-large-file-warm (kept cache"} {
+		for _, want := range []string{"read-large-file-cold (cold cache", "read-scattered-cold (cold cache", "save-seen (warm cache", "write-large-file-warm (kept cache"} {
 			if !strings.Contains(text, want) {
 				t.Errorf("no report of %q", want)
 			}

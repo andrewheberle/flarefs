@@ -64,11 +64,11 @@ func (m *mounts) Counts(ctx context.Context, session string) (scenario.Counts, s
 }
 
 // Restart restarts flarefs-bench's own mounts, or runs the restart command,
-// then waits until each Session's mount
-// shows the scenario's folder and serves metrics again. Looking the folder
-// up also caches the listings above it before the run is counted, as the
-// integration harness does after a remount, so a desktop's file services
-// looking in the root of the new mount don't change the counts.
+// then waits until each Session's mount shows the scenario's folder and
+// serves metrics again. Looking the folder up also caches the listings above
+// it before the run is counted, as the integration harness does after a
+// remount, so a desktop's file services looking in the root of the new mount
+// don't change the counts.
 func (m *mounts) Restart(ctx context.Context, keep bool) error {
 	switch {
 	case m.own != nil:

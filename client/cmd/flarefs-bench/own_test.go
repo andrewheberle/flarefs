@@ -74,8 +74,8 @@ func fakeFlarefs(dir, mode string, args []string) error {
 		return fmt.Errorf("mounting %s: no such driver", point)
 	case "signed-out":
 		fmt.Fprintln(os.Stderr, `level=ERROR msg="signed out: the mount stays, and refuses every call until you sign in again" err="the server refused to renew the sign-in"`)
-	case "fails-second":
-		if b, _ := os.ReadFile(filepath.Join(dir, "events")); strings.Count(string(b), "start ") >= 2 {
+	case "no-restart":
+		if b, _ := os.ReadFile(filepath.Join(dir, "events")); strings.Count(string(b), "start ") >= 1 {
 			return fmt.Errorf("opening a session: the server didn't answer")
 		}
 	}
@@ -285,10 +285,9 @@ func TestOwnMountsCleanUpWhenInterrupted(t *testing.T) {
 	}
 }
 
-// TestOwnMountsCleanUpBetweenMounts interrupts a cold restart while no mount
-// is up, so that one has to be started to remove the working folder.
-func TestOwnMountsCleanUpBetweenMounts(t *testing.T) {
-	dir, tmp := fake(t, "")
+// newOwn makes the folders for one mount with the stand-in.
+func newOwn(t *testing.T) *ownMounts {
+	t.Helper()
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -298,10 +297,18 @@ func TestOwnMountsCleanUpBetweenMounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return own
+}
+
+// TestOwnMountsCleanUpBetweenMounts interrupts a cold restart while no mount
+// is up, so that one has to be started to remove the working folder.
+func TestOwnMountsCleanUpBetweenMounts(t *testing.T) {
+	dir, tmp := fake(t, "")
+	own := newOwn(t)
 	if err := own.ensure(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(cfg.mounts["a"], "work", "run1"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(own.dirs["a"], "work", "run1"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	interrupted, cancel := context.WithCancel(t.Context())
@@ -329,15 +336,7 @@ func TestOwnMountsKeepWhatTheyDidNotMake(t *testing.T) {
 				t.Skip("a mount on Windows has no folder")
 			}
 			_, tmp := fake(t, "")
-			exe, err := os.Executable()
-			if err != nil {
-				t.Fatal(err)
-			}
-			cfg := &config{volume: "board-papers", flarefs: exe, mounts: map[string]string{}, metrics: map[string]string{}}
-			own, err := newOwnMounts(cfg, []string{"a"}, os.Stderr)
-			if err != nil {
-				t.Fatal(err)
-			}
+			own := newOwn(t)
 			kept := filepath.Join(own.root, in, "folder", "keep.txt")
 			if err := os.Mkdir(filepath.Dir(kept), 0o755); err != nil {
 				t.Fatal(err)
@@ -363,20 +362,11 @@ func TestOwnMountsSayWhyTheyCannotStart(t *testing.T) {
 		{"not signed in", "signed-in-nowhere", `no sign-in for https://flarefs.example.com: run "flarefs login`},
 		{"a sign-in that's refused", "signed-out", "the server refused to renew the sign-in"},
 		{"no FUSE or WinFsp", "no-mount", "no such driver"},
-		{"the second Session", "fails-second", "the mount of Session a: opening a session: the server didn't answer"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			dir, tmp := fake(t, tt.mode)
-			out, err := ownBench(t.Context(), t, "-run", "^save-seen|lookup-missing$")
-			if tt.mode == "fails-second" {
-				// It fails at the restart, by when there's a report to keep.
-				if !strings.Contains(out, tt.want) {
-					t.Errorf("the output lacks %q:\n%s", tt.want, out)
-				}
-				isEmpty(t, tmp)
-				return
-			}
+			out, err := ownBench(t.Context(), t, "-run", "^lookup-missing$")
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Errorf("run = %v, want an error containing %q\n%s", err, tt.want, out)
 			}
@@ -384,6 +374,17 @@ func TestOwnMountsSayWhyTheyCannotStart(t *testing.T) {
 			isEmpty(t, tmp)
 		})
 	}
+}
+
+// TestOwnMountsSayWhatTheyLeave has the server stop answering at the first
+// restart, so the working folder can't be removed.
+func TestOwnMountsSayWhatTheyLeave(t *testing.T) {
+	_, tmp := fake(t, "no-restart")
+	out, err := ownBench(t.Context(), t, "-run", "^lookup-missing$", "-folder", "work")
+	if want := "work is still in the Volume's root: starting the mount of Session a: opening a session: the server didn't answer"; err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("run = %v, want an error containing %q\n%s", err, want, out)
+	}
+	isEmpty(t, tmp)
 }
 
 func TestOwnMountsSayAViewerCannotRunTheSuite(t *testing.T) {

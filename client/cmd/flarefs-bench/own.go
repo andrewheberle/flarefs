@@ -127,6 +127,9 @@ func (o *ownMounts) ensureOne(ctx context.Context, m *ownMount) error {
 // one it had if keep is set.
 func (o *ownMounts) restart(ctx context.Context, keep bool) error {
 	for _, m := range o.mounts {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := o.stop(m); err != nil {
 			return err
 		}
@@ -146,8 +149,9 @@ func (o *ownMounts) restart(ctx context.Context, keep bool) error {
 // start starts m, and returns once the Volume is mounted. If it fails, m.proc
 // may still be running, for stop.
 func (o *ownMounts) start(ctx context.Context, m *ownMount) error {
-	// Each flag here that a Volume's section in the user's config file could
-	// set is given, so what that says for the everyday mount changes nothing.
+	// The flags a Volume's section in the user's config file could set that
+	// matter here are all given, so what it says for the everyday mount
+	// changes nothing.
 	args := []string{
 		"mount", "--cache-dir", m.cache, "--ignore-device-settings", "--metrics-addr", "127.0.0.1:0", "--metrics-path", "/metrics",
 		"--cache-size", "10Gi", "--log-level", "info", "--log-file=", "--reconnect-timeout", "30s",
