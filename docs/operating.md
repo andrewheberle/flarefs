@@ -786,11 +786,11 @@ The Windows client uses WinFsp. WinFsp - Windows File System Proxy, Copyright (C
 **Upgrade the server first, then the clients.** They don't have to change at the same moment, and a client that goes first still works, without whatever the server doesn't have yet.
 
 - **What's promised:** a server works with the last two releases' clients, and a client with the last two releases' servers. Every published release counts, patch releases too. So a v0.11.2 server works with v0.11.0 and v0.11.1 clients, as well as its own release's.
-- **Anything older may work,** but isn't tested, so upgrade it. No server refuses a client for its version today. The one server that a client refuses is v0.1.0, as it sends no key to encrypt the client's cache with.
+- **Anything older may work,** but isn't tested, so upgrade it. No server refuses a client for its version today, and a client refuses only v0.1.0's server, as it sends no key to encrypt the client's cache with. But some old pairs have no way to sign in that both know, as the entries for v0.4.0 and v0.5.0 below show.
 - **Deploy each release promptly.** The apt repository offers only the newest, so `apt upgrade` moves a machine's client to it whether or not you've deployed it. Releases have come days apart, so two of them can be less than a week.
 - **A running mount keeps its old version until it's restarted,** even once the client on its machine is upgraded ([using.md](using.md#installing)). So restart mounts that stay up for weeks.
 - **Only the latest release gets fixes.** The promise is that the two work together, not that an older one is safe to stay on.
-- **Going back to an older server isn't covered.** A release can upgrade each **Volume**'s database so that older ones can't open it. The entries under "Upgrading from older versions", below, say when.
+- **Going back to an older server isn't covered.** A release can upgrade each **Volume**'s database so that older ones can't open it. From v0.11.0 on, the entries under "Upgrading from older versions", below, say when.
 - **The steps in those entries still apply,** whichever versions you go between. A 0.x release can also change commands, settings and the Worker's config. If one ever has to break the promise itself, its `CHANGELOG.md` entry and its entry below say so, with what to do.
 
 Some of what would help with this isn't built yet:
@@ -799,7 +799,7 @@ Some of what would help with this isn't built yet:
 - A server answers a call it doesn't know with "bad message", rather than saying that it doesn't have it ([#1087](https://github.com/andrewheberle/flarefs/issues/1087)).
 - CI tests older clients with each new server, but not a new client with older servers ([#1088](https://github.com/andrewheberle/flarefs/issues/1088)).
 - A server can't refuse clients that are too old, or recommend a newer one ([#1089](https://github.com/andrewheberle/flarefs/issues/1089)).
-- Nothing records which releases can be gone back to, besides the entries below ([#1090](https://github.com/andrewheberle/flarefs/issues/1090)).
+- Nothing records which releases can be gone back to, besides the entries below, from v0.11.0 on ([#1090](https://github.com/andrewheberle/flarefs/issues/1090)).
 
 ADR 0054 has the reasons.
 
