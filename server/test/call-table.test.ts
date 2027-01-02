@@ -4,12 +4,18 @@ import { CALLS } from "../src/volume/calls/table";
 
 /**
  * What the table of calls says that no Reply shows for every call. Who may
- * make each is in roles.test.ts, and its size limit in message-size.test.ts.
+ * make each of the rest is in roles.test.ts, and its size limit in
+ * message-size.test.ts.
  */
 
 describe("the table of calls", () => {
   const casesWhere = (is: (definition: CallTable[keyof CallTable]) => boolean): string[] =>
     Object.entries(CALLS).flatMap(([name, definition]) => (is(definition) ? [name] : [])).sort();
+
+  it("has the calls about the Session itself need no more than a Viewer", () => {
+    expect(CALLS.hello.needs).toBe("viewer");
+    expect(CALLS.renew.needs).toBe("viewer");
+  });
 
   it("says which calls can move names", () => {
     expect(casesWhere((d) => d.movesNames)).toEqual(["createFile", "open", "posixRename", "release", "rename", "restoreFolder", "unlink"]);

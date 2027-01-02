@@ -33,7 +33,7 @@ export interface SessionContext extends ConnectionContext {
 /**
  * How a call is answered. A Reply is for the caller to send. A promise
  * settles once the call has been answered, or its WebSocket closed, without
- * the caller. A {@link Refusal} thrown in a Session refuses the call.
+ * the caller. A `Refusal` thrown in a Session refuses the call.
  */
 type Answering<C extends CallCase> =
   | {
@@ -52,7 +52,13 @@ type Answering<C extends CallCase> =
       readonly answer: (context: ConnectionContext, value: CallValue<C>) => Reply | Promise<void>;
     };
 
-/** All there is to know of the call `C`. */
+/**
+ * What the call `C` does, and what has to be known of it to take it. Two
+ * things about some calls are kept with the checks that use them: which are
+ * let past without a Session, or with an expired sign-in, in `barredCall`,
+ * and the limits on lists, and what too long a call is refused with, in
+ * `limits.ts`.
+ */
 export type CallDefinition<C extends CallCase> = Answering<C> & {
   /**
    * The least {@link Role} it needs (ADR 0053): always the same, or by what

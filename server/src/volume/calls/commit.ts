@@ -25,7 +25,7 @@ export const commitCall: CallDefinition<"commit"> = {
 /**
  * Converts a Commit from the wire into what `commit` takes.
  *
- * @throws {@link Refusal} if an ID or count is out of range.
+ * @throws `Refusal` if an ID or count is out of range.
  */
 function commitRequest(call: Commit, session: string): CommitRequest {
   const { writtenNs, changedNs, createdNs, attributes } = call;
