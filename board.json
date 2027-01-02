@@ -1,0 +1,617 @@
+{
+ "at": "2027-01-02T17:40:00+00:00",
+ "slot": "2027-01-02T18:30:39+00:00",
+ "yours": [
+  {
+   "pr": 1051,
+   "title": "spike(s9): find out what reads a mount by itself, and whether an attribute stops it",
+   "stage": "decision"
+  },
+  {
+   "pr": 1055,
+   "title": "docs: record how Word and Excel files will be edited in the browser",
+   "stage": "decision"
+  },
+  {
+   "pr": 1104,
+   "title": "fix(server): accept a chunk upload whose object the bucket lock holds",
+   "stage": "merge"
+  },
+  {
+   "pr": 1107,
+   "title": "test(server): check that a Volume's export holds enough to rebuild it",
+   "stage": "merge"
+  },
+  {
+   "pr": 1109,
+   "title": "docs: give each ADR a status, and correct what's no longer true",
+   "stage": "merge"
+  },
+  {
+   "pr": 1110,
+   "title": "ci: test the new client against the last two released servers",
+   "stage": "merge"
+  },
+  {
+   "pr": 1113,
+   "title": "docs: lay out FlareFS's limits, and how much a Volume holds",
+   "stage": "merge"
+  }
+ ],
+ "grill": [
+  {
+   "issue": 444,
+   "title": "Tray app: show each mount's state and sign the user back in"
+  },
+  {
+   "issue": 870,
+   "title": "web: give details for support, with Copy details, when something fails in the app"
+  },
+  {
+   "issue": 872,
+   "title": "web: show a preview of an image, and play audio and video, in a file's dialog"
+  },
+  {
+   "issue": 875,
+   "title": "Show in the web app's list which files are Locked"
+  }
+ ],
+ "underway": [
+  {
+   "pr": 1053,
+   "title": "docs: add a generated page for each flarefs command",
+   "stage": "queue",
+   "issues": [
+    788
+   ],
+   "by_hand": false
+  },
+  {
+   "pr": 1064,
+   "title": "feat(client): restore everything deleted from a folder since a time",
+   "stage": "release",
+   "issues": [
+    318
+   ],
+   "by_hand": false
+  },
+  {
+   "pr": 1092,
+   "title": "fix(server): download a file of any size whole from the web app",
+   "stage": "queue",
+   "issues": [
+    1020
+   ],
+   "by_hand": false
+  },
+  {
+   "pr": 1096,
+   "title": "fix(client): have flarefs logout take turns with mounts that renew the same sign-in",
+   "stage": "queue",
+   "issues": [
+    1047
+   ],
+   "by_hand": false
+  },
+  {
+   "pr": 1111,
+   "title": "fix(web): give up on an answer that doesn't come, and keep errors' own text out of messages",
+   "stage": "loop",
+   "issues": [
+    962
+   ],
+   "by_hand": false
+  },
+  {
+   "pr": 1112,
+   "title": "fix(client): keep trying to recover unsaved changes, and log those dropped on purpose",
+   "stage": "queue",
+   "issues": [
+    1065
+   ],
+   "by_hand": false
+  }
+ ],
+ "queue": [
+  {
+   "pr": 1092,
+   "title": "fix(server): download a file of any size whole from the web app"
+  },
+  {
+   "pr": 1112,
+   "title": "fix(client): keep trying to recover unsaved changes, and log those dropped on purpose"
+  },
+  {
+   "pr": 1096,
+   "title": "fix(client): have flarefs logout take turns with mounts that renew the same sign-in"
+  },
+  {
+   "pr": 1053,
+   "title": "docs: add a generated page for each flarefs command"
+  }
+ ],
+ "next": [],
+ "held": [
+  {
+   "issue": 1031,
+   "title": "Give each attempt at a change an ID, so that trying again gets the first answer",
+   "why": "overlaps #1104 on server/test/held.test.ts; #1112 on client/internal/volume/classic.go, client/internal/volume/namespace.go and more"
+  },
+  {
+   "issue": 972,
+   "title": "web: notice when a file's content gets no answer while it's uploading",
+   "why": "blocked by #962"
+  },
+  {
+   "issue": 998,
+   "title": "web: clear the selection and close dialogs when a Volume has been rolled back",
+   "why": "overlaps #1111 on web/e2e/change.spec.ts, web/e2e/connection.ts and more"
+  },
+  {
+   "issue": 1077,
+   "title": "client: force a Working copy's state file to disk, so that a power cut is less likely to lose unsaved changes",
+   "why": "blocked by #1065"
+  },
+  {
+   "issue": 447,
+   "title": "Add flarefs tray: tray icon, menu and sign-in",
+   "why": "blocked by #446"
+  },
+  {
+   "issue": 863,
+   "title": "web: use the brand's colours, type and header across the app",
+   "why": "a release is taking only fixes"
+  },
+  {
+   "issue": 691,
+   "title": "Report the server's version to its clients and its operator",
+   "why": "blocked by #1024, #1025"
+  },
+  {
+   "issue": 795,
+   "title": "client: read chunks through a Shared cache with --chunk-cache",
+   "why": "blocked by #794, #1073"
+  },
+  {
+   "issue": 871,
+   "title": "web: open a dialog about a file when its name is clicked",
+   "why": "blocked by #865"
+  },
+  {
+   "issue": 865,
+   "title": "web: give the dialogs the new look, and clearer words",
+   "why": "blocked by #863"
+  },
+  {
+   "issue": 319,
+   "title": "Restore a folder as it was at a moment, from Generation history",
+   "why": "blocked by #318"
+  },
+  {
+   "issue": 446,
+   "title": "Serve a local status channel from each mount",
+   "why": "a release is taking only fixes"
+  },
+  {
+   "issue": 448,
+   "title": "Notify the user when a sign-in ends",
+   "why": "blocked by #447"
+  },
+  {
+   "issue": 449,
+   "title": "Give flarefs.exe a manifest so the tray starts without a console window",
+   "why": "blocked by #447"
+  },
+  {
+   "issue": 774,
+   "title": "server: copy a file's chunks from one Volume to another",
+   "why": "a release is taking only fixes"
+  },
+  {
+   "issue": 775,
+   "title": "web: copy files and folders, within a Volume or to another",
+   "why": "blocked by #774"
+  },
+  {
+   "issue": 792,
+   "title": "server: let a Shared cache check a Chunk pass and get its cache key",
+   "why": "blocked by #1073"
+  },
+  {
+   "issue": 794,
+   "title": "client: add flarefs cache, a Shared cache for an office",
+   "why": "blocked by #792, #1073"
+  },
+  {
+   "issue": 812,
+   "title": "server: show each Device's machine name, user and last-seen day in the operator's list",
+   "why": "blocked by #691, #1024, #1025"
+  },
+  {
+   "issue": 818,
+   "title": "server: admin routes for a Volume's information",
+   "why": "blocked by #813, #1082, #1083, #1084, #1085"
+  },
+  {
+   "issue": 819,
+   "title": "web: an admin page that shows the Volumes",
+   "why": "blocked by #818, #863"
+  },
+  {
+   "issue": 820,
+   "title": "web: manage Service accounts on the admin page",
+   "why": "blocked by #819"
+  },
+  {
+   "issue": 825,
+   "title": "server: let MCP clients ask for shorter pages of a document, and return less by default",
+   "why": "a release is taking only fixes"
+  },
+  {
+   "issue": 876,
+   "title": "web: ask before signing in again when that would stop uploads",
+   "why": "a release is taking only fixes"
+  },
+  {
+   "issue": 152,
+   "title": "A Shared cache for an office: flarefs cache as a pull-through chunk cache for the mounts on a LAN",
+   "why": "its sub-issues are the work: #792, #794, #795, #796, #797, #848"
+  },
+  {
+   "issue": 317,
+   "title": "Recovery tooling: restoring many files, and finding what to restore",
+   "why": "its sub-issues are the work: #318, #319, #320, #321, #324"
+  },
+  {
+   "issue": 320,
+   "title": "Undo the changes one machine made since a moment",
+   "why": "blocked by #318, #319"
+  },
+  {
+   "issue": 321,
+   "title": "Find a file's history by a name it used to have",
+   "why": "a release is taking only fixes"
+  },
+  {
+   "issue": 324,
+   "title": "Browse and restore history in the web app",
+   "why": "blocked by #871"
+  },
+  {
+   "issue": 339,
+   "title": "Search a Volume by name",
+   "why": "a release is taking only fixes"
+  },
+  {
+   "issue": 444,
+   "title": "Tray app: show each mount's state and sign the user back in",
+   "why": "its sub-issues are the work: #446, #447, #448, #449, #450, #451, #1071"
+  },
+  {
+   "issue": 450,
+   "title": "Start the tray at sign-in from the MSI",
+   "why": "blocked by #447, #448, #449"
+  },
+  {
+   "issue": 451,
+   "title": "Start the tray at sign-in on Linux desktops",
+   "why": "blocked by #447"
+  },
+  {
+   "issue": 457,
+   "title": "Show when a file's holder is disconnected and in its grace",
+   "why": "a release is taking only fixes"
+  },
+  {
+   "issue": 558,
+   "title": "perf(client): bound the metadata cache",
+   "why": "a release is taking only fixes"
+  },
+  {
+   "issue": 572,
+   "title": "Formalise the office workload behind the README's cost model",
+   "why": "a release is taking only fixes"
+  },
+  {
+   "issue": 655,
+   "title": "Give agents their own GitHub Apps, so that what they do isn't in the maintainer's name",
+   "why": "its sub-issues are the work: #766, #767"
+  },
+  {
+   "issue": 666,
+   "title": "Implement roles",
+   "why": "its sub-issues are the work: #772, #773"
+  },
+  {
+   "issue": 668,
+   "title": "web: cross Volume moves/copies",
+   "why": "its sub-issues are the work: #774, #775, #776"
+  },
+  {
+   "issue": 675,
+   "title": "docs: review README and other docs",
+   "why": "its sub-issues are the work: #788"
+  },
+  {
+   "issue": 684,
+   "title": "Record the server's metrics in Workers Analytics Engine",
+   "why": "a release is taking only fixes"
+  },
+  {
+   "issue": 687,
+   "title": "Prune a Backup in an S3-compatible bucket",
+   "why": "a release is taking only fixes"
+  },
+  {
+   "issue": 713,
+   "title": "Compare two versions of a document's text over MCP",
+   "why": "blocked by #825"
+  },
+  {
+   "issue": 759,
+   "title": "Ship a systemd unit and timer that prune a Backup",
+   "why": "a release is taking only fixes"
+  },
+  {
+   "issue": 767,
+   "title": "lanes: run agents under their own GitHub App, and take decisions only from the maintainer",
+   "why": "blocked by #766"
+  },
+  {
+   "issue": 772,
+   "title": "client: mount a Volume as read-only for a Viewer",
+   "why": "a release is taking only fixes"
+  },
+  {
+   "issue": 773,
+   "title": "web: don't offer a Viewer what they can't do",
+   "why": "a release is taking only fixes"
+  },
+  {
+   "issue": 776,
+   "title": "web: move files and folders to another Volume",
+   "why": "blocked by #775"
+  },
+  {
+   "issue": 777,
+   "title": "Allow shareable links from the web app",
+   "why": "its sub-issues are the work: #815, #816"
+  },
+  {
+   "issue": 783,
+   "title": "Keep CodeRabbit's settings in the repo, and stop its \"Review skipped\" comments",
+   "why": "blocked by #766"
+  },
+  {
+   "issue": 796,
+   "title": "client: package flarefs cache for Linux, and document running one",
+   "why": "blocked by #795, #1073"
+  },
+  {
+   "issue": 797,
+   "title": "client: send uploads through the Shared cache",
+   "why": "blocked by #795, #1073"
+  },
+  {
+   "issue": 806,
+   "title": "server: refuse web downloads and Backup exports as soon as their sign-in is revoked",
+   "why": "blocked by #1020"
+  },
+  {
+   "issue": 814,
+   "title": "web: an admin page for Volumes, Service accounts and Grants",
+   "why": "its sub-issues are the work: #818, #819, #820, #821, #852"
+  },
+  {
+   "issue": 816,
+   "title": "web: share a file with a Guest link",
+   "why": "blocked by #815"
+  },
+  {
+   "issue": 821,
+   "title": "web: find and revoke Grants on the admin page",
+   "why": "blocked by #820, #852"
+  },
+  {
+   "issue": 822,
+   "title": "web: ask whether to stay signed in on this browser",
+   "why": "a release is taking only fixes"
+  },
+  {
+   "issue": 828,
+   "title": "ci: pin every gem that publishing to the apt repository installs",
+   "why": "a release is taking only fixes"
+  },
+  {
+   "issue": 848,
+   "title": "Give Devices their Shared cache through Device settings",
+   "why": "blocked by #795, #1073"
+  },
+  {
+   "issue": 864,
+   "title": "web: show what's selected in a bar at the foot of the window, and make rows easier to select",
+   "why": "blocked by #863"
+  },
+  {
+   "issue": 866,
+   "title": "Serve Noto Sans from the site's own files, and let browsers keep the app's files",
+   "why": "a release is taking only fixes"
+  },
+  {
+   "issue": 868,
+   "title": "server: say more on the consent page about what an agent can read, and that nobody checked its name",
+   "why": "blocked by #867"
+  },
+  {
+   "issue": 869,
+   "title": "server: give details for support on the Worker's pages, and a page for unexpected errors",
+   "why": "blocked by #867"
+  },
+  {
+   "issue": 873,
+   "title": "web: show who last saved a file, and on which machine, in its dialog",
+   "why": "blocked by #871"
+  },
+  {
+   "issue": 874,
+   "title": "web: say in a file's dialog that it's Locked, by whom and where",
+   "why": "blocked by #871"
+  },
+  {
+   "issue": 877,
+   "title": "web: ask in the app's own dialog before leaving a Volume while files upload",
+   "why": "blocked by #865"
+  },
+  {
+   "issue": 878,
+   "title": "web: put uploads that need an answer first, with a count",
+   "why": "blocked by #863"
+  },
+  {
+   "issue": 879,
+   "title": "client: give the page that flarefs login ends on the new look",
+   "why": "blocked by #867"
+  },
+  {
+   "issue": 910,
+   "title": "web: check who a Session belongs to from its Hello",
+   "why": "blocked by #691"
+  },
+  {
+   "issue": 917,
+   "title": "server: let an operator keep sign-in to one organisation, and check the provider's claims more strictly",
+   "why": "a release is taking only fixes"
+  },
+  {
+   "issue": 920,
+   "title": "web: show names so that they can't change the text around them",
+   "why": "a release is taking only fixes"
+  },
+  {
+   "issue": 925,
+   "title": "Give the systemd units a sandbox",
+   "why": "a release is taking only fixes"
+  },
+  {
+   "issue": 979,
+   "title": "client: stop flarefs repair and the deleted files' listing when the server's pages never end",
+   "why": "a release is taking only fixes"
+  },
+  {
+   "issue": 1002,
+   "title": "web: keep a file open for writing when the connection drops",
+   "why": "blocked by #876, #962"
+  },
+  {
+   "issue": 1067,
+   "title": "server: report how full a Volume's database is, and stop short of its limit while deletes still work",
+   "why": "blocked by #1025"
+  },
+  {
+   "issue": 1068,
+   "title": "server: record who made each change, and with what kind of client, in the change log",
+   "why": "blocked by #1024, #1025"
+  },
+  {
+   "issue": 1074,
+   "title": "Spike: an instant copy of a folder, and what an agent would need before it could write",
+   "why": "blocked by #1024, #1025"
+  },
+  {
+   "issue": 1087,
+   "title": "server: answer \"unimplemented\" to a call it doesn't know",
+   "why": "blocked by #1024, #1025"
+  },
+  {
+   "issue": 1089,
+   "title": "Let an operator set the oldest client a server accepts, and have the server say which one it recommends",
+   "why": "blocked by #691, #812, #1024, #1025"
+  },
+  {
+   "issue": 1090,
+   "title": "server: record whether a database can be opened by the release before, so that a bad release can be undone",
+   "why": "blocked by #1024, #1025, #1088"
+  }
+ ],
+ "to_prepare": 9,
+ "notes": [
+  "#813 has no triage label: An admin role: do the operator's work as a signed-in person, not with a shared token",
+  "#815 has no triage label: server: Guest links, to download one file without signing in",
+  "#852 has no triage label: Admin: list everyone with a Grant, and find them by part of their email",
+  "#867 has no triage label: server: give the sign-in, consent and error pages the new look, with a button for what's next",
+  "#1034 has no triage label: client: give one module the question of which version an open file is on",
+  "#1035 has no triage label: client: give one module the life of an open file's Handle on the server"
+ ],
+ "merged": [
+  {
+   "pr": 1091,
+   "title": "fix: refuse a file with too many chunks for a Volume early, and keep its content",
+   "at": "2027-01-02T15:06:34Z"
+  },
+  {
+   "pr": 1106,
+   "title": "docs(client): record the scenario suite's times against a real mount",
+   "at": "2027-01-02T14:56:06Z"
+  },
+  {
+   "pr": 1101,
+   "title": "refactor(server): replace the switch over calls with a table",
+   "at": "2027-01-02T14:39:47Z"
+  },
+  {
+   "pr": 1099,
+   "title": "docs: write down which client and server versions work together",
+   "at": "2027-01-02T14:13:11Z"
+  },
+  {
+   "pr": 1102,
+   "title": "docs: record that recovery after a failed cut takes the size from the file",
+   "at": "2027-01-02T14:02:40Z"
+  },
+  {
+   "pr": 1100,
+   "title": "docs: say how long a Handle can outlive its connection",
+   "at": "2027-01-02T13:41:53Z"
+  },
+  {
+   "pr": 1098,
+   "title": "docs: record where Volumes, people and Roles will live",
+   "at": "2027-01-02T13:07:20Z"
+  },
+  {
+   "pr": 1094,
+   "title": "fix(server): don't leave a file locked when a connection closes behind a Renew",
+   "at": "2027-01-02T13:05:19Z"
+  },
+  {
+   "pr": 1095,
+   "title": "test: have flarefs-bench notice that its mount has gone before the process ends",
+   "at": "2027-01-02T12:26:37Z"
+  },
+  {
+   "pr": 1050,
+   "title": "fix(web): wrap a long name that has no spaces",
+   "at": "2027-01-02T11:50:56Z"
+  },
+  {
+   "pr": 1076,
+   "title": "fix(client): carry on, move on or stop a prefetch when it should",
+   "at": "2027-01-02T11:46:42Z"
+  },
+  {
+   "pr": 1081,
+   "title": "refactor(server): put the alarm and the background work behind one module",
+   "at": "2027-01-02T10:43:53Z"
+  },
+  {
+   "pr": 1049,
+   "title": "fix(client): give up after 30 seconds on a bucket that never answers",
+   "at": "2027-01-02T10:25:31Z"
+  },
+  {
+   "pr": 1075,
+   "title": "docs: explain the ~RF.TMP file a Windows save can leave behind",
+   "at": "2027-01-02T09:15:01Z"
+  }
+ ]
+}
