@@ -7,7 +7,7 @@ const DATA = "https://raw.githubusercontent.com/andrewheberle/flarefs/lanes-boar
 const REPO = "https://github.com/andrewheberle/flarefs/";
 // GitHub's file server caches for 5 minutes, so asking more often shows nothing new.
 const EVERY = 2 * 60000;
-// The workflow runs at least every 15 minutes, and its file is cached for 5. GitHub can delay timed runs.
+// Minutes until the page explains the data's age. It's usually a quiet spell, as the workflow's timer can be hours late.
 const OLD = 45;
 const STEPS = ["Build", "Checks", "Queue", "Review", "Merge"];
 // The step each stage of lanes.py is at, how to say it, and whether something has gone wrong
@@ -58,7 +58,9 @@ function draw() {
   const old = -mins(data.at);
   $("when").textContent = failed ? `Can't fetch the board's data. This is from ${ago(old)}.` : `Updated ${ago(old)}`;
   $("stale").hidden = old < OLD;
-  $("stale").firstElementChild.textContent = `This is how things stood at ${clock(data.at)}. The workflow that updates it hasn't done so since.`;
+  // When the fetch fails there may be newer data, so it can't say that nothing has happened since
+  $("stale").firstElementChild.textContent = `This is how things stood at ${clock(data.at)}, ${ago(old)}.` + (failed ? ""
+    : " Nothing on GitHub has started an update since. A change that doesn't start one, such as a \"blocked by\" link, may not show yet.");
 
   const you = $("you");
   you.hidden = false;
