@@ -424,6 +424,94 @@ jobs:
         working-directory: client
         run: go test -tags integration -count=1 -v -timeout 20m ./internal/integration/
 
+  integration-old-servers:
+    name: "integration (server: ${{ matrix.server }})"
+    needs: changes
+    if: needs.changes.outputs.client == 'true'
+    # Runs the integration tests with this client against the servers of the
+    # last two releases, as it has to work with them (ADR 0055), side by side
+    # with the integration job, which uses this checkout's own server. Linux
+    # only, as what the server answers doesn't depend on the client's system.
+    #
+    # Every test runs but those on the skip list below, so a new one runs here
+    # by default. One that needs something its server doesn't have yet says so
+    # itself, with needsServerAfter (client/README.md).
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - server: last release
+            place: 1
+          - server: the one before
+            place: 2
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      # In the workspace, as setup-node reads its files only from there. With
+      # no such release yet, the steps after this are skipped, and the job
+      # passes with the script's notice.
+      - name: Check out the release
+        id: server
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLACE: ${{ matrix.place }}
+        run: |
+          release=$(client/packaging/linux/get-previous-server.sh "$GITHUB_REPOSITORY" .release-please-manifest.json "$PLACE" previous-server)
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        if: steps.server.outputs.release
+        with:
+          node-version-file: previous-server/${{ steps.server.outputs.release }}/server/.node-version
+          cache: npm
+          cache-dependency-path: previous-server/${{ steps.server.outputs.release }}/server/package-lock.json
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        if: steps.server.outputs.release
+        with:
+          go-version-file: client/go.mod
+          cache-dependency-path: client/go.sum
+      - name: Install FUSE
+        if: steps.server.outputs.release
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fuse3
+      - name: Install the release's server
+        if: steps.server.outputs.release
+        working-directory: previous-server/${{ steps.server.outputs.release }}/server
+        run: npm ci
+      - name: Integration tests
+        if: steps.server.outputs.release
+        working-directory: client
+        env:
+          FLAREFS_SERVER_RELEASE: ${{ steps.server.outputs.release }}
+        # The list is for tests that an older server adds nothing to, as the
+        # integration job runs them. Its entries are regular expressions, so
+        # without the ^ and $ one also skips every test whose name has it in
+        # it.
+        run: |
+          skip=(
+            # The fault-injecting proxy's own tests, which use no server.
+            '^TestProxyShapes$'
+            '^TestProxyUnfinished$'
+            '^TestProxyAcceptsOnItsOwnThread$'
+            '^TestProxyProfile$'
+            '^TestProxyJitter$'
+            '^TestLatency$'
+            # Checks flarefs-bench, which isn't part of a release.
+            '^TestFlarefsBenchMountsItself$'
+            # Checks what S3 servers do. TestBackup runs here, and reads the
+            # Volume as it does.
+            '^TestBackupToBucket$'
+            # Checks old clients, and needs them downloaded.
+            '^TestUpgrade$'
+          )
+          export FLAREFS_SERVER_DIR="$GITHUB_WORKSPACE/previous-server/$FLAREFS_SERVER_RELEASE/server"
+          go test -tags integration -count=1 -v -timeout 20m -skip "$(IFS='|'; echo "${skip[*]}")" ./internal/integration/
+
   scenarios:
     name: scenarios
     needs: changes
@@ -989,6 +1077,7 @@ jobs:
       - msi-test
       - generated
       - integration
+      - integration-old-servers
       - scenarios
       - integration-windows
     runs-on: ubuntu-latest

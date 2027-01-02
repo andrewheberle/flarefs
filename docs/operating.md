@@ -786,7 +786,7 @@ The Windows client uses WinFsp. WinFsp - Windows File System Proxy, Copyright (C
 
 **Upgrade the server first, then the clients.** They don't have to change at the same moment, and a client that goes first still works, without whatever the server doesn't have yet.
 
-- **What's promised:** a server works with the last two releases' clients, and a client with the last two releases' servers. Every published release counts, patch releases too. So a v0.11.2 server works with v0.11.0 and v0.11.1 clients, as well as its own release's.
+- **What's promised:** a server works with the last two releases' clients, and a client with the last two releases' servers. Every published release counts, patch releases too, and CI tests both (the second on Linux only). So a v0.11.2 server works with v0.11.0 and v0.11.1 clients, as well as its own release's.
 - **Anything older may work,** but isn't tested, so upgrade it. No server refuses a client for its version today, and a client refuses only v0.1.0's server, as it sends no key to encrypt the client's cache with. But some old pairs have no way to sign in that both know, as the entries for v0.4.0 and v0.5.0 below show.
 - **Deploy each release promptly.** The apt repository offers only the newest, so `apt upgrade` moves a machine's client to it whether or not you've deployed it. Releases have come days apart, so two of them can be less than a week.
 - **A running mount keeps its old version until it's restarted,** even once the client on its machine is upgraded ([using.md](using.md#installing)). So restart mounts that stay up for weeks.
@@ -798,7 +798,6 @@ Some of what would help with this isn't built yet:
 
 - The server's logs and its list of **Devices** don't show which version each client is ([#691](https://github.com/andrewheberle/flarefs/issues/691), [#812](https://github.com/andrewheberle/flarefs/issues/812)). `flarefs version` on the machine gives the installed one.
 - A server answers a call it doesn't know with "bad message", rather than saying that it doesn't have it ([#1087](https://github.com/andrewheberle/flarefs/issues/1087)).
-- CI tests older clients with each new server, but not a new client with older servers ([#1088](https://github.com/andrewheberle/flarefs/issues/1088)).
 - A server can't refuse clients that are too old, or recommend a newer one ([#1089](https://github.com/andrewheberle/flarefs/issues/1089)).
 - Nothing records which releases can be gone back to, besides the entries below, from v0.11.0 on ([#1090](https://github.com/andrewheberle/flarefs/issues/1090)).
 

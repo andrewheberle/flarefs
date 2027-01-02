@@ -89,6 +89,22 @@ The script takes the two newest published releases that aren't newer than the ch
 
 On Windows, every client of an account shares one **Device** ID, one default cache folder and one store of sign-ins, and a test can't give a client its own. So `TestUpgrade` empties `%LocalAppData%\flarefs` and `%AppData%\flarefs` and removes its own sign-in before each check, and puts back what the other tests had there when it ends. A pull request that has the client keep something in a new place adds that place to what the test clears (`clientFolders` and `ownSignIns` in `internal/integration/harness_windows_test.go`), as what one check leaves there could otherwise hide a break from the next, or cause one. If the account had either folder before the tests started, `TestUpgrade` skips and leaves them alone, or fails in CI. Any integration test makes them, so on your own PC it runs only on an account that has never run FlareFS or these tests. Don't use FlareFS on that account while it runs, as the test can't tell a folder made then from its own.
 
+The tests start this checkout's server, unless `FLAREFS_SERVER_DIR` names another release's, and `FLAREFS_SERVER_RELEASE` its tag. This client has to work with the servers of the last two releases (ADR 0055), so CI runs the tests against each, on Linux, in the `integration (server: last release)` and `integration (server: the one before)` jobs. To do the same, which needs `gh` and `jq`, with `1` for the last release and `2` for the one before, and a new folder each time:
+
+```sh
+release=$(packaging/linux/get-previous-server.sh andrewheberle/flarefs ../.release-please-manifest.json 1 /tmp/previous-server)
+(cd "/tmp/previous-server/$release/server" && npm ci)
+FLAREFS_SERVER_DIR="/tmp/previous-server/$release/server" FLAREFS_SERVER_RELEASE=$release go test -tags integration -count=1 -v -timeout 30m ./internal/integration/
+```
+
+A new test runs against those servers too. When one fails there:
+
+- **If it's of something new that an older server can't do,** start it with `needsServerAfter(t, "v0.11.2")`, naming the last release without the feature. It's then skipped on that release's server and older ones, and never on this checkout's own. Where the client does something else with an older server, check that instead if it's simple. Take the mark out once both of the last two releases have the feature.
+- **If it worked with that server before,** fix the client, and don't mark the test.
+- **If a release came out after the pull request was last checked,** the mark can be one release too low, and the job fails on `main`. Raise the mark.
+
+The jobs leave out only the tests that an older server adds nothing to, in the `skip` list in `client.yml`, with a reason for each.
+
 Without the `integration` tag, `go test ./...` stays off the network.
 
 CI runs every test that needs only the `integration` tag on each system it builds for, in the `integration` jobs of `client.yml`. On Windows, the share checks are a job of their own, picked by name, and the `mounts` job runs all the rest but those on its `skip` list, which gives the reason beside each. So a new test runs on Windows with no change to the workflow. To leave one out there:

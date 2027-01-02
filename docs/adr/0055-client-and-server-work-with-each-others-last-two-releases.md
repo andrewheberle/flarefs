@@ -20,9 +20,9 @@ The web app needs no rule, as its server serves it.
 
 - **Old clients with the new server:** `TestUpgrade` mounts the last two releases' clients against it on every change to either, and upgrades them.
 - **The schema:** CI refuses a breaking change to `proto/` against `main`'s. It can't see a change in what a call does, and lets a field go if its number is reserved, so both are for whoever writes and reviews the change, as `AGENTS.md` says.
-- **The new client with older servers:** not in CI yet (#1088). In a trial for #1069, `main`'s client passed eight of the integration tests against v0.11.1's server.
+- **The new client with older servers:** CI runs the integration tests with it against each of the last two releases' servers, on Linux, on every change to either (#1088). A test of something those servers don't have yet is marked, and skipped on them. Windows isn't covered, so a break that only the Windows client has with an older server would be missed.
 
-These are also not built yet:
+These are not built yet:
 
 - Each side telling the other its version as they connect, for the logs (#691), and the version of each **Device**'s client in the operator's list (#812). Until then, an operator can't see from the server which machines are behind.
 - Answering a call that the server doesn't know with "unimplemented" (#1087). Today it's "bad message", the same as for a message with no call in it.
@@ -30,7 +30,7 @@ These are also not built yet:
 ## Considered options
 
 - **Supporting only a matching pair,** as ADR 0040 had it. The apt repository alone breaks that, as it moves clients when their machines are upgraded, and not when the Worker is deployed.
-- **A promise of months rather than releases.** It would suit someone back from leave better, but would mean testing many more versions on every pull request. This promises only what's tested, or is about to be.
+- **A promise of months rather than releases.** It would suit someone back from leave better, but would mean testing many more versions on every pull request. This promises only what's tested.
 - **A client that refuses, or warns about, an old server.** It would stop mounts that work. The catch of not doing it is that a fix that needs both sides can be missing without the client saying so. When a feature can't work, the command that needs it is to say that the server may be older (#1087, not built yet).
 - **Never refusing a client, unless the operator asks for it.** That was the first answer in #1069. The maintainer then decided that the server's code has a limit of its own too, for clients that are too old for it (#1089).
 

@@ -11,6 +11,8 @@
 // chunk request, and the bandwidth each way, by the profile
 // FLAREFS_PROXY_PROFILE names (fixed, common or limited; common if unset),
 // with jitter from a seed FLAREFS_PROXY_SEED can set.
+// FLAREFS_SERVER_DIR and FLAREFS_SERVER_RELEASE have them start another
+// release's server.
 // On Windows they mount on
 // free drive letters, and also mount the Volume twice, without the proxy,
 // to compare Share modes, renames and deletes across the two Sessions
