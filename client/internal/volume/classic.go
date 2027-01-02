@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
 	"github.com/andrewheberle/flarefs/client/internal/meta"
@@ -225,6 +226,12 @@ func (h *handle) Rename(ctx context.Context, to []string, replace bool) (vfs.Ent
 	if err != nil {
 		return vfs.Entry{}, err
 	}
+	var dropped atomic.Bool
+	defer func() {
+		if dropped.Load() {
+			h.fs.logDropped(ctx, to)
+		}
+	}()
 	reply, err := h.fs.callRecording(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Rename{Rename: &flarefsv1.Rename{
 		Id: h.id, Handle: handle, To: to, Replace: replace,
 	}}}, func(reply *flarefsv1.Reply) {
@@ -232,8 +239,8 @@ func (h *handle) Rename(ctx context.Context, to []string, replace bool) (vfs.Ent
 			h.fs.Renamed(meta.EntryOf(r))
 			// Before anything else hears that the name is another file's, or a
 			// save under way could make a Conflicted copy. abandon does the
-			// rest, which can block.
-			h.fs.markGone(ctx, reply.GetRemoved(), func() []string { return to })
+			// rest, which can block, and so can the log.
+			dropped.Store(h.fs.work.MarkGone(reply.GetRemoved()))
 		}
 	})
 	if err != nil {
