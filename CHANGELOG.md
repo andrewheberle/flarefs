@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.11.3](https://github.com/andrewheberle/flarefs/compare/v0.11.2...v0.11.3) (2027-01-02)
+
+
+### Bug Fixes
+
+* **client:** carry on, move on or stop a prefetch when it should ([#1076](https://github.com/andrewheberle/flarefs/issues/1076)) ([d1b7ccc](https://github.com/andrewheberle/flarefs/commit/d1b7cccefdbe5da7bf0faef4deb0e91e3514a296))
+* **client:** give up after 30 seconds on a bucket that never answers ([#1049](https://github.com/andrewheberle/flarefs/issues/1049)) ([73cf744](https://github.com/andrewheberle/flarefs/commit/73cf744f690d7f120d23278f8923c24688b93f94))
+* **client:** keep counting cached chunks whose files can't be deleted ([#1048](https://github.com/andrewheberle/flarefs/issues/1048)) ([b529403](https://github.com/andrewheberle/flarefs/commit/b52940326345eddacc8d697a4e1b1ed9295eecfa))
+* **client:** renew an expired sign-in before answering from the cache, and stop after a day without one ([#1045](https://github.com/andrewheberle/flarefs/issues/1045)) ([10dc98f](https://github.com/andrewheberle/flarefs/commit/10dc98f18553a17877c6d5f576d6f610cf270245))
+* refuse a file with too many chunks for a Volume early, and keep its content ([#1091](https://github.com/andrewheberle/flarefs/issues/1091)) ([2df7fdd](https://github.com/andrewheberle/flarefs/commit/2df7fdd30f67b91cbda5a3a25a3cbf9a216966fc))
+* **server:** don't leave a file locked when a connection closes behind a Renew ([#1094](https://github.com/andrewheberle/flarefs/issues/1094)) ([6379156](https://github.com/andrewheberle/flarefs/commit/6379156fbfbd5abf7fe8fb15d45521656395f4c3))
+* **web:** wrap a long name that has no spaces ([#1050](https://github.com/andrewheberle/flarefs/issues/1050)) ([83881d4](https://github.com/andrewheberle/flarefs/commit/83881d4385623e78ff28b83b95b06a9dafdfcb83))
+
 ## [0.11.2](https://github.com/andrewheberle/flarefs/compare/v0.11.1...v0.11.2) (2027-01-02)
 
 
