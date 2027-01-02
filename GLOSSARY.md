@@ -28,9 +28,17 @@ _Avoid_: Machine, client, host
 Settings a **Volume** gives each **Device** that mounts it: the same for every **Device**, unless one has its own. A **Device** applies them wherever it hasn't set its own.
 _Avoid_: Remote config, policy
 
+**Deployment store**:
+The one place that will hold a deployment's **Volumes**, people, **Roles** and **Service accounts**, and the record of who changed them. Not built yet (ADR 0054): today the first three are in the Worker's config, accounts are in KV, and no such record is kept.
+_Avoid_: Directory, registry, user database
+
 **Principal**:
 The person a request acts for, named by the email their identity provider signed in.
 _Avoid_: User account, identity, login
+
+**Person**:
+Someone a deployment knows by an ID of FlareFS's own, whatever their email is now. Not built yet (ADR 0054): today a person is known only by their email.
+_Avoid_: User, member, account
 
 **Service account**:
 A **Principal** for a caller with no person to sign in, such as a scheduled **Backup**, a CI job or an agent, issued by the operator with a key and named `svc:<name>`.
