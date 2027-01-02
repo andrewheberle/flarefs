@@ -12,13 +12,15 @@ import { nameKey } from "../src/volume/names";
 /**
  * Rebuilds a Volume's tables from its export, to compare with the Volume's
  * own. {@link undecided} finds each table, column, and kind or field of a
- * record that's neither rebuilt here nor in {@link LEFT_OUT}.
+ * record that's neither rebuilt here nor in {@link LEFT_OUT}. It also runs the
+ * exports that tests rebuild from, and keeps their records as a Backup does.
  */
 
 /**
  * What isn't compared, each with why: a table, a column as "table.column", or
  * a field of a record as "ExportedEntry.name". The kinds of record are the
- * fields of ExportedRecord. Add to it only what a Backup has no use for:
+ * fields of ExportedRecord. A table here is left out with every column it has
+ * or gains. Add to it only what a Backup has no use for:
  * anything else belongs in the export.
  */
 export const LEFT_OUT: Readonly<Record<string, string>> = {
@@ -71,8 +73,11 @@ const REBUILT = {
   pages: ["hash", "extents"],
 } as const;
 
-/** The fields {@link rebuild} reads, by message. */
-const READ: Readonly<Record<string, readonly string[]>> = {
+/**
+ * The fields {@link rebuild} reads, by message. Nothing but this list says so,
+ * so add a field only once it's read.
+ */
+const READ_FIELDS: Readonly<Record<string, readonly string[]>> = {
   ExportedRecord: ["entry", "history", "extents", "page", "names_left", "names_kept", "deleted_folder"],
   ExportedEntry: [
     "id", "parent", "name", "kind", "size", "generation", "attributes", "created_ns", "written_ns", "changed_ns", "lineage", "machine", "became_ns",
@@ -97,7 +102,7 @@ const READ: Readonly<Record<string, readonly string[]>> = {
  * makes them one: a file's lineage is empty when it's the file's own ID, and
  * a missing parent or name is exported as 0 or empty text.
  */
-const SAME: Readonly<Record<string, string>> = {
+const STORED_TWO_WAYS: Readonly<Record<string, string>> = {
   "inodes.lineage": "NULLIF(lineage, ino)",
   "history.parent": "NULLIF(parent, 0)",
   "history.name": "NULLIF(name, '')",
@@ -147,14 +152,15 @@ function fieldsOf(message: DescMessage, seen = new Set<DescMessage>()): string[]
  * Says what has to be decided before an export can be compared with the
  * Volume of `sql`: each table, column, kind of record or field that's
  * neither rebuilt nor in `leftOut`, or is in both, and each that's named here
- * but no longer exists. Empty if there's nothing.
+ * but no longer exists. Empty if there's nothing. The columns of a table in
+ * `leftOut` are left out with it.
  */
 export function undecided(sql: SqlStorage, record: DescMessage = ExportedRecordSchema, leftOut: Readonly<Record<string, string>> = LEFT_OUT): string[] {
   const schema = schemaOf(sql);
   const columns = [...schema].flatMap(([table, cs]) => (table in leftOut ? [] : cs.map((c) => `${table}.${c.name}`)));
   const fields = fieldsOf(record);
   const rebuilt = new Set(Object.entries(REBUILT).flatMap(([table, cs]) => [table, ...cs.map((c) => `${table}.${c}`)]));
-  const read = new Set(Object.entries(READ).flatMap(([message, fs]) => fs.map((f) => `${message}.${f}`)));
+  const read = new Set(Object.entries(READ_FIELDS).flatMap(([message, fs]) => fs.map((f) => `${message}.${f}`)));
 
   const problems: string[] = [];
   const decide = (what: string, name: string, how: string): void => {
@@ -194,7 +200,7 @@ export function undecided(sql: SqlStorage, record: DescMessage = ExportedRecordS
 function readTables(sql: SqlStorage): Record<string, Record<string, string>[]> {
   const tables: Record<string, Record<string, string>[]> = {};
   for (const [table, columns] of compared(sql)) {
-    const values = columns.map(({ name }) => `quote(${SAME[`${table}.${name}`] ?? `"${name}"`}) AS "${name}"`);
+    const values = columns.map(({ name }) => `quote(${STORED_TWO_WAYS[`${table}.${name}`] ?? `"${name}"`}) AS "${name}"`);
     const order = columns.map(({ name }) => `t."${name}"`);
     tables[table] = sql.exec<Record<string, string>>(`SELECT ${values.join(", ")} FROM "${table}" t ORDER BY ${order.join(", ")}`).toArray();
   }
@@ -329,6 +335,8 @@ function writeRecords(sql: SqlStorage, records: readonly PlainRecord[]): void {
         });
         if (e.parent !== 0n) {
           insert(sql, "dirents", { parent: e.parent, name: e.name, ino: e.id }, { name_key: nameKey(e.name) });
+        } else {
+          mustAgree(`the name of ${label}, which is in no folder`, e.name, "");
         }
         break;
       }
@@ -374,16 +382,16 @@ function writeRecords(sql: SqlStorage, records: readonly PlainRecord[]): void {
       }
     }
     // A Backup copies the chunks a record lists, as it can't look inside.
-    agree(`the chunks ${label} lists`, hashesIn(chunks, 32, 0).sort(), named.sort());
+    mustAgree(`the chunks ${label} lists`, hashesIn(chunks, 32, 0).sort(), named.sort());
   }
   for (const [lineage, held] of histories) {
     writeHistory(sql, lineage, held);
   }
-  agree("the hours with names left", [...namesLeft.keys()].sort(), [...hoursKept].sort());
+  mustAgree("the hours with names left", [...namesLeft.keys()].sort(), [...hoursKept].sort());
   for (const [hour, held] of namesLeft) {
-    agree(`the parts of hour ${String(hour)}`, held.map((r) => r.part).sort((a, b) => a - b), held.map((_, i) => i));
+    mustAgree(`the parts of hour ${String(hour)}`, held.map((r) => r.part).sort((a, b) => a - b), held.map((_, i) => i));
     for (const n of held.flatMap((r) => r.names)) {
-      agree("the hour a name was left in", n.leftNs / HOUR_NS, hour);
+      mustAgree("the hour a name was left in", n.leftNs / HOUR_NS, hour);
       insert(sql, "names_left", { left_ns: n.leftNs, ino: n.fileId, parent: n.parent, name: n.name, ...by(n) });
     }
   }
@@ -393,7 +401,7 @@ function writeRecords(sql: SqlStorage, records: readonly PlainRecord[]): void {
 function writeHistory(sql: SqlStorage, lineage: bigint, held: readonly ExportedHistory[]): void {
   const parts = [...held].sort((a, b) => a.part - b.part);
   // Each says how many there are, and they're all there.
-  agree(`the parts of history ${String(lineage)}`, parts.map((r) => [r.part, r.parts]), parts.map((_, i) => [i, parts.length]));
+  mustAgree(`the parts of history ${String(lineage)}`, parts.map((r) => [r.part, r.parts]), parts.map((_, i) => [i, parts.length]));
   for (const g of parts.flatMap((r) => r.generations)) {
     insert(sql, "history", {
       lineage,
@@ -412,13 +420,16 @@ function writeHistory(sql: SqlStorage, lineage: bigint, held: readonly ExportedH
     });
   }
   const deleted = parts[0]?.deleted;
+  if (deleted === undefined && parts.every((r) => r.generations.length === 0)) {
+    throw new Error(`history ${String(lineage)} is empty, so its record should say it's gone`);
+  }
   if (deleted !== undefined) {
     insert(sql, "departed", { lineage, ino: deleted.id, path: deleted.path, deleted_ns: deleted.deletedNs, ...by(deleted) }, { path_key: pathKey(deleted.path.split("/")) });
   }
 }
 
 /** Throws unless `got` and `want` are the same. */
-function agree(what: string, got: unknown, want: unknown): void {
+function mustAgree(what: string, got: unknown, want: unknown): void {
   const [a, b] = [got, want].map((v) => JSON.stringify(v, (_, x: unknown) => (typeof x === "bigint" ? x.toString() : x)));
   if (a !== b) {
     throw new Error(`${what}: ${String(a)}, not ${String(b)}`);
