@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.11.2](https://github.com/andrewheberle/flarefs/compare/v0.11.1...v0.11.2) (2027-01-02)
+
+
+### Bug Fixes
+
+* **server:** keep a burst of renames from failing a Backup ([#1038](https://github.com/andrewheberle/flarefs/issues/1038)) ([9ba39a0](https://github.com/andrewheberle/flarefs/commit/9ba39a0f05d702e1f920b78aae02a161d516408e))
+* **server:** remember every Rollback that was begun ([#1042](https://github.com/andrewheberle/flarefs/issues/1042)) ([7877645](https://github.com/andrewheberle/flarefs/commit/7877645d71782aace0a21c9eb807ae23caf9e6f2))
+
 ## [0.11.1](https://github.com/andrewheberle/flarefs/compare/v0.11.0...v0.11.1) (2027-01-01)
 
 
