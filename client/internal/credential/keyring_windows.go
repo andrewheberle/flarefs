@@ -76,7 +76,7 @@ func (s KeyringStore) Replace(server, old, token string) error {
 // Renew calls renew with the token stored for server, and stores what it
 // returns, all while holding server's lock, so another process's Renew of
 // server waits for it to finish, then sees what it stored, and a Set,
-// Replace or Delete of server waits too, but not one of another server's.
+// Replace or Remove of server waits too, but not one of another server's.
 // It returns [ErrNotFound] without calling renew if server has no token,
 // and renew's error, storing nothing, if it fails. Waiting for the lock
 // ends with ctx. renew mustn't use the store, as it can't take the lock

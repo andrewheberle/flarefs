@@ -50,7 +50,7 @@ func (s FileStore) Set(server, token string) error {
 }
 
 // Replace stores token for server if old is what it has, and otherwise
-// returns [ErrChanged], or [ErrNotFound] if it has none. A Set or Delete
+// returns [ErrChanged], or [ErrNotFound] if it has none. A Set or Remove
 // by another process can't come between the check and the write.
 func (s FileStore) Replace(server, old, token string) error {
 	unlock, err := s.lockFor(server)
@@ -76,7 +76,7 @@ func (s FileStore) Replace(server, old, token string) error {
 // Renew calls renew with the token stored for server, and stores what it
 // returns, all while holding server's lock, so another process's Renew of
 // server waits for it to finish, then sees what it stored, and a Set,
-// Replace or Delete of server waits too. Others' credentials aren't held
+// Replace or Remove of server waits too. Others' credentials aren't held
 // up: the file is locked only to write it. It returns [ErrNotFound]
 // without calling renew if server has no token, and renew's error, storing
 // nothing, if it fails. Waiting for server's lock ends with ctx. renew
