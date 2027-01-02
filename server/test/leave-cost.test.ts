@@ -3,9 +3,9 @@ import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 import { Disposition, Want } from "../src/gen/flarefs/v1/flarefs_pb";
 import { recordChunk } from "../src/volume/chunks";
-import { commit } from "../src/volume/content";
 import { ALL, DELETE, READ, WRITE } from "../src/volume/share";
 import { ROOT, open, release, rename, unlink, type OpenResult } from "../src/volume/volume";
+import { commit } from "./referencing";
 
 /**
  * What a file leaving its name costs: the rows that a rename, a delete and a

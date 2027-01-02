@@ -57,7 +57,7 @@ describe("runAlarm", () => {
         recordChunk(sql, String(n).repeat(64), 1, 1n, true);
       }
       // More than one batch.
-      instance.gcLimits = { ...LIMITS, sweepChunks: 1 };
+      instance.background.limits.mark = { ...LIMITS, sweepChunks: 1 };
       sql.exec("UPDATE gc SET finished_ns = CAST(? AS INTEGER)", (BigInt(Date.now()) * 1_000_000n - RUN_INTERVAL_NS - 1n).toString());
     });
     await stub.download(1);

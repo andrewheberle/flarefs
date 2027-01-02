@@ -3,7 +3,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Code, Disposition, Want, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
 import { recordChunk } from "../src/volume/chunks";
-import { commit, restore } from "../src/volume/content";
+import { restore } from "../src/volume/content";
 import { keptGeneration, lineageOf } from "../src/volume/history";
 import type { Extent } from "../src/volume/extents";
 import { EXPIRED_CLOSE, type VolumeObject } from "../src/volume/object";
@@ -15,6 +15,7 @@ import { ALL, DELETE, READ, WRITE } from "../src/volume/share";
 import { addUsed, usedSpace, withinSize } from "../src/volume/usage";
 import { open, posixRename, release, rename, setDelete, unlink, type OpenResult } from "../src/volume/volume";
 import { TEST_PRINCIPAL, connect, hello, toVolume, type TestClient } from "./client";
+import { commit } from "./referencing";
 import { cipherOf, sealOf } from "./sealed";
 
 const NOW = 1_800_000_000_000_000_000n;
