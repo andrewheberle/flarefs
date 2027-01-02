@@ -145,8 +145,8 @@ type helloDialer struct {
 	// file, if set, is the content of the one file in the Volume's root, as
 	// one chunk, which listings and reads are answered with.
 	file string
-	// ttl, if set, is how long after it each Hello says the sign-in expires.
-	// Every call after that is refused, as no test here renews it.
+	// ttl, if set, is how long after it each Hello and Renew says the sign-in
+	// expires. Every call after that but a Renew is refused.
 	ttl time.Duration
 }
 
@@ -205,6 +205,9 @@ func (t *helloTransport) Write(_ context.Context, b []byte) error {
 	if m.GetHello() == nil && !t.expires.IsZero() && !time.Now().Before(t.expires) {
 		reply = &flarefsv1.Reply{Id: m.GetId(), Result: &flarefsv1.Reply_Error{Error: &flarefsv1.Error{Code: flarefsv1.Code_CODE_SIGN_IN_EXPIRED}}}
 	}
+	if m.GetRenew() != nil && t.d.ttl != 0 {
+		reply = &flarefsv1.Reply{Id: m.GetId(), Result: &flarefsv1.Reply_Renew{Renew: &flarefsv1.RenewResult{ExpiresMs: t.extend()}}}
+	}
 	if reply != nil {
 		b, err := proto.Marshal(&flarefsv1.ServerMessage{Kind: &flarefsv1.ServerMessage_Reply{Reply: reply}})
 		if err != nil {
@@ -218,9 +221,7 @@ func (t *helloTransport) Write(_ context.Context, b []byte) error {
 		result.Incarnation = []byte(i)
 	}
 	if t.d.ttl != 0 {
-		t.expires = time.Now().Add(t.d.ttl)
-		ms := uint64(t.expires.UnixMilli())
-		result.ExpiresMs = &ms
+		result.ExpiresMs = t.extend()
 	}
 	if !t.d.noCacheKey {
 		result.CacheKey = bytes.Repeat([]byte{7}, session.CacheKeyLength)
@@ -234,6 +235,14 @@ func (t *helloTransport) Write(_ context.Context, b []byte) error {
 	}
 	t.replies <- hello
 	return nil
+}
+
+// extend has the sign-in last the dialer's ttl from now, and returns when it
+// then expires, for the answer.
+func (t *helloTransport) extend() *uint64 {
+	t.expires = time.Now().Add(t.d.ttl)
+	ms := uint64(t.expires.UnixMilli())
+	return &ms
 }
 
 // answerFile answers a listing or a read of the Volume's one file, and

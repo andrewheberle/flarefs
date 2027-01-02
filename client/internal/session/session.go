@@ -211,6 +211,11 @@ type Config struct {
 	// ExpiredLimit is how long after the sign-in expired, without being
 	// renewed, Lapsed reports that it has lapsed, or 0 for never.
 	ExpiredLimit time.Duration
+	// OnRenewed is called when a sign-in that had expired has been renewed
+	// with no reconnect, once what the server withheld has been handled. That
+	// can be long after the call that had it renewed stopped waiting. It must
+	// not block for long or make calls.
+	OnRenewed func()
 	// OnCachesStale is called when a renewal finds the server couldn't send
 	// every change made while the sign-in was expired, before any reply to
 	// a call sent after the renewal is delivered, on the same goroutine as
@@ -722,7 +727,7 @@ func (s *Session) connect(ctx context.Context, prev *Info) (*connection, Info, e
 			caught = len(ahead)
 		}
 	}
-	conn := newConnection(t, pushes{hello: greet, changes: s.cfg.OnChanges, applied: s.cursor.applied, unanswered: s.cursor.forget, lost: s.cfg.OnLostChunks, usage: s.cfg.OnUsage, folders: s.cfg.OnFolders, stale: s.cfg.OnCachesStale, pass: s.setChunkPass, expires: s.signedInUntil},
+	conn := newConnection(t, pushes{hello: greet, changes: s.cfg.OnChanges, applied: s.cursor.applied, unanswered: s.cursor.forget, lost: s.cfg.OnLostChunks, usage: s.cfg.OnUsage, folders: s.cfg.OnFolders, stale: s.cfg.OnCachesStale, pass: s.setChunkPass, expires: s.signedInUntil, renewed: s.renewedUntil},
 		s.markDown, s.cfg.ReplyTimeout, s.cfg.SlowReply, s.log)
 	if c, ok := t.(credentialed); ok {
 		conn.sent = c.Credential()

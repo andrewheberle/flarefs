@@ -171,6 +171,46 @@ func TestKeepSignedInAfterWaking(t *testing.T) {
 	})
 }
 
+// TestRenewedLate checks that a renewal that ends after the call that had it
+// made stopped waiting is told of, once what was withheld has been handled,
+// with no other call, and that one made before the expiry isn't.
+func TestRenewedLate(t *testing.T) {
+	var counted *countedTokens
+	var applied, renewed atomic.Int32
+	expiring(t, func(cfg *Config) {
+		counted = &countedTokens{settableTokens: cfg.Tokens.(*settableTokens)}
+		cfg.Tokens = counted
+		cfg.OnChanges = func(c []*flarefsv1.Change) { applied.Add(int32(len(c))) }
+		cfg.OnRenewed = func() {
+			if applied.Load() != 2 {
+				t.Errorf("told of the renewal after %d changes, want the two withheld first", applied.Load())
+			}
+			renewed.Add(1)
+		}
+	}, func(t *testing.T, s *Session, tokens *settableTokens, _ *fakeServer, r *renewServer) {
+		r.withheld = &flarefsv1.Change{Seq: 7}
+		time.Sleep(30 * time.Minute)
+		tokens.set("t2", nil)
+		if _, err := s.Call(t.Context(), lookup("/a")); err != nil {
+			t.Errorf("Call = %v", err)
+		}
+		synctest.Wait()
+		if n := renewed.Load(); n != 0 {
+			t.Errorf("told %d times of a renewal before the expiry, want none", n)
+		}
+		time.Sleep(48 * time.Hour)
+		tokens.set("t3", nil)
+		counted.delay.Store(int64(40 * time.Second))
+		if took := keep(t, s); took != DefaultReconnectTimeout || !s.Lapsed() {
+			t.Errorf("took %v, lapsed %t; want it to stop waiting after %v, still lapsed", took, s.Lapsed(), DefaultReconnectTimeout)
+		}
+		time.Sleep(11 * time.Second)
+		if n := renewed.Load(); n != 1 || s.Lapsed() {
+			t.Errorf("told %d times of the late renewal, lapsed %t; want once, and renewed", n, s.Lapsed())
+		}
+	})
+}
+
 // TestKeepSignedInRefused checks that a refused renewal ends the Session.
 func TestKeepSignedInRefused(t *testing.T) {
 	ended := make(chan error, 1)

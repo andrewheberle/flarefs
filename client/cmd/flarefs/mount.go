@@ -500,6 +500,7 @@ func (c *mountCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, args
 			OnEnd:            sessions.ended,
 			Tokens:           sessionTokenSource(cfg),
 			ExpiredLimit:     expiredLimit,
+			OnRenewed:        fsys.Renewed,
 			OnCachesStale:    fsys.Reset,
 			Kept:             opts.kept,
 			Restore:          opts.restore,

@@ -486,6 +486,10 @@ func (v *Volume) Reconnected(resumed bool) {
 	_ = v.checkLapse()
 }
 
+// Renewed is for the Session's OnRenewed: a mount whose sign-in lapsed goes on
+// at once, with the saves that failed since, rather than at its next call.
+func (v *Volume) Renewed() { _ = v.checkLapse() }
+
 // Reset is for the Session's OnCachesStale: see FS.Reset.
 func (v *Volume) Reset() { v.cur.Load().fs.Reset() }
 

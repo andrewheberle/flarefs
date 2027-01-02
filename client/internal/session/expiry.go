@@ -59,6 +59,16 @@ func (s *Session) signedInUntil(ms *uint64) {
 	s.expiry.at, s.expiry.failed = at, time.Time{}
 }
 
+// renewedUntil is signedInUntil for a sign-in the server accepted again on the
+// connection there is. If it had expired, it tells Config.OnRenewed.
+func (s *Session) renewedUntil(ms *uint64) {
+	expired := s.expired()
+	s.signedInUntil(ms)
+	if expired && s.cfg.OnRenewed != nil {
+		s.cfg.OnRenewed()
+	}
+}
+
 // expiredFor returns how long ago the sign-in expired, and whether it has.
 func (s *Session) expiredFor() (time.Duration, bool) {
 	s.expiry.mu.Lock()
@@ -249,7 +259,7 @@ func (s *Session) renewExpiredOn(ctx context.Context, conn *connection) error {
 	}
 	if s.expired() {
 		now := uint64(s.wallNow().UnixMilli())
-		s.signedInUntil(&now)
+		s.renewedUntil(&now)
 	}
 	return nil
 }

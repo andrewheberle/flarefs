@@ -45,9 +45,9 @@ type pushes struct {
 	// or "" for none (ADR 0046), before the answer is delivered.
 	pass func(string)
 	// expires receives when the sign-in expires, in milliseconds since the
-	// epoch or nil for never, from a Hello's or a Renew's answer, before the
-	// answer is delivered.
-	expires func(ms *uint64)
+	// epoch or nil for never, from a Hello's answer, and renewed from a
+	// Renew's, before the answer is delivered.
+	expires, renewed func(ms *uint64)
 }
 
 // connection is one Transport, with the calls waiting for replies on it.
@@ -302,8 +302,8 @@ func (c *connection) read() {
 				if c.pushes.pass != nil {
 					c.pushes.pass(r.GetChunkPass())
 				}
-				if c.pushes.expires != nil {
-					c.pushes.expires(r.ExpiresMs)
+				if c.pushes.renewed != nil {
+					c.pushes.renewed(r.ExpiresMs)
 				}
 				renewed++
 				applied()

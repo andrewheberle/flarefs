@@ -916,6 +916,41 @@ func TestMountSignInExpires(t *testing.T) {
 	}
 }
 
+// TestMountRenewedLate checks that a mount whose sign-in lapsed as the renewal
+// was slow goes on once that's done, with no other call.
+func TestMountRenewedLate(t *testing.T) {
+	limit := signInExpiredLimit
+	signInExpiredLimit = 100 * time.Millisecond
+	t.Cleanup(func() { signInExpiredLimit = limit })
+	m := newSignedInMount(t, time.Hour)
+	m.d.file, m.d.ttl = "content", 200*time.Millisecond
+	m.env.serve = func(_ context.Context, _ mountConfig, v *volume.Volume, _ *slog.Logger, _ opObserver) error {
+		// The connection doesn't say what it was opened with, so the first call
+		// sends that token in a Renew.
+		if _, err := v.ReadDir(t.Context(), vfs.RootID); err != nil {
+			t.Errorf("a listing at first = %v", err)
+		}
+		time.Sleep(400 * time.Millisecond)
+		m.f.DelayRefreshes(time.Second)
+		m.d.ttl = time.Hour
+		if _, err := v.ReadDir(t.Context(), vfs.RootID); !errors.Is(err, vfs.ErrSignInLapsed) {
+			t.Errorf("a listing during the renewal = %v, want vfs.ErrSignInLapsed", err)
+		}
+		for deadline := time.Now().Add(10 * time.Second); !strings.Contains(m.stderr.String(), "the mount goes on"); time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("the mount didn't go on within 10 s of the renewal (%d refreshes):\n%s", m.f.Refreshes(), m.stderr.String())
+			}
+		}
+		if _, err := v.ReadDir(t.Context(), vfs.RootID); err != nil {
+			t.Errorf("a listing once renewed = %v", err)
+		}
+		return nil
+	}
+	if err := m.runMount(t.Context(), "--reconnect-timeout", "100ms"); err != nil {
+		t.Errorf("mount = %v", err)
+	}
+}
+
 // TestStopWhileOpeningFirstSession checks that a stop ends a client that can't
 // reach the server yet at once, rather than after the reconnect timeout.
 func TestStopWhileOpeningFirstSession(t *testing.T) {

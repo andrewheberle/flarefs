@@ -715,6 +715,32 @@ func closeHandle(t *testing.T, h vfs.Handle) {
 	}
 }
 
+// TestRenewedAfterALapse checks that a mount whose sign-in lapsed goes on once
+// told that it was renewed, and makes the save that failed, with no call.
+func TestRenewedAfterALapse(t *testing.T) {
+	so := newSigningOut(t)
+	find(t, so.Volume, "Docs", "a.txt")
+	h := so.open(t, vfs.Access{Read: true, Write: true})
+	mustWrite(t, h, "mine", 0)
+	so.lapsed.Store(true)
+	closeHandle(t, h)
+	so.Renewed()
+	if err := so.shutOutBy(); !errors.Is(err, vfs.ErrSignInLapsed) {
+		t.Errorf("refused with %v while still lapsed, want vfs.ErrSignInLapsed", err)
+	}
+	so.lapsed.Store(false)
+	so.Renewed()
+	so.wg.Wait()
+	if got, _ := so.s.content(3); got != "mineinal" {
+		t.Errorf("the file holds %q, want the save's", got)
+	}
+	so.SignOut()
+	so.Renewed()
+	if !so.SignedOut() {
+		t.Error("Renewed let in a mount that's Signed out")
+	}
+}
+
 // TestSaveCutShortByTheSignInsEnd checks that a save under way as the
 // sign-in ends is done once signed in again, and tried again if the
 // connection then drops.
