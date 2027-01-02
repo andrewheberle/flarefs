@@ -296,7 +296,9 @@ func TestBucketAnswerIsLost(t *testing.T) {
 					http.ServeContent(w, r, "", time.Unix(1, 0), strings.NewReader(tt.there))
 				}
 			})
-			if err := openS3(t, b).put(t.Context(), "a", strings.NewReader("content"), 7); errors.Is(err, errLocked) != tt.refused || (err != nil) != tt.refused {
+			s := openS3(t, b)
+			s.retryFor = time.Minute
+			if err := s.put(t.Context(), "a", strings.NewReader("content"), 7); errors.Is(err, errLocked) != tt.refused || (err != nil) != tt.refused {
 				t.Errorf("err = %v, want it refused: %v", err, tt.refused)
 			}
 		})
@@ -435,7 +437,9 @@ func TestBucketTriesAgain(t *testing.T) {
 			s3Error(w, http.StatusServiceUnavailable, "SlowDown", "wait")
 		}
 	})
-	if err := openS3(t, b).put(t.Context(), "a", strings.NewReader("a"), 1); err != nil || server.count() != 2 {
+	s := openS3(t, b)
+	s.retryFor = time.Minute
+	if err := s.put(t.Context(), "a", strings.NewReader("a"), 1); err != nil || server.count() != 2 {
 		t.Errorf("err = %v after %d requests, want none after 2", err, server.count())
 	}
 }
@@ -521,7 +525,7 @@ func TestBucketCredentialsStayOut(t *testing.T) {
 		add(err)
 		_, err = s.get(t.Context(), name, 0, -1)
 		add(err)
-		// These try again for 15 seconds what isn't an error.
+		// These try again for 30 seconds what isn't an error.
 		ctx, stop := context.WithTimeout(t.Context(), time.Second)
 		add(Run(ctx, f.cfg))
 		_, err = OpenBucket(ctx, b, f.cfg.Logger)
@@ -627,11 +631,11 @@ func TestBucketFailureReasons(t *testing.T) {
 		},
 		{
 			name: "a page that isn't S3's", answer: answer(200, "<html><p>"+repeated),
-			want: "using the bucket: its answer isn't one that S3 gives", left: "15s",
+			want: "using the bucket: its answer isn't one that S3 gives", left: "30s",
 		},
 		{
 			name: "an empty page", answer: answer(200, ""),
-			want: "using the bucket: its answer isn't one that S3 gives", left: "15s",
+			want: "using the bucket: its answer isn't one that S3 gives", left: "30s",
 		},
 		{
 			name: "an answer that isn't HTTP",
@@ -643,7 +647,7 @@ func TestBucketFailureReasons(t *testing.T) {
 				_, _ = io.WriteString(conn, repeated+"\r\n\r\n")
 				_ = conn.Close()
 			},
-			want: "using the bucket: the connection failed, or its answer made no sense", left: "15s",
+			want: "using the bucket: the connection failed, or its answer made no sense", left: "30s",
 		},
 		{
 			name: "an answer that's cut short",
@@ -653,36 +657,36 @@ func TestBucketFailureReasons(t *testing.T) {
 				_ = http.NewResponseController(w).Flush()
 				panic(http.ErrAbortHandler)
 			},
-			want: "using the bucket: the connection was closed early", left: "15s",
+			want: "using the bucket: the connection was closed early", left: "30s",
 		},
 		{
 			name: "a connection that's closed", answer: func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) },
-			want: "using the bucket: the connection was closed early", left: "15s",
+			want: "using the bucket: the connection was closed early", left: "30s",
 		},
 		{
 			name: "no answer", answer: func(_ http.ResponseWriter, r *http.Request) { hang(r) },
-			// The first try takes longer than there is.
-			want: "using the bucket: nothing arrived for 1m0s",
+			// The first try takes all the time there is.
+			want: "using the bucket: it didn't answer in time", final: true,
 		},
 		{
 			name: "a refused connection", dial: fails(&net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}),
-			want: "using the bucket: connection refused", left: "15s",
+			want: "using the bucket: connection refused", left: "30s",
 		},
 		{
 			name: "a connection that times out", dial: fails(&net.OpError{Op: "dial", Net: "tcp", Err: os.ErrDeadlineExceeded}),
-			want: "using the bucket: connecting took too long", left: "15s",
+			want: "using the bucket: connecting took too long", left: "30s",
 		},
 		{
-			name: "no such host", dial: fails(&net.DNSError{Err: repeated, Name: testSecret, IsNotFound: true}),
-			want: "using the bucket: no such host", left: "15s",
+			name: "no such host", dial: fails(&net.DNSError{Err: repeated, Name: "s3.example.com", IsNotFound: true}),
+			want: `using the bucket: there's no host named "s3.example.com": check the endpoint`, final: true,
 		},
 		{
 			name: "a lookup that fails", dial: fails(&net.DNSError{Err: repeated, Name: testSecret}),
-			want: "using the bucket: looking up its address failed", left: "15s",
+			want: "using the bucket: looking up its address failed", left: "30s",
 		},
 		{
 			name: "an error of another kind", dial: fails(errors.New(repeated)),
-			want: "using the bucket: the connection failed, or its answer made no sense", left: "15s",
+			want: "using the bucket: the connection failed, or its answer made no sense", left: "30s",
 		},
 		{
 			name: "a refusal", answer: answer(403, "<Error><Code>AccessDenied</Code><Message>no</Message></Error>"),
@@ -871,7 +875,7 @@ func TestBucketFirstAnswer(t *testing.T) {
 }
 
 // TestBucketGivesUp checks when a bucket that never works is given up on, and
-// after how many requests: 10 by minio-go for each of ours.
+// after how many requests, if that's certain.
 func TestBucketGivesUp(t *testing.T) {
 	for _, tt := range []struct {
 		name        string
@@ -879,9 +883,9 @@ func TestBucketGivesUp(t *testing.T) {
 		least, most time.Duration
 		requests    int
 	}{
-		{"refuses", &s3Network{dialFault: func() error { return syscall.ECONNREFUSED }}, 8 * time.Second, 16 * time.Second, 0},
+		{"refuses", &s3Network{dialFault: func() error { return syscall.ECONNREFUSED }}, 25 * time.Second, 30 * time.Second, 0},
 		{"answers 503", &s3Network{handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { s3Error(w, 503, "SlowDown", "no") })}, 9 * time.Minute, 10*time.Minute + 10*time.Second, 0},
-		{"never answers", &s3Network{handler: http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { hang(r) })}, 10 * time.Minute, 10*time.Minute + 10*time.Second, 10},
+		{"never answers", &s3Network{handler: http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { hang(r) })}, 30 * time.Second, 30 * time.Second, 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -891,8 +895,8 @@ func TestBucketGivesUp(t *testing.T) {
 				if took := time.Since(start); err == nil || took < tt.least || took > tt.most {
 					t.Errorf("it gave up after %v with %v, want %v to %v", took, err, tt.least, tt.most)
 				}
-				if n := tt.network.made(); n%10 != 0 || (tt.requests > 0 && n != tt.requests) {
-					t.Errorf("%d requests, want %d, or 10 for each try", n, tt.requests)
+				if n := tt.network.made(); tt.requests > 0 && n != tt.requests {
+					t.Errorf("%d requests, want %d", n, tt.requests)
 				}
 			})
 		})
@@ -993,7 +997,7 @@ func TestBucketUploadInPartsFails(t *testing.T) {
 	})
 	log, logged := logOf()
 	s := openS3(t, b)
-	s.log = log
+	s.log, s.retryFor = log, time.Minute
 	const size = 20 << 20
 	if err := s.put(t.Context(), "a", bytes.NewReader(make([]byte, size)), size); err != nil {
 		t.Error(err)

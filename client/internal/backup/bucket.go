@@ -56,9 +56,9 @@ func (b Bucket) String() string {
 // GoString is String, so that %#v shows no credentials either.
 func (b Bucket) GoString() string { return b.String() }
 
-// firstRetryFor is how long a request is tried again before the bucket has
-// answered any: a wrong endpoint should fail soon.
-const firstRetryFor = 15 * time.Second
+// firstRetryFor is how long a request has to get the bucket's first answer, also
+// partway through a try: a wrong endpoint should fail soon.
+const firstRetryFor = 30 * time.Second
 
 // bucket is a store in an S3-compatible bucket.
 type bucket struct {
@@ -66,7 +66,8 @@ type bucket struct {
 
 	api minio.Core
 	log *slog.Logger
-	// answered is whether the service has answered a request.
+	// answered is whether the service has answered a request, with an error or
+	// with what was asked for. A page that isn't S3's doesn't count.
 	answered atomic.Bool
 	// reached is whether it has given an answer that doesn't say to try again,
 	// which ends the first outage.
@@ -122,7 +123,7 @@ func (b *bucket) key(name string) string { return path.Join(b.Prefix, name) }
 
 // bucketTransport sees every request that minio-go makes, also those that it
 // tries again itself. It checks the lock that a change needs before each, and
-// notes how each ended.
+// that there's time left for it, and notes how each ended.
 type bucketTransport struct {
 	http.RoundTripper
 
@@ -131,52 +132,73 @@ type bucketTransport struct {
 
 func (t bucketTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	ctx, b := req.Context(), t.bucket
-	if err := checkLock(ctx); err != nil {
+	c, ok := ctx.Value(callKey{}).(*call)
+	if !ok { // No request is made outside a call today.
+		c = newCall(b)
+		c.returned = true
+	}
+	err := ctx.Err()
+	if err == nil {
+		err = checkLock(ctx)
+	}
+	var this *try
+	if err == nil {
+		this, err = c.next(req)
+	}
+	if err != nil {
 		if req.Body != nil {
 			_ = req.Body.Close()
 		}
 		return nil, err
 	}
-	c, ok := ctx.Value(callKey{}).(*call)
-	if !ok { // No request is made outside a call today.
-		c = &call{bucket: b, returned: true}
-	}
-	c.next()
 	// net/http makes a request again itself if a connection it had used before
 	// fails. If that took as long as a stall, it wasn't just an old connection.
 	var started time.Time
 	resp, err := t.RoundTripper.RoundTrip(req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
 		GetConn: func(string) {
 			if !started.IsZero() && time.Since(started) >= b.stall {
-				c.failed(ctx, b.networkError(os.ErrDeadlineExceeded))
+				c.failed(ctx, this, b.networkError(os.ErrDeadlineExceeded))
+				_ = c.checkTime(this) // It ends ctx if there's none left.
 			}
 			started = time.Now()
 		},
 	})))
 	if err != nil {
-		c.failed(ctx, b.networkError(err))
+		c.noHost(err)
+		c.failed(ctx, this, b.networkError(err))
 		return nil, err //nolint:wrapcheck // retry describes it.
+	}
+	if err := c.begun(this); err != nil {
+		_ = resp.Body.Close()
+		return nil, err
 	}
 	e := &bucketError{status: resp.StatusCode}
 	succeeded := resp.StatusCode/100 == 2
+	if !succeeded {
+		b.answered.Store(true)
+	}
 	if !succeeded || req.Method == http.MethodPost {
 		// The end of an upload in parts can fail with a 200.
 		e.code, err = peekCode(resp)
+	}
+	if e.code != "" {
+		b.answered.Store(true)
 	}
 	if !e.triedAgain() && !b.reached.Swap(true) {
 		b.outage.over()
 	}
 	if err != nil {
-		c.failed(ctx, b.networkError(err))
+		c.failed(ctx, this, b.networkError(err))
 		return resp, nil // Reading the body gives the error.
 	}
 	switch {
 	case e.triedAgain():
-		c.failed(ctx, e)
+		c.failed(ctx, this, e)
 	case succeeded && e.code == "":
+		c.succeeded(this)
 		resp.Body = &watchedBody{
 			ReadCloser: resp.Body,
-			failed:     func(err error) { c.failed(ctx, b.networkError(err)) },
+			failed:     func(err error) { c.failed(ctx, this, b.networkError(err)) },
 			whole:      func() { c.whole(started, resp.ContentLength >= 0) },
 		}
 	}
@@ -251,7 +273,8 @@ func (w *watchedBody) Close() error {
 // callKey is the context's key for the call that a request is part of.
 type callKey struct{}
 
-// call is one call of retry, and what became of its requests.
+// call is one call of retry, and what became of its requests. Retry can go
+// through them more than once, each of which is a round.
 type call struct {
 	bucket  *bucket
 	started time.Time
@@ -264,19 +287,207 @@ type call struct {
 	// good is when the last request started, if its whole answer arrived. The
 	// next request, or the end of the call, shows that it made sense too.
 	good time.Time
+
+	// round counts the rounds, and cancel ends this one's requests.
+	round  int
+	cancel context.CancelCauseFunc
+	// stopped is why the call was ended partway through a round, if it was.
+	stopped *bucketError
+	// done counts the requests that have succeeded in this round. most is the
+	// most that any round had, and further when it was reached.
+	done, most int
+	further    time.Time
+	// failing has the requests whose last try failed.
+	failing map[requestKey]failingRequest
+	// last is the last try, and failure why the last one that failed did.
+	last    *try
+	failure *bucketError
 }
 
-// next is called before each request.
-func (c *call) next() {
+func newCall(b *bucket) *call {
+	now := time.Now()
+	return &call{bucket: b, started: now, further: now, cancel: func(error) {}, failing: map[requestKey]failingRequest{}}
+}
+
+// requestKey tells the requests of a round apart, and is the same for one that's
+// made again in a later round. An upload in parts makes them at the same time,
+// and the pages of a list come one after another.
+type requestKey struct {
+	method, part string
+	// after is how many requests succeeded before it, other than for a part.
+	after int
+}
+
+// failingRequest is a request whose last try failed.
+type failingRequest struct {
+	// since is when the first try since it last succeeded began, and round the
+	// round of the last.
+	since time.Time
+	round int
+}
+
+// try is one try of a request.
+type try struct {
+	key requestKey
+	// since is when the request's tries began.
+	since time.Time
+	// tidies is whether it gives up an upload in parts, which has failed. minio-go
+	// has its own limit of a minute for that.
+	tidies bool
+	// begun is whether its answer has, and failed whether it did.
+	begun, failed bool
+}
+
+// again starts a round, whose requests cancel ends.
+func (c *call) again(cancel context.CancelCauseFunc) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.round++
+	c.cancel, c.done = cancel, 0
+}
+
+// next is called before each try of a request. It returns an error if there's
+// no time left for one.
+func (c *call) next(req *http.Request) (*try, error) {
+	query := req.URL.Query()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.settle()
 	c.noted = false
+	if req.Method == http.MethodDelete && query.Has("uploadId") {
+		return &try{tidies: true}, nil
+	}
+	t := &try{key: requestKey{method: req.Method, part: query.Get("partNumber")}, since: time.Now()}
+	if t.key.part == "" {
+		t.key.after = c.done
+	}
+	if f, ok := c.failing[t.key]; ok {
+		t.since = f.since
+	}
+	if err := c.timeFor(t); err != nil {
+		return nil, err
+	}
+	c.last = t
+	return t, nil
+}
+
+// checkTime ends the round, and returns an error, if there's no time left to
+// try t's request again.
+func (c *call) checkTime(t *try) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.timeFor(t)
+}
+
+// timeFor is checkTime. The caller holds c.mu.
+func (c *call) timeFor(t *try) error {
+	if t.tidies || c.failure == nil || c.left(t) > 0 {
+		return nil
+	}
+	// A later round that took long to get to the request still tries it once.
+	if c.bucket.answered.Load() && c.failing[t.key].round != c.round {
+		return nil
+	}
+	c.stop(c.failure)
+	return c.stopped
+}
+
+// left is how long t's request is still tried. The caller holds c.mu.
+func (c *call) left(t *try) time.Duration {
+	if !c.bucket.answered.Load() {
+		return c.bucket.limit() - time.Since(c.started)
+	}
+	return c.bucket.limit() - time.Since(t.since)
+}
+
+// stop ends the round, and the call with it. Only that keeps minio-go from
+// trying again. The caller holds c.mu.
+func (c *call) stop(why *bucketError) {
+	if c.stopped == nil {
+		c.stopped = why
+	}
+	c.cancel(c.stopped)
+}
+
+// whyStopped returns stopped.
+func (c *call) whyStopped() *bucketError {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.stopped
+}
+
+// begun notes that t's answer has begun, unless the call was ended first.
+func (c *call) begun(t *try) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.stopped != nil && !t.tidies {
+		return c.stopped
+	}
+	t.begun = true
+	return nil
+}
+
+// unanswered is called once the time for the bucket's first answer is up. It
+// ends the call, unless one has come, or has begun.
+func (c *call) unanswered() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	waiting := c.last != nil && !c.last.failed
+	switch {
+	case c.bucket.answered.Load() || waiting && c.last.begun:
+	case !waiting && c.failure != nil:
+		c.stop(c.failure)
+	default:
+		why := &bucketError{text: "it didn't answer in time"}
+		if c.failure != nil {
+			// This try may have had only a moment, so the one before says more.
+			why.text += ", and the try before failed: " + c.failure.reason()
+		}
+		c.stop(why)
+	}
+}
+
+// noHost ends the call if err is that the bucket's host doesn't exist, and the
+// bucket hasn't answered yet: a mistyped name never starts to work.
+func (c *call) noHost(err error) {
+	dns, ok := errors.AsType[*net.DNSError](err)
+	if !ok || !dns.IsNotFound || c.bucket.answered.Load() {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.stop(&bucketError{text: fmt.Sprintf("there's no host named %q: check the endpoint", dns.Name)})
+}
+
+// succeeded notes that t's request did, as far as its status tells.
+func (c *call) succeeded(t *try) {
+	if t.tidies {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.failing, t.key)
+	if c.done++; c.done > c.most {
+		c.most, c.further = c.done, time.Now()
+	}
+}
+
+// mayGoOn reports whether there's time for another round after wait. One that
+// gets no further than those before it doesn't add any.
+func (c *call) mayGoOn(wait time.Duration) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	since := c.started
+	if c.bucket.answered.Load() {
+		since = c.further
+	}
+	return time.Since(since)+wait <= c.bucket.limit()
 }
 
 // settle notes the success of the last request. The caller holds c.mu.
 func (c *call) settle() {
 	if !c.good.IsZero() {
+		c.bucket.answered.Store(true)
 		c.bucket.outage.succeeded(c.good)
 		c.good = time.Time{}
 	}
@@ -311,24 +522,30 @@ func (c *call) whole(started time.Time, sized bool) {
 // request has been noted as failed already.
 func (c *call) unusable(ctx context.Context, e *bucketError) {
 	c.mu.Lock()
-	noted := c.noted
+	noted, last := c.noted, c.last
 	c.good = time.Time{}
 	c.mu.Unlock()
 	if !noted {
-		c.failed(ctx, e)
+		c.failed(ctx, last, e)
 	}
 }
 
 // failed notes a failed request that's tried again, and logs it if an outage
 // starts with it, or has gone on for a while since the last warning. One that
-// ctx ended hasn't failed.
-func (c *call) failed(ctx context.Context, e *bucketError) {
+// ctx ended hasn't failed. t is nil if there was no request.
+func (c *call) failed(ctx context.Context, t *try, e *bucketError) {
 	if ctx.Err() != nil {
 		return
 	}
 	c.mu.Lock()
 	c.noted = true
 	returned := c.returned
+	var left time.Duration
+	if t != nil && !t.tidies {
+		c.failure, t.failed = e, true
+		c.failing[t.key] = failingRequest{since: t.since, round: c.round}
+		left = c.left(t)
+	}
 	c.mu.Unlock()
 	b := c.bucket
 	if !b.outage.shouldWarn() {
@@ -338,11 +555,9 @@ func (c *call) failed(ctx context.Context, e *bucketError) {
 	// Once retry has returned, a download is picked up again by another call.
 	// An error that only minio-go tries again has no such time either.
 	if !returned && e.passing() {
-		left := b.limit(e) - time.Since(c.started)
 		if end, ok := ctx.Deadline(); ok {
 			left = min(left, time.Until(end))
 		}
-		// minio-go can go on trying for longer than the time there is.
 		if left = left.Round(time.Second); left > 0 {
 			attrs = append(attrs, slog.Duration("for_up_to", left))
 		}
@@ -350,9 +565,9 @@ func (c *call) failed(ctx context.Context, e *bucketError) {
 	b.log.LogAttrs(ctx, slog.LevelWarn, "a request to the bucket failed: trying again", attrs...)
 }
 
-// limit is how long a request that failed with e is tried again.
-func (b *bucket) limit(e *bucketError) time.Duration {
-	if e.status == 0 && !b.answered.Load() {
+// limit is how long a request that fails is tried again.
+func (b *bucket) limit() time.Duration {
+	if !b.answered.Load() {
 		return min(b.retryFor, firstRetryFor)
 	}
 	return b.retryFor
@@ -451,6 +666,8 @@ type bucketReader struct {
 	// has said.
 	left int64
 	body io.ReadCloser
+	// release lets go of what body's request held.
+	release func()
 	// lost counts connections lost since the last byte arrived.
 	lost int
 }
@@ -459,7 +676,7 @@ type bucketReader struct {
 const maxLost = 5
 
 func (r *bucketReader) open() error {
-	return hintMissing(r.bucket.retry(r.ctx, "reading a file", func(ctx context.Context) error {
+	release, err := r.bucket.retryHeld(r.ctx, "reading a file", func(ctx context.Context) error {
 		opts := minio.GetObjectOptions{}
 		var err error
 		switch {
@@ -489,7 +706,24 @@ func (r *bucketReader) open() error {
 			r.left = info.Size
 		}
 		return nil
-	}))
+	})
+	if err != nil {
+		if r.body != nil { // It was interrupted just as the answer came.
+			_ = r.body.Close()
+			r.body = nil
+		}
+		return hintMissing(err)
+	}
+	r.release = release
+	return nil
+}
+
+// closeBody closes the body, which has to be there.
+func (r *bucketReader) closeBody() error {
+	err := r.body.Close()
+	r.release()
+	r.body = nil
+	return err //nolint:wrapcheck // the caller describes it.
 }
 
 func (r *bucketReader) Read(p []byte) (int, error) {
@@ -523,10 +757,9 @@ func (r *bucketReader) read(p []byte) (int, error) {
 		if err == io.EOF {
 			// The answer didn't say how long it is, so nothing else noticed.
 			err = io.ErrUnexpectedEOF
-			(&call{bucket: r.bucket, returned: true}).failed(r.ctx, r.bucket.networkError(err))
+			(&call{bucket: r.bucket, returned: true}).failed(r.ctx, nil, r.bucket.networkError(err))
 		}
-		_ = r.body.Close()
-		r.body = nil
+		_ = r.closeBody()
 		if r.ctx.Err() != nil {
 			return 0, context.Cause(r.ctx)
 		}
@@ -541,7 +774,7 @@ func (r *bucketReader) Close() error {
 	if r.body == nil {
 		return nil
 	}
-	if err := r.body.Close(); err != nil {
+	if err := r.closeBody(); err != nil {
 		return r.bucket.describe(err)
 	}
 	return nil
@@ -599,32 +832,58 @@ func (b *bucket) list(ctx context.Context, dir string) (files []stored, err erro
 
 // retry calls do, which makes a request, until it succeeds or fails for good.
 // minio-go tries each request again for about 10 seconds. This goes on for
-// retryFor, so that a run outlasts a short outage. The requests have to be made
-// with the context that do is given.
-func (b *bucket) retry(ctx context.Context, doing string, do func(ctx context.Context) error) (err error) {
-	wait, c := b.backoff, &call{bucket: b, started: time.Now()}
+// retryFor, so that a run outlasts a short outage, or firstRetryFor if the
+// bucket hasn't answered yet. Requests that go on succeeding, such as those for
+// the pages of a list, each have that long. They have to be made with the
+// context that do is given.
+func (b *bucket) retry(ctx context.Context, doing string, do func(ctx context.Context) error) error {
+	release, err := b.retryHeld(ctx, doing, do)
+	if err != nil {
+		return err
+	}
+	release()
+	return nil
+}
+
+// retryHeld is retry for a do that leaves an answer to be read. The context it
+// was given lasts until release is called, which the caller has to do once it
+// has read the answer.
+func (b *bucket) retryHeld(ctx context.Context, doing string, do func(ctx context.Context) error) (release func(), err error) {
+	wait, c := b.backoff, newCall(b)
 	defer func() { c.end(err == nil) }()
+	if !b.answered.Load() {
+		defer time.AfterFunc(firstRetryFor, c.unanswered).Stop()
+	}
 	calling := context.WithValue(ctx, callKey{}, c)
 	for {
-		err := do(calling)
-		if ctx.Err() != nil {
-			return context.Cause(ctx) //nolint:wrapcheck // the caller says what was interrupted.
-		}
-		if err == nil {
+		round, cancel := context.WithCancelCause(calling)
+		c.again(cancel)
+		err := do(round)
+		if err == nil && ctx.Err() == nil {
 			b.answered.Store(true)
-			return nil
+			return func() { cancel(nil) }, nil
+		}
+		cancel(nil)
+		if ctx.Err() != nil {
+			return nil, context.Cause(ctx) //nolint:wrapcheck // the caller says what was interrupted.
+		}
+		if why := c.whyStopped(); why != nil {
+			return nil, fmt.Errorf("%s: %w", doing, why)
 		}
 		failed := b.describe(err)
 		if failed.status != 0 {
 			b.answered.Store(true)
 		}
-		if !failed.passing() || time.Since(c.started)+wait > b.limit(failed) {
-			return fmt.Errorf("%s: %w", doing, failed)
+		if !b.answered.Load() {
+			wait = min(wait, startMaxBackoff)
+		}
+		if !failed.passing() || !c.mayGoOn(wait) {
+			return nil, fmt.Errorf("%s: %w", doing, failed)
 		}
 		c.unusable(ctx, failed)
 		// Up to 20% less, so requests failing together don't retry in step.
 		if err := sleep(ctx, wait-time.Duration(rand.Int64N(int64(wait)/5+1))); err != nil {
-			return err
+			return nil, err
 		}
 		wait = min(wait*2, maxBackoff)
 	}
@@ -825,6 +1084,14 @@ func hintMissing(err error) error {
 func (e *bucketError) Error() string {
 	if e.status == 0 {
 		return errStore.Error() + ": " + e.text
+	}
+	return e.reason()
+}
+
+// reason is the error without saying that it's from using the bucket.
+func (e *bucketError) reason() string {
+	if e.status == 0 {
+		return e.text
 	}
 	text := strings.TrimSpace(fmt.Sprintf("the bucket answered %d %s", e.status, http.StatusText(e.status)))
 	if e.status/100 == 2 {
