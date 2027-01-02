@@ -67,6 +67,8 @@ type server struct {
 	commits     int
 	uploads     int
 	fetches     int
+	// fetchErr, if set, is what every Fetch fails with.
+	fetchErr error
 	// fetchedBy counts each chunk's downloads.
 	fetchedBy map[[32]byte]int
 	releases  int
@@ -914,6 +916,9 @@ func (s *server) Fetch(_ context.Context, hash [32]byte) ([]byte, error) {
 	defer s.mu.Unlock()
 	s.fetches++
 	s.fetchedBy[hash]++
+	if s.fetchErr != nil {
+		return nil, s.fetchErr
+	}
 	b, ok := s.chunks[hash]
 	if !ok {
 		return nil, data.ErrNoChunk

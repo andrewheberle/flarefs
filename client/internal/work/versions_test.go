@@ -371,6 +371,41 @@ func TestFailedSetAsideKeepsTheLeftover(t *testing.T) {
 	again.Release(next)
 }
 
+// TestSetAsideWholeOrNotAtAll checks that a leftover one of whose files can't
+// be set aside keeps the others with it: one found without its base would read
+// as zeros what wasn't written.
+func TestSetAsideWholeOrNotAtAll(t *testing.T) {
+	for _, suffix := range []string{"", baseSuffix, ".json"} {
+		t.Run("the file "+suffix, func(t *testing.T) {
+			root := t.TempDir()
+			m := sparseModelIn(t, root, randomBytes(1<<20, 1))
+			m.write([]byte("edit"), 0)
+			m.c.dir.Close()
+
+			again, err := openKeyed(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer again.Close()
+			restore := now
+			now = func() time.Time { return time.Unix(0, 42) }
+			defer func() { now = restore }()
+			if err := os.MkdirAll(filepath.Join(root, keptPrefix+"1-42"+suffix, "x"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			next := again.Acquire(1)
+			if err := next.Fill(State{Generation: 2}, nil); err == nil {
+				t.Fatal("filled over a leftover that couldn't be set aside")
+			}
+			again.Release(next)
+			if err := os.RemoveAll(filepath.Join(root, keptPrefix+"1-42"+suffix)); err != nil {
+				t.Fatal(err)
+			}
+			checkLeftover(t, root, m.store, m.b, 0)
+		})
+	}
+}
+
 // TestAbandonIsForEveryCopy removes a file that has an older Copy and a
 // newer one, each with changes. Neither is to be saved, whether the client
 // stops at once or lets go of them first.

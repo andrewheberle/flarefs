@@ -594,6 +594,40 @@ func TestKeptLeftoverOutlivesItsFile(t *testing.T) {
 			t.Errorf("%s differs from what was kept: %v", path, err)
 		}
 	}
+	// Each start counts it, until its key is back.
+	d.Close()
+	again, err := openKeyed(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if left, unreadable, err := again.Leftovers(t.Context()); err != nil || unreadable != 1 || len(left) != 1 || left[0].Name() != "2" {
+		t.Errorf("Leftovers() at the next start = %+v, %d, %v; want copy 2, and 1 unreadable", left, unreadable, err)
+	}
+	if other, err = OpenDir(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := other.SetKey(bytes.Repeat([]byte{8}, KeyLength)); err != nil {
+		t.Fatal(err)
+	}
+	left, _, err := other.Leftovers(t.Context())
+	if err != nil || len(left) != 1 || left[0].ID != 2 || !left[0].Dirty {
+		t.Fatalf("Leftovers() once the key is back = %+v, %v; want the one set aside", left, err)
+	}
+	l, err := other.OpenLeftover(t.Context(), left[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(io.NewSectionReader(l, 0, l.Size()))
+	_ = l.Close()
+	if err != nil || string(got) != secretContent {
+		t.Errorf("it holds %q, %v", got, err)
+	}
+	if err := other.RemoveLeftover(left[0]); err != nil {
+		t.Fatal(err)
+	}
+	if kept, err := filepath.Glob(filepath.Join(root, keptPrefix+"*")); err != nil || len(kept) != 0 {
+		t.Errorf("left once it's removed: %v, %v", kept, err)
+	}
 }
 
 // TestLeftoversCancelled checks that listing leftovers stops when the

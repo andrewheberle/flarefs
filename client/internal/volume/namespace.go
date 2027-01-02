@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
@@ -107,14 +108,20 @@ func (f *FS) Mkdir(ctx context.Context, parent uint64, name string) (vfs.Entry, 
 // Unlink implements vfs.FileSystem. A file still open keeps working, but its
 // changes are no longer saved.
 func (f *FS) Unlink(ctx context.Context, parent uint64, name string, folder bool) error {
+	var dropped atomic.Bool
+	defer func() {
+		if dropped.Load() {
+			f.logDropped(ctx, f.cachedChild(ctx, parent, name))
+		}
+	}()
 	reply, err := f.callRecording(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Unlink{Unlink: &flarefsv1.Unlink{
 		Folder: parent, Name: name, IsFolder: folder,
 	}}}, func(reply *flarefsv1.Reply) {
 		f.Removed(parent, name)
 		// Now rather than once the call returns, or a save as the file is
 		// closed meanwhile could make a Conflicted copy (#727). abandon does
-		// the rest, which can block.
-		f.work.MarkGone(reply.GetRemoved())
+		// the rest, which can block, and so can the log.
+		dropped.Store(f.work.MarkGone(reply.GetRemoved()))
 	})
 	if err != nil {
 		return fmt.Errorf("removing %s: %w", tracing.Quote(name), err)
@@ -135,17 +142,24 @@ func (f *FS) abandon(ctx context.Context, removed uint64) {
 	if removed == 0 {
 		return
 	}
-	f.noteAbandoned(ctx, removed, f.work.Abandon)
+	f.noteAbandoned(ctx, removed, f.work.Abandon(ctx, removed))
 	f.dropped(removed)
 	f.unconfirmed.forget(removed)
 	// Its changes aren't unsaved any more, so its list can age out.
 	f.extents.Closed(removed)
 }
 
-// noteAbandoned abandons Working copies of the deleted file id, with abandon,
-// and logs a failure.
-func (f *FS) noteAbandoned(ctx context.Context, id uint64, abandon func(context.Context, uint64) error) {
-	if err := abandon(ctx, id); err != nil {
+// logDropped logs that unsaved changes to the file at path were dropped on
+// purpose: once for each file, as Dir.MarkGone and AbandonOlder say so once. It
+// can block, so it's not for a function callRecording calls.
+func (f *FS) logDropped(ctx context.Context, path []string) {
+	f.log.InfoContext(ctx, "a file was deleted or replaced on this machine before its changes were saved: dropped them", tracing.LogPath("file", path))
+}
+
+// noteAbandoned logs err, if it isn't nil, from abandoning Working copies of
+// the deleted file id.
+func (f *FS) noteAbandoned(ctx context.Context, id uint64, err error) {
+	if err != nil {
 		f.log.WarnContext(ctx, "can't note yet that a deleted file's changes aren't to be saved: a crash before it's closed could leave a Recovered copy",
 			slog.Uint64("id", id), slog.Any("err", err))
 	}
@@ -153,13 +167,19 @@ func (f *FS) noteAbandoned(ctx context.Context, id uint64, abandon func(context.
 
 // Rename implements vfs.FileSystem.
 func (f *FS) Rename(ctx context.Context, parent uint64, name string, newParent uint64, newName string) (vfs.Entry, error) {
+	var dropped atomic.Bool
+	defer func() {
+		if dropped.Load() {
+			f.logDropped(ctx, f.cachedChild(ctx, newParent, newName))
+		}
+	}()
 	reply, err := f.callRecording(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_PosixRename{PosixRename: &flarefsv1.PosixRename{
 		Folder: parent, Name: name, ToFolder: newParent, ToName: newName,
 	}}}, func(reply *flarefsv1.Reply) {
 		if r := reply.GetPosixRename(); r != nil {
 			f.Moved(parent, name, meta.EntryOf(r))
 			// Now, as in Unlink.
-			f.work.MarkGone(reply.GetRemoved())
+			dropped.Store(f.work.MarkGone(reply.GetRemoved()))
 		}
 	})
 	if err != nil {
@@ -513,4 +533,19 @@ func (f *FS) childPath(ctx context.Context, parent uint64, name string) ([]strin
 		return nil, fmt.Errorf("finding folder %d: %w", parent, err)
 	}
 	return append(path, name), nil
+}
+
+// cachedChild is childPath from what's cached, for a log line: no more than
+// the name if the folder's path isn't.
+func (f *FS) cachedChild(ctx context.Context, parent uint64, name string) []string {
+	path, _ := f.cachedPath(ctx, parent)
+	return append(path, name)
+}
+
+// cachedPath is Path from what's cached: it makes no call, which could wait
+// for a reconnect.
+func (f *FS) cachedPath(ctx context.Context, id uint64) ([]string, error) {
+	return f.PathWith(ctx, id, func(context.Context, *flarefsv1.ClientMessage) (*flarefsv1.Reply, error) {
+		return nil, errNotCached
+	})
 }

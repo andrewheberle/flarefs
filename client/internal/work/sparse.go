@@ -36,7 +36,8 @@ const (
 	// be restored while the copy stays open.
 	ForCopy SourceUse = iota
 	// ForCommit is a Commit snapshot's: it fetches only what's read or
-	// prefetched, as a Commit knows what it reads.
+	// prefetched, as a Commit knows what it reads. So does the look for what
+	// a leftover lacked (Dir.StillMissing).
 	ForCommit
 	// ForRecovery is a leftover's: it fetches ahead, as ForCopy does, but a
 	// chunk found lost stays lost, so that every read of the leftover, as
@@ -260,7 +261,7 @@ func (b bound) Close() error                            { return b.s.Close() }
 // readSource reads blocks first to last of content of size bytes from src
 // up to horizon, and zeros past it. A block whose chunk is lost reads as
 // zeros, and lost is told, if lost isn't nil.
-func readSource(ctx context.Context, src Source, first, last, size, horizon int64, lost func(i int64)) ([]byte, error) {
+func readSource(ctx context.Context, src Source, first, last, size, horizon int64, lost func(i int64, chunk bool)) ([]byte, error) {
 	start, end := first*blockSize, min((last+1)*blockSize, size)
 	b := make([]byte, end-start)
 	if stop := min(end, horizon); stop > start {
@@ -281,7 +282,7 @@ func readSource(ctx context.Context, src Source, first, last, size, horizon int6
 				copy(b[(i-first)*blockSize:], one)
 			}
 		case lost != nil && errors.Is(err, ErrLostChunk):
-			lost(first)
+			lost(first, true)
 			clear(b)
 		default:
 			return nil, fmt.Errorf("reading blocks %d to %d from the base: %w", first, last, err)

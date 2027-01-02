@@ -529,8 +529,8 @@ func TestTooLargeAtARollback(t *testing.T) {
 		if err != nil || len(states) != 1 {
 			t.Fatalf("%d leftovers, %v: want one", len(states), err)
 		}
-		if err := fsys.recoverOne(t.Context(), fsys.work, states[0], "rolled back"); err != nil {
-			t.Errorf("recoverOne = %v, want it kept", err)
+		if kept, err := fsys.recoverOne(t.Context(), fsys.work, states[0], "rolled back"); err != nil || !kept {
+			t.Errorf("recoverOne = %t, %v, want it kept", kept, err)
 		}
 	}
 	if n := strings.Count(logged.String(), cantRecover); n != 1 {
