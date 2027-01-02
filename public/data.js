@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798886411146,
+  "lastUpdate": 1798886411557,
   "repoUrl": "https://github.com/andrewheberle/flarefs",
   "entries": {
     "scenarios-linux": [
@@ -133719,6 +133719,317 @@ window.BENCHMARK_DATA = {
             "name": "write-large-file-warm/close",
             "value": 62.4,
             "range": "median 64.8, slowest 66.5",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "andrewheberle@users.noreply.github.com",
+            "name": "Andrew Heberle",
+            "username": "andrewheberle"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "73cf744f690d7f120d23278f8923c24688b93f94",
+          "message": "fix(client): give up after 30 seconds on a bucket that never answers (#1049)\n\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>",
+          "timestamp": "2027-01-02T18:25:30+08:00",
+          "tree_id": "407d35a3eb74d51eb3d4cbdcc94feb77274bf93e",
+          "url": "https://github.com/andrewheberle/flarefs/commit/73cf744f690d7f120d23278f8923c24688b93f94"
+        },
+        "date": 1798886411472,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "create-rename-delete/create",
+            "value": 307.7,
+            "range": "median 311.6, slowest 332.0",
+            "unit": "ms",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/rename",
+            "value": 113.1,
+            "range": "median 113.7, slowest 115.4",
+            "unit": "ms",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/delete",
+            "value": 112,
+            "range": "median 112.8, slowest 113.8",
+            "unit": "ms",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "create-rename-delete/gone",
+            "value": 5,
+            "range": "median 5.0, slowest 5.0",
+            "unit": "ms",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "folder-of-files/copy-out",
+            "value": 2553.8,
+            "range": "median 2568.3, slowest 2570.7",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "folder-of-files/copy-in",
+            "value": 3201.1,
+            "range": "median 3214.3, slowest 3225.2",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "folder-of-files/look",
+            "value": 164.6,
+            "range": "median 166.1, slowest 166.9",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "folder-of-files/rename",
+            "value": 113.8,
+            "range": "median 113.9, slowest 114.4",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "folder-of-files/list",
+            "value": 5,
+            "range": "median 5.0, slowest 5.0",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "folder-of-files/list-other",
+            "value": 5,
+            "range": "median 5.0, slowest 5.0",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "folder-of-files/delete",
+            "value": 1258.5,
+            "range": "median 1260.0, slowest 1265.1",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "list-during-write/open",
+            "value": 223.7,
+            "range": "median 225.0, slowest 225.7",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "list-during-write/list",
+            "value": 5,
+            "range": "median 5.0, slowest 5.0",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "list-folder/list",
+            "value": 166.3,
+            "range": "median 166.9, slowest 169.7",
+            "unit": "ms",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "list-folder/again",
+            "value": 5,
+            "range": "median 5.0, slowest 5.0",
+            "unit": "ms",
+            "extra": "5 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/first",
+            "value": 107.2,
+            "range": "median 108.8, slowest 110.1",
+            "unit": "ms",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "lookup-missing/again",
+            "value": 5,
+            "range": "median 5.0, slowest 5.0",
+            "unit": "ms",
+            "extra": "10 runs, cold cache"
+          },
+          {
+            "name": "open-small-file/first",
+            "value": 403.8,
+            "range": "median 405.1, slowest 405.5",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "open-small-file/next",
+            "value": 243.6,
+            "range": "median 244.3, slowest 253.4",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "open-small-file/save",
+            "value": 440,
+            "range": "median 445.0, slowest 461.4",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "open-small-file/new",
+            "value": 82.3,
+            "range": "median 83.3, slowest 85.4",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-during-download/read",
+            "value": 1419.9,
+            "range": "median 1420.4, slowest 1504.0",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-large-file-cold/read",
+            "value": 3094.6,
+            "range": "median 3109.3, slowest 3210.5",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "read-scattered-cold/read",
+            "value": 1039.1,
+            "range": "median 1041.3, slowest 1075.2",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "save-in-large-folder/save",
+            "value": 310.7,
+            "range": "median 310.7, slowest 311.4",
+            "unit": "ms",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look",
+            "value": 5,
+            "range": "median 5.0, slowest 5.0",
+            "unit": "ms",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/office-save",
+            "value": 426.4,
+            "range": "median 426.4, slowest 427.2",
+            "unit": "ms",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-in-large-folder/look-again",
+            "value": 5,
+            "range": "median 5.0, slowest 5.0",
+            "unit": "ms",
+            "extra": "2 runs, warm cache"
+          },
+          {
+            "name": "save-seen/save",
+            "value": 311.1,
+            "range": "median 314.4, slowest 341.2",
+            "unit": "ms",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "save-seen/reread",
+            "value": 5,
+            "range": "median 5.0, slowest 5.0",
+            "unit": "ms",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "sharing-violation/refused",
+            "value": 55.4,
+            "range": "median 56.0, slowest 56.9",
+            "unit": "ms",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "sharing-violation/readonly",
+            "value": 136.5,
+            "range": "median 137.3, slowest 138.8",
+            "unit": "ms",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/open",
+            "value": 376.6,
+            "range": "median 379.0, slowest 393.1",
+            "unit": "ms",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/save",
+            "value": 718.9,
+            "range": "median 723.7, slowest 746.2",
+            "unit": "ms",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "word-open-save-close/close",
+            "value": 116.2,
+            "range": "median 118.0, slowest 119.1",
+            "unit": "ms",
+            "extra": "9 runs, warm cache"
+          },
+          {
+            "name": "write-large-file/fill",
+            "value": 173.9,
+            "range": "median 175.1, slowest 200.7",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-middle",
+            "value": 663.2,
+            "range": "median 674.7, slowest 732.9",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/flush-append",
+            "value": 466,
+            "range": "median 474.6, slowest 489.5",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file/close",
+            "value": 5,
+            "range": "median 5.0, slowest 5.0",
+            "unit": "ms",
+            "extra": "3 runs, cold cache"
+          },
+          {
+            "name": "write-large-file-warm/fill",
+            "value": 62.8,
+            "range": "median 64.3, slowest 65.2",
+            "unit": "ms",
+            "extra": "3 runs, kept cache"
+          },
+          {
+            "name": "write-large-file-warm/close",
+            "value": 61,
+            "range": "median 63.2, slowest 63.4",
             "unit": "ms",
             "extra": "3 runs, kept cache"
           }
