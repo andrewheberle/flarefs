@@ -1,8 +1,8 @@
 //go:build linux
 
 // Package linux holds the scripts that build, check and publish the Linux
-// packages, and the one that gets earlier releases' clients, on Linux and on
-// Windows. It has no Go code, only tests of those scripts.
+// packages, and those that get earlier releases' clients, on Linux and on
+// Windows, and servers. It has no Go code, only tests of those scripts.
 package linux
 
 import (
@@ -24,10 +24,22 @@ import (
 // fakeGH answers as gh does, from files in $FAKE: releases.json, in pages as
 // gh api --paginate prints them, and each release's assets under its tag. The
 // list fails while $FAKE/list.failures holds a line, and takes one off each
-// time, and so does a download with <tag>.failures.
+// time, and so does a download or a clone with <tag>.failures. A clone that
+// fails leaves part of its folder behind, and one into a folder that's there
+// already fails, as git's does.
 const fakeGH = `#!/bin/sh
-failures=$FAKE/list.failures
-[ "$1" = api ] || failures=$FAKE/$3.failures
+case "$1 $2" in
+"api "*) failures=$FAKE/list.failures ;;
+"repo clone")
+	dir=$4
+	while [ "$1" != --branch ]; do shift; done
+	tag=$2
+	failures=$FAKE/$tag.failures
+	mkdir "$dir" || exit 128
+	set -- repo clone
+	;;
+*) failures=$FAKE/$3.failures ;;
+esac
 if [ -s "$failures" ]; then
 	sed -i 1d "$failures"
 	echo "HTTP 502" >&2
@@ -40,6 +52,7 @@ case "$1 $2" in
 	while [ "$1" != --dir ]; do shift; done
 	cp "$FAKE/$tag"/* "$2"
 	;;
+"repo clone") cp -r "$FAKE/$tag"/* "$dir" ;;
 *) echo "unexpected: gh $*" >&2; exit 2 ;;
 esac
 `
@@ -179,26 +192,31 @@ func getPrevious(t *testing.T, fake, version string) (tags []string, output stri
 	return tags, string(b), err
 }
 
+// choices is which releases the scripts that get earlier releases take: the two
+// newest published ones that aren't newer than the checkout's. want has them
+// in the order of their names, and notice says that there are fewer than two.
+var choices = []struct {
+	name     string
+	manifest string
+	pages    [][]string
+	want     []string
+	notice   bool
+}{
+	{"the last two", "0.11.0", [][]string{{published("v0.11.0"), published("v0.10.0"), published("v0.9.0")}}, []string{"v0.10.0", "v0.11.0"}, false},
+	{"by version, not by date or as text", "0.11.0", [][]string{{published("v0.9.1"), published("v0.10.0"), published("v0.11.0"), published("v0.9.0")}}, []string{"v0.10.0", "v0.11.0"}, false},
+	{"across pages", "0.11.0", [][]string{{published("v0.9.0")}, {published("v0.11.0")}, {published("v0.10.0")}}, []string{"v0.10.0", "v0.11.0"}, false},
+	{"a draft", "0.11.0", [][]string{{draft("v0.11.0"), published("v0.10.0"), published("v0.9.0")}}, []string{"v0.10.0", "v0.9.0"}, false},
+	{"a suffix", "0.11.0", [][]string{{published("v0.11.0-rc.1"), published("v0.10.0"), published("v0.10.0+x"), published("nightly"), published("v0.9.0")}}, []string{"v0.10.0", "v0.9.0"}, false},
+	{"newer than the manifest", "0.10.0", [][]string{{published("v1.0.0"), published("v0.11.0"), published("v0.10.0"), published("v0.9.0")}}, []string{"v0.10.0", "v0.9.0"}, false},
+	{"the manifest's isn't published yet", "0.11.1", [][]string{{published("v0.11.0"), published("v0.10.0")}}, []string{"v0.10.0", "v0.11.0"}, false},
+	{"only one release", "0.1.0", [][]string{{published("v0.1.0")}}, []string{"v0.1.0"}, true},
+	{"none", "0.1.0", [][]string{{}}, nil, true},
+}
+
 // TestPreviousClientChoice checks which releases' clients the upgrade test
 // gets: the two newest published ones that aren't newer than the checkout's.
 func TestPreviousClientChoice(t *testing.T) {
-	for _, test := range []struct {
-		name     string
-		manifest string
-		pages    [][]string
-		want     []string
-		notice   bool
-	}{
-		{"the last two", "0.11.0", [][]string{{published("v0.11.0"), published("v0.10.0"), published("v0.9.0")}}, []string{"v0.10.0", "v0.11.0"}, false},
-		{"by version, not by date or as text", "0.11.0", [][]string{{published("v0.9.1"), published("v0.10.0"), published("v0.11.0"), published("v0.9.0")}}, []string{"v0.10.0", "v0.11.0"}, false},
-		{"across pages", "0.11.0", [][]string{{published("v0.9.0")}, {published("v0.11.0")}, {published("v0.10.0")}}, []string{"v0.10.0", "v0.11.0"}, false},
-		{"a draft", "0.11.0", [][]string{{draft("v0.11.0"), published("v0.10.0"), published("v0.9.0")}}, []string{"v0.10.0", "v0.9.0"}, false},
-		{"a suffix", "0.11.0", [][]string{{published("v0.11.0-rc.1"), published("v0.10.0"), published("v0.10.0+x"), published("nightly"), published("v0.9.0")}}, []string{"v0.10.0", "v0.9.0"}, false},
-		{"newer than the manifest", "0.10.0", [][]string{{published("v1.0.0"), published("v0.11.0"), published("v0.10.0"), published("v0.9.0")}}, []string{"v0.10.0", "v0.9.0"}, false},
-		{"the manifest's isn't published yet", "0.11.1", [][]string{{published("v0.11.0"), published("v0.10.0")}}, []string{"v0.10.0", "v0.11.0"}, false},
-		{"only one release", "0.1.0", [][]string{{published("v0.1.0")}}, []string{"v0.1.0"}, true},
-		{"none", "0.1.0", [][]string{{}}, nil, true},
-	} {
+	for _, test := range choices {
 		t.Run(test.name, func(t *testing.T) {
 			fake := fakeGitHub(t, test.pages...)
 			// Only what's wanted can be downloaded.

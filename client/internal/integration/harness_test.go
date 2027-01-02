@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -54,6 +55,8 @@ var env struct {
 	// signIn is the sign-in the mounts use, made the first time one is needed.
 	mu     sync.Mutex
 	signIn *harnessSignIn
+	// code is the server that wrangler dev runs, a test's own included.
+	code serverCode
 	// server is wrangler dev's address, and proxy is in front of it, adding
 	// latency and injecting faults.
 	server string
@@ -67,9 +70,9 @@ var env struct {
 }
 
 // suiteWorker is the Worker file the harness's own wrangler dev runs, from
-// server/, or empty for the real one that wrangler.jsonc names. The scenario
-// suite's build sets it, to count rows. A test's own server is always the
-// real one.
+// the server's folder, or empty for the real one that wrangler.jsonc names.
+// The scenario suite's build sets it, to count rows. A test's own server is
+// always the real one.
 var suiteWorker string
 
 func TestMain(m *testing.M) {
@@ -126,6 +129,12 @@ func setUp(tmp string) error {
 	if err := isolateState(tmp); err != nil {
 		return err
 	}
+	// Before the build, so that a wrong folder fails at once.
+	var err error
+	if env.code, err = serverToTest(os.Getenv); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "the server is %s\n", env.code)
 	env.bin = filepath.Join(tmp, "flarefs"+exeSuffix)
 	build := exec.Command("go", "build", "-o", env.bin, "./cmd/flarefs")
 	build.Dir = "../.."
@@ -138,13 +147,12 @@ func setUp(tmp string) error {
 	_, _ = rand.Read(b)
 	env.adminToken = hex.EncodeToString(b)
 	// The OAuth server signs users in through the stand-in provider.
-	var err error
 	if env.provider, err = startProvider(); err != nil {
 		return err
 	}
 	// A grace shorter than the server's 90 s (ADR 0040), so tests of a drop
 	// past it don't wait that long.
-	if env.server, env.wrangler, err = startWrangler(tmp, "", fmt.Sprintf("FLAREFS_SESSION_GRACE:%d", int(sessionGrace/time.Second))); err != nil {
+	if env.server, env.wrangler, err = startWrangler(env.code, tmp, "", fmt.Sprintf("FLAREFS_SESSION_GRACE:%d", int(sessionGrace/time.Second))); err != nil {
 		return err
 	}
 	if env.profile, err = proxyProfile(); err != nil {
@@ -162,17 +170,13 @@ func setUp(tmp string) error {
 	return nil
 }
 
-// startWrangler starts a wrangler dev serving the Volumes every test uses,
-// signing users in through env.provider, with vars ("NAME:value") added to
-// its variables. Its log and state go under tmp, named after name, with ""
+// startWrangler starts a wrangler dev that runs code and serves the Volumes
+// every test uses, signing users in through env.provider, with vars
+// ("NAME:value") added to its variables. Its log and state go under tmp, named after name, with ""
 // for the harness's own: wrangler.log and state. It returns its address
 // and process ID, which killTree stops.
-func startWrangler(tmp, name string, vars ...string) (string, int, error) {
+func startWrangler(code serverCode, tmp, name string, vars ...string) (string, int, error) {
 	port, err := freePort()
-	if err != nil {
-		return "", 0, err
-	}
-	server, err := filepath.Abs("../../../server")
 	if err != nil {
 		return "", 0, err
 	}
@@ -181,17 +185,17 @@ func startWrangler(tmp, name string, vars ...string) (string, int, error) {
 	// emulates in that state, under the names server/wrangler.jsonc binds.
 	key := make([]byte, 32)
 	_, _ = rand.Read(key)
-	seed := wranglerCommand(server, "secrets-store", "secret", "create", "flarefs-dev",
+	seed := wranglerCommand(code.dir, "secrets-store", "secret", "create", "flarefs-dev",
 		"--name", "flarefs-master-key", "--value", base64.StdEncoding.EncodeToString(key),
 		"--scopes", "workers", "--persist-to", state)
-	seed.Dir = server
+	seed.Dir = code.dir
 	if out, err := seed.CombinedOutput(); err != nil {
 		return "", 0, fmt.Errorf("creating the master key: %w\n%s", err, out)
 	}
 	if err := os.WriteFile(masterKeyFile(tmp, name), []byte(base64.StdEncoding.EncodeToString(key)), 0o600); err != nil {
 		return "", 0, err
 	}
-	return runWrangler(tmp, name, port, vars...)
+	return runWrangler(code, tmp, name, port, vars...)
 }
 
 // wranglerFiles returns where startWrangler, given the same tmp and name, puts
@@ -205,15 +209,9 @@ func wranglerFiles(tmp, name string) (log, state string) {
 
 // runWrangler runs the wrangler dev startWrangler describes at port, on the
 // state that's there already.
-func runWrangler(tmp, name string, port int, vars ...string) (string, int, error) {
+func runWrangler(code serverCode, tmp, name string, port int, vars ...string) (string, int, error) {
 	logName, state := wranglerFiles(tmp, name)
 	log, err := os.OpenFile(logName, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return "", 0, err
-	}
-	// Its own token, from --var rather than .dev.vars, and its own state,
-	// so a developer's local Volume is left alone.
-	server, err := filepath.Abs("../../../server")
 	if err != nil {
 		return "", 0, err
 	}
@@ -228,6 +226,8 @@ func runWrangler(tmp, name string, port int, vars ...string) (string, int, error
 	if name == "" && suiteWorker != "" {
 		args = append(args, suiteWorker)
 	}
+	// Its own token, from --var rather than .dev.vars, and its own state,
+	// so a developer's local Volume is left alone.
 	args = append(args,
 		"--ip", "127.0.0.1", "--port", fmt.Sprint(port),
 		"--persist-to", state,
@@ -241,8 +241,8 @@ func runWrangler(tmp, name string, port int, vars ...string) (string, int, error
 	for _, v := range vars {
 		args = append(args, "--var", v)
 	}
-	w := wranglerCommand(server, args...)
-	w.Dir = server
+	w := wranglerCommand(code.dir, args...)
+	w.Dir = code.dir
 	w.Stdout, w.Stderr = log, log
 	// Its own process group, so killTree stops workerd too.
 	newProcessGroup(w)
@@ -275,7 +275,7 @@ func startOwnServer(t *testing.T, name string, vars ...string) (addr, key string
 	if err != nil {
 		t.Fatal(err)
 	}
-	addr, pid, err := startWrangler(dir, name, vars...)
+	addr, pid, err := startWrangler(env.code, dir, name, vars...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,7 +313,7 @@ func restartOwnServer(t *testing.T, name, addr, key string, vars ...string) (sto
 		}
 		return err == nil
 	})
-	_, pid, err := runWrangler(filepath.Dir(key), name, port, vars...)
+	_, pid, err := runWrangler(env.code, filepath.Dir(key), name, port, vars...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -347,11 +347,11 @@ var proxyEnv = []string{
 	"FLAREFS_PROXY_UPLINK", "FLAREFS_PROXY_DOWNLINK",
 }
 
-// replay is the command that runs the tests again with this run's profile
-// and jitter seed.
+// replay is the command that runs the tests again with this run's server,
+// profile and jitter seed.
 func replay() string {
 	var vars []string
-	for _, k := range proxyEnv {
+	for _, k := range slices.Concat([]string{serverDirEnv, serverReleaseEnv}, proxyEnv) {
 		if v := os.Getenv(k); v != "" {
 			vars = append(vars, k+"="+v)
 		}

@@ -1,10 +1,8 @@
 #!/bin/sh
 # Downloads the clients of the last two releases, for TestUpgrade
-# (client/internal/integration) to upgrade from: the two newest published
-# vX.Y.Z that aren't newer than the version in the checkout's
-# .release-please-manifest.json. Pre-releases count, as every release is one
-# while the version is 0.x, so GitHub's "latest" release can't be used. Each
-# archive is checked against its release's checksums.txt.
+# (client/internal/integration) to upgrade from. previous-releases.sh says
+# which those are. Each archive is checked against its release's
+# checksums.txt.
 #
 # It leaves each client at <out folder>/<tag>/flarefs, or flarefs.exe in the
 # shell that Git for Windows has, where it gets the Windows clients. A release
@@ -16,6 +14,8 @@
 # RETRY_WAIT is how many seconds to wait before the second try, 5 by default,
 # and twice that before the third.
 set -eu
+
+. "$(dirname "$0")/previous-releases.sh"
 
 usage="usage: get-previous-client.sh <owner/repo> <manifest> <new out folder>"
 repository=${1:?$usage}
@@ -43,24 +43,6 @@ esac
 # A new folder, so that no earlier run's clients are in it.
 mkdir "$out"
 
-# try runs a command up to 3 times, until it succeeds. The shell ignores
-# "set -e" in what it runs, so a function's commands are joined with &&.
-try() {
-	n=1
-	until "$@"; do
-		if [ "$n" -eq 3 ]; then
-			echo "failed 3 times: $*" >&2
-			return 1
-		fi
-		sleep $((n * ${RETRY_WAIT:-5}))
-		n=$((n + 1))
-	done
-}
-
-list() {
-	gh api --paginate "repos/$repository/releases?per_page=100" >"$out/releases.json"
-}
-
 fetch() {
 	dir=$out/$1
 	name=flarefs_${1#v}_$archive
@@ -83,16 +65,7 @@ extract() (
 		esac
 )
 
-try list
-tags=$(jq -rs --slurpfile manifest "$manifest" '
-	def version: ltrimstr("v") | split(".") | map(tonumber);
-	($manifest[0]["."] | version) as $current
-	| [.[][] | select(.draft | not) | .tag_name
-		| select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))
-		| select(version <= $current)]
-	| sort_by(version) | reverse | .[:2][]' "$out/releases.json")
-# On Windows, jq ends its lines with CRLF.
-tags=$(printf '%s' "$tags" | tr -d '\r')
+previous_releases "$repository" "$manifest" "$out/releases.json"
 
 # Both at once.
 count=0
