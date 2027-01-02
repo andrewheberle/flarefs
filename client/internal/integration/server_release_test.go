@@ -191,3 +191,17 @@ func TestNeedsServerAfter(t *testing.T) {
 		})
 	}
 }
+
+// TestReplayQuotesTheServer checks that the command that replays a run names
+// its server in a way that a shell reads back whole.
+func TestReplayQuotesTheServer(t *testing.T) {
+	for _, k := range proxyEnv {
+		t.Setenv(k, "")
+	}
+	t.Setenv(serverDirEnv, "/tmp/it's an old server/server")
+	t.Setenv(serverReleaseEnv, "v0.11.2")
+	want := `FLAREFS_SERVER_DIR='/tmp/it'\''s an old server/server' FLAREFS_SERVER_RELEASE='v0.11.2' FLAREFS_PROXY_SEED=`
+	if got := replay(); !strings.HasPrefix(got, want) {
+		t.Errorf("got %s\nwant it to start with %s", got, want)
+	}
+}

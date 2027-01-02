@@ -353,7 +353,8 @@ func replay() string {
 	var vars []string
 	for _, k := range slices.Concat([]string{serverDirEnv, serverReleaseEnv}, proxyEnv) {
 		if v := os.Getenv(k); v != "" {
-			vars = append(vars, k+"="+v)
+			// Quoted for a shell, as a path can have a space in it.
+			vars = append(vars, k+"='"+strings.ReplaceAll(v, "'", `'\''`)+"'")
 		}
 	}
 	vars = append(vars, fmt.Sprintf("FLAREFS_PROXY_SEED=%d", env.seed))
