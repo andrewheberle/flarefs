@@ -2,7 +2,7 @@
 
 How to mount a **Volume** from a FlareFS server and work with its files, on Linux and Windows. Your operator runs the server, as [deploying.md](deploying.md) describes, and gives you its address and the **Volume** IDs you may use. Terms in bold are in the repo's [GLOSSARY.md](../GLOSSARY.md).
 
-FlareFS is in beta, released as 0.x pre-releases. A 0.x release can still make breaking changes, and its client and server are released together, so keep copies of anything that matters.
+FlareFS is in beta, released as 0.x pre-releases. A 0.x release can still make breaking changes, which can alter commands, settings and the server's config, so keep copies of anything that matters. The client and server needn't be upgraded at the same moment: [Which versions work together](operating.md#which-versions-work-together) says which do.
 
 ## Installing
 
@@ -428,7 +428,7 @@ To go back to an earlier version, unmount, then copy `device-id` into the defaul
 | The same, but the log says `no access` | The server turned the mount away, most likely because you're not on the **Volume**'s list of users any more. Ask your operator. The mount goes on by itself within about a minute of being used once you're let in. See [Signing in](#signing-in). |
 | Everything on the **Volume** fails with an input/output or network error, and the log says the sign-in expired more than a day ago | The mount hasn't been able to renew its sign-in for a day. Check the machine's connection. If it's fine, ask your operator, as the server may be down or unable to reach the identity provider. The mount goes on by itself once the sign-in can be renewed. See [Signing in](#signing-in). |
 | The mount fails to start, saying access is refused (403) or the **Volume** isn't found (404) | Your email isn't on that **Volume**'s list, or the ID is wrong. Ask your operator. |
-| The mount fails saying the server needs upgrading | The server is older than the client. Ask your operator. |
+| The mount fails saying the server needs upgrading | The server is v0.1.0, which sends no key to encrypt this machine's cache with, and the client won't cache files unencrypted. Ask your operator to upgrade it. |
 | The mount fails saying another mount of the **Volume** is using the cache folder | The **Volume** is already mounted on this machine with the same `--cache-dir`. Use that mount, unmount it, or give the second its own `--cache-dir`. |
 | A command says the device ID in `device-id` isn't 32 lowercase hex characters | The file the message names is damaged. Restore it from a backup, as a new ID can't open what's cached, unsaved changes included. The one file to delete instead is one in [the state folder](#your-machines-cache-and-device-id) that's empty or cut short, on a machine where no FlareFS command has worked since it was installed or upgraded: a command was stopped while making it, so nothing has used it. The next command then copies the earlier version's ID or makes one. Don't delete one in the default cache folder, as an earlier version may have used it. |
 | A sign-in stopped working after `device-id` was deleted | Sign-ins belong to the machine's identity. Sign in again. |

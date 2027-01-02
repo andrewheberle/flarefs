@@ -76,6 +76,10 @@ _Avoid_: Signed out (its user can end that, by signing in again), forbidden, loc
 One open of a file that the **Volume** knows about, held by a **Session**, carrying the access it was granted and its **Share mode**.
 _Avoid_: Lease, lock
 
+**Hold**:
+The time a **Volume** keeps a **Handle** after its **Session**'s connection drops, so that the same client can come back to it. Every **Handle**'s is 90 seconds today (ADR 0040), and ADR 0056 says what a longer one would need.
+_Avoid_: Lease, lock, checkout, grace (ADR 0040's word for the 90 seconds only)
+
 **Working copy**:
 A **Session**'s local copy of an open file's content, shared by all of that **Session**'s **Handles** on the file. It holds what's been written, and reads the rest from the **Generation** it was filled from or last committed (ADR 0038).
 _Avoid_: Cache, buffer

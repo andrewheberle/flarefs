@@ -14,7 +14,7 @@
 
 A multi-user file system on Cloudflare Workers, Durable Objects and R2, which Windows and Linux machines mount and agents read over MCP. Several machines mount the same **Volume** as a drive, and a document open for editing on one machine shows as *locked for editing* on the others. The MCP server is read-only.
 
-> **Status: beta.** The server, the Linux and Windows clients, the web app and the MCP server work, with per-user sign-in, encryption at rest, file history and crash recovery, and 0.x releases are published as pre-releases. A 0.x release can still make breaking changes, and its client and server are released together, so keep copies of anything that matters.
+> **Status: beta.** The server, the Linux and Windows clients, the web app and the MCP server work, with per-user sign-in, encryption at rest, file history and crash recovery, and 0.x releases are published as pre-releases. A 0.x release can still make breaking changes, which can alter commands, settings and the server's config, so keep copies of anything that matters. The client and server needn't be upgraded at the same moment: [Which versions work together](docs/operating.md#which-versions-work-together) says which do.
 
 ## Features
 
