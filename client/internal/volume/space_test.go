@@ -520,7 +520,7 @@ func TestAllocationOutlivesItsGrowth(t *testing.T) {
 func TestUnlimitedVolumeAllocatesNothing(t *testing.T) {
 	fsys := newWriteFS(t, newServer(), t.TempDir())
 	fsys.SetUsage(session.Usage{Used: 8})
-	if err := fsys.Allocate(t.Context(), 3, 1<<60); err != nil {
+	if err := fsys.Allocate(t.Context(), 3, 256<<30); err != nil {
 		t.Errorf("Allocate: %v", err)
 	}
 	if got := fsys.Space(); got != (vfs.Space{Total: 1 << 50, Free: 1<<50 - 8}) {

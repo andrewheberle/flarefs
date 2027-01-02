@@ -2,7 +2,7 @@ import { create } from "@bufbuild/protobuf";
 import { describe, expect, it, vi } from "vitest";
 import { EntrySchema, Kind } from "../src/gen/flarefs/v1/flarefs_pb";
 import { Disconnected } from "../src/session";
-import { Uploads, stoppable, unfinished, type UploadItem } from "../src/uploads";
+import { Uploads, retryable, stoppable, unfinished, type UploadItem } from "../src/uploads";
 import { FakeSession, entry } from "./fake";
 
 const file = (name: string, text = name): File => new File([text], name);
@@ -45,6 +45,25 @@ function holdChunks({ store }: FakeSession): () => void {
 }
 
 describe("Uploads", () => {
+  it("says that a file is too large, and can't be tried again, as whoever's signed in", async () => {
+    const session = new FakeSession([entry(3, 1, "a")]);
+    const { uploads, item } = page(session);
+    uploads.connect(session);
+    const big = file("a");
+    Object.defineProperty(big, "size", { value: 400 * 1024 ** 3 });
+    uploads.add([], [big]);
+    const want = { status: "failed", message: '"a" wasn\'t uploaded, as it\'s too large for a Volume.', final: true };
+    await vi.waitFor(() => {
+      expect(item("a").state).toEqual(want);
+    });
+    expect(retryable(item("a").state)).toBe(false);
+    uploads.retry(item("a").id);
+    uploads.changeAccount("else@example.com");
+    expect(item("a").state).toEqual(want);
+    expect(stoppable(item("a").state)).toBe(true);
+    expect(retryable({ status: "failed", message: "x" })).toBe(true);
+  });
+
   it("uploads what's added, two at a time, once there's a Session", async () => {
     const session = new FakeSession([entry(2, 1, "Docs", Kind.FOLDER)]);
     const { uploads, states } = page(session);

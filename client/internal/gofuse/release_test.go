@@ -102,6 +102,7 @@ func TestReleaseCommitsWritesAfterTheLastFlush(t *testing.T) {
 		// The commit has logged these itself, and a Conflicted copy holds
 		// the changes.
 		{"no space at Release", "flush write release", []error{nil, fmt.Errorf("x: %w", vfs.ErrNoSpace)}, 2, "original", vfs.ErrNoSpace, false},
+		{"a file too large at Release", "flush write release", []error{nil, fmt.Errorf("x: %w", vfs.ErrTooLarge)}, 2, "original", vfs.ErrTooLarge, false},
 		{"a Conflicted copy at Release", "flush write release", []error{nil, fmt.Errorf("x: %w", vfs.ErrChangedElsewhere)}, 2, "original", vfs.ErrChangedElsewhere, false},
 	}
 	for _, tt := range tests {

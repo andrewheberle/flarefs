@@ -1,9 +1,10 @@
 import { create } from "@bufbuild/protobuf";
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { CHUNK_MAX } from "../src/chunker";
 import { Code, EntrySchema, Kind, type Entry } from "../src/gen/flarefs/v1/flarefs_pb";
 import { Disconnected, Refused } from "../src/session";
-import { Content, Unconfirmed, copyName, settle, upload, uploadProblem, type Asked, type Sent, type UploadAs, type UploadOutcome, type UploadProgress } from "../src/upload";
+import { Content, MAX_CHUNKS, TooLarge, Unconfirmed, copyName, settle, upload, uploadProblem, type Asked, type Sent, type UploadAs, type UploadOutcome, type UploadProgress } from "../src/upload";
 import { FakeSession, entry } from "./fake";
 
 const READONLY = 0x1;
@@ -243,6 +244,64 @@ function loseReplies(session: FakeSession): void {
     throw new Disconnected("dropped");
   };
 }
+
+/** A file that counts how much of it is read, and says it's `size` bytes, whatever it holds. */
+class CountedBlob extends Blob {
+  read = 0;
+
+  constructor(
+    parts: BlobPart[],
+    private readonly claimed?: number,
+  ) {
+    super(parts);
+  }
+
+  override get size(): number {
+    return this.claimed ?? super.size;
+  }
+
+  override slice(start = 0, end = this.size): Blob {
+    this.read += Math.min(end, this.size) - start;
+    return super.slice(start, end);
+  }
+}
+
+describe("a file with too many chunks", () => {
+  const megabytes = (n: number): Uint8Array<ArrayBuffer>[] => Array.from({ length: n }, (_, i) => new Uint8Array(CHUNK_MAX).fill(i + 1));
+
+  it.each(["new", "replace", "copy"] as const)("is refused by its size, unread, before anything is asked: %s", async (as) => {
+    const session = tree();
+    const file = new CountedBlob([], MAX_CHUNKS * CHUNK_MAX + 1);
+    await expect(run(session, "report.txt", as, new Content(file))).rejects.toBeInstanceOf(TooLarge);
+    expect(file.read).toBe(0);
+    expect(session.calls).toEqual([]);
+  });
+
+  it("is read no further than it takes to cut too many, and nothing of it is asked about or sent", async () => {
+    const session = tree();
+    // 16 MiB that isn't too large by its size, in about 60 chunks.
+    const file = new CountedBlob(Array.from({ length: 256 }, () => crypto.getRandomValues(new Uint8Array(65536))));
+    await expect(run(session, "new.bin", "new", new Content(file, 20))).rejects.toBeInstanceOf(TooLarge);
+    expect(file.read).toBeLessThan(file.size);
+    expect(session.calls).toEqual(["lookup Docs/new.bin"]);
+    expect(session.store.sent).toEqual([]);
+  });
+
+  it("is uploaded with exactly as many as fit", async () => {
+    const session = tree();
+    const outcome = await run(session, "new.bin", "new", new Content(new Blob(megabytes(3)), 3));
+    expect(outcome).toMatchObject({ kind: "done", entry: { size: BigInt(3 * CHUNK_MAX) } });
+  });
+
+  it("has the limit that the server and the Go client have", () => {
+    const limitIn = (path: string, pattern: RegExp): number => {
+      const found = pattern.exec(readFileSync(new URL(`../../${path}`, import.meta.url), "utf8"));
+      return Number(found?.[1]?.replaceAll("_", ""));
+    };
+    expect(limitIn("server/src/volume/content.ts", /^export const MAX_EXTENTS = ([\d_]+);$/m)).toBe(MAX_CHUNKS);
+    expect(limitIn("client/internal/work/limit.go", /^const MaxChunks = ([\d_]+)$/m)).toBe(MAX_CHUNKS);
+  });
+});
 
 describe("settle", () => {
   /** What was sent by an upload to Docs whose reply was lost, once the Volume had saved it. */

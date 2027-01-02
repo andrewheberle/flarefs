@@ -388,7 +388,7 @@ func (v *Volume) saveUnsaved() {
 			case disconnected(err) || errors.Is(err, session.ErrNoReply) || errors.Is(err, data.ErrTransferFailed):
 				again = true
 				continue
-			case err == nil, errors.Is(err, vfs.ErrChangedElsewhere), errors.Is(err, vfs.ErrNoSpace), errors.Is(err, vfs.ErrRolledBack):
+			case err == nil, errors.Is(err, vfs.ErrChangedElsewhere), errors.Is(err, vfs.ErrNoSpace), errors.Is(err, vfs.ErrTooLarge), errors.Is(err, vfs.ErrRolledBack):
 				// Saved, or if not, logged, or being recovered.
 			default:
 				v.log.ErrorContext(v.ctx, "can't save changes made to a file before the mount refused every call: they're kept on this machine, for its next save or the next start",

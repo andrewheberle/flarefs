@@ -271,6 +271,9 @@ func (r *rawFS) Write(cancel <-chan struct{}, in *fuse.WriteIn, data []byte) (ui
 	if !ok {
 		return 0, fuse.EBADF
 	}
+	if in.WriteFlags&fuse.WRITE_CACHE != 0 {
+		ctx = vfs.WithMapped(ctx)
+	}
 	n, err := f.WriteAt(ctx, data, int64(in.Offset))
 	if n > 0 {
 		// Set after the write, not before: a flush beginning in between

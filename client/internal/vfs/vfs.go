@@ -38,6 +38,10 @@ var ErrDeletePending = errors.New("delete pending")
 // reason wraps it too.
 var ErrNoSpace = errors.New("the Volume is full")
 
+// ErrTooLarge is returned for a write or size change that would give a file
+// more chunks than a Volume allows, and for a save of one that has more.
+var ErrTooLarge = errors.New("the file is too large for a Volume")
+
 // ErrNameTooLong is returned for a name longer than a Volume allows: 255
 // UTF-16 code units (ADR 0011), checked before any call.
 var ErrNameTooLong = errors.New("the name is longer than 255 UTF-16 code units")
@@ -268,6 +272,19 @@ type Info struct {
 	Written    *time.Time
 	Changed    *time.Time
 }
+
+// mappedKey is the context key of WithMapped.
+type mappedKey struct{}
+
+// WithMapped returns ctx for a WriteAt of what a program wrote through a
+// mapping of the file, as the system writes it back. No program may hear of an
+// error then, and the system can drop what wasn't taken.
+func WithMapped(ctx context.Context) context.Context {
+	return context.WithValue(ctx, mappedKey{}, true)
+}
+
+// Mapped says whether ctx is from WithMapped.
+func Mapped(ctx context.Context) bool { return ctx.Value(mappedKey{}) != nil }
 
 // File is an open file. One opened only for reading refuses writes with
 // ErrNotWritable.

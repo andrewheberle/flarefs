@@ -56,6 +56,16 @@ const chunkBuffer = 2 * ChunkMax
 // content ends past it, so cutting from a chunk's start finds the same
 // cuts as cutting from the start of the file does.
 func cutFrom(r io.Reader, off int64, buf []byte, each func(Piece) bool) error {
+	return cutLengths(r, buf, func(b []byte) bool {
+		p := Piece{Hash: sha256.Sum256(b), Offset: off, Length: uint32(len(b))}
+		off += int64(len(b))
+		return each(p)
+	})
+}
+
+// cutLengths is cutFrom for the chunks' bytes, which aren't hashed, and are
+// valid only during the call.
+func cutLengths(r io.Reader, buf []byte, each func([]byte) bool) error {
 	c, err := chunkers.NewChunkerBuffer(chunkAlgorithm, r, &chunkers.ChunkerOpts{
 		MinSize: ChunkMin, NormalSize: ChunkTarget, MaxSize: ChunkMax,
 	}, buf)
@@ -67,12 +77,8 @@ func cutFrom(r io.Reader, off int64, buf []byte, each func(Piece) bool) error {
 		if err != nil && !errors.Is(err, io.EOF) {
 			return fmt.Errorf("chunking: %w", err)
 		}
-		if len(b) > 0 {
-			p := Piece{Hash: sha256.Sum256(b), Offset: off, Length: uint32(len(b))}
-			off += int64(len(b))
-			if !each(p) {
-				return nil
-			}
+		if len(b) > 0 && !each(b) {
+			return nil
 		}
 		if errors.Is(err, io.EOF) {
 			return nil

@@ -3,6 +3,7 @@ package volume
 import (
 	"context"
 	"fmt"
+	"math"
 	"sync"
 
 	flarefsv1 "github.com/andrewheberle/flarefs/client/internal/gen/flarefs/v1"
@@ -350,8 +351,14 @@ func (s *space) droppedLocked(id uint64) {
 // if what that adds past its committed size would take the Volume's Used
 // space and this machine's unsaved growth past its size. The largest size
 // allocated is kept until Deallocate. An unlimited Volume allocates
-// nothing, so it asks nothing.
+// nothing, so it asks nothing. A size that no file can have is refused with
+// vfs.ErrTooLarge, unless this machine deleted the file, as then it's never
+// saved.
 func (f *FS) Allocate(ctx context.Context, id, size uint64) error {
+	err := work.CheckSize(int64(min(size, math.MaxInt64)), f.maxChunks())
+	if err != nil && !f.goneHere(id) {
+		return fmt.Errorf("allocating %d bytes to file %d: %w", size, id, err)
+	}
 	s := &f.space
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -371,6 +378,16 @@ func (f *FS) Allocate(ctx context.Context, id, size uint64) error {
 	s.trackLocked(id, g)
 	s.recountLocked(g)
 	return nil
+}
+
+// goneHere reports whether this machine deleted the file id, which a program
+// still has open for writing.
+func (f *FS) goneHere(id uint64) bool {
+	if f.work == nil {
+		return false
+	}
+	c := f.work.Current(id)
+	return c != nil && c.Gone()
 }
 
 // Deallocate releases the size allocated to the file id: its last open on

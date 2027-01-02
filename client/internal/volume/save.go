@@ -35,6 +35,8 @@ type saver struct {
 	caches  saveCaches
 	counts  *counts
 	log     *slog.Logger
+	// maxChunks is the most chunks a file can have.
+	maxChunks int
 	// holdsCommits is Options.HoldsCommits, and can be nil. takesAttributes
 	// and deltaOf are FS's.
 	holdsCommits    func() bool
@@ -45,9 +47,17 @@ type saver struct {
 // saver returns the saver of f's files.
 func (f *FS) saver() *saver {
 	return &saver{
-		call: f.call, chunks: f.chunks, extents: f.extents, upload: f.upload, caches: f, counts: f.counts, log: f.log,
+		call: f.call, chunks: f.chunks, extents: f.extents, upload: f.upload, caches: f, counts: f.counts, log: f.log, maxChunks: f.maxChunks(),
 		holdsCommits: f.holdsCommits, takesAttributes: f.takesAttributes, deltaOf: f.deltaOf,
 	}
+}
+
+// maxChunks returns the most chunks a file can have.
+func (f *FS) maxChunks() int {
+	if f.work == nil {
+		return work.MaxChunks
+	}
+	return f.work.MaxChunks()
 }
 
 // saveCaches are told of a file's new content as the server's answer is
@@ -166,7 +176,13 @@ func (s *saver) commitPieces(ctx context.Context, sv save) (saved, error) {
 // it, such as after garbage collection condemned it, it runs send once more,
 // with a plan that asks about every chunk, trusting neither the chunk cache
 // nor the file's cached extents (ADR 0022).
+//
+// Content with more chunks than a file can have is refused, as a
+// *work.TooLargeError, before anything is asked or uploaded.
 func (s *saver) withChunks(ctx context.Context, id uint64, pieces []work.Piece, send func(uploadPlan) error) error {
+	if len(pieces) > s.maxChunks {
+		return &work.TooLargeError{Chunks: len(pieces), Max: s.maxChunks}
+	}
 	plan, err := s.planUploads(ctx, id, pieces, false)
 	if err != nil {
 		return err

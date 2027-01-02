@@ -389,10 +389,10 @@ func (s *server) put(id uint64, b []byte) {
 	f := s.files[id]
 	f.content = slices.Clone(b)
 	f.extents = nil
-	if len(b) > 0 {
-		h := sha256.Sum256(b)
-		s.chunks[h] = slices.Clone(b)
-		f.extents = []*flarefsv1.Extent{{Sha256: h[:], Length: uint32(len(b))}}
+	for c := range slices.Chunk(b, work.ChunkMax) {
+		h := sha256.Sum256(c)
+		s.chunks[h] = slices.Clone(c)
+		f.extents = append(f.extents, &flarefsv1.Extent{Sha256: h[:], Length: uint32(len(c))})
 	}
 }
 
