@@ -551,7 +551,8 @@ class FixesOnly(unittest.TestCase):
         for name, i, off, on in [
             ("labelled next", ready(1, A, labels=["next"]), None, None),
             ("a bug", ready(1, A, labels=["bug"]), None, None),
-            ("only docs", ready(1), None, None),
+            ("only docs", ready(1, "docs/using.md", "client/README.md"), None, None),
+            ("docs only, with no paths", ready(1), None, None),
             ("only tests", ready(1, "client/internal/work/work_test.go", "web/e2e/"), None, None),
             ("only CI and tooling", ready(1, ".github/workflows/client.yml", ".claude/skills/lanes/scripts/lanes.py"), None, None),
             ("shipped code", ready(1, A, labels=["enhancement"]), None, self.why),

@@ -37,14 +37,14 @@ SKILL = HERE.parent / "SKILL.md"  # what a loop follows, from the copy its sessi
 
 # Labels that carry state GitHub doesn't have. docs/agents/triage-labels.md describes them.
 NEXT, GRILL, MERGE, DECIDE, REVIEW = "next", "ready-to-grill", "ready-to-merge", "needs-decision", "review-ready"
-FIXES = "fixes-only"  # on the release pull request, while features wait for the release
 NOTE = "lanes-note"  # in the private repo, on an issue that's a note between sessions and not a finding
+FIXES = "fixes-only"  # on the release pull request, while features wait for the release
+RELEASE = "release-please--branches--main"  # the branch of the pull request that release-please keeps open
+WHY_HELD = "a release is taking only fixes"
 
 # Stages of a PR that keep a builder busy. In the others it waits for CI, CodeRabbit or the user.
 ACTIVE = {"building", "fix", "loop", "update"}
 
-RELEASE = "release-please--branches--main"  # the branch of the pull request that release-please keeps open
-ONLY_FIXES = "a release is taking only fixes"
 # Stages of a PR whose build and checks are finished. A feature waits there for a release that takes only fixes.
 FINISHED = {"queue", "unqueued", "stacked", "update", "merge"}
 
@@ -479,7 +479,7 @@ def plan(snap, cfg, now, here=(), preparing=(), unpushed=None, usage=None):
         elif i["touches"] is None:
             why = "its brief has no Touches list"
         elif only_fixes and not may_start(i):
-            why = ONLY_FIXES
+            why = WHY_HELD
         else:
             hits = {k: h for k, files in taken.items() if (h := overlap(i["touches"], files))}
             if hits:
@@ -777,7 +777,7 @@ def show(p, cfg, now):
                          *(f"queued: PR #{q['pr']} {q['title']}" for q in p["queue"])])
     said = {"building": "being built", "checks": "waiting for CI", "fix": "checks failing", "queue": "queued for review", "unqueued": "not queued for review",
             "reviewing": "CodeRabbit is reviewing", "loop": "working through its review", "update": "needs main merged in", "stacked": "ready, once the PR it's stacked on has merged",
-            "release": f"waiting, as {ONLY_FIXES}"}
+            "release": f"waiting, as {WHY_HELD}"}
     section("Under way:", [f"PR #{u['pr']} {u['title']}: {said[u['stage']]}{' (by hand)' if u['by_hand'] else ''}" for u in p["underway"]])
     section("Held back:", [f"#{h['issue']} {h['title']}: {h['why']}" for h in p["held"]])
     section("Triage:", [f"{p['to_prepare']} still to prepare, counting a parent and its sub-issues as one"] if p["to_prepare"] else [])
