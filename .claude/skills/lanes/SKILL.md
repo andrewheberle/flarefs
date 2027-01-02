@@ -28,7 +28,7 @@ This is only for a PC with a private repo set, which `lanes.py config` shows as 
 
 ## A round
 
-1. **Plan.** Run `python3 <skill-dir>/scripts/lanes.py plan --json --skill 46ceeeb3 --preparing <issues>`, with the issues your running triage agents have. If the user is reading, run it without `--json` and show them that instead.
+1. **Plan.** Stop `lanes.py wait` if it's still running from the round before (**Waiting**). Then run `python3 <skill-dir>/scripts/lanes.py plan --json --skill c6a61baa --preparing <issues> --save <file>`, with the issues your running triage agents have, and a file `lanes-plan.json` in your scratchpad, which **Waiting** uses. If the user is reading, run it without `--json` and show them that instead.
 
    `--skill` is the version of the copy you're following, so give it as you read it here, and never look it up in the file for this. Two of the plan's notes are about the skill's age. Act on them on a dry run too, then carry on with the plan you have:
    - **This session follows an old copy of the lanes skill.** Read the `SKILL.md` it names again now, follow it from this round on, and tell the user that you did. Your next plan gives the new version. Nobody has to restart the loop.
@@ -53,9 +53,24 @@ This is only for a PC with a private repo set, which `lanes.py config` shows as 
 
 5. **Tell the user what changed since the last round**, starting with what's waiting on them: PRs to merge, decisions, issues ready to grill. If nothing changed, say so in one line.
 
-Under `/loop`, an agent that finishes wakes you, so the timer is only for what happens elsewhere. If the queue isn't empty and this PC is the lead, wake when the next review slot opens. Otherwise wake in 20 minutes. When the plan has `quota` with a `resets` time that's sooner, wake a minute after it instead. With `quota.stop`, wake in an hour, or a minute after `resets` if that's sooner, so that the rounds don't use up what's left. A wakeup is at most an hour ahead, so a longer wait takes several.
+## Waiting
 
-**End the loop** when the plan says `finished` and none of your agents is running, after the round's **Tidy** step. Tell the user that this PC has finished, any worktree you left and why, and how to start again: `lanes.py config --builders 1`, with any other role it had, then `/loop /lanes`. Then set no more wakeups, and cancel any that's already set. If an agent is still running, wait for it: its end wakes you for another round. A PR that waits for the user to merge keeps the loop up, as another merge can leave it needing `main`.
+Under `/loop`, an agent that finishes wakes you. For what happens elsewhere, `lanes.py wait` reads GitHub every 5 minutes, and its end wakes you too. A session has one at most: each round stops the one from the round before as it starts, with TaskStop and its task ID, as that one doesn't know what the round will start. Being told that it stopped is no reason for another round.
+
+At the end of each round, a dry run's too, unless the loop ends with it:
+
+1. **Start it,** with Bash in the background and `timeout` at its most, 7200000:
+
+   ```bash
+   python3 <skill-dir>/scripts/lanes.py wait <file> --preparing <issues> --agents <issues and PRs>
+   ```
+
+   `<file>` is the one this round's plan saved. `--preparing` has the issues your triage agents have now, and `--agents` what your other agents have now, as in `707,1041`.
+2. **Set the timer,** for when it stops without a word. If the queue isn't empty and this PC is the lead, wake when the next review slot opens. Otherwise wake in an hour while it runs, or in 20 minutes if it couldn't be started. When the plan has `quota` with a `resets` time that's sooner, wake a minute after it instead. With `quota.stop`, wake in an hour, or a minute after `resets` if that's sooner, so that the rounds don't use up what's left. A wakeup is at most an hour ahead, so a longer wait takes several.
+
+**When it ends by itself, run a round,** whatever it printed: it only says to look again, and the plan says what to do. If it failed, tell the user, once for as long as it keeps failing. In that round, don't start it again, and set the timer as if it couldn't be started.
+
+**End the loop** when the plan says `finished` and none of your agents is running, after the round's **Tidy** step. Tell the user that this PC has finished, any worktree you left and why, and how to start again: `lanes.py config --builders 1`, with any other role it had, then `/loop /lanes`. Then stop `lanes.py wait`, set no more wakeups, and cancel any that's already set. If an agent is still running, wait for it: its end wakes you for another round. A PR that waits for the user to merge keeps the loop up, as another merge can leave it needing `main`.
 
 ## What stays with the user
 
