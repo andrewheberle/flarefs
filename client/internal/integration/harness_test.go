@@ -55,8 +55,8 @@ var env struct {
 	// signIn is the sign-in the mounts use, made the first time one is needed.
 	mu     sync.Mutex
 	signIn *harnessSignIn
-	// code is the server that wrangler dev runs, a test's own included.
-	code serverCode
+	// checkout is the server that wrangler dev runs, a test's own included.
+	checkout serverCheckout
 	// server is wrangler dev's address, and proxy is in front of it, adding
 	// latency and injecting faults.
 	server string
@@ -131,10 +131,10 @@ func setUp(tmp string) error {
 	}
 	// Before the build, so that a wrong folder fails at once.
 	var err error
-	if env.code, err = serverToTest(os.Getenv); err != nil {
+	if env.checkout, err = serverToTest(os.Getenv); err != nil {
 		return err
 	}
-	fmt.Fprintf(os.Stderr, "the server is %s\n", env.code)
+	fmt.Fprintf(os.Stderr, "the server is %s\n", env.checkout)
 	env.bin = filepath.Join(tmp, "flarefs"+exeSuffix)
 	build := exec.Command("go", "build", "-o", env.bin, "./cmd/flarefs")
 	build.Dir = "../.."
@@ -152,7 +152,7 @@ func setUp(tmp string) error {
 	}
 	// A grace shorter than the server's 90 s (ADR 0040), so tests of a drop
 	// past it don't wait that long.
-	if env.server, env.wrangler, err = startWrangler(env.code, tmp, "", fmt.Sprintf("FLAREFS_SESSION_GRACE:%d", int(sessionGrace/time.Second))); err != nil {
+	if env.server, env.wrangler, err = startWrangler(env.checkout, tmp, "", fmt.Sprintf("FLAREFS_SESSION_GRACE:%d", int(sessionGrace/time.Second))); err != nil {
 		return err
 	}
 	if env.profile, err = proxyProfile(); err != nil {
@@ -170,12 +170,12 @@ func setUp(tmp string) error {
 	return nil
 }
 
-// startWrangler starts a wrangler dev that runs code and serves the Volumes
+// startWrangler starts a wrangler dev that runs checkout and serves the Volumes
 // every test uses, signing users in through env.provider, with vars
-// ("NAME:value") added to its variables. Its log and state go under tmp, named after name, with ""
-// for the harness's own: wrangler.log and state. It returns its address
-// and process ID, which killTree stops.
-func startWrangler(code serverCode, tmp, name string, vars ...string) (string, int, error) {
+// ("NAME:value") added to its variables. Its log and state go under tmp, named
+// after name, with "" for the harness's own: wrangler.log and state. It
+// returns its address and process ID, which killTree stops.
+func startWrangler(checkout serverCheckout, tmp, name string, vars ...string) (string, int, error) {
 	port, err := freePort()
 	if err != nil {
 		return "", 0, err
@@ -185,17 +185,17 @@ func startWrangler(code serverCode, tmp, name string, vars ...string) (string, i
 	// emulates in that state, under the names server/wrangler.jsonc binds.
 	key := make([]byte, 32)
 	_, _ = rand.Read(key)
-	seed := wranglerCommand(code.dir, "secrets-store", "secret", "create", "flarefs-dev",
+	seed := wranglerCommand(checkout.dir, "secrets-store", "secret", "create", "flarefs-dev",
 		"--name", "flarefs-master-key", "--value", base64.StdEncoding.EncodeToString(key),
 		"--scopes", "workers", "--persist-to", state)
-	seed.Dir = code.dir
+	seed.Dir = checkout.dir
 	if out, err := seed.CombinedOutput(); err != nil {
 		return "", 0, fmt.Errorf("creating the master key: %w\n%s", err, out)
 	}
 	if err := os.WriteFile(masterKeyFile(tmp, name), []byte(base64.StdEncoding.EncodeToString(key)), 0o600); err != nil {
 		return "", 0, err
 	}
-	return runWrangler(code, tmp, name, port, vars...)
+	return runWrangler(checkout, tmp, name, port, vars...)
 }
 
 // wranglerFiles returns where startWrangler, given the same tmp and name, puts
@@ -209,7 +209,7 @@ func wranglerFiles(tmp, name string) (log, state string) {
 
 // runWrangler runs the wrangler dev startWrangler describes at port, on the
 // state that's there already.
-func runWrangler(code serverCode, tmp, name string, port int, vars ...string) (string, int, error) {
+func runWrangler(checkout serverCheckout, tmp, name string, port int, vars ...string) (string, int, error) {
 	logName, state := wranglerFiles(tmp, name)
 	log, err := os.OpenFile(logName, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
@@ -241,8 +241,8 @@ func runWrangler(code serverCode, tmp, name string, port int, vars ...string) (s
 	for _, v := range vars {
 		args = append(args, "--var", v)
 	}
-	w := wranglerCommand(code.dir, args...)
-	w.Dir = code.dir
+	w := wranglerCommand(checkout.dir, args...)
+	w.Dir = checkout.dir
 	w.Stdout, w.Stderr = log, log
 	// Its own process group, so killTree stops workerd too.
 	newProcessGroup(w)
@@ -275,7 +275,7 @@ func startOwnServer(t *testing.T, name string, vars ...string) (addr, key string
 	if err != nil {
 		t.Fatal(err)
 	}
-	addr, pid, err := startWrangler(env.code, dir, name, vars...)
+	addr, pid, err := startWrangler(env.checkout, dir, name, vars...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,7 +313,7 @@ func restartOwnServer(t *testing.T, name, addr, key string, vars ...string) (sto
 		}
 		return err == nil
 	})
-	_, pid, err := runWrangler(env.code, filepath.Dir(key), name, port, vars...)
+	_, pid, err := runWrangler(env.checkout, filepath.Dir(key), name, port, vars...)
 	if err != nil {
 		t.Fatal(err)
 	}

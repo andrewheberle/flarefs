@@ -49,7 +49,7 @@ func getPreviousServer(t *testing.T, fake, version, place string) (tag string, l
 // servers of the same releases as the client script gets the clients of, and
 // that a place with no release passes with a notice.
 func TestPreviousServerChoice(t *testing.T) {
-	for _, test := range choices {
+	for _, test := range releaseChoices {
 		t.Run(test.name, func(t *testing.T) {
 			fake := fakeGitHub(t, test.pages...)
 			// Only what's wanted can be checked out.

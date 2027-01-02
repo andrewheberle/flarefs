@@ -192,10 +192,10 @@ func getPrevious(t *testing.T, fake, version string) (tags []string, output stri
 	return tags, string(b), err
 }
 
-// choices is which releases the scripts that get earlier releases take: the two
+// releaseChoices is which releases the scripts that get earlier releases take: the two
 // newest published ones that aren't newer than the checkout's. want has them
 // in the order of their names, and notice says that there are fewer than two.
-var choices = []struct {
+var releaseChoices = []struct {
 	name     string
 	manifest string
 	pages    [][]string
@@ -216,7 +216,7 @@ var choices = []struct {
 // TestPreviousClientChoice checks which releases' clients the upgrade test
 // gets: the two newest published ones that aren't newer than the checkout's.
 func TestPreviousClientChoice(t *testing.T) {
-	for _, test := range choices {
+	for _, test := range releaseChoices {
 		t.Run(test.name, func(t *testing.T) {
 			fake := fakeGitHub(t, test.pages...)
 			// Only what's wanted can be downloaded.

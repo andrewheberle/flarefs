@@ -22,15 +22,15 @@ const (
 	serverReleaseEnv = "FLAREFS_SERVER_RELEASE"
 )
 
-// serverCode is a server that can be started.
-type serverCode struct {
+// serverCheckout is a server that can be started.
+type serverCheckout struct {
 	// dir is its checkout's server/ folder.
 	dir string
 	// release is its tag, or empty for this checkout's own.
 	release string
 }
 
-func (s serverCode) String() string {
+func (s serverCheckout) String() string {
 	if s.release == "" {
 		return "this checkout's"
 	}
@@ -39,28 +39,31 @@ func (s serverCode) String() string {
 
 // serverToTest returns the server that getenv's variables name, or this
 // checkout's own without them.
-func serverToTest(getenv func(string) string) (serverCode, error) {
+func serverToTest(getenv func(string) string) (serverCheckout, error) {
 	dir, release := getenv(serverDirEnv), getenv(serverReleaseEnv)
 	if dir == "" && release == "" {
 		own, err := filepath.Abs("../../../server")
-		return serverCode{dir: own}, err
+		if err != nil {
+			return serverCheckout{}, fmt.Errorf("finding this checkout's server: %w", err)
+		}
+		return serverCheckout{dir: own}, nil
 	}
 	if dir == "" || release == "" {
-		return serverCode{}, fmt.Errorf("%s and %s go together: one of them is unset", serverDirEnv, serverReleaseEnv)
+		return serverCheckout{}, fmt.Errorf("%s and %s go together: one of them is unset", serverDirEnv, serverReleaseEnv)
 	}
 	if _, err := parseRelease(release); err != nil {
-		return serverCode{}, fmt.Errorf("%s: %w", serverReleaseEnv, err)
+		return serverCheckout{}, fmt.Errorf("%s: %w", serverReleaseEnv, err)
 	}
 	dir, err := filepath.Abs(dir)
 	if err != nil {
-		return serverCode{}, err
+		return serverCheckout{}, fmt.Errorf("%s: %w", serverDirEnv, err)
 	}
 	for _, name := range []string{"wrangler.jsonc", filepath.Join("node_modules", "wrangler")} {
 		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
-			return serverCode{}, fmt.Errorf("%s has no server with its packages installed: %w", serverDirEnv, err)
+			return serverCheckout{}, fmt.Errorf("%s has no server with its packages installed: %w", serverDirEnv, err)
 		}
 	}
-	return serverCode{dir: dir, release: release}, nil
+	return serverCheckout{dir: dir, release: release}, nil
 }
 
 var releaseTag = regexp.MustCompile(`^v(\d+)\.(\d+)\.(\d+)$`)
@@ -76,7 +79,7 @@ func parseRelease(tag string) ([]int, error) {
 	for _, s := range m[1:] {
 		n, err := strconv.Atoi(s)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("reading the release %s: %w", tag, err)
 		}
 		numbers = append(numbers, n)
 	}
@@ -100,15 +103,15 @@ func needsServerAfter(t *testing.T, last string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if env.code.release == "" {
+	if env.checkout.release == "" {
 		return
 	}
-	release, err := parseRelease(env.code.release)
+	release, err := parseRelease(env.checkout.release)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if slices.Compare(release, without) <= 0 {
-		t.Skipf("the server is %s, and this needs one newer than %s", env.code.release, last)
+		t.Skipf("the server is %s, and this needs one newer than %s", env.checkout.release, last)
 	}
 }
 
@@ -126,16 +129,16 @@ func TestServerToTest(t *testing.T) {
 	}
 	for _, test := range []struct {
 		name, dir, release string
-		want               serverCode
+		want               serverCheckout
 		fails              string
 	}{
-		{"a release's", installed, "v0.11.2", serverCode{installed, "v0.11.2"}, ""},
-		{"only the folder", installed, "", serverCode{}, serverReleaseEnv},
-		{"only the release", "", "v0.11.2", serverCode{}, serverDirEnv},
-		{"a release that isn't a tag", installed, "0.11.2", serverCode{}, "isn't a release's tag"},
-		{"no such folder", filepath.Join(empty, "none"), "v0.11.2", serverCode{}, "no server"},
-		{"an empty folder", empty, "v0.11.2", serverCode{}, "no server"},
-		{"no packages", noPackages, "v0.11.2", serverCode{}, "packages"},
+		{"a release's", installed, "v0.11.2", serverCheckout{installed, "v0.11.2"}, ""},
+		{"only the folder", installed, "", serverCheckout{}, serverReleaseEnv},
+		{"only the release", "", "v0.11.2", serverCheckout{}, serverDirEnv},
+		{"a release that isn't a tag", installed, "0.11.2", serverCheckout{}, "isn't a release's tag"},
+		{"no such folder", filepath.Join(empty, "none"), "v0.11.2", serverCheckout{}, "no server"},
+		{"an empty folder", empty, "v0.11.2", serverCheckout{}, "no server"},
+		{"no packages", noPackages, "v0.11.2", serverCheckout{}, "packages"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			vars := map[string]string{serverDirEnv: test.dir, serverReleaseEnv: test.release}
@@ -174,9 +177,9 @@ func TestNeedsServerAfter(t *testing.T) {
 		{"v1.0.0", "v0.11.2", false},
 	} {
 		t.Run(fmt.Sprintf("%s after %s", cmp.Or(test.release, "own"), test.last), func(t *testing.T) {
-			current := env.code
-			env.code = serverCode{release: test.release}
-			defer func() { env.code = current }()
+			current := env.checkout
+			env.checkout = serverCheckout{release: test.release}
+			defer func() { env.checkout = current }()
 			var skipped bool
 			t.Run("marked", func(t *testing.T) {
 				defer func() { skipped = t.Skipped() }()
