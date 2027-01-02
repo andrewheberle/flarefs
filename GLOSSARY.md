@@ -29,7 +29,7 @@ Settings a **Volume** gives each **Device** that mounts it: the same for every *
 _Avoid_: Remote config, policy
 
 **Deployment store**:
-The one place that will hold a deployment's **Volumes**, people, **Roles** and **Service accounts**, and the record of who changed them. Not built yet (ADR 0054): today they're in the Worker's config and KV.
+The one place that will hold a deployment's **Volumes**, people, **Roles** and **Service accounts**, and the record of who changed them. Not built yet (ADR 0054): today the first three are in the Worker's config, accounts are in KV, and no such record is kept.
 _Avoid_: Directory, registry, user database
 
 **Principal**:

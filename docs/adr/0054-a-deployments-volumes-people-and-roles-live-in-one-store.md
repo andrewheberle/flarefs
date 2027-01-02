@@ -22,7 +22,7 @@ So a deployment gets one small store, the **Deployment store**, for its **Volume
 | Label | For a mount, when it next connects |
 | A new **Volume** | Within about a minute. Its object is made the first time it's used, as now |
 | Location hint | Only when a **Volume** is first made, as now (ADR 0003) |
-| **Service accounts** | At once, as now |
+| **Service accounts** | At once, as now: revoking one ends its **Sessions**, though the Worker can accept a key it checked in the last minute (ADR 0036) |
 
 The Worker's copy can be about a minute behind. Until it catches up, a new person may have to wait, and a removed one could still make a request that doesn't reach a **Volume**, such as a download of a chunk.
 
@@ -57,7 +57,7 @@ ADR 0034 turned down the provider's ID as a person's name because it means nothi
 - **A deployment moves only when its operator runs a command,** which copies `FLAREFS_VOLUMES` into the store and shows first what it will do. The upgrade by itself changes nothing.
 - **From then on the store decides.** The Worker ignores the lists in the config, and logs a warning while they're still there.
 - **The server supports both for some releases,** until one that requires the move.
-- **A release from before the store uses the config's lists again,** if a deployment goes back to one. Changes made in the store since the move don't count there.
+- **A release from before the store uses the config's lists again,** if a deployment goes back to one. Changes made in the store since the move don't count there. Whether a given release can be gone back to at all still depends on each **Volume**'s database, as it does today.
 
 ## Export and import
 
@@ -87,12 +87,12 @@ Estimated, not measured, for the README's office, with 5 **Volumes** and a gener
 | KV alone | 100 KV writes, and up to 130,000 KV reads | $0 |
 | The config | None | $0 |
 
-The KV reads assume ten of Cloudflare's servers in use at once, each reading the copy again every minute of a 10-hour working day. This office already uses 88% of its included DO requests and 82% of the duration, so the store brings each a little closer. The cost of IDs for people and of moving **Service accounts** isn't estimated yet, and is part of their issues. The README's cost table changes with the parts that move a meter, not with this ADR.
+The KV reads assume ten of Cloudflare's servers in use at once, each reading the copy again every minute of a 10-hour working day. This office already uses 88% of its included DO requests and 82% of the duration, so the store brings each a little closer. Rows written weren't estimated: they grow with the number of changes, not with requests or the size of a **Volume**. The cost of IDs for people and of moving **Service accounts** isn't estimated yet, and is part of their issues. The README's cost table changes with the parts that move a meter, not with this ADR.
 
 ## Consequences
 
 - **Every deployment adds one block to its config, once,** for the new Durable Object.
-- **ADRs 0003, 0034, 0036, 0037 and 0053 change** where they say that a list, a size, a location hint or a person's identity comes from the config or the email. Each has a note that points here, and what it says stays true until its part is built.
+- **ADRs 0003, 0034, 0036, 0037 and 0053 change** where they say that a list, a size, a location hint or a person's identity comes from the config or the email. Each has a note that points here, and what it says stays true for a deployment until that part is built and the deployment has moved over.
 - **The admin issues come after the store.** The role (#813) keeps its list in the config, and its changes go into the record as well as the logs. The pages can change **Volumes** and who uses them, where they would only have shown them.
 
 ## Built in parts
