@@ -671,14 +671,11 @@ describe("a WebSocketSession that isn't answered", () => {
     const { socket, session } = await silent();
     let closed = 0;
     session.onClose(() => closed++);
-    const calls = Promise.allSettled([session.readDir(2n), session.createFolder(["a"])]);
+    const calls = [session.readDir(2n), session.createFolder(["a"])].map((call) => expect(call).rejects.toBeInstanceOf(TimedOut));
     await vi.advanceTimersByTimeAsync(29_999);
     expect(session.ended).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
-    expect(await calls).toEqual([
-      { status: "rejected", reason: expect.any(TimedOut) as unknown },
-      { status: "rejected", reason: expect.any(TimedOut) as unknown },
-    ]);
+    await Promise.all(calls);
     expect(session.ended).toBe(true);
     expect(socket.closed).toBe(true);
     expect(closed).toBe(1);
