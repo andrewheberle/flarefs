@@ -67,6 +67,14 @@ function policyOf(type: string | undefined): string {
   return `${sandbox}; frame-ancestors 'none'`;
 }
 
+/**
+ * How many chunks a download has in memory at once, at most 1 MiB each: the
+ * one being sent, and those read ahead of it, as most of a download's time
+ * goes on waiting for R2. A cancelled download has read at most one fewer
+ * than this for nothing.
+ */
+const CHUNKS_HELD = 4;
+
 /** A byte range of a file, both ends included. */
 interface ByteRange {
   readonly start: number;
@@ -146,11 +154,9 @@ export async function serveDownload(
   // A fixed-length stream sends the Content-Length, so a download cut short
   // by a missing chunk shows as incomplete rather than ending early.
   const { readable, writable } = new FixedLengthStream(length);
-  streamRange(source.read, file, start, end)
-    .pipeTo(writable)
-    .catch((err: unknown) => {
-      console.error({ message: "streaming a download", volume, error: err instanceof Error ? err.message : String(err) });
-    });
+  sendRange(source.read, file, start, end, writable).catch((err: unknown) => {
+    console.error({ message: "streaming a download", volume, error: err instanceof Error ? err.message : String(err) });
+  });
   return new Response(readable, { status, headers });
 }
 
@@ -164,49 +170,71 @@ function isReadable({ hashes, lengths }: Download): boolean {
 }
 
 /**
- * Streams bytes `start` to `end` of `file`, reading each chunk as the
- * reader asks for it. A sealed chunk is opened whole, so each chunk is read
- * whole and the part the range needs is sent.
+ * Sends bytes `start` to `end` of `file` to `writable` and closes it, or
+ * aborts it and throws if a chunk can't be read or the reader is gone. It
+ * holds at most {@link CHUNKS_HELD} chunks, however slow the reader is, and
+ * starts no more reads once a write has failed. A sealed chunk is opened
+ * whole, so each chunk is read whole and the part the range needs is sent.
  */
-function streamRange(
+async function sendRange(
   read: (hash: string) => Promise<Uint8Array | null>,
   file: Download,
   start: number,
   end: number,
-): ReadableStream<Uint8Array> {
-  const { hashes, lengths } = file;
-  let index = 0;
-  let offset = 0;
-  for (let length = lengths[0]; length !== undefined && offset + length <= start; length = lengths[index]) {
-    offset += length;
-    index++;
-  }
-  let at = start;
-  return new ReadableStream<Uint8Array>({
-    async pull(controller): Promise<void> {
-      const length = lengths[index];
-      if (at > end || length === undefined) {
-        controller.close();
-        return;
-      }
-      const from = at - offset;
-      const to = Math.min(length, end - offset + 1);
-      const chunk = await read(toHex(hashes.subarray(index * SHA256_LENGTH, (index + 1) * SHA256_LENGTH)));
-      // By its place, as the error is logged, and its hash would confirm a known file.
-      const which = `chunk ${String(index + 1)} of ${String(lengths.length)}`;
-      if (chunk === null) {
-        throw new Error(`${which} is missing`);
-      }
-      if (chunk.byteLength !== length) {
-        throw new Error(`${which} is ${String(chunk.byteLength)} bytes, not ${String(length)}`);
-      }
-      const bytes = chunk.subarray(from, to);
-      controller.enqueue(bytes);
-      at += bytes.byteLength;
+  writable: WritableStream<Uint8Array>,
+): Promise<void> {
+  const { lengths } = file;
+  const writer = writable.getWriter();
+  // Its failure reaches the write or the close below as well.
+  writer.closed.catch(() => undefined);
+  try {
+    // The next chunk to read, and where the next one to send starts.
+    let next = 0;
+    let offset = 0;
+    for (let length = lengths[0]; length !== undefined && offset + length <= start; length = lengths[next]) {
       offset += length;
-      index++;
-    },
-  });
+      next++;
+    }
+    let readTo = offset;
+    // The chunks being read, or read and not yet sent, in order.
+    const reads: Promise<Uint8Array>[] = [];
+    for (;;) {
+      for (let length = lengths[next]; length !== undefined && readTo <= end && reads.length < CHUNKS_HELD; length = lengths[next]) {
+        const reading = readWhole(read, file, next);
+        // Met when its turn comes, unless the download ends first.
+        reading.catch(() => undefined);
+        reads.push(reading);
+        readTo += length;
+        next++;
+      }
+      const chunk = await reads.shift();
+      if (chunk === undefined) {
+        break;
+      }
+      // Resolves once the reader has taken the chunk.
+      await writer.write(chunk.subarray(Math.max(0, start - offset), end - offset + 1));
+      offset += chunk.byteLength;
+    }
+    await writer.close();
+  } catch (err) {
+    await writer.abort(err).catch(() => undefined);
+    throw err;
+  }
+}
+
+/** Reads chunk `index` of `file`, and throws if it's missing or isn't of the length it should be. */
+async function readWhole(read: (hash: string) => Promise<Uint8Array | null>, file: Download, index: number): Promise<Uint8Array> {
+  const { hashes, lengths } = file;
+  const chunk = await read(toHex(hashes.subarray(index * SHA256_LENGTH, (index + 1) * SHA256_LENGTH)));
+  // By its place, as the error is logged, and its hash would confirm a known file.
+  const which = `chunk ${String(index + 1)} of ${String(lengths.length)}`;
+  if (chunk === null) {
+    throw new Error(`${which} is missing`);
+  }
+  if (chunk.byteLength !== lengths[index]) {
+    throw new Error(`${which} is ${String(chunk.byteLength)} bytes, not ${String(lengths[index])}`);
+  }
+  return chunk;
 }
 
 /**

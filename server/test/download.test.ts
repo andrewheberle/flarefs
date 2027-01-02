@@ -406,6 +406,73 @@ describe("the download route", () => {
   }
 });
 
+/** A file of random chunks that only a fake `read` knows, for what the Volume and R2 can't show. */
+interface Fake {
+  readonly file: Download;
+  readonly content: Uint8Array<ArrayBuffer>;
+  /** The chunks by their hash, which is their place in the file. */
+  readonly chunks: ReadonlyMap<string, Uint8Array>;
+}
+
+function fakeFile(lengths: readonly number[]): Fake {
+  const size = lengths.reduce((a, b) => a + b, 0);
+  const content = randomBytes(size);
+  const hashes = new Uint8Array(lengths.length * 32);
+  const chunks = new Map<string, Uint8Array>();
+  let at = 0;
+  for (const [i, length] of lengths.entries()) {
+    const hash = hashes.subarray(i * 32, (i + 1) * 32);
+    new DataView(hash.buffer, hash.byteOffset).setUint32(0, i);
+    chunks.set(toHex(hash), content.subarray(at, at + length));
+    at += length;
+  }
+  return { file: { name: "fake.bin", generation: 1, size, hashes, lengths: Uint32Array.from(lengths) }, content, chunks };
+}
+
+/** Waits long enough for any read that's going to start to have started. */
+async function settle(): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 50));
+}
+
+describe("reading ahead", () => {
+  it("reads 4 chunks at once, and sends them in order whichever arrives first", async () => {
+    const { file, content, chunks } = fakeFile([10, 20, 30, 40, 50, 60]);
+    const waiting: (() => void)[] = [];
+    const read = vi.fn(async (hash: string) => {
+      await new Promise<void>((resolve) => waiting.push(resolve));
+      return chunks.get(hash) ?? null;
+    });
+    const response = await serveDownload(new Request("https://flarefs.test/"), { read, lookup: () => Promise.resolve(file) }, "dev", "2");
+    const body = response.arrayBuffer();
+    await settle();
+    expect(read).toHaveBeenCalledTimes(4);
+    // The last one asked for answers first, each time.
+    while (waiting.length > 0) {
+      waiting.pop()?.();
+      await settle();
+    }
+    expect(new Uint8Array(await body)).toEqual(content);
+    expect(read).toHaveBeenCalledTimes(6);
+  });
+
+  it("holds no more than 4 chunks for a slow reader, and reads no more once it cancels", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { file, content, chunks } = fakeFile(new Array<number>(20).fill(10));
+    const read = vi.fn((hash: string) => Promise.resolve(chunks.get(hash) ?? null));
+    const response = await serveDownload(new Request("https://flarefs.test/"), { read, lookup: () => Promise.resolve(file) }, "dev", "2");
+    const reader = (response.body as ReadableStream<Uint8Array>).getReader();
+    await settle();
+    expect(read).toHaveBeenCalledTimes(4);
+    expect((await reader.read()).value).toEqual(content.slice(0, 10));
+    await settle();
+    expect(read).toHaveBeenCalledTimes(5);
+    await reader.cancel();
+    await settle();
+    expect(read).toHaveBeenCalledTimes(5);
+    vi.restoreAllMocks();
+  });
+});
+
 describe("parseRange", () => {
   it.each([
     { header: "bytes=0-9", size: 100, want: { start: 0, end: 9 } },
