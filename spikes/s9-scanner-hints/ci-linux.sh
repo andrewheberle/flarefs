@@ -39,9 +39,16 @@ stop() {
 	echo
 }
 
-# baloo: runs the indexer as the user for a while.
+# baloo [EXCLUDED]: runs the indexer as the user for a while, turned on as KDE
+# has it. Debian's package turns it off.
 baloo() {
 	local exe
+	mkdir -p "$home/.config"
+	{
+		printf '[Basic Settings]\nIndexing-Enabled=true\n'
+		if [ -n "${1:-}" ]; then printf '\n[General]\nexclude folders[$e]=%s\n' "$1"; fi
+	} >"$home/.config/baloofilerc"
+	chown -R "$user:" "$home/.config"
 	exe=$(dpkg -L baloo6 | grep '/baloo_file$')
 	runuser -u "$user" -- env HOME="$home" XDG_CONFIG_HOME="$home/.config" QT_QPA_PLATFORM=offscreen \
 		dbus-run-session -- bash -c '
@@ -58,7 +65,7 @@ baloo() {
 	echo
 }
 
-echo "### Baloo, with the mount at ~/FlareFS/s9 and its default settings"
+echo "### Baloo, with the mount at ~/FlareFS/s9 and KDE's default settings"
 start kde flarefs
 mark baloo
 baloo
@@ -72,11 +79,8 @@ stop
 
 echo "### The same as the first, with the folder left out of KDE's file search"
 start kdeexcluded flarefs
-mkdir -p "$home/.config"
-printf '[General]\nexclude folders[$e]=%s/FlareFS/\n' "$home" > "$home/.config/baloofilerc"
-chown -R "$user" "$home/.config"
 mark baloo
-baloo
+baloo "$home/FlareFS/"
 stop
 
 echo "### updatedb"
