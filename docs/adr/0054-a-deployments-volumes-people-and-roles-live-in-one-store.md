@@ -37,7 +37,7 @@ The Worker's copy can be about a minute behind. Until it catches up, a new perso
 
 - **Each Person has an ID that FlareFS makes,** tied to the sign-in provider's own ID for them at their first sign-in. Someone known already gets one at their next sign-in or hourly renewal, without doing anything.
 - **People are still added by email,** before they've ever signed in.
-- **An email is only a Person's current address.** When it changes it's updated, and they carry on with the same access and history. This replaces the part of #917 that ends the sign-in when the email changes.
+- **An email is only a Person's current address.** When it changes it's updated, and they carry on with the same access and history. This replaces the part of #917 that ends the sign-in when the email changes. A changed provider ID still ends the sign-in.
 - **New history entries store the Person's ID** beside the email as it was at the time. Old entries aren't rewritten, and go on showing only an email.
 - **After a move to another provider,** one command lets people be matched again by email, until a date the operator chooses.
 
