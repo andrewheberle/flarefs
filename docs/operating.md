@@ -815,8 +815,6 @@ What a deployment does before it deploys a release newer than the one it runs, o
 
     It raises what one request may use, and is for Workers Paid only. Without it everything else works, but a web download stops partway after about 10,000 chunks, at Cloudflare's default limit on calls a request. That's about 2.4 GiB at the average of 256 KiB a chunk, and less for a file with smaller ones. On the Free plan leave it out, as Cloudflare is expected to refuse the deploy with it: large downloads don't work there.
 
-    A file over about 65 GiB may still stop partway ([#1020](https://github.com/andrewheberle/flarefs/issues/1020)), as Cloudflare allows a request at most 5 minutes of CPU time. That's an estimate from a 5 GB download, and it's less for a file with smaller chunks. Copy a file that large from a mount instead.
-
     A web download may fail for some minutes after the deploy, while a **Volume**'s object still runs the old release. Try it again.
   - **More names are reserved, as Windows reserves them for devices:** `COM¹`, `COM²`, `COM³`, `LPT¹`, `LPT²`, `LPT³`, `CONIN$` and `CONOUT$`, in upper or lower case, with or without an extension (ADR 0011). A file or folder that already has one can't be opened, renamed or deleted after the upgrade, and nor can anything inside such a folder. So rename it before you deploy, and ask the people who use the **Volume** not to make another. This finds them on a Linux mount, here at `~/flarefs`, with GNU `find`. Run it again just before you deploy, in case someone has:
 
