@@ -2,7 +2,7 @@
 
 Status: built, replaced in part by ADR 0023. Decided 5 December 2026.
 
-A chunk is stored in R2 under `vol/<volume ID>/c/<sha256>`, in one bucket for every **Volume**, so the same content in two **Volumes** is stored twice. Each **Volume**'s object records only its own chunks (ADR 0013), and a chunk's URL names its **Volume** (`/v1/volumes/<volume ID>/chunks/<sha256>`). (Note, January 2027: since ADR 0023, a new chunk's name in R2 is a keyed one, in place of its SHA-256.) This was the design review's choice (§3.2, "Tenancy", and the milestone 2 chunk endpoints), kept for a personal deployment because it costs nothing; it's recorded here because it was questioned in the triage of #136.
+A chunk is stored in R2 under `vol/<volume ID>/c/<sha256>`, in one bucket for every **Volume**, so the same content in two **Volumes** is stored twice. Each **Volume**'s object records only its own chunks (ADR 0013), and a chunk's URL names its **Volume** (`/v1/volumes/<volume ID>/chunks/<sha256>`). This was the design review's choice (§3.2, "Tenancy", and the milestone 2 chunk endpoints), kept for a personal deployment because it costs nothing; it's recorded here because it was questioned in the triage of #136. (Note, January 2027: since ADR 0023, a new chunk's name in R2 is a keyed one, in place of its SHA-256.)
 
 ## Considered Options
 

@@ -1,6 +1,6 @@
 # Unattended callers use service accounts the operator issues
 
-Status: built. Decided 13 December 2026.
+Status: built, replaced in part by ADR 0053. Decided 13 December 2026.
 
 ADR 0034 signs every person in through the Worker's OAuth server, and the clients' shared token goes in #338. That leaves no way in for callers with no person to sign in: `flarefs backup` on a schedule (ADR 0028), CI jobs and scripts that mount a **Volume**, and agents that can't complete a browser sign-in. ADR 0028 gave backups a token of their own, a Worker secret, to become a role once identity existed. So the operator issues **Service accounts**, each with a key, and backups use one too (#340).
 
