@@ -20,7 +20,7 @@ export type FolderState =
  * as the path the page was opened on no longer leads to it. If the connection
  * drops before the folder is read it reports nothing, so that the page keeps
  * what it shows until a Folder over the next Session reads it. Those share
- * `patience`, which stops them asking once two Sessions in turn ended with no
+ * `patience`, which stops them asking once two Sessions have ended with no
  * answer: the next then says that it failed, and the one after asks afresh.
  */
 export class Folder {

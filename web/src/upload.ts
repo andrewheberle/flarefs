@@ -3,7 +3,7 @@ import type { ChunkStore } from "./chunkstore";
 import { Code, Kind, type Entry } from "./gen/flarefs/v1/flarefs_pb";
 import { hex } from "./hex";
 import { MAX_NAME } from "./names";
-import { because, inParallel } from "./operations";
+import { NOT_ALLOWED, because, inParallel, unanswered } from "./operations";
 import { Disconnected, Refused, type OpenFile, type VolumeSession } from "./session";
 
 /** How many of a file's chunks are uploaded at once. Each is at most 1 MiB, held in memory meanwhile. */
@@ -442,7 +442,7 @@ export function uploadProblem(name: string, err: unknown): string {
     return `"${name}" may not have been uploaded, as the connection dropped before the Volume confirmed it. Check whether it's there before trying again.`;
   }
   const what = `"${name}" wasn't uploaded`;
-  if (err instanceof Disconnected) {
+  if (unanswered(err)) {
     return `${what}, as the connection dropped. Trying again sends only what's left.`;
   }
   if (err instanceof TooLarge) {
@@ -455,6 +455,7 @@ export function uploadProblem(name: string, err: unknown): string {
     return `${what}, as your browser can't read it. It may have changed or moved since you chose it.`;
   }
   const known: Partial<Record<Code, string>> = {
+    [Code.ACCESS_DENIED]: `${what}, ${NOT_ALLOWED}.`,
     [Code.NO_SPACE]: `${what}, as the Volume is full.`,
     [Code.PATH_NOT_FOUND]: `${what}, as its folder has been moved or deleted.`,
     [Code.DELETE_PENDING]: `${what}, as something of that name, or its folder, is being deleted.`,

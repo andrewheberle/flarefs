@@ -212,7 +212,7 @@ export class Uploads {
   /**
    * Finds out through `session` whether the Volume saved `job`'s file before
    * the connection dropped. If this connection drops too, the next Session
-   * checks again, unless two in turn have now ended with no answer.
+   * checks again, unless two have now ended with no answer.
    */
   private async check(job: Job, unconfirmed: Unconfirmed, session: VolumeSession): Promise<void> {
     job.abort = new AbortController();

@@ -77,7 +77,7 @@ export function because(what: string, err: unknown, doing: Doing, names: readonl
 }
 
 /** Why a change was refused with CODE_ACCESS_DENIED for no reason of the item's own: the user is a **Viewer**, or the server couldn't tell. */
-const NOT_ALLOWED = "as you may not be allowed to change this Volume";
+export const NOT_ALLOWED = "as you may not be allowed to change this Volume";
 
 /** Says why creating folder `name` failed. */
 export function createProblem(name: string, err: unknown): string {
@@ -106,7 +106,8 @@ export function changeProblem(action: Action, entry: Entry, err: unknown, target
   const what = `"${entry.name}" can't be ${action}`;
   const known: Partial<Record<Code, string>> = {
     [Code.SHARING_VIOLATION]: `Locked: ${what}, as it's open elsewhere.`,
-    // A folder's rename is refused so only for this, as it replaces nothing.
+    // For an Editor's folder this is the only reason, as a rename replaces
+    // nothing. A Viewer gets the same code, which the app can't tell apart.
     [Code.ACCESS_DENIED]:
       action !== "deleted" && entry.kind === Kind.FOLDER ? `Locked: ${what}, as something in it is open elsewhere.` : `${what}, ${NOT_ALLOWED}.`,
     [Code.EXISTS]: `${what}, as "${target}" already exists there.`,

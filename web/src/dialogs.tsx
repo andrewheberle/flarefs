@@ -484,7 +484,7 @@ export function DeleteDialog({
       },
       (err: unknown) => {
         patience.note(session, err);
-        // The next Session checks again, unless two in turn got no answer.
+        // The next Session checks again, unless two have got no answer.
         if (session.ended && !patience.spent) {
           return;
         }

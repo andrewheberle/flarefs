@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { CHUNK_MAX } from "../src/chunker";
 import { Code, EntrySchema, Kind, type Entry } from "../src/gen/flarefs/v1/flarefs_pb";
 import { RequestFailed } from "../src/api";
-import { Disconnected, Refused } from "../src/session";
+import { Disconnected, NotRenewed, Refused } from "../src/session";
 import { Content, MAX_CHUNKS, TooLarge, TooManyCopies, Unconfirmed, copyName, settle, upload, uploadProblem, type Asked, type Sent, type UploadAs, type UploadOutcome, type UploadProgress } from "../src/upload";
 import { FakeSession, entry } from "./fake";
 
@@ -442,6 +442,8 @@ describe("uploadProblem", () => {
     { err: new RequestFailed({ kind: "no-answer" }), want: '"a" wasn\'t uploaded. No answer, uploading a file.' },
     { err: new RequestFailed({ kind: "status", status: 413 }), want: '"a" wasn\'t uploaded. Error 413, uploading a file.' },
     { err: new TypeError("own text"), want: '"a" wasn\'t uploaded. Unexpected error, uploading a file.' },
+    { err: new Refused(Code.ACCESS_DENIED, "own text"), want: '"a" wasn\'t uploaded, as you may not be allowed to change this Volume.' },
+    { err: new NotRenewed("own text", { cause: new RequestFailed({ kind: "no-answer" }) }), want: '"a" wasn\'t uploaded. No answer, uploading a file.' },
     { err: new TooManyCopies(), want: '"a" wasn\'t uploaded: too many copies of it are here already.' },
     { err: new Disconnected("gone"), want: '"a" wasn\'t uploaded, as the connection dropped. Trying again sends only what\'s left.' },
     {
