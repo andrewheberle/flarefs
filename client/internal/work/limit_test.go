@@ -73,6 +73,7 @@ func swapped(steps []step) []step {
 // chunks than the limit are refused, whatever its chunks' sizes: none while it
 // still fits. What was written before stays.
 func TestWritePastTheLimitIsRefused(t *testing.T) {
+	t.Parallel()
 	const max = 20
 	mixed := slices.Concat(make([]byte, 4<<20), noise(2, 3<<20), make([]byte, 3<<20), noise(3, 5<<20))
 	tests := []struct {
@@ -149,6 +150,7 @@ func TestWritePastTheLimitIsRefused(t *testing.T) {
 // always fits reads none of it back, and that one that's larger is read about
 // once.
 func TestFileThatAlwaysFitsIsntReadBack(t *testing.T) {
+	t.Parallel()
 	const max = 200
 	c := limited(t, t.TempDir(), max)
 	b := noise(1, 40<<20)
@@ -179,6 +181,7 @@ func TestFileThatAlwaysFitsIsntReadBack(t *testing.T) {
 // doesn't read back all of the second, as others wait for it. A file that fits
 // isn't refused, and one that doesn't is, as it's written on.
 func TestJoinedPartsAreCountedABatchAtATime(t *testing.T) {
+	t.Parallel()
 	b := noise(1, 50<<20)
 	all := chunkOf(t, b)
 	for _, max := range []int{len(all), len(all) * 2 / 3} {
@@ -207,6 +210,7 @@ func TestJoinedPartsAreCountedABatchAtATime(t *testing.T) {
 // TestGoneFileHasNoLimit writes on to a file deleted while it's open, as
 // programs do with scratch files. It's never saved, so nothing is refused.
 func TestGoneFileHasNoLimit(t *testing.T) {
+	t.Parallel()
 	c := limited(t, t.TempDir(), 16)
 	if err := c.dir.Abandon(t.Context(), 1); err != nil {
 		t.Fatal(err)
@@ -227,6 +231,7 @@ func TestGoneFileHasNoLimit(t *testing.T) {
 // was counted before, as the content may fit: only its save can tell. After
 // each, the file is written on past the limit.
 func TestChangesTheCountStopsAt(t *testing.T) {
+	t.Parallel()
 	const max = 40
 	b := noise(1, 8<<20)
 	more := noise(2, 8<<20)
@@ -272,6 +277,7 @@ func TestChangesTheCountStopsAt(t *testing.T) {
 // TestSizeThatNeverFitsIsRefused checks that a size no file can have is
 // refused as it's set, or written past, and nothing changes.
 func TestSizeThatNeverFitsIsRefused(t *testing.T) {
+	t.Parallel()
 	const max = 16
 	c := limited(t, t.TempDir(), max)
 	if _, err := c.WriteAt(t.Context(), []byte("content"), 0); err != nil {
@@ -339,6 +345,7 @@ func leftAsTooLarge(t *testing.T) (c *Copy, crash func() (*Dir, State, *Leftover
 // large, without reading it. Once it's changed, by however little, a start
 // doesn't take it for that, as it may fit now.
 func TestChangedContentIsntTakenForTooLarge(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name   string
 		change func(c *Copy) error
@@ -381,6 +388,7 @@ func TestChangedContentIsntTakenForTooLarge(t *testing.T) {
 // Cutting it down goes on, and a crash then doesn't leave it taken for too
 // large.
 func TestChangeThatCantUnmark(t *testing.T) {
+	t.Parallel()
 	c, crash := leftAsTooLarge(t)
 	full := errors.New("the disk is full")
 	fail := func(*os.File) error { return full }
@@ -408,6 +416,7 @@ func TestChangeThatCantUnmark(t *testing.T) {
 // leaves a leftover that's kept for being too large where the next start finds
 // it, and that the start finds both.
 func TestKeptLeftoverStaysWhereItIs(t *testing.T) {
+	t.Parallel()
 	_, crash := leftAsTooLarge(t)
 	d, st, l := crash()
 	if already, err := d.KeepLeftover(t.Context(), st); already || err != nil {
@@ -451,6 +460,7 @@ func TestKeptLeftoverStaysWhereItIs(t *testing.T) {
 // a power cut could then leave earlier content, which may fit, so it's not
 // noted as too large. Once it can be, it's forced there before the note is.
 func TestTooLargeIsNotedOnlyOfContentOnDisk(t *testing.T) {
+	t.Parallel()
 	c, crash := leftAsTooLarge(t)
 	// A change clears the note.
 	if _, err := c.WriteAt(t.Context(), noise(2, 4<<20), 0); err != nil {
@@ -487,6 +497,7 @@ func TestTooLargeIsNotedOnlyOfContentOnDisk(t *testing.T) {
 // noted as too large. It's kept all the same, where a new Working copy leaves
 // it, and it's noted at the next try.
 func TestKeptLeftoverThatCantBeNoted(t *testing.T) {
+	t.Parallel()
 	_, crash := leftAsTooLarge(t)
 	d, st, l := crash()
 	size := l.Size()
@@ -548,6 +559,7 @@ func (r *reads) Read(p []byte) (int, error) {
 // TestChunkWithin checks that content with too many chunks is read no further
 // than it takes to find out, and not at all if its size says so.
 func TestChunkWithin(t *testing.T) {
+	t.Parallel()
 	b := noise(1, 16<<20)
 	all := len(chunkOf(t, b))
 	tests := []struct {
