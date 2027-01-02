@@ -25,7 +25,7 @@ A **Session**'s **Handles** are released as soon as its WebSocket closes, and th
 ## Considered options
 
 - **A grace for every dropped Session.** Costs an alarm for each closed browser tab and each idle mount that never comes back, for **Sessions** with nothing to keep.
-- **A configurable grace, per Volume or per operator.** 90 s suits every client FlareFS has. A longer one keeps a crashed machine's locks longer, and a shorter one loses them on a VPN re-dial. Only tests need it shorter. (Note: that stands for the 90 seconds every dropped connection gets. [ADR 0054](0054-the-session-holds-a-handle-after-a-drop-for-a-named-length.md) says what would have to be true before one file could be held for longer.)
+- **A configurable grace, per Volume or per operator.** 90 s suits every client FlareFS has. A longer one keeps a crashed machine's locks longer, and a shorter one loses them on a VPN re-dial. Only tests need it shorter. (Note: that stands for the 90 seconds every dropped connection gets. [ADR 0056](0056-the-session-holds-a-handle-after-a-drop-for-a-named-length.md) says what would have to be true before one file could be held for longer.)
 - **Keeping held Commits through the grace.** Their reply can't reach the client, which commits again anyway.
 - **Requiring the same Grant to resume.** A sign-in again while offline, which `flarefs login` does, would then lose the client's locks.
 - **Ending a Device's graced Sessions when it starts a new one.** It would keep an older client, or one that restarted, from being refused its own files. With client and server released together, only a restarted client gains, and it lost its open files' state when it restarted anyway.

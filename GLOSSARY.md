@@ -77,7 +77,7 @@ One open of a file that the **Volume** knows about, held by a **Session**, carry
 _Avoid_: Lease, lock
 
 **Hold**:
-The time a **Volume** keeps a **Handle** after its **Session**'s connection drops, so that the same client can come back to it. Every **Handle**'s is 90 seconds today (ADR 0040), and ADR 0054 says what a longer one would need.
+The time a **Volume** keeps a **Handle** after its **Session**'s connection drops, so that the same client can come back to it. Every **Handle**'s is 90 seconds today (ADR 0040), and ADR 0056 says what a longer one would need.
 _Avoid_: Lease, lock, checkout, grace (ADR 0040's word for the 90 seconds only)
 
 **Working copy**:

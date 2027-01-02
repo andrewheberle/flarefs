@@ -57,7 +57,7 @@ The first three hold for the 90 seconds today, and all four for any length added
 
 - Which feature gets the first longer length, and how long it is. The likeliest is the browser editor on a phone, after #801's test.
 - How an operator ends a **Hold**: a command, the web app or both.
-- How a **Volume** tells someone taken off it from someone just added. For some minutes after a deploy its object can have an older config than the Worker, so ADR 0041 lets the **Session** of someone its list doesn't have keep its **Handles** for the 90 seconds while the Worker decides. A longer **Hold** has to end at once for the first person without ending for the second.
+- How a **Volume** tells someone taken off it from someone just added. For some minutes after a deploy its object can have an older config than the Worker, so ADR 0041 lets the **Session** of someone its list doesn't have keep its **Handles** for the 90 seconds while the Worker decides. A longer **Hold** has to end at once for the first person without ending for the second. Once the **Deployment store** is built (ADR 0054, #1082), it tells each **Volume** of a removal itself, which may settle this.
 
 ## Considered options
 
