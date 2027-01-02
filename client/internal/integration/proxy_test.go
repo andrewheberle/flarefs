@@ -99,7 +99,7 @@ var profiles = map[string]profile{
 	// Worker's time and the client's round trip, which includes those that
 	// waited about 300 ms to check their token in KV (#519).
 	"common": {name: "common", oneWay: ms(25.6, 26.9),
-		put: ms(230, 640), get: ms(172, 254), cached: ms(14, 20),
+		put: ms(230, 640), get: ms(14, 20), cached: ms(14, 20),
 		up: 6.2 * mib, down: 32 * mib},
 	// limited is from the office, in Perth: S1's WebSocket p50 of 58.1 ms
 	// (p99 79.7 ms), and S4's 256 KiB PUT of 428 ms (p99 601 ms), first GET
