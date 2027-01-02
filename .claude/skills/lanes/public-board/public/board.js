@@ -60,7 +60,7 @@ function draw() {
   $("stale").hidden = old < OLD;
   // When the fetch fails there may be newer data, so it can't say that nothing has happened since
   $("stale").firstElementChild.textContent = `This is how things stood at ${clock(data.at)}, ${ago(old)}.` + (failed ? ""
-    : " Nothing on GitHub has started an update since. A change that doesn't start one, such as a \"blocked by\" link, may not show yet.");
+    : " Nothing on GitHub has started an update since. Some changes, such as a \"blocked by\" link, don't start one, and may not show yet.");
 
   const you = $("you");
   you.hidden = false;
