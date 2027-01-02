@@ -31,7 +31,7 @@ import (
 // lists the earlier Generations a file's history keeps (ADR 0022), and
 // restores one. With --deleted <path-prefix> instead of a path, it lists
 // the deleted files whose history is kept, and the deleted folders, and
-// restores one.
+// restores one, or with --restore-all, those deleted in a window of time.
 type historyCommand struct {
 	*simplecommand.Command
 
@@ -48,6 +48,10 @@ type historyFlags struct {
 	// deletedSet is whether --deleted was given, as "" lists the whole Volume.
 	deletedSet bool
 	json       bool
+	// These are only for --restore-all.
+	restoreAll   bool
+	since, until string
+	dryRun       bool
 }
 
 // historyConfig is a validated history request.
@@ -63,8 +67,8 @@ type historyConfig struct {
 	// restore is the Generation to restore, or nil to list them.
 	restore *generationRef
 	beside  bool
-	// deleted is set to list deleted files and folders, or restore one,
-	// instead of a file's Generations.
+	// deleted is set to list deleted files and folders, or restore one or
+	// many, instead of a file's Generations.
 	deleted *deletedConfig
 	// json is set to print JSON objects, one a line, for scripts.
 	json bool
@@ -78,6 +82,10 @@ type deletedConfig struct {
 	// restore is the last ID of the deleted file or folder to restore, as the listing
 	// shows it, or 0 to list them.
 	restore uint64
+	// window is set to restore everything deleted in it.
+	window *deletedWindow
+	// dryRun is whether to only print what that would restore.
+	dryRun bool
 }
 
 // generationRef names an earlier Generation as the listing shows it: the
@@ -107,8 +115,15 @@ func newHistoryCommand(env environment) *historyCommand {
 				"With --beside as well, restores it into a new file beside that path instead, leaving the history with the deleted file. "+
 				"A deleted folder's <id> makes that folder again at its path, with its attributes and times, and none of what was in it: restore its files by their own IDs. "+
 				"Folders made again on the way to a restored file or folder get theirs back too.\n\n"+
+				"With --deleted <path-prefix> --restore-all --since <time>, restores everything deleted at or under that folder since then, or from then to --until: "+
+				"files as --restore does, empty ones included, and folders. For each path, it restores only the newest delete in that time. "+
+				"It leaves out Office's lock files, whose names start with ~$. It skips a file whose path is taken, or with --beside restores it into a new file beside that path. "+
+				"It prints what it did with each, and why it left any out, and then a count. With --dry-run, it prints what it would do, and changes nothing. "+
+				"One that fails doesn't stop the rest. If it's stopped part way, run it again to restore what's left, and with --beside if it was killed, as that can leave the file it was on empty. "+
+				"A time is like \"2026-12-24 09:00\", which is local, or has a zone, like 2026-12-24T09:00:00Z.\n\n"+
 				"With --json, prints each Generation, deleted file or folder, or restore as one JSON object a line, with times in UTC. "+
 				"docs/using.md lists the fields.\n\n"+
+				"Exits with 65 if --restore-all skipped anything it should have restored, 77 if the server refused the service key, 78 if the server URL isn't one it can use, and 1 for any other failure.\n\n"+
 				"<path> and <path-prefix> are from the Volume's root, with / or \\ between names. "+
 				credentialHelp),
 			simplecommand.WithArgs(cobra.RangeArgs(2, 3)),
@@ -126,8 +141,12 @@ func (c *historyCommand) Init(cd *simplecobra.Commandeer) error {
 	flags := cd.CobraCommand.Flags()
 	flags.StringVar(&c.flags.serviceKeyFile, "service-key-file", "", "read a service account's key from this file instead of "+serviceKeyEnv)
 	flags.StringVar(&c.flags.restore, "restore", "", "restore this Generation, as <id>:<generation> from the listing, or <generation> for one of the file's own; with --deleted, the deleted file or folder with this <id>")
-	flags.BoolVar(&c.flags.beside, "beside", false, "with --restore, restore into a new file beside the file, leaving it as it is")
+	flags.BoolVar(&c.flags.beside, "beside", false, "with --restore, restore into a new file beside the file, leaving it as it is; with --restore-all, do so for each file whose path is taken")
 	flags.StringVar(&c.flags.deleted, "deleted", "", "list the deleted files and folders at or under this folder, or / for the whole Volume, instead of a file's Generations")
+	flags.BoolVar(&c.flags.restoreAll, "restore-all", false, "with --deleted and --since, restore everything deleted at or under the folder since then")
+	flags.StringVar(&c.flags.since, "since", "", "with --restore-all, when the deleting to undo began, such as \"2026-12-24 09:00\", which is local, or 2026-12-24T09:00:00Z")
+	flags.StringVar(&c.flags.until, "until", "", "with --restore-all, the last moment to restore deletes from, as --since (default: now)")
+	flags.BoolVar(&c.flags.dryRun, "dry-run", false, "with --restore-all, print what would be restored, and what would be left out, and change nothing")
 	flags.BoolVar(&c.flags.json, "json", false, "print one JSON object a line, for scripts, instead of a table or a message")
 	return nil
 }
@@ -150,6 +169,13 @@ func (c *historyCommand) Run(ctx context.Context, cd *simplecobra.Commandeer, ar
 	}
 	defer func() { _ = s.Close() }()
 	err = rolledBack(ctx, runHistory(ctx, s, cfg, c.env.stdout))
+	if d := cfg.deleted; d != nil && d.window != nil {
+		if errors.Is(err, errRolledBack) && !d.dryRun {
+			return errRestoreRolledBack
+		}
+		// Restoring many files can outlast the sign-in.
+		return restoreRefused(ctx, cfg.server, err)
+	}
 	if errors.Is(err, errRolledBack) && (cfg.restore != nil || cfg.deleted != nil && cfg.deleted.restore != 0) {
 		return errHistoryRolledBack
 	}
@@ -198,18 +224,32 @@ func isRolledBack(ctx context.Context) bool {
 	return ok && noticed.Load() || errors.Is(context.Cause(ctx), errRolledBack)
 }
 
+// commandSession is a Session that a command opens for its calls. It keeps its
+// Handles if its connection drops (ADR 0040), and makes no call once the Volume
+// has been rolled back.
+type commandSession struct {
+	*heldHandles
+	session *session.Session
+}
+
+// Close ends the Session.
+func (s commandSession) Close() error {
+	return s.session.Close() //nolint:wrapcheck // it stands in for the Session.
+}
+
 // openSession opens a Session on the Volume at server with creds, for a
-// command that makes a few calls and closes it. It calls stop, which has to
+// command that makes its calls and closes it. It calls stop, which has to
 // end the context of those calls, if a reconnect finds that the Volume's
 // Incarnation has changed: a file ID from before the Rollback may now be
 // another file's (ADR 0027).
-func openSession(ctx context.Context, stop context.CancelCauseFunc, server *url.URL, volume string, creds credentials, env environment) (*session.Session, error) {
+func openSession(ctx context.Context, stop context.CancelCauseFunc, server *url.URL, volume string, creds credentials, env environment) (*commandSession, error) {
 	creds.warnOpenFile(slog.New(slog.NewTextHandler(env.stderr, nil)))
 	dialCfg := mountConfig{server: server, volume: volume}
 	deviceID, err := dialCfg.signInWith(ctx, creds, nil, env)
 	if err != nil {
 		return nil, err
 	}
+	held := &heldHandles{handles: map[uint64]bool{}}
 	// Only OnHello uses these, and it's called for one Hello at a time.
 	connected, incarnation := false, []byte(nil)
 	s, err := session.Open(ctx, session.Config{
@@ -217,8 +257,13 @@ func openSession(ctx context.Context, stop context.CancelCauseFunc, server *url.
 		Machine:          machineName(env.hostname),
 		DeviceID:         deviceID,
 		ReconnectTimeout: defaultReconnectTimeout,
+		// Restoring many files can outlast the sign-in.
+		Tokens:  sessionTokenSource(dialCfg),
+		Handles: held.list,
 		OnHello: func(info session.Info) {
 			if connected && !bytes.Equal(info.Incarnation, incarnation) {
+				// The calls first: those that tidy up outlast ctx.
+				held.stop()
 				stop(errRolledBack)
 			}
 			connected, incarnation = true, info.Incarnation
@@ -230,7 +275,8 @@ func openSession(ctx context.Context, stop context.CancelCauseFunc, server *url.
 		}
 		return nil, fmt.Errorf("opening a session: %w", err)
 	}
-	return s, nil
+	held.calls = s
+	return &commandSession{heldHandles: held, session: s}, nil
 }
 
 // signInWith has the configuration call the server with creds, and returns
@@ -269,6 +315,12 @@ func newHistoryConfig(args []string, flags historyFlags, env environment) (histo
 	if flags.deletedSet {
 		return newDeletedConfig(server, args[1], flags, env)
 	}
+	if flags.restoreAll {
+		return historyConfig{}, errors.New("--restore-all needs --deleted <path-prefix>, the folder to restore what was deleted from")
+	}
+	if err := flags.checkForAll(); err != nil {
+		return historyConfig{}, err
+	}
 	p := splitPath(args[2])
 	if len(p) == 0 {
 		return historyConfig{}, errors.New("the path names no file")
@@ -290,18 +342,38 @@ func newHistoryConfig(args []string, flags historyFlags, env environment) (histo
 	return historyConfig{server: server, volume: args[1], creds: creds, path: p, restore: ref, beside: flags.beside, json: flags.json}, nil
 }
 
+// checkForAll refuses the flags that are only for --restore-all without it.
+func (f historyFlags) checkForAll() error {
+	if !f.restoreAll && (f.since != "" || f.until != "" || f.dryRun) {
+		return errors.New("--since, --until and --dry-run are only for --restore-all")
+	}
+	return nil
+}
+
 // newDeletedConfig validates a request about deleted files, and reads
 // the token.
 func newDeletedConfig(server *url.URL, volume string, flags historyFlags, env environment) (historyConfig, error) {
-	d := &deletedConfig{prefix: splitPath(flags.deleted)}
-	if flags.restore != "" {
+	d := &deletedConfig{prefix: splitPath(flags.deleted), dryRun: flags.dryRun}
+	if err := flags.checkForAll(); err != nil {
+		return historyConfig{}, err
+	}
+	if flags.restoreAll {
+		if flags.restore != "" {
+			return historyConfig{}, errors.New("give only one of --restore and --restore-all")
+		}
+		window, err := newDeletedWindow(flags.since, flags.until)
+		if err != nil {
+			return historyConfig{}, err
+		}
+		d.window = &window
+	} else if flags.restore != "" {
 		id, err := strconv.ParseUint(flags.restore, 10, 64)
 		if err != nil || id == 0 {
 			return historyConfig{}, fmt.Errorf("--restore %q must be a deleted file's or folder's <id>, as the listing shows", flags.restore)
 		}
 		d.restore = id
 	} else if flags.beside {
-		return historyConfig{}, errors.New("--beside needs --restore")
+		return historyConfig{}, errors.New("--beside needs --restore or --restore-all")
 	}
 	creds, err := readCredentials(flags.serviceKeyFile, server, env)
 	if err != nil {
@@ -451,31 +523,48 @@ func listHistory(ctx context.Context, c caller, path []string, asJSON bool, out 
 // attributes, which the server sets with the content, so a read-only file
 // is never left empty. If the server refuses the restore, the file is
 // marked Delete pending through the same Handle, by its ID, and goes as the
-// Handle is released.
+// Handle is released. If the connection drops before the server answers, it
+// tries again, once it knows that a restore didn't land.
+//
+// DISPOSITION_OPEN_IF is for a name that only a restore gives a file. It goes on
+// with an empty file that one left there, and is refused with errPathTaken if
+// the file has ever been saved.
 func restoreInto(ctx context.Context, c caller, target []string, disposition flarefsv1.Disposition, history uint64, ref generationRef) (err error) {
-	creating := disposition == flarefsv1.Disposition_DISPOSITION_CREATE
+	creating := disposition != flarefsv1.Disposition_DISPOSITION_OPEN
 	share := &flarefsv1.Access{Read: true, Write: true, Delete: true}
 	if creating {
 		share = &flarefsv1.Access{Read: true}
 	}
-	reply, err := c.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Open{Open: &flarefsv1.Open{
+	open := &flarefsv1.Open{
 		Path:        target,
 		Disposition: disposition,
 		Want:        flarefsv1.Want_WANT_FILE,
 		Access:      &flarefsv1.Access{Write: true, Delete: creating},
 		Share:       share,
-	}}})
+	}
+	reply, err := c.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Open{Open: open}})
+	if creating && errors.Is(err, session.ErrConnectionLost) {
+		reply, err = c.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Open{Open: open}})
+		if isCode(err, flarefsv1.Code_CODE_EXISTS) {
+			return fmt.Errorf("opening %s: %w", shownPath(target), errMaybeMade)
+		}
+	}
 	if err != nil {
 		return fmt.Errorf("opening %s: %w", shownPath(target), err)
 	}
 	opened := reply.GetOpen()
 	defer func() {
 		_, rerr := c.Call(context.WithoutCancel(ctx), &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Release{Release: &flarefsv1.Release{Handle: opened.GetHandle()}}})
-		if rerr != nil && err == nil {
+		// If the connection dropped, the server releases the Handle itself.
+		if rerr != nil && err == nil && !errors.Is(rerr, session.ErrConnectionLost) {
 			err = fmt.Errorf("closing %s: %w", shownPath(target), rerr)
 		}
 	}()
-	if _, err := c.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Restore{Restore: &flarefsv1.Restore{
+	created := creating && (opened.GetCreated() || disposition == flarefsv1.Disposition_DISPOSITION_OPEN_IF && opened.GetEntry().GetGeneration() == 0)
+	if creating && !created {
+		return fmt.Errorf("opening %s: %w", shownPath(target), errPathTaken)
+	}
+	restore := &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Restore{Restore: &flarefsv1.Restore{
 		Id:             opened.GetEntry().GetId(),
 		Handle:         opened.GetHandle(),
 		BaseGeneration: opened.GetEntry().GetGeneration(),
@@ -483,14 +572,30 @@ func restoreInto(ctx context.Context, c caller, target []string, disposition fla
 		FromId:         ref.id,
 		FromGeneration: ref.generation,
 		// A file made for the restore takes the Generation's attributes too.
-		Created: creating && opened.GetCreated(),
-	}}}); err != nil {
+		Created: created,
+	}}}
+	_, err = c.Call(ctx, restore)
+	if created && errors.Is(err, session.ErrConnectionLost) {
+		// This changes nothing, and is answered only if the Handle is still held.
+		// Nothing else could have saved the file then. If it isn't, such as after
+		// a reconnect that didn't resume the Session, anyone could have.
+		now, heldErr := c.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_SetDelete{SetDelete: &flarefsv1.SetDelete{
+			Id: opened.GetEntry().GetId(), Handle: opened.GetHandle(), DeletePending: false,
+		}}})
+		if heldErr == nil {
+			if now.GetSetDelete().GetGeneration() != opened.GetEntry().GetGeneration() {
+				return nil
+			}
+			_, err = c.Call(ctx, restore)
+		}
+	}
+	if err != nil {
 		err = fmt.Errorf("restoring %s: %w", ref, err)
 		// A refusal means the server changed nothing, so a file this open
 		// created is still empty and goes. After any other failure, such as
 		// a lost connection, the restore may have landed, so it stays.
 		var refusal *session.RefusalError
-		if creating && opened.GetCreated() && errors.As(err, &refusal) {
+		if created && errors.As(err, &refusal) {
 			if _, derr := c.Call(context.WithoutCancel(ctx), &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_SetDelete{SetDelete: &flarefsv1.SetDelete{
 				Id:            opened.GetEntry().GetId(),
 				Handle:        opened.GetHandle(),
@@ -508,6 +613,9 @@ func restoreInto(ctx context.Context, c caller, target []string, disposition fla
 // restores the one cfg names.
 func runDeleted(ctx context.Context, c caller, cfg historyConfig, out io.Writer) error {
 	d := cfg.deleted
+	if d.window != nil {
+		return restoreAllDeleted(ctx, c, cfg, out)
+	}
 	if d.restore == 0 {
 		if cfg.json {
 			return listDeletedJSON(ctx, c, d.prefix, out)
@@ -537,9 +645,9 @@ func runDeleted(ctx context.Context, c caller, cfg historyConfig, out io.Writer)
 		return fmt.Errorf("deleted file %d has no path", found.GetId())
 	}
 	if cfg.beside {
-		target = append(target[:len(target)-1:len(target)-1], besideName(target[len(target)-1], ref))
+		target = slices.Concat(parentOf(target), []string{besideName(target[len(target)-1], ref)})
 	}
-	parent, err := makeFolders(ctx, c, target[:len(target)-1])
+	parent, err := makeFolders(ctx, c, parentOf(target))
 	if err != nil {
 		return err
 	}
@@ -687,6 +795,18 @@ func makeFolders(ctx context.Context, c caller, path []string) (*flarefsv1.Entry
 	if len(path) == 0 {
 		return nil, nil
 	}
+	made, err := restoreFolders(ctx, c, path)
+	// If any was missing, the last was.
+	if err != nil || len(made) == 0 || !made[len(made)-1].GetRecorded() {
+		return nil, err
+	}
+	return made[len(made)-1].GetEntry(), nil
+}
+
+// restoreFolders makes the folder at path, and any missing above it, and
+// returns those it made, the highest first. A server from before it recorded
+// deleted folders doesn't say.
+func restoreFolders(ctx context.Context, c caller, path []string) ([]*flarefsv1.RestoredFolder, error) {
 	reply, err := c.Call(ctx, &flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_RestoreFolder{RestoreFolder: &flarefsv1.RestoreFolder{Path: path}}})
 	var refusal *session.RefusalError
 	if errors.As(err, &refusal) && refusal.Code == flarefsv1.Code_CODE_BAD_MESSAGE {
@@ -695,12 +815,7 @@ func makeFolders(ctx context.Context, c caller, path []string) (*flarefsv1.Entry
 	if err != nil {
 		return nil, fmt.Errorf("making the folder %s: %w", shownPath(path), err)
 	}
-	// If any was missing, the last was.
-	made := reply.GetRestoreFolder().GetFolders()
-	if len(made) == 0 || !made[len(made)-1].GetRecorded() {
-		return nil, nil
-	}
-	return made[len(made)-1].GetEntry(), nil
+	return reply.GetRestoreFolder().GetFolders(), nil
 }
 
 // makePlainFolders is makeFolders for a server from before it recorded

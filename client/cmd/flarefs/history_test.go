@@ -145,6 +145,9 @@ func (s *historyServer) Call(_ context.Context, msg *flarefsv1.ClientMessage) (*
 		delete(s.names, c.Unlink.GetName())
 		return &flarefsv1.Reply{Result: &flarefsv1.Reply_Unlink{Unlink: &flarefsv1.UnlinkResult{}}}, nil
 	case *flarefsv1.ClientMessage_SetDelete:
+		if !c.SetDelete.GetDeletePending() {
+			return &flarefsv1.Reply{Result: &flarefsv1.Reply_SetDelete{SetDelete: &flarefsv1.Entry{Id: c.SetDelete.GetId()}}}, nil
+		}
 		for name, id := range s.names {
 			if id == c.SetDelete.GetId() {
 				delete(s.names, name)
@@ -305,7 +308,7 @@ func TestHistoryAfterAFailedRestore(t *testing.T) {
 			name:      "beside, connection lost: keeps the file, as the restore may have landed",
 			server:    historyServer{loseRestore: true},
 			beside:    true,
-			wantCalls: []string{"lookup", "open", "restore", "release"},
+			wantCalls: []string{"lookup", "open", "restore", "set_delete", "restore", "release"},
 			wantErr:   func(err error) bool { return errors.Is(err, session.ErrConnectionLost) },
 			wantNames: map[string]uint64{"report (restored 12-3).docx": 40},
 		},
@@ -321,8 +324,8 @@ func TestHistoryAfterAFailedRestore(t *testing.T) {
 			if got := s.kinds(); !slices.Equal(got, tt.wantCalls) {
 				t.Errorf("calls %v, want %v", got, tt.wantCalls)
 			}
-			if d := s.find("set_delete").GetSetDelete(); d != nil && (d.GetId() != 40 || d.GetHandle() != 77 || !d.GetDeletePending()) {
-				t.Errorf("set_delete %v, want file 40 marked through Handle 77", d)
+			if d := s.find("set_delete").GetSetDelete(); d != nil && (d.GetId() != 40 || d.GetHandle() != 77 || d.GetDeletePending() == tt.server.loseRestore) {
+				t.Errorf("set_delete %v, want file 40 through Handle 77, and marked unless the restore was lost", d)
 			}
 			if tt.wantNames != nil && !maps.Equal(s.names, tt.wantNames) {
 				t.Errorf("left %v, want %v", s.names, tt.wantNames)
@@ -856,7 +859,8 @@ func TestHistoryRestoresNoFolderAfterARollback(t *testing.T) {
 }
 
 // TestHistoryRestoreInterrupted checks that a restore stopped as Ctrl-C does
-// still releases its Handle, and still notices a Rollback as it does. A call
+// still releases its Handle, and still notices a Rollback as it does, after
+// which the Handle has gone and no call is sent. A call
 // that has been sent is waited for, so the restore ends as it would have.
 func TestHistoryRestoreInterrupted(t *testing.T) {
 	refused := flarefsv1.Code_CODE_NOT_FOUND
@@ -887,8 +891,12 @@ func TestHistoryRestoreInterrupted(t *testing.T) {
 				if (tt.wantErr == nil && err != nil) || (tt.wantErr != nil && !tt.wantErr(err)) || out != tt.says {
 					t.Errorf("err = %v and printed %q, want %q", err, out, tt.says)
 				}
-				if got := d.find("release").GetRelease().GetHandle(); got != 77 {
-					t.Errorf("calls %v, want Handle 77 released", d.kinds())
+				want := uint64(77)
+				if tt.rollsBack {
+					want = 0
+				}
+				if got := d.find("release").GetRelease().GetHandle(); got != want {
+					t.Errorf("calls %v, want Handle %d released, or none for 0", d.kinds(), want)
 				}
 			})
 		})

@@ -242,3 +242,117 @@ func TestHistoryRestoresDeletedHiddenAndEmptyFiles(t *testing.T) {
 		return err == nil && info.Size() == 0
 	})
 }
+
+// TestHistoryRestoresATree deletes a tree through a mount, with files, a hidden
+// one, an empty one and an empty folder, and restores it all with
+// flarefs history --restore-all. What was deleted before stays deleted, and
+// each thing comes back with its attributes and dates. A second run finds
+// nothing left.
+func TestHistoryRestoresATree(t *testing.T) {
+	const hidden = 0x2
+	root := fmt.Sprintf("tree-%d", time.Now().UnixNano())
+	history := historyRunner(t)
+	s := openTestSession(t, "tree-restorer")
+	call := func(msg *flarefsv1.ClientMessage) *flarefsv1.Reply {
+		t.Helper()
+		reply, err := s.Call(t.Context(), msg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return reply
+	}
+	lookup := func(path string) *flarefsv1.Entry {
+		t.Helper()
+		return call(&flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_Lookup{Lookup: &flarefsv1.Lookup{Path: strings.Split(root+"/"+path, "/")}}}).GetLookup().GetEntry()
+	}
+	deleted := func() map[string]*flarefsv1.DeletedFile {
+		t.Helper()
+		found := map[string]*flarefsv1.DeletedFile{}
+		for _, f := range call(&flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_ListDeleted{ListDeleted: &flarefsv1.ListDeleted{Path: []string{root}, Folders: true}}}).GetListDeleted().GetFiles() {
+			found[strings.Join(f.GetPath()[1:], "/")] = f
+		}
+		return found
+	}
+
+	m := startMount(t, "")
+	for _, name := range []string{"Docs/Old", "Docs/Empty"} {
+		if err := os.MkdirAll(m.path(root+"/"+name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files := map[string][]byte{"Docs/a.txt": []byte("first"), "Docs/Old/b.txt": []byte("second"), "Docs/Old/empty": nil, "Docs/meant.txt": []byte("meant to go")}
+	for name, content := range files {
+		if err := writeFile(m.path(root+"/"+name), content); err != nil {
+			t.Fatal(err)
+		}
+	}
+	eventually(t, 10*time.Second, "the saves reach the server", func() bool {
+		for name, content := range files {
+			if lookup(name).GetSize() != uint64(len(content)) {
+				return false
+			}
+		}
+		return true
+	})
+	created, written, attributes := int64(1_600_000_000e9), int64(1_700_000_000e9), uint32(hidden)
+	for _, name := range []string{"Docs/a.txt", "Docs/Empty"} {
+		call(&flarefsv1.ClientMessage{Call: &flarefsv1.ClientMessage_SetInfo{SetInfo: &flarefsv1.SetInfo{
+			Id: lookup(name).GetId(), Attributes: &attributes, CreatedNs: &created, WrittenNs: &written,
+		}}})
+	}
+	if err := os.Remove(m.path(root + "/Docs/meant.txt")); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, deleteLandsWithin, "the first delete is recorded", func() bool { return len(deleted()) == 1 })
+	since := time.Unix(0, deleted()["Docs/meant.txt"].GetDeletedNs()+1).UTC().Format(time.RFC3339Nano)
+	if err := os.RemoveAll(m.path(root + "/Docs")); err != nil {
+		t.Fatal(err)
+	}
+	var gone map[string]*flarefsv1.DeletedFile
+	eventually(t, deleteLandsWithin, "the tree is recorded as deleted", func() bool {
+		gone = deleted()
+		return len(gone) == 7
+	})
+
+	args := []string{"--deleted", "/" + root, "--restore-all", "--since", since}
+	out, err := history(append(args, "--dry-run")...)
+	if err != nil || !strings.HasSuffix(out, "Would restore: files 3, folders 3, skipped 0, left out 0\n") {
+		t.Fatalf("the dry run: %v\n%s", err, out)
+	}
+	if left := deleted(); len(left) != 7 {
+		t.Errorf("recorded as deleted after the dry run: %v", left)
+	}
+	out, err = history(args...)
+	if err != nil || !strings.HasSuffix(out, "Restored: files 3, folders 3, skipped 0, left out 0\n") {
+		t.Fatalf("the restore: %v\n%s", err, out)
+	}
+	if left := deleted(); len(left) != 1 || left["Docs/meant.txt"] == nil {
+		t.Errorf("recorded as deleted after the restore: %v, want only Docs/meant.txt", left)
+	}
+	for name, f := range gone {
+		if name == "Docs/meant.txt" {
+			continue
+		}
+		got, want := lookup(name), f.GetFolder()
+		wantCreated, wantWritten := want.GetCreatedNs(), want.GetWrittenNs()
+		if want == nil {
+			wantCreated, wantWritten = f.GetNewest().GetCreatedNs(), f.GetNewest().GetWrittenNs()
+		}
+		if got.GetCreatedNs() != wantCreated || got.GetWrittenNs() != wantWritten {
+			t.Errorf("%s came back created %d and written %d, want %d and %d", name, got.GetCreatedNs(), got.GetWrittenNs(), wantCreated, wantWritten)
+		}
+	}
+	for _, name := range []string{"Docs/a.txt", "Docs/Empty"} {
+		if got := lookup(name); got.GetAttributes()&hidden == 0 || got.GetCreatedNs() != created || got.GetWrittenNs() != written {
+			t.Errorf("%s came back as %v, want it hidden, created %d and written %d", name, got, created, written)
+		}
+	}
+	eventually(t, 10*time.Second, "the mount sees the restored tree", func() bool {
+		info, err := os.Stat(m.path(root + "/Docs/Empty"))
+		return err == nil && info.IsDir() && contentIs(m.path(root+"/Docs/a.txt"), files["Docs/a.txt"]) &&
+			contentIs(m.path(root+"/Docs/Old/b.txt"), files["Docs/Old/b.txt"]) && contentIs(m.path(root+"/Docs/Old/empty"), files["Docs/Old/empty"])
+	})
+	if out, err := history(args...); err != nil || out != "Restored: files 0, folders 0, skipped 0, left out 0\n" {
+		t.Errorf("the second run: %v\n%s", err, out)
+	}
+}
