@@ -802,7 +802,7 @@ Some of what would help with this isn't built yet:
 - A server can't refuse clients that are too old, or recommend a newer one ([#1089](https://github.com/andrewheberle/flarefs/issues/1089)).
 - Nothing records which releases can be gone back to, besides the entries below, from v0.11.0 on ([#1090](https://github.com/andrewheberle/flarefs/issues/1090)).
 
-ADR 0054 has the reasons.
+ADR 0055 has the reasons.
 
 ## Upgrading from older versions
 
