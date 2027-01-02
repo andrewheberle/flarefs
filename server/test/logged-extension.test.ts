@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { loggedExtension } from "../src/volume/object";
+import { loggedExtension } from "../src/volume/logged-name";
 
 // The same table as the client's extTests, in
 // client/internal/tracing/tracing_test.go, less its paths: the server is
