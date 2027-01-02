@@ -305,7 +305,7 @@ func TestHistoryAfterAFailedRestore(t *testing.T) {
 			name:      "beside, connection lost: keeps the file, as the restore may have landed",
 			server:    historyServer{loseRestore: true},
 			beside:    true,
-			wantCalls: []string{"lookup", "open", "restore", "release"},
+			wantCalls: []string{"lookup", "open", "restore", "lookup", "release"},
 			wantErr:   func(err error) bool { return errors.Is(err, session.ErrConnectionLost) },
 			wantNames: map[string]uint64{"report (restored 12-3).docx": 40},
 		},
@@ -856,7 +856,8 @@ func TestHistoryRestoresNoFolderAfterARollback(t *testing.T) {
 }
 
 // TestHistoryRestoreInterrupted checks that a restore stopped as Ctrl-C does
-// still releases its Handle, and still notices a Rollback as it does. A call
+// still releases its Handle, and still notices a Rollback as it does, after
+// which the Handle has gone and no call is sent. A call
 // that has been sent is waited for, so the restore ends as it would have.
 func TestHistoryRestoreInterrupted(t *testing.T) {
 	refused := flarefsv1.Code_CODE_NOT_FOUND
@@ -887,8 +888,12 @@ func TestHistoryRestoreInterrupted(t *testing.T) {
 				if (tt.wantErr == nil && err != nil) || (tt.wantErr != nil && !tt.wantErr(err)) || out != tt.says {
 					t.Errorf("err = %v and printed %q, want %q", err, out, tt.says)
 				}
-				if got := d.find("release").GetRelease().GetHandle(); got != 77 {
-					t.Errorf("calls %v, want Handle 77 released", d.kinds())
+				want := uint64(77)
+				if tt.rollsBack {
+					want = 0
+				}
+				if got := d.find("release").GetRelease().GetHandle(); got != want {
+					t.Errorf("calls %v, want Handle %d released, or none for 0", d.kinds(), want)
 				}
 			})
 		})

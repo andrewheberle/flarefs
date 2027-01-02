@@ -255,6 +255,35 @@ A deleted folder's ID restores that folder to the path it had, with its attribut
 
 Folders recreated on the way to a restored file or folder get their attributes and times back in the same way. One whose delete isn't recorded, as from before this release, comes back as a plain new folder, and one that's already there isn't changed.
 
+### Restoring many deleted files at once
+
+After a folder's files were deleted by mistake, or by something that shouldn't have, restore everything deleted from it since then:
+
+```sh
+flarefs history <server-url> <volume ID> --deleted <folder> --restore-all --since "2026-12-24 09:00" --dry-run
+```
+
+prints what it would restore, where to, and what it would leave out and why, and changes nothing. Run it again without `--dry-run` to restore them.
+
+- **`--since` is required,** as without it everything deleted in the last 30 days would come back, including what people meant to delete. `--until` ends the time at a moment, and includes all of its second. Both are local times, as the listing shows them, such as `"2026-12-24 09:00"` or `"2026-12-24 09:00:30"`, unless they have a zone, such as `2026-12-24T09:00:00Z`.
+- Files come back as `--restore` brings one back, empty files included. So do deleted folders, which end with the written time they had, though files were restored into them.
+
+Not everything comes back. Each one that doesn't is printed with its ID and the reason, so you can still restore it with `--restore <id>`:
+
+| Printed as | Why |
+|---|---|
+| `Left out` | The path was deleted more than once in that time, and only the newest is restored |
+| `Left out` | It's one of Office's lock files, whose names start with `~$` |
+| `Left out` | It's a folder, and a folder is at its path again |
+| `Left out` | An earlier run restored it beside its path |
+| `Skipped` | Something has its name now. With `--beside`, a file goes into a new file beside that path instead. |
+| `Skipped` | A file now has the name of a folder it was in, or its path was both a file's and a folder's in that time |
+| `Skipped` | Restoring it failed, which doesn't stop the rest |
+
+It ends with a count of each, and exits with status 65 if it skipped any. A dry run does too.
+
+If it's stopped part way, such as with Ctrl-C or by a lost connection, run it again with the same times and it restores what's left. A folder that the first run made is there already by then, so it isn't given its written time again if the second run restores more into it. If the **Volume** is rolled back while it runs, it stops: check what's still wanted before you run it again.
+
 ### History in scripts: `--json`
 
 With `--json`, `history` prints one JSON object a line in place of its tables and messages, and nothing else on standard output. An empty listing prints nothing. Errors go to standard error, and the exit status is the same as without it. A long listing of deleted files prints as it arrives, so one that fails part way has printed some lines already: check the exit status before relying on the list being whole.
@@ -295,12 +324,33 @@ A restore, with `--restore`, once it's done:
 | `generation` | The version restored. A folder has none. |
 | `path` | Where it was restored to. For a file that's there, the path keeps the upper and lower case you gave it in. |
 
+Each file and folder, with `--restore-all`, as it's done or left out:
+
+| Field | Value |
+|---|---|
+| `result` | `"restored"`, `"skipped"` or `"left_out"`, or `"would_restore"` in a dry run |
+| `id` | The deleted file's or folder's ID |
+| `kind` | `"file"` or `"folder"` |
+| `deleted` | When it was deleted |
+| `generation` | The file's newest kept version, which is the one restored. A folder has none. |
+| `path` | Where it was or would be restored to. For one that was skipped or left out, the path it had. |
+| `reason` | Why it was skipped or left out, in words that can change between releases |
+
+Then one last line, which is missing if the **Volume** was rolled back or nothing could be listed:
+
+| Field | Value |
+|---|---|
+| `result` | `"total"` |
+| `dry_run` | `true` for a dry run |
+| `files`, `folders` | How many were restored, or would be |
+| `skipped`, `left_out` | How many weren't |
+
 - Times are RFC 3339 in UTC, always with nine decimals, such as `"2026-12-24T09:30:00.123000000Z"`, so they sort and compare as text. To compare one with a moment, leave the `Z` off the moment, as below.
 - A path is from the **Volume**'s root, with `/` between names.
 - A field whose value isn't known, or doesn't apply, is left out.
 - The field names are part of the command's interface. A release can add fields, so ignore those you don't know. Renaming or removing one is a breaking change, and the release notes say so.
 
-For example, to restore the spreadsheets deleted from `Projects` since 09:00 UTC on 24 December, using [`jq`](https://jqlang.org/):
+For example, to restore only the spreadsheets deleted from `Projects` since 09:00 UTC on 24 December, using [`jq`](https://jqlang.org/):
 
 ```sh
 flarefs history <server-url> <volume ID> --deleted /Projects --json > deleted.jsonl &&
