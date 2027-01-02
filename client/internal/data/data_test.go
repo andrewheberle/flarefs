@@ -3294,6 +3294,31 @@ func TestStoreReadsWhenEveryFileIsStuck(t *testing.T) {
 	}
 }
 
+// TestStoreDownloadsOnceWithNoRoom checks that small reads of chunks that stuck
+// files leave no room for download each once, as they do when it can't be
+// written to disk.
+func TestStoreDownloadsOnceWithNoRoom(t *testing.T) {
+	const size, limit = 100, 10
+	l := useLockedFiles(t)
+	content := pattern(4 * size)
+	c, chunks := contentOf(content, size, size, size, size)
+	f := newFakeFetcher(chunks...)
+	s := openStore(t, t.TempDir(), limit*(size+sealOverhead), f)
+	for _, e := range fillNumbered(t, s, 1000, limit, size) {
+		l.lock(s, e)
+	}
+	if got := readAll(t, NewFile(s, c)); !bytes.Equal(got, content) {
+		t.Error("read the wrong bytes")
+	}
+	for i, e := range c.Extents {
+		if n := f.count(e.Hash); n != 1 {
+			t.Errorf("chunk %d was downloaded %d times, want 1", i, n)
+		}
+	}
+	s.background.Wait()
+	checkCounted(t, s, limit, size)
+}
+
 // TestStoreConcurrentReadsWithStuckFiles checks that reads that leave each
 // other no room, as stuck files take all but one chunk's worth, still work.
 func TestStoreConcurrentReadsWithStuckFiles(t *testing.T) {

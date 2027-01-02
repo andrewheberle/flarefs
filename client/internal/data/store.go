@@ -177,7 +177,7 @@ type Store struct {
 	flights map[[32]byte]*flight
 	// opened holds chunks opened lately, most recently read first, up to
 	// openedLimit bytes. One that isn't in byName is only in memory, as it
-	// couldn't be written to disk.
+	// couldn't be written to disk, or stuck files left no room for it.
 	opened       *list.List // of *openedChunk
 	openedByName map[[32]byte]*list.Element
 	openedUsed   int
@@ -758,7 +758,8 @@ func (s *Store) forgetOpened(name [32]byte) {
 }
 
 // uncached returns the chunk named name if it's only in memory, as it couldn't
-// be cached, or its file can't be read. The caller holds s.mu.
+// be cached or there was no room for it, or if its file can't be read. The
+// caller holds s.mu.
 func (s *Store) uncached(name [32]byte) ([]byte, bool) {
 	if el, ok := s.byName[name]; ok && !el.Value.(*chunk).unreadable {
 		return nil, false
@@ -1183,9 +1184,9 @@ func (s *Store) check(ctx context.Context, k *sealer, name [32]byte, e Extent) e
 	return err
 }
 
-// download fetches a chunk, checks it and adds it to the cache. If it can't be
-// cached, download keeps it in memory instead. It returns the chunk either
-// way, as stuck files can leave no room for it, and it's evicted at once.
+// download fetches a chunk, checks it and adds it to the cache. It keeps it in
+// memory too, which is the only place if it can't be cached, or if stuck files
+// leave no room for it and it's evicted at once. It returns the chunk.
 func (s *Store) download(ctx context.Context, k *sealer, name [32]byte, e Extent) (b []byte, err error) {
 	// Covers the wait for a transfer slot, which the fetch's own span
 	// doesn't.
@@ -1212,24 +1213,21 @@ func (s *Store) download(ctx context.Context, k *sealer, name [32]byte, e Extent
 	size, werr := s.write(ctx, k, name, b)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if werr != nil {
-		// write has logged it, and the reads waiting for the chunk don't need
-		// it on disk. Under a key replaced meanwhile, nothing would read it
-		// from memory again.
-		if s.keys.Load() == k {
-			s.keepOpened(name, b)
+	// If it failed, write has logged it, and the reads waiting for the chunk
+	// don't need it on disk.
+	if werr == nil {
+		if el, ok := s.byName[name]; ok {
+			// An entry whose file was replaced from outside: forget it, but
+			// keep the file just written.
+			s.uncount(el)
 		}
-		return b, nil
+		s.add(name, size)
+		s.evict()
 	}
-	if el, ok := s.byName[name]; ok {
-		// An entry whose file was replaced from outside: forget it, but
-		// keep the file just written.
-		s.uncount(el)
-	}
-	s.add(name, size)
-	s.evict()
-	// The read that asked for it needn't open the file just written.
-	if _, ok := s.byName[name]; ok {
+	// The reads that follow needn't open the file just written, nor download
+	// the chunk again if it isn't there. Under a key replaced meanwhile,
+	// nothing would read it from memory again.
+	if s.keys.Load() == k {
 		s.keepOpened(name, b)
 	}
 	return b, nil
