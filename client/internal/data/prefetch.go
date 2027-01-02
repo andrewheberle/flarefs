@@ -48,9 +48,11 @@ type Prefetching struct {
 	dropped, done chan struct{}
 
 	// These are guarded by Store.mu. left is how many chunks are waiting or
-	// have a transfer, and downloaded the bytes Downloaded returns.
+	// have a transfer, downloaded the bytes Downloaded returns, and short
+	// what Short does.
 	left       int
 	downloaded int64
+	short      bool
 }
 
 // Prefetch fetches the extents' chunks that aren't cached in the background,
@@ -75,6 +77,7 @@ func (s *Store) Prefetch(ctx context.Context, extents []Extent) *Prefetching {
 				continue
 			}
 			if s.prefetches.bytes+int64(e.Length) > PrefetchQueue {
+				p.short = true
 				break
 			}
 			s.prefetches.bytes += int64(e.Length)
@@ -118,6 +121,15 @@ func (p *Prefetching) Downloaded() int64 {
 	p.store.mu.Lock()
 	defer p.store.mu.Unlock()
 	return p.downloaded
+}
+
+// Short reports whether any chunk failed to download, or was skipped as it
+// would have gone past PrefetchQueue. Those dropped don't count. It's final
+// once Done is closed.
+func (p *Prefetching) Short() bool {
+	p.store.mu.Lock()
+	defer p.store.mu.Unlock()
+	return p.short
 }
 
 // startPrefetches gives the free transfers to the chunks waiting. Once the
@@ -168,11 +180,14 @@ func (s *Store) prefetch(ctx context.Context, c prefetchChunk) {
 		return
 	}
 	_, downloaded, err := s.ensure(ctx, c.key, c.name, c.e, true, nil)
+	s.mu.Lock()
 	if downloaded {
-		s.mu.Lock()
 		c.of.downloaded += int64(c.e.Length)
-		s.mu.Unlock()
 	}
+	if err != nil {
+		c.of.short = true
+	}
+	s.mu.Unlock()
 	if err != nil {
 		s.log.DebugContext(ctx, "prefetching a chunk another Session saved", logattr.Local("chunk", hex.EncodeToString(c.e.Hash[:])), logattr.Local("err", err))
 	}

@@ -509,12 +509,14 @@ func (f *FS) Apply(changes []*flarefsv1.Change) {
 // writing: a change may be this Session's own, whose reply was lost. A
 // Handle a resume kept can't have had another writer (ADR 0043), and
 // registering one again finds whether it did. Like Apply, it counts the space
-// held here again. It doesn't block.
+// held here again. A prefetch that's running goes on to the newest version, or
+// stops if the file was deleted, but none starts. It doesn't block.
 func (f *FS) CatchUp(changes []*flarefsv1.Change) {
 	f.noteVersions(changes)
 	f.extents.Apply(changes)
 	f.Cache.Apply(changes)
 	f.resized(changes)
+	f.catchUpPrefetches(changes)
 }
 
 // noteVersions has the opens of the files whose content changes are about to
@@ -538,10 +540,13 @@ func (f *FS) noteVersions(changes []*flarefsv1.Change) {
 	}
 }
 
-// Reset clears both caches, for a reconnect that couldn't catch up.
+// Reset clears both caches, for a reconnect that couldn't catch up. As any
+// file may have changed, every prefetch that's running asks for its newest
+// version.
 func (f *FS) Reset() {
 	f.extents.Reset()
 	f.Cache.Reset()
+	f.renewPrefetches()
 }
 
 // addHandle and dropHandle keep track of the open handles. addHandle marks
