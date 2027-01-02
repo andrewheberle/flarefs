@@ -523,6 +523,141 @@ describe("an export", () => {
     });
   });
 
+  describe("with more names left than its last page may give", () => {
+    // 8 records of about 0.8 MB each, so 5 fit in 4 MiB.
+    const BURST = 8_000;
+
+    /** Leaves `count` of the longest names, `apart` from one another, the first at `from`. */
+    function leaveNames(sql: SqlStorage, from: bigint, apart: bigint, count = BURST): void {
+      sql.exec(
+        `WITH RECURSIVE n (i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < ? - 1)
+         INSERT INTO names_left (left_ns, ino, parent, name) SELECT CAST(? AS INTEGER) + i * CAST(? AS INTEGER), 1000 + i, 1, ? FROM n`,
+        count,
+        from.toString(),
+        apart.toString(),
+        "文".repeat(255),
+      );
+    }
+
+    /** The last page of an export, run to its end into `destination`. */
+    function lastPage(sql: SqlStorage, destination: Destination, from: ExportFrom, now: () => bigint, limits = ONE_PAGE, between?: () => void): { cursor: string; names: PlainRecord[]; needs: readonly string[]; hours: bigint[]; leftOut: unknown } {
+      let at = from;
+      for (;;) {
+        const page = exportPage(sql, at, now(), limits);
+        if (page.kind !== "page") {
+          throw new Error(`the export answered ${page.kind}`);
+        }
+        destination.add(page.records);
+        if (!page.finished) {
+          between?.();
+          at = { kind: "cursor", cursor: page.cursor };
+          continue;
+        }
+        const index = page.records.find((r) => r.label === "names kept");
+        const kind = index?.value ? fromBinary(ExportedRecordSchema, index.value).kind : undefined;
+        return {
+          cursor: page.cursor,
+          names: page.records.filter((r) => r.label.startsWith("names left ")),
+          needs: index?.needs ?? [],
+          hours: kind?.case === "namesKept" ? kind.value.hours : [],
+          leftOut: page.leftOut,
+        };
+      }
+    }
+
+    const sizeOf = (records: readonly PlainRecord[]): number => records.reduce((n, r) => n + (r.value?.byteLength ?? 0), 0);
+
+    it.each([
+      // All in the first seconds of an hour that's still open only by the clock's margin.
+      { when: "long before it began", began: HOUR + HOUR / 2n },
+      { when: "as it began", began: 60n * NS_PER_SECOND },
+    ])("gives those that fit, and the next export the rest, if they were left $when", async ({ began }) => {
+      await inVolume((sql) => {
+        leaveNames(sql, NOW, 1n);
+        const destination = new Destination();
+        const first = lastPage(sql, destination, FULL, () => NOW + began);
+        expect(first.names.map((r) => r.label)).toEqual([0, 1, 2, 3, 4].map((part) => `names left 500000 ${String(part)}`));
+        expect(sizeOf(first.names)).toBeLessThanOrEqual(4 * 1024 * 1024);
+        expect(first.needs).toEqual(first.names.map((r) => r.label));
+        expect(first.hours).toEqual([500_000n]);
+        expect(first.leftOut).toEqual({ parts: 3, names: 3_000 });
+        expect(contentsOf(destination.prune()).names).toEqual(contentsIn(sql).names.slice(0, 5_000));
+
+        // While the hour is open the rest are still left out, and then they're given.
+        const second = lastPage(sql, destination, { kind: "since", finished: first.cursor }, () => NOW + began + 1n);
+        expect(second.leftOut).toEqual({ parts: 3, names: 3_000 });
+        const third = lastPage(sql, destination, { kind: "since", finished: second.cursor }, () => NOW + DAY);
+        expect(third.leftOut).toBeNull();
+        expect(contentsOf(destination.prune())).toEqual(contentsIn(sql));
+      });
+    });
+
+    it("leaves out an hour that none fit of, and gives it with the next export", async () => {
+      await inVolume((sql) => {
+        leaveNames(sql, NOW, 1n);
+        leaveNames(sql, NOW + HOUR, 1n, 1_500);
+        const destination = new Destination();
+        const first = lastPage(sql, destination, FULL, () => NOW + HOUR + HOUR / 2n);
+        expect(first.hours).toEqual([500_000n]);
+        expect(first.leftOut).toEqual({ parts: 5, names: 4_500 });
+        destination.prune();
+        // A page at a time, so it goes on part way through the hours.
+        lastPage(sql, destination, { kind: "since", finished: first.cursor }, () => NOW + DAY, { ...ONE_PAGE, records: 1 });
+        expect(contentsOf(destination.prune())).toEqual(contentsIn(sql));
+      });
+    });
+
+    it("gives those that fit of an hour that's expiring, and the next export those still kept", async () => {
+      await inVolume((sql) => {
+        leaveNames(sql, NOW, HOUR / 8_000n);
+        leaveNames(sql, NOW + NAMES_LEFT_KEPT_NS, 1n, 1);
+        const start = NOW + NAMES_LEFT_KEPT_NS + 60n * NS_PER_SECOND;
+        let now = start;
+        const destination = new Destination();
+        const first = lastPage(sql, destination, FULL, () => now, { ...ONE_PAGE, records: 1 }, () => {
+          now += NS_PER_SECOND;
+          expireNamesLeft(sql, now - NAMES_LEFT_KEPT_NS, BURST);
+        });
+        expect(sizeOf(first.names)).toBeLessThanOrEqual(4 * 1024 * 1024);
+        // The name just left goes in first, as it's kept for longest.
+        expect(first.names.map((r) => r.label)).toEqual(["names left 500720 0", ...[0, 1, 2, 3, 4].map((part) => `names left 500000 ${String(part)}`)]);
+        expect(first.leftOut).toMatchObject({ parts: 3 });
+        destination.prune();
+
+        const next = now + 600n * NS_PER_SECOND;
+        lastPage(sql, destination, { kind: "since", finished: first.cursor }, () => next);
+        expect(contentsOf(destination.prune())).toEqual(contentsIn(sql, next));
+      });
+    });
+
+    it("leaves none out of an ordinary one, and gives an hour that ended before the last export only once", async () => {
+      await inVolume((sql) => {
+        leaveNames(sql, NOW, 1n, 1_000);
+        const destination = new Destination();
+        const first = lastPage(sql, destination, FULL, () => NOW + HOUR + HOUR / 2n);
+        expect(first.leftOut).toBeNull();
+        lastPage(sql, destination, { kind: "since", finished: first.cursor }, () => NOW + DAY);
+        expect(destination.pages).toEqual([["entry 1", "names left 500000 0", "names kept"], ["names kept"]]);
+        expect(contentsOf(destination.prune())).toEqual(contentsIn(sql));
+      });
+    });
+
+    it("logs how many were left out, and no names", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const volume = "names-left-out";
+      await runInDurableObject(env.VOLUMES.get(env.VOLUMES.idFromName(volume)), async (instance: VolumeObject, { storage }) => {
+        const now = BigInt(Date.now()) * 1_000_000n;
+        leaveNames(storage.sql, now, 1n, 1_000);
+        await instance.exportPage(FULL);
+        expect(warn).not.toHaveBeenCalled();
+        leaveNames(storage.sql, now + 1_000n, 1n, BURST - 1_000);
+        await instance.exportPage(FULL);
+        // The hour may turn between the two, but all of them are left in one.
+        expect(warn.mock.calls).toEqual([[{ message: "left names out of a Backup", volume, parts: 3, names: 3_000 }]]);
+      });
+    });
+  });
+
   it("starts over once an earlier one is too old for the changes log, or the Volume was rolled back", async () => {
     await inVolume((sql) => {
       const finished = exportAll(sql, new Destination(), FULL, () => NOW);

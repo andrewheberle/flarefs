@@ -601,7 +601,10 @@ export const ExportedDeletedFolderSchema: GenMessage<ExportedDeletedFolder> = /*
 /**
  * Which hours' names left the Volume keeps, as it keeps them for 30 days.
  * Every export gives this record, which needs each of those hours'
- * ExportedNamesLeft records, so they go from a snapshot as they expire.
+ * ExportedNamesLeft records, so they go from a snapshot as they expire. After
+ * a burst of renames, an export may have no room for all the names of the
+ * hours still open, or of the one expiring. Then an hour here may have only
+ * its first records, or be missing, until a later export gives the rest.
  *
  * @generated from message flarefs.v1.ExportedNamesKept
  */

@@ -1005,7 +1005,11 @@ export class VolumeObject extends DurableObject<Env> {
     if (key === null) {
       throw new Error("the Volume has no key");
     }
-    return { key, exported: exportPage(sql, from, nowNs(), this.exportLimits) };
+    const exported = exportPage(sql, from, nowNs(), this.exportLimits);
+    if (exported.kind === "page" && exported.leftOut !== null) {
+      console.warn({ message: "left names out of a Backup", volume: this.ctx.id.name, ...exported.leftOut });
+    }
+    return { key, exported };
   }
 
   /**

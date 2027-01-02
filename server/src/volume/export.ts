@@ -25,7 +25,9 @@ import { CHANGES_KEPT_NS } from "./sweep";
  * a record and logs it in one transaction. An export of what changed since
  * an earlier one only reads the log, the hours names have been left in
  * since, which aren't logged unless names are removed from one before they
- * expire, and which hours are kept.
+ * expire, and which hours are kept. After a burst of renames, the names of
+ * the last hours may not all fit, and the first export to begin once those
+ * hours have ended gives the rest.
  *
  * Nothing is kept between pages: each page's cursor says where the next goes
  * on. So an export costs rows read, and writes none. The Worker seals the
@@ -47,10 +49,24 @@ export interface PlainRecord {
 
 /** What {@link exportPage} returns: a page, or why there's none. */
 export type Exported =
-  | { readonly kind: "page"; readonly records: readonly PlainRecord[]; readonly cursor: string; readonly finished: boolean }
+  | {
+      readonly kind: "page";
+      readonly records: readonly PlainRecord[];
+      readonly cursor: string;
+      readonly finished: boolean;
+      /** What the last page had no room for, if anything. */
+      readonly leftOut: NamesLeftOut | null;
+    }
   /** The cursor or the earlier export is too old, or from before a Rollback: only a full export will do. */
   | { readonly kind: "start over" }
   | { readonly kind: "malformed" };
+
+/** The names left that an export's last page had no room for. */
+export interface NamesLeftOut {
+  /** How many records they take. */
+  readonly parts: number;
+  readonly names: number;
+}
 
 /** Where an export starts: a new full one, after an earlier one that finished, or where the last page left off. */
 export type ExportFrom =
@@ -110,6 +126,13 @@ type Table = (typeof TABLES)[number] | "names since";
 /** The most names one record of an hour's names left holds. It must stay the same from one export to the next, as the record of which hours are kept names their records by it. */
 export const NAMES_PER_RECORD = 1_000;
 
+/**
+ * The most bytes of names left an export's last page gives, beside what
+ * {@link ExportLimits} lets it hold: an RPC carries at most 32 MiB. One
+ * record of the longest names takes under half of it, so the first always fits.
+ */
+const LAST_NAMES_BYTES = 4 * 1024 * 1024;
+
 /** Where an export has got to. */
 interface Position {
   readonly start: Start;
@@ -154,6 +177,7 @@ export function exportPage(sql: SqlStorage, from: ExportFrom, now: bigint, limit
     at = readTable(sql, at, at.table, page, limits);
   }
   let finished = false;
+  let leftOut: NamesLeftOut | null = null;
   while (at.table === null && !page.full) {
     const to = at.set?.to ?? nextSet(sql, at.seq, limits.changes);
     if (!holdsAll(sql, at.seq, to ?? latestSeq(sql))) {
@@ -161,15 +185,17 @@ export function exportPage(sql: SqlStorage, from: ExportFrom, now: bigint, limit
     }
     if (to === null) {
       finished = true;
-      // Past the limits, but only by a few hours' names.
-      for (const record of lastNames(sql, at, now)) {
+      // Past the limits, but only by LAST_NAMES_BYTES and the record of the hours kept.
+      const last = lastNames(sql, at, now);
+      for (const record of last.records) {
         page.add(record);
       }
+      leftOut = last.leftOut;
       break;
     }
     at = readChanges(sql, at, to, page, limits);
   }
-  return { kind: "page", records: page.records, cursor: encode(at), finished };
+  return { kind: "page", records: page.records, cursor: encode(at), finished, leftOut };
 }
 
 /** The records of a page so far. */
@@ -232,7 +258,12 @@ function* rowsOf(
         }
       }
       const next = after.length > 0 ? BigInt(Number(first) + 1) * HOUR_NS : 0n;
-      const settled = settledHour(at) * HOUR_NS;
+      const settled = settledHour(at.start) * HOUR_NS;
+      // The last page of the one before may have left out names of the first
+      // hour still open then, even if all were left before the margin. Its
+      // first record always fitted, so an hour of one has nothing to give again.
+      const firstOpen = settledHour(at.since);
+      const sinceNs = table === "names since" && namesParts(sql, Number(firstOpen), kept) > 1 ? firstOpen * HOUR_NS : BigInt(at.since.ns) - CLOCK_MARGIN_NS;
       // An export since another gives the hours names have been left in
       // since it began, and the hour the oldest kept are in, as those
       // before them have expired since, and its records' parts have moved.
@@ -243,7 +274,7 @@ function* rowsOf(
           ? [[kept, settled]]
           : [
               [kept, (kept / HOUR_NS + 1n) * HOUR_NS],
-              [BigInt(at.since.ns) - CLOCK_MARGIN_NS, settled],
+              [sinceNs, settled],
             ];
       const hours = new Set<number>();
       for (const [from, to] of ranges) {
@@ -318,9 +349,9 @@ function* rowsOf(
   }
 }
 
-/** The first hour names may still be left in, as the export `at` began: those before have ended. */
-function settledHour(at: Position): bigint {
-  return (BigInt(at.start.ns) - CLOCK_MARGIN_NS) / HOUR_NS;
+/** The first hour names may still be left in, as an export began at `start`: those before have ended. */
+function settledHour(start: Pick<Start, "ns">): bigint {
+  return (BigInt(start.ns) - CLOCK_MARGIN_NS) / HOUR_NS;
 }
 
 /** The hours with names left from `from` up to `to`, in order. */
@@ -342,22 +373,56 @@ function hoursOfNames(sql: SqlStorage, from: bigint, to: bigint): number[] {
  * of which hours are kept, which needs those and the hours the export gave
  * before, or an earlier one did. Every export gives it, so the Backup's
  * snapshot drops the names that have expired since the last.
+ *
+ * It gives the records that fit in {@link LAST_NAMES_BYTES}, and the record
+ * of the hours kept needs only those, so a snapshot never needs one it lacks.
+ * The first export to begin once an hour has ended gives the rest of it, as
+ * it gives every hour that was open when the one before it began.
  */
-function* lastNames(sql: SqlStorage, at: Position, now: bigint): Generator<PlainRecord> {
+function lastNames(sql: SqlStorage, at: Position, now: bigint): { readonly records: readonly PlainRecord[]; readonly leftOut: NamesLeftOut | null } {
   const kept = BigInt(at.start.ns) - NAMES_LEFT_KEPT_NS;
-  const settled = settledHour(at) * HOUR_NS;
+  const settled = settledHour(at.start) * HOUR_NS;
+  // The hours still open go in first, the oldest before the others. The next
+  // export gives the oldest again only if it has names from late in the hour,
+  // or more than one record, so its first record mustn't be left out.
+  const hours = new Set(hoursOfNames(sql, settled > kept ? settled : kept, BigInt(Number.MAX_SAFE_INTEGER) * HOUR_NS));
   // Garbage collection may have expired names left before then since the
   // export began, moving the records of the hours they were in after it gave
   // them, so it gives those hours again. Those before them have none left.
+  // They go in last, as their names have under an hour left. The next export
+  // gives those still kept by then.
   const expired = now - NAMES_LEFT_KEPT_NS;
-  const hours = new Set(expired > kept ? hoursOfNames(sql, kept, (expired / HOUR_NS + 1n) * HOUR_NS) : []);
-  for (const hour of hoursOfNames(sql, settled > kept ? settled : kept, BigInt(Number.MAX_SAFE_INTEGER) * HOUR_NS)) {
+  for (const hour of expired > kept ? hoursOfNames(sql, kept, (expired / HOUR_NS + 1n) * HOUR_NS) : []) {
     hours.add(hour);
   }
-  for (const hour of [...hours].sort((a, b) => a - b)) {
-    yield* hourRecords(sql, hour, kept);
+  const records: PlainRecord[] = [];
+  /** How many records of each hour were given. */
+  const given = new Map<number, number>();
+  let bytes = 0;
+  let full = false;
+  const leftOut = { parts: 0, names: 0 };
+  for (const hour of hours) {
+    const names = namesCount(sql, hour, kept);
+    const parts = Math.ceil(names / NAMES_PER_RECORD);
+    let part = 0;
+    // Once one doesn't fit, no more are read.
+    while (part < parts && !full) {
+      const record = namesRecord(sql, hour, kept, part);
+      const size = record.value?.byteLength ?? 0;
+      if (bytes + size > LAST_NAMES_BYTES) {
+        full = true;
+      } else {
+        bytes += size;
+        records.push(record);
+        part++;
+      }
+    }
+    given.set(hour, part);
+    leftOut.parts += parts - part;
+    leftOut.names += Math.max(0, names - part * NAMES_PER_RECORD);
   }
-  yield namesKeptRecord(sql, kept);
+  records.push(namesKeptRecord(sql, kept, given));
+  return { records, leftOut: leftOut.parts === 0 ? null : leftOut };
 }
 
 /** Every record of the names left in `hour` since `kept`. */
@@ -370,15 +435,19 @@ function* hourRecords(sql: SqlStorage, hour: number, kept: bigint): Generator<Pl
 
 /** How many records the names left in `hour` since `kept` take. */
 function namesParts(sql: SqlStorage, hour: number, kept: bigint): number {
+  return Math.ceil(namesCount(sql, hour, kept) / NAMES_PER_RECORD);
+}
+
+/** How many names were left in `hour` since `kept`. */
+function namesCount(sql: SqlStorage, hour: number, kept: bigint): number {
   const [from, to] = hourBounds(hour, kept);
-  const { n } = sql
+  return sql
     .exec<{ n: number }>(
       "SELECT COUNT(*) AS n FROM names_left WHERE left_ns >= CAST(? AS INTEGER) AND left_ns < CAST(? AS INTEGER)",
       from.toString(),
       to.toString(),
     )
-    .one();
-  return Math.ceil(n / NAMES_PER_RECORD);
+    .one().n;
 }
 
 /** Where the names left in `hour` since `kept` start, and where they end. */
@@ -417,20 +486,26 @@ function namesRecord(sql: SqlStorage, hour: number, kept: bigint, part: number):
   };
 }
 
-/** The record of which hours' names left since `kept` the Volume keeps, which needs each of their records. */
-function namesKeptRecord(sql: SqlStorage, kept: bigint): PlainRecord {
+/**
+ * The record of which hours' names left since `kept` the Volume keeps, which
+ * needs each of their records. Of an hour in `given`, it needs only as many
+ * as that says, and leaves out the hour if that's none.
+ */
+function namesKeptRecord(sql: SqlStorage, kept: bigint, given: ReadonlyMap<number, number>): PlainRecord {
   const hours = sql
     .exec<{ hour: number; n: number }>(
       `SELECT left_ns / ${HOUR_NS.toString()} AS hour, COUNT(*) AS n FROM names_left WHERE left_ns >= CAST(? AS INTEGER)
        GROUP BY hour ORDER BY hour`,
       kept.toString(),
     )
-    .toArray();
+    .toArray()
+    .map(({ hour, n }) => ({ hour, parts: given.get(hour) ?? Math.ceil(n / NAMES_PER_RECORD) }))
+    .filter(({ parts }) => parts > 0);
   return {
     label: NAMES_KEPT_LABEL,
     value: encodeRecord({ case: "namesKept", value: { hours: hours.map(({ hour }) => BigInt(hour)) } }),
     root: true,
-    needs: hours.flatMap(({ hour, n }) => Array.from({ length: Math.ceil(n / NAMES_PER_RECORD) }, (_, part) => namesLabel(hour, part))),
+    needs: hours.flatMap(({ hour, parts }) => Array.from({ length: parts }, (_, part) => namesLabel(hour, part))),
     chunks: NO_CHUNKS,
   };
 }
