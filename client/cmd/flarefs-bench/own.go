@@ -38,7 +38,7 @@ type ownMounts struct {
 	// folder is the run's working folder, relative to each mount's root, or ""
 	// until it's made.
 	folder string
-	// stopWithin is how long a mount has to end.
+	// stopWithin is the constant of that name, which a test can shorten.
 	stopWithin time.Duration
 	// dirs and urls are the config's mounts and metrics, which hold each
 	// Session's while its mount is up.
@@ -280,18 +280,24 @@ func (o *ownMounts) stop(m *ownMount) error {
 	return err
 }
 
-// removeFolder removes folder from the Volume, through a mount that's
-// running, or else one it starts.
-func (o *ownMounts) removeFolder(folder string) error {
+// removeFolder removes the working folder from the Volume, through a mount
+// that's running, or else one it starts.
+func (o *ownMounts) removeFolder() error {
 	// Not the run's context, as the run may have been interrupted, which can
 	// also be while the mounts were restarting.
 	m := o.mounts[0]
 	err := o.ensureOne(context.Background(), m)
+	folder := filepath.Join(m.point.dir, o.folder)
 	if err == nil {
-		err = removeAll(filepath.Join(m.point.dir, folder))
+		// Removing what isn't there succeeds, so a mount that was just
+		// started has to show the folder first.
+		if _, err := os.Stat(folder); err != nil {
+			return fmt.Errorf("looking for the working folder to remove, so %s may still be in the Volume's root: %w", o.folder, err)
+		}
+		err = removeAll(folder)
 	}
 	if err != nil {
-		return fmt.Errorf("removing the working folder, so %s is still in the Volume's root: %w", folder, err)
+		return fmt.Errorf("removing the working folder, so %s is still in the Volume's root: %w", o.folder, err)
 	}
 	return nil
 }

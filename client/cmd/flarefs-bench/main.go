@@ -264,7 +264,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (err erro
 	}
 	defer func() {
 		if own != nil {
-			err = errors.Join(err, own.removeFolder(cfg.folder))
+			err = errors.Join(err, own.removeFolder())
 			return
 		}
 		if err := os.RemoveAll(work); err != nil {
