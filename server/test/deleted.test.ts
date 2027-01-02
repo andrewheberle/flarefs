@@ -3,7 +3,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Code, Disposition, Want, type Reply } from "../src/gen/flarefs/v1/flarefs_pb";
 import { recordChunk } from "../src/volume/chunks";
-import { commit, deletedFiles, generations, restore, type CommitRequest } from "../src/volume/content";
+import { deletedFiles, generations, restore, type CommitRequest } from "../src/volume/content";
 import { readExtents, type Extent } from "../src/volume/extents";
 import { DELETED_KEPT_NS, UNKNOWN, departFolder, expireBatch, expireFolders, lineageOf } from "../src/volume/history";
 import { Refusal } from "../src/volume/refusal";
@@ -23,6 +23,7 @@ import {
   type OpenResult,
 } from "../src/volume/volume";
 import { TEST_PRINCIPAL, connect, hello, toVolume, type TestClient } from "./client";
+import { commit } from "./referencing";
 
 const NS_PER_SECOND = 1_000_000_000n;
 const NS_PER_DAY = 86_400n * NS_PER_SECOND;

@@ -84,6 +84,26 @@ export function graceSessionsExcept(sql: SqlStorage, live: ReadonlySet<string>, 
   return gone.filter((id) => !graceSession(sql, id, untilMs, now));
 }
 
+/**
+ * Releases every Handle whose Session no longer exists, as a Close would,
+ * which removes any file waiting for them. Nothing else ever would, and the
+ * file stays locked meanwhile. A Session in its grace exists, so it keeps
+ * its Handles.
+ *
+ * @returns The file each was on, once for each Handle.
+ */
+export function releaseOwnerless(sql: SqlStorage, now: bigint): number[] {
+  const ownerless = sql
+    .exec<{ session: string; ino: number }>(
+      "SELECT session, ino FROM handles h WHERE NOT EXISTS (SELECT 1 FROM sessions s WHERE s.session = h.session) ORDER BY handle",
+    )
+    .toArray();
+  for (const session of new Set(ownerless.map((row) => row.session))) {
+    releaseSession(sql, session, now);
+  }
+  return ownerless.map((row) => row.ino);
+}
+
 /** When the first grace now running ends, in milliseconds since the epoch, or `null` if none is. */
 export function nextGraceEnd(sql: SqlStorage): number | null {
   const row = sql

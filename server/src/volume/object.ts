@@ -1,6 +1,5 @@
-import { create, toBinary } from "@bufbuild/protobuf";
 import { DurableObject } from "cloudflare:workers";
-import { ServerMessageSchema, type RenewResultSchema } from "../gen/flarefs/v1/flarefs_pb";
+import type { RenewResultSchema } from "../gen/flarefs/v1/flarefs_pb";
 import type { MessageInitShape } from "@bufbuild/protobuf";
 import type { Principal } from "../auth";
 import { ConfigError, parseSessionGrace, parseVolumes, roleOf, type Role } from "../config";
@@ -9,8 +8,6 @@ import { chunkCipher, type ChunkCipher, type VolumeKey } from "./cipher";
 import { isChunkHash, markLost, repairChunk, storeChunk, type Repaired, type UploadAnswer } from "./chunks";
 import { download, type Download } from "./content";
 import { EXPORT_LIMITS, exportPage, type ExportFrom, type ExportLimits, type Exported } from "./export";
-import { hasTunnels, tunnelsClearNs } from "./history";
-import { LIMITS, type Limits, type Mark } from "./gc";
 import {
   PREVIOUS_MASTER_KEY_BINDING,
   readMasterKey,
@@ -22,8 +19,6 @@ import {
   type MasterKeys,
   type WrappedVolumeKey,
 } from "./keys";
-import { MIGRATION_LIMITS, type MigrationLimits } from "./migrate";
-import { MOVE_LIMITS, type MoveLimits } from "./move";
 import { MIGRATIONS, migrate } from "./schema";
 import {
   SettingsError,
@@ -37,7 +32,7 @@ import {
   type DeviceSeen,
   type SettingsView,
 } from "./settings";
-import { graceSessionsExcept, nextGraceEnd, confirmResume } from "./sessions";
+import { graceSessionsExcept, nextGraceEnd, confirmResume, releaseOwnerless } from "./sessions";
 import {
   checkMarker,
   finishRollback,
@@ -55,13 +50,12 @@ import {
   type RollbackTarget,
 } from "./rollback";
 import { usedSpace } from "./usage";
-import type { PageSweep } from "./pages";
 import { revocationKeysOf } from "../service";
 import { annotate } from "../tracing";
-import { SWEEP_LIMITS, lostPage, type Listing, type LostPosition, type SweepLimits } from "./sweep";
-import { batchesPending, collect, GC_START_MS, nowNs, runAlarm, toMs, wake } from "./alarms";
+import { lostPage, type LostPosition } from "./sweep";
 import { type Attachment, isOf, parseExpiry, parseRole, parseSize, readAttachment, type SessionsOf } from "./attachment";
-import { annotateRefusal, answerCall, NAMING_CALLS, toRoleMessage } from "./calls";
+import { Background, nowNs } from "./background";
+import { annotateRefusal, answerCall, NAMING_CALLS, sendReply, toRoleMessage } from "./calls";
 import { answerClose, catchUp, drop, EXPIRED_CLOSE, NORMAL_CLOSE, renewRefusal, revoked, REVOKED_KEEP_MS, sendBack, shut, shutIfExpired } from "./connect";
 import { HeldQueue } from "./held";
 import { changedFolders, push, usage } from "./push";
@@ -77,7 +71,7 @@ export const SESSION_GRACE_MS = 90_000;
 /** How long after a Rollback has set the object to go back it restarts itself, if the Worker hasn't restarted it. */
 export const ROLLBACK_RESTART_MS = 10_000;
 
-export { GC_RETRY_MS, GC_START_MS, TUNNEL_CLEAR_MS } from "./alarms";
+export { GC_RETRY_MS, GC_START_MS, TUNNEL_CLEAR_MS } from "./background";
 export type { SessionsOf } from "./attachment";
 export { TOO_BIG_CLOSE, decodeClientMessage } from "./calls";
 export { CATCH_UP_SLICE, EXPIRED_CLOSE, MAX_CATCH_UP, MAX_HELLO_CATCH_UP, PROTOCOL_VERSION, RECONNECT_CLOSE, RESUME_SECRET_BYTES } from "./connect";
@@ -154,6 +148,9 @@ export class VolumeObject extends DurableObject<Env> {
   /** The Commits waiting for their chunks (ADR 0021). */
   readonly held = new HeldQueue();
 
+  /** The one alarm, and garbage collection and the other passes it runs. */
+  readonly background = new Background(this);
+
   /**
    * Each WebSocket's Renew in progress, which its later messages wait for
    * (ADR 0041). It settles once the Session is renewed or ended.
@@ -174,20 +171,8 @@ export class VolumeObject extends DurableObject<Env> {
    */
   private keys: Promise<VolumeKeys> | null = null;
 
-  /** How much a garbage collection batch may do: {@link LIMITS}. Tests lower them. */
-  gcLimits: Limits = LIMITS;
-
-  /** How much a batch after a run's mark may do: {@link SWEEP_LIMITS}. Tests lower them. */
-  sweepLimits: SweepLimits = SWEEP_LIMITS;
-
   /** How much a page of an export holds: {@link EXPORT_LIMITS}. Tests lower them. */
   exportLimits: ExportLimits = EXPORT_LIMITS;
-
-  /** How much a migration pass may do: {@link MIGRATION_LIMITS}. Tests lower them. */
-  migrationLimits: MigrationLimits = MIGRATION_LIMITS;
-
-  /** How much a pass moving extent lists may do: {@link MOVE_LIMITS}. Tests lower them. */
-  moveLimits: MoveLimits = MOVE_LIMITS;
 
   /**
    * Waits between the slices of a Hello's catch-up (ADR 0048), so the object
@@ -215,42 +200,6 @@ export class VolumeObject extends DurableObject<Env> {
    */
   private settled: Promise<Marker | null> | null = null;
 
-  /** The alarm changes in progress, one after another, so each reads what the last set. */
-  alarms: Promise<void> = Promise.resolve();
-
-  /**
-   * Whether an alarm is known to be pending that clears the records of names
-   * files left (history.ts), so {@link push} needn't check for one after
-   * every rename and delete. `false` after a restart, though one may be.
-   */
-  clearing = false;
-
-  /**
-   * When those records are next due to be cleared, in milliseconds since the
-   * epoch, as last read from them, so that a garbage collection run's many
-   * alarms don't each read them all. `null` if it hasn't been read since the
-   * object started, or there were none.
-   */
-  clearAt: number | null = null;
-
-  /**
-   * The garbage collection run's set of referenced chunks for its current
-   * slice, which only memory holds (gc.ts). `null` between runs, and after a
-   * restart or a failed batch, when the run starts its slice again.
-   */
-  gcMark: Mark | null = null;
-
-  /**
-   * The names the garbage collection run's listing expects in R2 for its
-   * current slice, which only memory holds (sweep.ts). Uploads add the names
-   * they record. `null` when the run isn't listing, and after a restart or
-   * a failed batch, when the listing starts its slice again.
-   */
-  gcListing: Listing | null = null;
-
-  /** The run's set of the extent pages Generations name (ADR 0039), while it collects the rest. Lost on a restart, which starts that again. */
-  gcPages: PageSweep | null = null;
-
   /**
    * The Used space as the Sessions were last told it, or as it was when
    * the object woke, so {@link push} tells them only of a change. Every
@@ -267,19 +216,7 @@ export class VolumeObject extends DurableObject<Env> {
       this.graceMs = grace * 1000;
     }
     this.toldUsed = usedSpace(ctx.storage.sql);
-    const batches = batchesPending(ctx.storage.sql);
-    if (batches || hasTunnels(ctx.storage.sql)) {
-      // A run or migration pass in progress has an alarm pending, and so do
-      // records of names files left, unless the object stopped before
-      // scheduling it, or the records are from before alarms cleared them.
-      void ctx.blockConcurrencyWhile(async () => {
-        if ((await ctx.storage.getAlarm()) === null) {
-          // When the oldest record is due, at once if that has passed. The run's alarm clears them too.
-          const clearAt = batches ? null : toMs(tunnelsClearNs(ctx.storage.sql));
-          await ctx.storage.setAlarm(clearAt ?? Date.now() + GC_START_MS);
-        }
-      });
-    }
+    this.background.start();
     // A Session whose WebSocket has gone without a close reaching us (a crash
     // or a deploy) gets a grace, as after a drop, so a deploy keeps every
     // open document's lock for its client to resume (ADR 0040). So does one
@@ -297,12 +234,19 @@ export class VolumeObject extends DurableObject<Env> {
       }
     }
     const since = lastSeq(ctx.storage.sql);
-    ctx.storage.transactionSync(() => graceSessionsExcept(ctx.storage.sql, live, Date.now() + this.graceMs, nowNs()));
-    // Their Handles going can remove files that were waiting for them.
+    const released = ctx.storage.transactionSync(() => {
+      graceSessionsExcept(ctx.storage.sql, live, Date.now() + this.graceMs, nowNs());
+      return releaseOwnerless(ctx.storage.sql, nowNs());
+    });
+    // Handles going can remove files that were waiting for them.
     push(this, since, null);
+    for (const file of released) {
+      // A fault of the object's own, which releasing it hides from people (#1061).
+      console.warn({ message: "released a Handle whose Session no longer exists", volume: ctx.id.name, file });
+    }
     const graceEnd = nextGraceEnd(ctx.storage.sql);
     if (graceEnd !== null) {
-      void ctx.blockConcurrencyWhile(() => wake(this, graceEnd));
+      void ctx.blockConcurrencyWhile(() => this.background.graceStarted(graceEnd));
     }
   }
 
@@ -311,7 +255,7 @@ export class VolumeObject extends DurableObject<Env> {
     if (this.rollingBack !== null) {
       return new Response("The Volume is being rolled back: try again", { status: 503 });
     }
-    collect(this);
+    this.background.used();
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return new Response("Expected a WebSocket upgrade", { status: 426 });
     }
@@ -357,7 +301,7 @@ export class VolumeObject extends DurableObject<Env> {
    * it. The object answers the Session's other calls meanwhile.
    */
   override async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
-    collect(this);
+    this.background.used();
     // A Renew is answered after reading KV, which lets the WebSocket's next
     // messages in: they wait for it, in the order they came, so a call the
     // client sent just behind a Renew finds the Session renewed (ADR 0041).
@@ -366,6 +310,12 @@ export class VolumeObject extends DurableObject<Env> {
     }
     if (this.sentBack.has(ws)) {
       // Closed as the object woke for this message, or just ahead of it.
+      return;
+    }
+    if (ws.readyState !== WebSocket.READY_STATE_OPEN) {
+      // Closed by either end, perhaps while this waited. Its Session may have
+      // ended, so an Open's Handle would belong to none, and never go. The
+      // client gets no Reply, so it doesn't count on the call having run.
       return;
     }
     const attachment = readAttachment(ws);
@@ -387,7 +337,7 @@ export class VolumeObject extends DurableObject<Env> {
     if (NAMING_CALLS.has(answer.result.case)) {
       answer.folders = changedFolders(this.ctx.storage.sql, since);
     }
-    ws.send(toBinary(ServerMessageSchema, create(ServerMessageSchema, { kind: { case: "reply", value: answer } })));
+    sendReply(ws, answer);
     push(this, since, readAttachment(ws)?.session ?? null);
   }
 
@@ -418,7 +368,7 @@ export class VolumeObject extends DurableObject<Env> {
       annotate({ result: "revoked" });
       return "revoked";
     }
-    collect(this);
+    this.background.used();
     const { key, cipher } = await this.volumeKeys();
     if (key.id !== keyId) {
       annotate({ result: "stale key" });
@@ -433,7 +383,7 @@ export class VolumeObject extends DurableObject<Env> {
       sealed,
       nowNs,
       (name) => {
-        this.gcListing?.note(name);
+        this.background.stored(name);
       },
     );
     annotate({ result: stored });
@@ -455,7 +405,7 @@ export class VolumeObject extends DurableObject<Env> {
    * written.
    */
   chunkLost(hash: string, began: number): void {
-    collect(this);
+    this.background.used();
     if (!isChunkHash(hash) || !Number.isSafeInteger(began) || began < 0) {
       return;
     }
@@ -487,7 +437,7 @@ export class VolumeObject extends DurableObject<Env> {
       throw new Error("the chunk was checked under another key than the Volume's");
     }
     const repaired = await repairChunk(this.env.CHUNKS, this.ctx.storage.sql, cipher, volume, hash, sealed, nowNs, (name) => {
-      this.gcListing?.note(name);
+      this.background.stored(name);
     });
     if (repaired === "repaired") {
       this.held.recorded(hash);
@@ -497,7 +447,7 @@ export class VolumeObject extends DurableObject<Env> {
 
   /** The Volume's keys, for a repair, once any Rollback is finished. */
   private async repairKeys(): Promise<VolumeKeys> {
-    collect(this);
+    this.background.used();
     await this.settle();
     const keys = await this.volumeKeys();
     if (this.rollingBack !== null) {
@@ -580,7 +530,7 @@ export class VolumeObject extends DurableObject<Env> {
    * opened under the key it has. The key stays within Cloudflare.
    */
   async chunkKey(): Promise<VolumeKey> {
-    collect(this);
+    this.background.used();
     return (await this.volumeKeys()).key;
   }
 
@@ -592,7 +542,7 @@ export class VolumeObject extends DurableObject<Env> {
    */
   async keyStatus(): Promise<KeyStatus> {
     this.refuseWhileRollingBack();
-    collect(this);
+    this.background.used();
     try {
       await this.settle();
     } catch (err) {
@@ -663,7 +613,7 @@ export class VolumeObject extends DurableObject<Env> {
    * {@link download}. Called over RPC by the Worker.
    */
   download(id: number): Download | null {
-    collect(this);
+    this.background.used();
     return Number.isSafeInteger(id) && id > 0 ? download(this.ctx.storage.sql, id) : null;
   }
 
@@ -673,7 +623,7 @@ export class VolumeObject extends DurableObject<Env> {
    * route, which seals the records.
    */
   async exportPage(from: ExportFrom): Promise<VolumeExport> {
-    collect(this);
+    this.background.used();
     // The storage may have gone back, and have yet to take its new Incarnation.
     await this.settle();
     await this.volumeKeys(); // Makes the key, if the Volume has none.
@@ -692,9 +642,9 @@ export class VolumeObject extends DurableObject<Env> {
     return { key, exported };
   }
 
-  /** Does whatever the one alarm is due for: see {@link runAlarm}. */
+  /** Does whatever the one alarm is due for: see {@link Background.run}. */
   override alarm(): Promise<void> {
-    return runAlarm(this);
+    return this.background.run();
   }
 
   /**

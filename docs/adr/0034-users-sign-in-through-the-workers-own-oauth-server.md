@@ -18,10 +18,10 @@ Native clients share one bearer token, browsers sign in through Cloudflare Acces
   - If the provider can't answer within 10 seconds, the refresh fails with `temporarily_unavailable` and the **Grant** is kept, so the client tries again rather than signing in again.
   - A provider that gives no refresh token isn't asked again: its users keep access until their **Grants** expire unused, or are revoked, so offboarding includes revoking them.
 - **A user is a verified email.**
-  - The **Principal** is the ID token's `email`, in lower case, with `sub` recorded beside it.
+  - The **Principal** is the ID token's `email`, in lower case, with `sub` recorded beside it. *To be amended by ADR 0054, not built yet (#1084):* each **Person** will have an ID of FlareFS's own, and the email will be their current address, which can change.
   - A token with `email_verified: false` is refused. One without the claim is accepted, as Access leaves it out.
   - The config's issuer must match exactly, and Entra's multi-tenant issuers (`common`, `organizations`, `consumers`) are refused. In a multi-tenant Entra app, another tenant can set any email on its users ("nOAuth"). The provider's email field must be one its admins control, and the setup docs say so.
-- **Each Volume lists who may use it, for every client.** ADR 0026's per-**Volume** list applies to native clients and MCP too, checked at `Hello`, and becomes `users`. A **Volume** without a list is used by no one. ADR 0053 adds a second list, `viewers`, for those who only read.
+- **Each Volume lists who may use it, for every client.** ADR 0026's per-**Volume** list applies to native clients and MCP too, checked at `Hello`, and becomes `users`. A **Volume** without a list is used by no one. ADR 0053 adds a second list, `viewers`, for those who only read. *To be amended by ADR 0054, not built yet (#1082):* the lists will move from the Worker's config to the **Deployment store**.
 - **Clients, and what their tokens reach.**
   - `flarefs login` (ADR 0031) and the web app are pre-registered first-party clients. MCP clients register themselves.
   - Each token is for one resource: `/v1` for native clients, the web app's, or `/mcp`. An MCP token can't open a **Session** on `/v1`.

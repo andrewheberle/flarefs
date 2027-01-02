@@ -296,6 +296,9 @@ type s3Network struct {
 	fault func(w http.ResponseWriter, r *http.Request, n int) bool
 	// dialFault, if set, is what connecting fails with, or nil if it doesn't.
 	dialFault func() error
+	// secure is whether it's reached over TLS, which the handler's side never
+	// sets up.
+	secure bool
 
 	conns   chan net.Conn
 	stopped chan struct{}
@@ -312,6 +315,9 @@ func (n *s3Network) open(t *testing.T, conns int, log *slog.Logger) (*bucket, Bu
 	b := Bucket{
 		Name: "backups", Prefix: "dev", Endpoint: &url.URL{Scheme: "http", Host: "s3.example.com"}, Region: "us-east-1",
 		AccessKeyID: testKeyID, SecretAccessKey: testSecret, SessionToken: testAWSToken, TempDir: t.TempDir(),
+	}
+	if n.secure {
+		b.Endpoint.Scheme = "https"
 	}
 	s, err := newBucket(b, conns, log)
 	if err != nil {

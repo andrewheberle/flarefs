@@ -485,7 +485,7 @@ server/             TypeScript, deployed with wrangler
   src/config.ts       the Volume list, validated (a static config at first)
   src/volume/         the Volume DO: object.ts (the class; thin), its parts in
                       connect.ts, attachment.ts, calls.ts, commit.ts,
-                      held.ts, push.ts, alarms.ts and logged-name.ts,
+                      held.ts, push.ts, background.ts and logged-name.ts,
                       volume.ts (the rules, over SQLite), share.ts, names.ts, schema.ts
   src/gen/            generated from proto/
   test/               vitest + @cloudflare/vitest-plugin (real workerd, SQLite, R2)

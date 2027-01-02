@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -17,11 +18,16 @@ import (
 
 // fakeEnv, set to a folder, has the test binary stand in for flarefs: the
 // folder's content/ is the Volume's content, and events what it did, a line
-// each. fakeModeEnv has it fail in some way.
+// each. fakeModeEnv has it fail in some way. fakeLagEnv is how long its
+// process takes to end, whatever it's asked, once its mount has gone by itself.
 const (
 	fakeEnv     = "FLAREFS_BENCH_FAKE"
 	fakeModeEnv = "FLAREFS_BENCH_FAKE_MODE"
+	fakeLagEnv  = "FLAREFS_BENCH_FAKE_LAG"
 )
+
+// diesAt is which request for its metrics a mount that "dies-once" goes at.
+const diesAt = 6
 
 func TestMain(m *testing.M) {
 	if dir := os.Getenv(fakeEnv); dir != "" && len(os.Args) > 1 && os.Args[1] == "mount" {
@@ -86,13 +92,14 @@ func fakeFlarefs(dir, mode string, args []string) error {
 	if err != nil {
 		return err
 	}
-	dies := make(chan struct{})
+	dies, gone := make(chan struct{}), make(chan struct{})
 	requests := 0
 	srv := &http.Server{ReadHeaderTimeout: time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		requests++ // flarefs-bench asks one at a time
-		if b, _ := os.ReadFile(filepath.Join(dir, "events")); mode == "dies-once" && requests == 6 && !strings.Contains(string(b), "died") {
+		if b, _ := os.ReadFile(filepath.Join(dir, "events")); mode == "dies-once" && requests == diesAt && !strings.Contains(string(b), "died") {
 			event("died %s", point)
 			close(dies)
+			<-gone // so that the mount has gone for whoever reads the answer
 		}
 		_, _ = fmt.Fprint(w, "flarefs_server_calls_in_flight 0\n"+
 			"flarefs_chunk_transfers_in_flight{direction=\"upload\"} 0\n"+
@@ -113,6 +120,14 @@ func fakeFlarefs(dir, mode string, args []string) error {
 		return nil
 	case <-dies:
 		unmount()
+		close(gone)
+		if lag := os.Getenv(fakeLagEnv); lag != "" {
+			d, err := time.ParseDuration(lag)
+			if err != nil {
+				return err
+			}
+			time.Sleep(d)
+		}
 		return fmt.Errorf("the disk caught fire")
 	}
 }
@@ -239,19 +254,34 @@ func TestOwnMountsOnlyWhatTheScenariosNeed(t *testing.T) {
 }
 
 // TestOwnMountsSurviveAFailedScenario has Session a's mount die in the first
-// scenario: the next still runs, on a new mount.
+// scenario: the next still runs, on a new mount, and the working folder is
+// removed, however long the dead mount's process takes to end.
 func TestOwnMountsSurviveAFailedScenario(t *testing.T) {
-	dir, tmp := fake(t, "dies-once")
-	out, err := ownBench(t.Context(), t, "-run", "^(create-rename-delete|lookup-missing)$")
-	if err == nil || !strings.Contains(err.Error(), "1 of 2 scenarios failed: create-rename-delete") {
-		t.Errorf("run = %v, want only the first scenario to fail\n%s", err, out)
+	tests := []struct {
+		name, lag, run, failed string
+		reported               string // the scenario that still runs, if there is one
+	}{
+		{"ends at once", "0s", "^(create-rename-delete|lookup-missing)$", "1 of 2", "lookup-missing (cold cache"},
+		{"ends later", "300ms", "^(create-rename-delete|lookup-missing)$", "1 of 2", "lookup-missing (cold cache"},
+		{"only scenario, ends at once", "0s", "^create-rename-delete$", "1 of 1", ""},
+		{"only scenario, ends later", "300ms", "^create-rename-delete$", "1 of 1", ""},
 	}
-	for _, want := range []string{"the mount of Session a ended by itself: the disk caught fire", "lookup-missing (cold cache"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("the output lacks %q:\n%s", want, out)
-		}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir, tmp := fake(t, "dies-once")
+			t.Setenv(fakeLagEnv, tt.lag)
+			out, err := ownBench(t.Context(), t, "-run", tt.run)
+			if err == nil || !strings.Contains(err.Error(), tt.failed+" scenarios failed: create-rename-delete") {
+				t.Errorf("run = %v, want only the first scenario to fail\n%s", err, out)
+			}
+			for _, want := range []string{"the mount of Session a ended by itself: the disk caught fire", tt.reported} {
+				if want != "" && !strings.Contains(out, want) {
+					t.Errorf("the output lacks %q:\n%s", want, out)
+				}
+			}
+			nothingLeft(t, dir, tmp)
+		})
 	}
-	nothingLeft(t, dir, tmp)
 }
 
 func TestOwnMountsCleanUpWhenInterrupted(t *testing.T) {
@@ -316,7 +346,8 @@ func TestOwnMountsCleanUpBetweenMounts(t *testing.T) {
 	if err := own.restart(interrupted, false); err == nil {
 		t.Error("an interrupted restart succeeded")
 	}
-	if err := own.removeFolder("work"); err != nil {
+	own.folder = "work"
+	if err := own.removeFolder(); err != nil {
 		t.Error(err)
 	}
 	if err := own.close(); err != nil {
@@ -324,6 +355,70 @@ func TestOwnMountsCleanUpBetweenMounts(t *testing.T) {
 	}
 	isEmpty(t, filepath.Join(dir, "content"))
 	isEmpty(t, tmp)
+}
+
+// TestOwnMountsReplaceOneThatStopsAnswering has a mount go while its process
+// stays, and takes no notice of being asked to end.
+func TestOwnMountsReplaceOneThatStopsAnswering(t *testing.T) {
+	dir, tmp := fake(t, "dies-once")
+	t.Setenv(fakeLagEnv, "2m")
+	own := newOwn(t)
+	var stderr bytes.Buffer
+	own.stderr = &stderr
+	if err := own.ensure(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(own.dirs["a"], "work", "run1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	own.folder = "work"
+	for range diesAt {
+		resp, err := http.Get(own.urls["a"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+	}
+
+	// An interrupted run goes straight on to its clean-up.
+	interrupted, cancel := context.WithCancel(t.Context())
+	cancel()
+	began := time.Now()
+	if err := own.ensure(interrupted); !errors.Is(err, context.Canceled) {
+		t.Errorf("ensure = %v, want it to be interrupted", err)
+	}
+	if took := time.Since(began); took >= stopWithin {
+		t.Errorf("an interrupted run waited %v for the mount to end", took)
+	}
+
+	// Only for the mount that's gone, so that the new one has its full time.
+	own.stopWithin = 50 * time.Millisecond
+	if err := own.removeFolder(); err != nil {
+		t.Error(err)
+	}
+	own.stopWithin = stopWithin
+	if want := "the mount of Session a stopped answering"; !strings.Contains(stderr.String(), want) {
+		t.Errorf("the output lacks %q:\n%s", want, stderr.String())
+	}
+	if err := own.close(); err != nil {
+		t.Error(err)
+	}
+	nothingLeft(t, dir, tmp)
+}
+
+// TestOwnMountsSayWhenTheFolderCannotBeSeen cleans up through a new mount that
+// doesn't show the working folder, which mustn't pass for having removed it.
+func TestOwnMountsSayWhenTheFolderCannotBeSeen(t *testing.T) {
+	dir, tmp := fake(t, "")
+	own := newOwn(t)
+	own.folder = "work"
+	if err := own.removeFolder(); !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "work may still be in the Volume's root") {
+		t.Errorf("removeFolder = %v, want it to say the folder wasn't removed", err)
+	}
+	if err := own.close(); err != nil {
+		t.Error(err)
+	}
+	nothingLeft(t, dir, tmp)
 }
 
 // TestOwnMountsKeepWhatTheyDidNotMake puts a file where only flarefs-bench's

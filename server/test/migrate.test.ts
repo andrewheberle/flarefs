@@ -87,7 +87,7 @@ async function openSealed(stub: DurableObjectStub<VolumeObject>, volume: string,
 /** Starts a pass with `limits`, as a finished garbage collection run does. */
 async function startPassWith(stub: DurableObjectStub<VolumeObject>, limits: Partial<MigrationLimits> = {}): Promise<void> {
   await runInDurableObject(stub, async (instance, state) => {
-    instance.migrationLimits = { ...MIGRATION_LIMITS, ...limits };
+    instance.background.limits.migration = { ...MIGRATION_LIMITS, ...limits };
     startPass(state.storage.sql, 1, BigInt(Date.now()) * NS_PER_MS);
     await state.storage.setAlarm(Date.now() + 1000);
   });
@@ -139,7 +139,7 @@ describe("chunk migration", () => {
     const { name, stub } = fresh();
     const chunks = await plaintext(stub, name, 5);
     await runInDurableObject(stub, (instance, state) => {
-      instance.migrationLimits = { ...MIGRATION_LIMITS, batchChunks: 2, concurrency: 2 };
+      instance.background.limits.migration = { ...MIGRATION_LIMITS, batchChunks: 2, concurrency: 2 };
       state.storage.sql.exec(
         "UPDATE gc SET finished_ns = CAST(? AS INTEGER)",
         (BigInt(Date.now()) * NS_PER_MS - RUN_INTERVAL_NS - 1n).toString(),
@@ -265,7 +265,7 @@ describe("chunk migration", () => {
     await runInDurableObject(stub, (_, state) => state.storage.deleteAlarm());
     await evictDurableObject(stub);
     await runInDurableObject(stub, (instance) => {
-      instance.migrationLimits = { ...MIGRATION_LIMITS, batchChunks: 2 };
+      instance.background.limits.migration = { ...MIGRATION_LIMITS, batchChunks: 2 };
     });
     expect(await runInDurableObject(stub, (_, state) => state.storage.getAlarm())).not.toBeNull();
     await drain(stub);

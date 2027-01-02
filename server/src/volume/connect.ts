@@ -5,8 +5,8 @@ import { Code, type Hello, type Reply, ReplySchema, ServerMessageSchema } from "
 import { authenticateToken } from "../oauth";
 import { holderOf, issueChunkPass, parseChunkPassKey } from "../pass";
 import { authenticateServiceKey, isServiceKey, revocationKeysOf, SERVICE_PREFIX } from "../service";
-import { nowNs, settleAlarm, wake } from "./alarms";
 import { type Attachment, expired, readAttachment } from "./attachment";
+import { nowNs } from "./background";
 import { annotateRefusal, refusal, sendReply, toRoleMessage } from "./calls";
 import { changesBetween, lastSeq, latestSeq, reachesBack } from "./changes";
 import { deviceKey, isDeviceId } from "./devices";
@@ -317,7 +317,7 @@ function resumeOffered(object: VolumeObject, offered: OfferedResume, principal: 
     resumeSession(sql, offered.session, offered.keep, secretHash, offered.secretHash, nowNs());
   });
   push(object, since, offered.session);
-  void settleAlarm(object);
+  void object.background.graceEnded();
   return offered.session;
 }
 
@@ -624,7 +624,7 @@ export function drop(object: VolumeObject, ws: WebSocket, done: boolean): void {
   // Ended, if it held no Handles, which can remove files waiting for them.
   push(object, since, session);
   if (graced) {
-    void wake(object, until);
+    void object.background.graceStarted(until);
   }
 }
 

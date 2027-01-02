@@ -1,12 +1,12 @@
 import { create } from "@bufbuild/protobuf";
 import { Code, type Reply, ReplySchema } from "../gen/flarefs/v1/flarefs_pb";
 import { annotate } from "../tracing";
-import { nowNs } from "./alarms";
 import { readAttachment } from "./attachment";
+import { nowNs } from "./background";
 import { annotateRefusal, barredCall, editorOnly, refusal, sendReply } from "./calls";
 import { lastSeq } from "./changes";
 import { shutIfExpired } from "./connect";
-import { awaitedChunks, carriedBy, checkCommit, commit, type CommitRequest, givenBy } from "./content";
+import { awaitedChunks, carriedBy, checkCommit, commit, type CommitRequest } from "./content";
 import type { Left } from "./held";
 import type { VolumeObject } from "./object";
 import { push, toMessage } from "./push";
@@ -33,11 +33,9 @@ interface CommitCall {
 export function applyCommit(object: VolumeObject, id: bigint, request: CommitRequest, size: number | null): Reply {
   const { sql } = object.ctx.storage;
   try {
-    const entry = object.ctx.storage.transactionSync(() => {
-      const committed = withinSize(sql, size, () => commit(sql, request, nowNs()));
-      object.gcMark?.note(givenBy(request));
-      return committed;
-    });
+    const entry = object.ctx.storage.transactionSync(() =>
+      object.background.referencing((referenced) => withinSize(sql, size, () => commit(sql, request, nowNs(), referenced))),
+    );
     return create(ReplySchema, { id, result: { case: "commit", value: toMessage(entry) } });
   } catch (err) {
     if (err instanceof Refusal) {

@@ -668,10 +668,10 @@ func (f *fixture) overNetwork(t *testing.T, n *s3Network) *bucket {
 
 func (f *fixture) bucketWarnings() int { return strings.Count(f.log.String(), bucketWarning) }
 
-// TestBucketDoesntAnswerARun has a bucket that doesn't answer for the first 5
-// minutes of a run, or partway through one.
+// TestBucketDoesntAnswerARun has a bucket that doesn't answer for 5 minutes,
+// just after its first answer or later in the run.
 func TestBucketDoesntAnswerARun(t *testing.T) {
-	for _, after := range []int{0, 8} {
+	for _, after := range []int{1, 8} {
 		t.Run(fmt.Sprintf("after %d requests", after), func(t *testing.T) {
 			f := newFixture(t)
 			f.server.save("a", 1, "one", "two")

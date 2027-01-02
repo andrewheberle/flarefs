@@ -32,6 +32,9 @@ func TestPrefetchLimits(t *testing.T) {
 		default:
 			t.Error("the fifth file's chunks, past 32 MiB, weren't skipped")
 		}
+		if !asked[4].Short() || asked[3].Short() {
+			t.Error("want the fifth file's prefetch to say it's short, and not the fourth's")
+		}
 		if got := s.prefetches.bytes; got != 32<<20 {
 			t.Errorf("%d bytes are waiting or downloading, want 32 MiB", got)
 		}
@@ -78,6 +81,9 @@ func TestPrefetchDrop(t *testing.T) {
 			<-p.Done()
 			if got := p.Downloaded(); got != 4*size {
 				t.Errorf("%d bytes were downloaded, want 4 chunks", got)
+			}
+			if p.Short() {
+				t.Error("the chunks dropped count as failed or skipped")
 			}
 			wantRunning(t, d, c, 0, "once those had finished")
 			wantRunning(t, d, other, 4, "once those had finished")
@@ -131,7 +137,8 @@ func TestCloseWithPrefetchesWaiting(t *testing.T) {
 }
 
 // TestPrefetchCountsDownloads checks that Downloaded counts the chunks that
-// were downloaded, or failed to, but not one that turned out to be cached.
+// were downloaded, or failed to, but not one that turned out to be cached, and
+// that Short says once one has failed.
 func TestPrefetchCountsDownloads(t *testing.T) {
 	const size = 256 << 10
 	synctest.Test(t, func(t *testing.T) {
@@ -149,8 +156,14 @@ func TestPrefetchCountsDownloads(t *testing.T) {
 		p := s.Prefetch(t.Context(), c.Extents)
 		synctest.Wait()
 		d.finish(t, c, 1, nil)
+		if p.Short() {
+			t.Error("it's short before any chunk failed")
+		}
 		d.finish(t, c, 2, errors.New("refused"))
 		<-p.Done()
+		if !p.Short() {
+			t.Error("it isn't short though a chunk failed")
+		}
 		if got := p.Downloaded(); got != 2*size {
 			t.Errorf("%d bytes were downloaded, want 2 chunks", got)
 		}
